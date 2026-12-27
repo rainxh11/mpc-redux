@@ -310,6 +310,16 @@ impl Player {
             && self.message.is_empty()
             && !self.overlay.busy()
             && self.last_input.elapsed() >= Duration::from_millis(2200);
+        let clearance = if hide || !loaded {
+            0.
+        } else if w.viewport_size().height < px(320.) {
+            84.
+        } else {
+            116.
+        };
+        self.services
+            .engine
+            .clearance((clearance * w.scale_factor()).round() as i32);
         if self.hidden != hide {
             self.hidden = hide;
             dirty = true;

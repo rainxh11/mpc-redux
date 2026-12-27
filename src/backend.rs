@@ -41,6 +41,7 @@ unsafe extern "C" {
     fn mpc_set_volume(v: i32) -> i32;
     fn mpc_set_mute(v: i32) -> i32;
     fn mpc_set_subtitle_delay(v: i32) -> i32;
+    fn mpc_clearance(pixels: i32);
     fn mpc_load_subtitle(path: *const u16) -> i32;
     fn mpc_subtitle_off() -> i32;
     fn mpc_select_subtitle_track(i: i32) -> i32;
@@ -94,6 +95,10 @@ fn checked(ok: i32) -> Result<(), String> {
 }
 
 impl Backend {
+    pub fn clearance(&self, pixels: i32) {
+        // SAFETY: only called by the native graph's owner thread.
+        unsafe { mpc_clearance(pixels) }
+    }
     pub fn new(window: &gpui::Window) -> anyhow::Result<Self> {
         let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window)
             .map_err(|e| anyhow::anyhow!("Window handle unavailable {e:?}"))?

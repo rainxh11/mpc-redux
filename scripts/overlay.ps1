@@ -25,6 +25,11 @@ Write-OverlayFile 'mplayerc.cpp' $cpp
 $cpp = [IO.File]::ReadAllText("$original/AppSettings.cpp")
 $cpp = $cpp -replace '(addcmd\(ID_VIEW_FULLSCREEN_2,\s+IDS_AG_FULLSCREEN_2,\s+VK_RETURN, )FALT', '$1 0'
 Write-OverlayFile 'AppSettings.cpp' $cpp
+# Keep the original status messages below the GPUI title.
+$osd = [IO.File]::ReadAllText("$original/OSD.cpp")
+$osd = $osd.Replace('//m_MemDC.BeginPath();','rectMessages.OffsetRect(0, ScaleY(50));')
+$osd = $osd.Replace('m_MainWndRect.top + 10, rectMessages.Width()', 'm_MainWndRect.top + 10 + ScaleY(50), rectMessages.Width()')
+Write-OverlayFile 'OSD.cpp' $osd
 $project = [IO.File]::ReadAllText("$original/mpc-be.vcxproj")
 $project = $project.Replace('<ClCompile Include="AboutDlg.cpp" />','<ClCompile Include="host.cpp" /><ClCompile Include="bridge.cpp" /><ClCompile Include="options.cpp" /><ClCompile Include="AboutDlg.cpp" />')
 $lib = "$root/target/x86_64-pc-windows-msvc/release/canopy.lib"

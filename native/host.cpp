@@ -52,6 +52,20 @@ extern "C" int mpc_bind(int id, int packed) {
     return 0;
 }
 
+// The containing frame has extra non-client area beyond the video. Its
+// original desktop-height limit would cut off the movie in fullscreen.
+static LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, frame_proc, id);
+    LRESULT result = DefSubclassProc(hwnd, msg, w, l);
+    if (msg == WM_GETMINMAXINFO) {
+        auto limits = reinterpret_cast<MINMAXINFO*>(l);
+        limits->ptMaxTrackSize = { GetSystemMetrics(SM_CXVIRTUALSCREEN) + 4096,
+                                   GetSystemMetrics(SM_CYVIRTUALSCREEN) + 4096 };
+        limits->ptMinTrackSize = { 1, 1 };
+    }
+    return result;
+}
+
 // Clip the native frame to its video view. The transparent GPUI window
 // immediately above it is the sole visible caption and input surface.
 extern "C" void mpc_align(HWND ui, int visible) {
@@ -60,6 +74,7 @@ extern "C" void mpc_align(HWND ui, int visible) {
     if (!frame || !video || !IsWindow(ui)) return;
     if (chrome != ui) {
         chrome = ui;
+        SetWindowSubclass(frame, frame_proc, 2, 0);
         SetWindowLongPtr(frame, GWL_EXSTYLE, (GetWindowLongPtr(frame, GWL_EXSTYLE) & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
         SetWindowLongPtr(ui, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(frame));
     }
