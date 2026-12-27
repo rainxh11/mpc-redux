@@ -1,0 +1,175 @@
+"""Check ZIP and optional old split RAR playback without extracting media.
+
+Requires Windows, ffmpeg and the already-built target/player/MPC-REDUX.exe.
+Use --rar with a first .rar volume or its containing directory. The archive is
+only read in place; the test uses an isolated profile and temporary directory.
+Playback position is read from the player's localhost-only status page, so no
+frames or screenshots of the optional user-provided video are saved.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+from smoke import ROOT, USER, dimensions, wait_for, windows
+
+
+def make_zip(root):
+    archive = root / "fixture.zip"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
+        for index in range(2):
+            video = root / f"generated-{index}.mkv"
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                            "testsrc2=size=640x360:rate=24:duration=60", "-an", "-c:v", "libx264",
+                            "-preset", "ultrafast", "-crf", "15", str(video)], check=True)
+            assert video.stat().st_size > 4 * 1024 * 1024, "Fixture must exceed the 1 MiB buffer"
+            output.write(video, f"{'first' if index == 0 else 'second'}/movie.mkv")
+            video.unlink()
+    return archive
+
+
+def first_rar(path):
+    path = path.resolve(strict=True)
+    if path.is_dir():
+        candidates = sorted(path.glob("*.rar"))
+        if len(candidates) != 1:
+            raise ValueError(f"Expected exactly one first .rar volume in {path}, found {len(candidates)}")
+        path = candidates[0]
+    if path.suffix.lower() != ".rar" or not path.is_file():
+        raise ValueError("--rar must identify the first .rar volume or its directory")
+    return path
+
+
+def volume_metadata(path):
+    # These records only identify accidental writes; archive contents are not copied.
+    return {p.name: (p.stat().st_size, p.stat().st_mtime_ns)
+            for p in path.parent.iterdir() if p.is_file()}
+
+
+def check(root, archive, selected, label):
+    app = root / label
+    app.mkdir()
+    exe = app / "MPC-REDUX.exe"
+    shutil.copy2(ROOT / "target/player/MPC-REDUX.exe", exe)
+    (app / "MPC-REDUX").mkdir()
+    (app / "MPC-REDUX" / "downloads.json").write_text(json.dumps({
+        "connections": 3, "folder": str(app / "downloads"),
+        "archive_seconds": 1, "archive_cap_mib": 1,
+    }), encoding="utf-8")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    (app / "MPC-REDUX.ini").write_text(
+        "; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nShowOSD=0\n"
+        f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
+        "[Video]\nVideoRenderer=5\n", encoding="utf-16")
+    env = dict(os.environ, TEMP=str(app), TMP=str(app), LOCALAPPDATA=str(app))
+    unexpected = []
+    stop = threading.Event()
+
+    def monitor():
+        while not stop.is_set():
+            for path in app.rglob("*"):
+                try:
+                    if path.is_file() and path != exe and (
+                            path.suffix.lower() in {".mkv", ".mp4", ".avi", ".webm", ".ts"}
+                            or path.stat().st_size > 1024 * 1024):
+                        unexpected.append(str(path.relative_to(app)))
+                except FileNotFoundError:
+                    pass
+            stop.wait(.1)
+
+    watcher = threading.Thread(target=monitor, daemon=True)
+    watcher.start()
+    proc = subprocess.Popen([str(exe), "/new", str(archive)], cwd=app, env=env)
+    try:
+        def find(cls, title=""):
+            assert proc.poll() is None, f"Player exited with status {proc.returncode}"
+            return next((h for h, c, t in windows(proc.pid) if c == cls and title in t), None)
+
+        def status():
+            assert proc.poll() is None, f"Player exited with status {proc.returncode}"
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/variables.html", timeout=2) as response:
+                    text = response.read().decode("utf-8")
+                def field(name):
+                    match = re.search(fr'<p id="{name}">(-?\d+)</p>', text)
+                    return int(match.group(1)) if match else 0
+                return field("position"), field("duration"), field("state"), field("muted")
+            except (OSError, urllib.error.URLError):
+                return 0, 0, 0, 0
+
+        ui = wait_for(lambda: find("Zed::Window"), 30)
+        if selected:
+            time.sleep(2)  # Wait for the two-row archive chooser.
+            width, height = dimensions(ui)
+            scale = USER.GetDpiForWindow(ui) / 96
+            point = int(width / 2) | (int(height / 2 + 40 * scale) << 16)
+            for msg in (0x200, 0x201, 0x202):
+                USER.PostMessageW(ui, msg, int(msg == 0x201), point)
+                time.sleep(.1)
+            wait_for(lambda: find("Zed::Window", selected), 120)
+        frame = wait_for(lambda: find("MPC-BE"), 120)
+        duration = wait_for(lambda: status()[1], 180)
+        assert duration > 20000, f"Unexpected duration: {duration} ms"
+        assert status()[3] == 1, "Player is not muted"
+        initial = wait_for(lambda: (p if (p := status()[0]) >= 500 else None), 120)
+
+        def jump(target):
+            USER.PostMessageW(frame, 0x111, 893, 0)
+            time.sleep(.7)
+            seconds = target // 1000
+            entry = f"{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}.000"
+            for char in entry:
+                USER.PostMessageW(ui, 0x102, ord(char), 1)
+            USER.PostMessageW(ui, 0x100, 13, 1)
+            USER.PostMessageW(ui, 0x101, 13, 0xc0000001)
+            at = wait_for(lambda: (p if abs((p := status()[0]) - target) < 4000 else None), 180)
+            progressed = wait_for(lambda: (p if (p := status()[0]) >= at + 500 else None), 120)
+            return at, progressed
+
+        forward = min(duration - 10000, 90000) if not selected else 40000
+        assert forward > 10000
+        later = jump(forward)
+        earlier = jump(3000)
+        assert earlier[1] < later[0], (later, earlier)
+        assert not unexpected, f"Possible disk extraction in temporary profile: {unexpected}"
+        USER.PostMessageW(ui, 0x10, 0, 0)
+        assert proc.wait(20) == 0
+        print(f"{label}: playback advanced from {initial} ms, seeked to {later[0]} and back to {earlier[0]} ms; no extracted media detected")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait()
+        stop.set()
+        watcher.join()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rar", type=Path, help="first .rar volume or its containing directory")
+    args = parser.parse_args()
+    rar = first_rar(args.rar) if args.rar else None
+    before = volume_metadata(rar) if rar else None
+    with tempfile.TemporaryDirectory(prefix="redux-archives-") as temp:
+        root = Path(temp)
+        archive = make_zip(root)
+        check(root, archive, "second/movie.mkv", "zip")
+        if rar:
+            check(root, rar, None, "rar")
+    if rar:
+        assert volume_metadata(rar) == before, "Files in the RAR source folder changed"
+
+
+if __name__ == "__main__":
+    main()
