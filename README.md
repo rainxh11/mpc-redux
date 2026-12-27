@@ -62,6 +62,8 @@ Run `python scripts/compare-subtitles.py --reference PATH_TO_ORIGINAL_EXE` with 
 
 Use `python -B scripts/check-archives.py` for a two-video Deflate ZIP and forward and backward playback checks. Add `--rar PATH` for a local RAR file or a directory containing one first volume. The test checks the seekbar on synthetic footage, exercises a 1 MiB limit, and checks the temporary player profile for extracted video files. It repeats the optional RAR check with the default settings. `python -B scripts/check-picker.py` checks the native file picker and mixed file lists. `python -B scripts/check-torrent.py` runs a private local torrent with two identically named movies and an on-demand subtitle.
 
+Run `python -B scripts/check-corners.py` on an unlocked Windows desktop to check the four transparent corners against a white backdrop, resize hit testing, and edge-to-edge maximized and fullscreen playback. The test uses a temporary profile and a generated silent video.
+
 The smoke runner needs FFmpeg on PATH for silent test footage. It launches isolated player copies with temporary profiles, checks fullscreen, command bindings, dialog order and the live settings catalog, and compares completed downloads against a local fixture. Add `--sample PATH` to exercise a local file and `--torrent PATH_OR_MAGNET` to exercise a single-video torrent. These optional inputs may use the network. Set `CANOPY_FONT_REPORT` to a writable file path before launching to record the resolved GPUI faces and advances.
 
 The experiment record in [autoresearch](autoresearch/MEMORY.md) separates automated results from Windows checks and remaining parity work.

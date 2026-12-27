@@ -38,6 +38,10 @@ The linked player selected the second of two identically named videos in a Defla
 
 A private loopback torrent delivered the chosen subtitle only on request. Turning it off restored the original pixels. The native picker, cancellation and a mixed list of one video and a separate subtitle also passed. All 26 source and fullscreen image comparisons matched the reference player. The release included 740 license entries and 773 verified icon frames.
 
+## Window shape verification
+
+Before `86eed2e`, a solid test video showed through all four corners outside the GPUI border. The linked fix applied matching regions to both windows. At 125% display scaling, the backdrop appeared through all four corners while the video stayed visible just inside each curve. All eight resize hit targets passed, along with the idle, resized, maximized, fullscreen and restored window states.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Explorer drag-and-drop, system clipboard paste, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
