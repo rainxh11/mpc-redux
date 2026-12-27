@@ -7,6 +7,7 @@ Playback position is read from the player's localhost-only status page, so no
 frames or screenshots of the optional user-provided video are saved.
 """
 import argparse
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -56,16 +57,51 @@ def volume_metadata(path):
             for p in path.parent.iterdir() if p.is_file()}
 
 
-def check(root, archive, selected, label):
+def buffer_strip(ui):
+    """Read only the GPUI seek rail on the generated ZIP fixture."""
+    width, height = dimensions(ui)
+    scale = USER.GetDpiForWindow(ui) / 96
+    inset = round((16 if width / scale < 800 else 24) * scale)
+    track = 54 if height / scale < 320 else 76
+    y = round(height - (track + 9.5) * scale)
+    gdi = ctypes.windll.gdi32
+    dc = USER.GetDC(ui)
+    mem = gdi.CreateCompatibleDC(dc)
+    bitmap = gdi.CreateCompatibleBitmap(dc, width, height)
+    old = gdi.SelectObject(mem, bitmap)
+    try:
+        assert USER.PrintWindow(ui, mem, 3)
+        # A newly created profile uses Canopy. Look for the accent pixels above
+        # the main rail, which remain visible on either side of the playhead.
+        def accent(color):
+            r, g, b = color & 255, (color >> 8) & 255, (color >> 16) & 255
+            return g > 100 and g > r + 32 and g > b + 15 and b > r + 10
+
+        rows = [[x for x in range(inset, width - inset) if accent(gdi.GetPixel(mem, x, line))]
+                for line in range(y - 2, y + 3)]
+        pixels = max(rows, key=len)
+        # One second at the average bitrate spans 1/60 of this generated video.
+        expected = (width - inset * 2) / 60
+        if len(pixels) >= max(2, expected - 4) and len(pixels) <= expected + 4:
+            return pixels[0], pixels[-1]
+    finally:
+        gdi.SelectObject(mem, old)
+        gdi.DeleteObject(bitmap)
+        gdi.DeleteDC(mem)
+        USER.ReleaseDC(ui, dc)
+
+
+def check(root, archive, selected, label, defaults=False):
     app = root / label
     app.mkdir()
     exe = app / "MPC-REDUX.exe"
     shutil.copy2(ROOT / "target/player/MPC-REDUX.exe", exe)
-    (app / "MPC-REDUX").mkdir()
-    (app / "MPC-REDUX" / "downloads.json").write_text(json.dumps({
-        "connections": 3, "folder": str(app / "downloads"),
-        "archive_seconds": 1, "archive_cap_mib": 1,
-    }), encoding="utf-8")
+    if not defaults:
+        (app / "MPC-REDUX").mkdir()
+        (app / "MPC-REDUX" / "downloads.json").write_text(json.dumps({
+            "connections": 3, "folder": str(app / "downloads"),
+            "archive_seconds": 1, "archive_cap_mib": 1,
+        }), encoding="utf-8")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -140,8 +176,22 @@ def check(root, archive, selected, label):
 
         forward = min(duration - 10000, 90000) if not selected else 40000
         assert forward > 10000
+        def visible_range():
+            USER.PostMessageW(frame, 0x111, 888, 0)  # Pause leaves transport visible.
+            time.sleep(.5)
+            span = wait_for(lambda: buffer_strip(ui), 5)
+            USER.PostMessageW(frame, 0x111, 887, 0)
+            time.sleep(.5)
+            return span
+
         later = jump(forward)
+        if selected:
+            ahead = visible_range()
         earlier = jump(3000)
+        if selected:
+            behind = visible_range()
+            assert ahead[0] > behind[1], (ahead, behind)
+            print(f"ZIP buffer strip followed forward and backward seeks at {ahead} and {behind}")
         assert earlier[1] < later[0], (later, earlier)
         assert not unexpected, f"Possible disk extraction in temporary profile: {unexpected}"
         USER.PostMessageW(ui, 0x10, 0, 0)
@@ -167,6 +217,7 @@ def main():
         check(root, archive, "second/movie.mkv", "zip")
         if rar:
             check(root, rar, None, "rar")
+            check(root, rar, None, "rar-defaults", defaults=True)
     if rar:
         assert volume_metadata(rar) == before, "Files in the RAR source folder changed"
 

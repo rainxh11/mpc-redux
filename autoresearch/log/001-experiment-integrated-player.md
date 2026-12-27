@@ -30,9 +30,17 @@ The Windows release at `3c677f7` passed the following focused checks.
 - With background Subresync disabled, the timing test applied an anchor to one cue, checked the shift of the following cue, reset the timing and checked the original sidecar bytes. Time and frame input both passed. The DX11 editor compiled and previewed a bundled shader. The Capture window was opened without accessing capture devices or starting a recording.
 - A 4K HDR sample and the Sintel torrent opened in the linked build. The HTTP test started playback from a URL typed into the GPUI link field and compared completed file bytes for ranged and sequential responses. The setup extraction and UI checks passed and the ZIP matched all five manifest entries. The release checks verified the 735-entry license catalog and 773 icon frames.
 
+## Archive playback and Windows input verification
+
+The same candidate at `753e340` passed 86 workspace tests and the native feature check. The integrated run enumerated 1,263 settings including the archive section. Settings and About stayed above playback while both were open and pinning changed. Device settings stayed open when Capture closed.
+
+The linked player selected the second of two identically named videos in a Deflate ZIP. The GPUI buffer strip tracked a one-second window after forward and backward seeks. An 817,079,368-byte MKV in an old-style multi-volume RAR played with a 1 MiB limit and again with the default settings. Playback advanced after seeking to 90 seconds and back to 3 seconds. The temporary-profile monitor detected no extracted videos and the source directory metadata stayed unchanged.
+
+A private loopback torrent delivered the chosen subtitle only on request. Turning it off restored the original pixels. The native picker, cancellation and a mixed list of one video and a separate subtitle also passed. All 26 source and fullscreen image comparisons matched the reference player. The release included 740 license entries and 773 verified icon frames.
+
 ## Remaining checks
 
-Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Explorer drag-and-drop, system clipboard paste, the file picker, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
+Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Explorer drag-and-drop, system clipboard paste, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
 
 ## Reproduction
 
