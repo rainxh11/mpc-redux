@@ -61,10 +61,27 @@ fn verified_coverage_clips_and_merges_without_bridging_gaps() {
                 (0.42, 0.55),
                 (f64::NAN, 0.3)
             ],
-            100.
+            100.,
+            false
         ),
         vec![(0., 20.), (42., 60.), (80., 100.)]
     );
+}
+
+#[test]
+fn archive_coverage_clears_the_hover_thumb_and_keeps_short_windows_visible() {
+    let bounds = gpui::Bounds::new(point(px(24.), px(100.)), size(px(100.), px(28.)));
+    let [(start, end)] = spans(&[(0.2, 0.6)], 100., true)[..] else {
+        panic!("expected one continuous archive buffer");
+    };
+    let line = rail::archive_strip(bounds, start, end);
+    assert_eq!(line.left(), px(44.));
+    assert_eq!(line.right(), px(84.));
+    assert!(line.top() >= bounds.center().y - px(10.));
+    assert!(line.bottom() < bounds.center().y - px(8.));
+    let tiny = [(0.2, 0.2001), (0.9999, 1.), (0.5, 0.5)];
+    assert_eq!(spans(&tiny, 100., true), [(20., 21.), (99., 100.)]);
+    assert!(spans(&tiny, 100., false).is_empty());
 }
 
 #[test]

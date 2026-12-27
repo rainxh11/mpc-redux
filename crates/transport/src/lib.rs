@@ -42,6 +42,7 @@ pub struct Model {
     pub can_previous: bool,
     pub can_next: bool,
     pub availability: Vec<(f64, f64)>, // normalized start and end, 0..=1
+    pub archive_buffer: bool,
     pub chapter_markers: bool,
     pub seek_previews: bool,
     pub hide_tooltip: bool,

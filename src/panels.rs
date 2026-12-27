@@ -871,6 +871,7 @@ impl Render for Player {
         let loaded = self.state.load == 2;
         let fullscreen = w.is_fullscreen();
         let maximized = w.is_maximized();
+        let archive = media::is_archive(&self.source);
         let model = Model {
             title: self.display_title.clone(),
             generation: self.generation,
@@ -917,9 +918,11 @@ impl Render for Player {
             can_previous: loaded,
             can_next: loaded,
             availability: self.availability.clone(),
+            archive_buffer: archive,
             transfer: self.transfer.clone(),
             chapter_markers: appearance.chapter_markers,
             seek_previews: appearance.seek_previews
+                && !archive
                 && (self.state.online_preview != 0
                     || !(media::http(&self.source) || media::is_torrent(&self.source))),
             hide_caption: loaded && self.state.caption_mode >= 2,

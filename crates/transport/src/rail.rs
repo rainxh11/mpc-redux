@@ -73,15 +73,22 @@ pub(super) fn markers(m: &Model, width: f32) -> Vec<f32> {
 
 // Map verified file-relative intervals to track coverage. Keep gaps, combine
 // overlapping intervals and bound draw calls for heavily fragmented streams.
-pub(super) fn spans(input: &[(f64, f64)], width: f32) -> Vec<(f32, f32)> {
+pub(super) fn spans(input: &[(f64, f64)], width: f32, archive: bool) -> Vec<(f32, f32)> {
     let mut valid: Vec<_> = input
         .iter()
         .filter_map(|&(a, b)| {
             if !a.is_finite() || !b.is_finite() {
                 return None;
             }
-            let start = (a.clamp(0., 1.) as f32 * width).round();
-            let end = (b.clamp(0., 1.) as f32 * width).round();
+            let a = a.clamp(0., 1.);
+            let b = b.clamp(0., 1.);
+            let start = (a as f32 * width).round();
+            let end = (b as f32 * width).round();
+            // A small RAM window in a long film can be less than one pixel wide.
+            if archive && a < b && start == end && width >= 1. {
+                let left = start.min(width - 1.);
+                return Some((left, left + 1.));
+            }
             (end > start).then_some((start, end))
         })
         .collect();
@@ -97,6 +104,15 @@ pub(super) fn spans(input: &[(f64, f64)], width: f32) -> Vec<(f32, f32)> {
         }
     }
     merged
+}
+
+// The hover thumb extends 8 DIP above center and the tooltip tip stops at 10.
+// Keep the full RAM window visible between them, even behind the playhead.
+pub(super) fn archive_strip(bounds: Bounds<Pixels>, start: f32, end: f32) -> Bounds<Pixels> {
+    Bounds::new(
+        point(bounds.origin.x + px(start), bounds.center().y - px(10.)),
+        size(px(end - start), px(1.)),
+    )
 }
 
 impl Rail {
@@ -125,7 +141,7 @@ impl Rail {
         let enabled = m.visible && self.max > 0 && (!time || m.seekable);
         let ticks = if time { markers(m, self.width) } else { vec![] };
         let verified = if time {
-            spans(&m.availability, self.width)
+            spans(&m.availability, self.width, m.archive_buffer)
         } else {
             vec![]
         };
@@ -144,6 +160,7 @@ impl Rail {
         };
         drop(s);
         let accent = rgb(m.accent);
+        let archive = time && m.archive_buffer;
         let view = state.clone();
         let callback = dispatch.clone();
         let origin = Rc::new(Cell::new(px(0.)));
@@ -181,6 +198,9 @@ impl Rail {
                                 .corner_radii(px(height / 2.)),
                         );
                         for (a, b) in verified {
+                            if archive {
+                                window.paint_quad(fill(archive_strip(bounds, a, b), accent));
+                            }
                             window.paint_quad(
                                 fill(rect(a, b - a, height), accent.opacity(0.46))
                                     .corner_radii(px(height / 2.)),
