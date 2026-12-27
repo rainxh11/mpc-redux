@@ -43,6 +43,7 @@ pub struct Chapter { pub start_ms: u64, pub title: String }
 pub enum TrackKind { Audio, Subtitle }
 pub struct Track { pub kind: TrackKind, pub id: i32, pub label: String, pub selected: bool }
 pub enum Change {
+    OriginalOptions, // open the native property sheet on its owner thread
     Set { id: String, value: Value },
     Bind { id: String, key: String, clear: Vec<String> },
     Seek(u64), // milliseconds

@@ -398,3 +398,12 @@ fn hover_preview_never_seeks_and_media_change_cancels_a_drag() {
     assert!(state.borrow().pending.is_none());
     assert!(state.borrow().preview_sent.is_none());
 }
+
+#[test]
+fn time_chip_clears_both_readouts_at_full_and_compact_widths() {
+    use preview::readout_gap;
+    assert_eq!(readout_gap(1120., 24., 788., 56., 105., 268.), 42.);
+    assert_eq!(readout_gap(1120., 24., 788., 56., 105., 0.), 16.);
+    assert_eq!(readout_gap(360., 16., 260., 56., 105., 225.), 64.);
+    assert_eq!(readout_gap(1120., 24., 12., 160., 105., 225.), 42.);
+}

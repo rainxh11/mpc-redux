@@ -190,13 +190,35 @@ pub(super) fn render(
     .bottom(px(-6.))
     .w(px(10.))
     .h(px(6.));
-    // Keep the elapsed readout visible when previewing the first few seconds.
-    let label_right = l.inset + readout_width;
-    let gap = if left < label_right { 36. } else { 16. };
+    let transfer_width = if m.transfer.is_empty() {
+        0.
+    } else {
+        Type::Speed.width(window, &m.transfer)
+    };
+    let gap = readout_gap(l.width, l.inset, left, width, readout_width, transfer_width);
     let height = if frame.is_some() { 90. } else { 24. };
     Some(
         stack
             .top(px(l.height - l.track - gap - height))
             .child(pointer),
     )
+}
+
+/// Leave the pointer six DIP of clearance from both readouts. On compact
+/// windows the transfer label is one line above the playback clock.
+pub(super) fn readout_gap(
+    viewport: f32,
+    inset: f32,
+    left: f32,
+    width: f32,
+    clock: f32,
+    transfer: f32,
+) -> f32 {
+    if transfer > 0. && left + width > viewport - inset - transfer - 6. {
+        if viewport < 520. { 64. } else { 42. }
+    } else if left < inset + clock + 6. {
+        42.
+    } else {
+        16.
+    }
 }

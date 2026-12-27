@@ -79,6 +79,8 @@ extern "C" void mpc_align(HWND ui, int visible) {
         chrome = ui;
         SetWindowSubclass(frame, frame_proc, 2, 0);
         SetWindowLongPtr(frame, GWL_EXSTYLE, (GetWindowLongPtr(frame, GWL_EXSTYLE) & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        // An owned window needs APPWINDOW for its own taskbar and Alt+Tab entry.
+        SetWindowLongPtr(ui, GWL_EXSTYLE, GetWindowLongPtr(ui, GWL_EXSTYLE) | WS_EX_APPWINDOW);
         SetWindowLongPtr(ui, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(frame));
     }
     if (!visible || IsIconic(ui) || !IsWindowVisible(ui)) {

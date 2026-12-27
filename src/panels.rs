@@ -456,6 +456,31 @@ impl Render for Player {
             volume: self.state.volume.clamp(0, 100) as u8,
             muted: self.state.muted != 0,
             chapters: self.chapters.clone(),
+            shortcuts: [
+                (Action::TogglePlay, "889"),
+                (Action::ToggleMute, "909"),
+                (Action::Subtitles, "1001"),
+                (Action::Settings, "815"),
+                (Action::Next, "922"),
+                (Action::Previous, "921"),
+            ]
+            .into_iter()
+            .filter_map(|(action, id)| {
+                let shortcut = store.snapshot().shortcuts.iter().find(|s| s.id == id)?;
+                Some((
+                    action,
+                    shortcut
+                        .key
+                        .replace("ctrl-", "Ctrl+")
+                        .replace("alt-", "Alt+")
+                        .replace("shift-", "Shift+"),
+                ))
+            })
+            .chain([
+                (Action::Back10, String::new()),
+                (Action::Forward10, String::new()),
+            ])
+            .collect(),
             can_previous: loaded,
             can_next: loaded,
             availability: self.availability.clone(),
@@ -509,14 +534,23 @@ impl Render for Player {
         if !loaded {
             root = root.child(self.empty(&t, w, cx))
         } else {
-            root=root.child(div().absolute().inset_0().id("film")
+            root = root.child(div().absolute().inset_0().id("film")
                 .on_mouse_down(MouseButton::Left,cx.listener(|p,e:&MouseDownEvent,w,cx|{
-                    if e.click_count==2{p.dispatch(Command::Ui(Action::Fullscreen),w,cx)}
-                    else{p.pending_click=Some(Instant::now()+Duration::from_millis(unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()} as u64));}
+                    if e.click_count == 2 {
+                        p.dispatch(Command::Ui(Action::Fullscreen), w, cx)
+                    } else {
+                        // Respect the user's Windows double-click delay.
+                        let delay = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+                        p.pending_click = Some(Instant::now()+Duration::from_millis(delay.into()));
+                    }
                 }))
                 .on_scroll(cx.listener(|p,e:&ScrollEvent,_,_|{
                     let y=e.delta.pixel_delta(px(16.)).y;
-                    if y!=px(0.){p.services.engine.volume((p.state.volume+if y>px(0.){p.state.volume_step}else{-p.state.volume_step}).clamp(0,100) as u8);p.wake()}
+                    if y!=px(0.) {
+                        let step = if y>px(0.) {p.state.volume_step} else {-p.state.volume_step};
+                        p.services.engine.volume((p.state.volume+step).clamp(0,100) as u8);
+                        p.wake()
+                    }
                 })));
         }
         root = root.child(overlay);
