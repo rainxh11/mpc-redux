@@ -5,6 +5,8 @@
 #include <d3d9.h>
 #include <clsids.h>
 #include "DSUtil/D3D9Helper.h"
+#include "filters/renderer/MpcAudioRenderer/MpcAudioRenderer.h"
+#include "filters/renderer/MpcAudioRenderer/AudioDevice.h"
 
 void canopy_apply_audio();
 
@@ -78,7 +80,6 @@ void catalog_av(Catalog& c) {
     c.group=L"Fullscreen";
     AV_NUM("bars_timeout","Controls timeout (seconds)",nShowBarsWhenFullScreenTimeOut,-1,10);
     AV_NUM("display_delay","Display mode change delay (ms)",iDMChangeDelay,0,9999);
-    AV_CHOICE("auto_mode","Automatic display mode",fullScreenModes.bEnabled,L"Disabled",L"After playback starts",L"Before playback starts");
     AV_BOOL("default_mode","Apply default display mode",fullScreenModes.bApplyDefault);
     // The selected display owns its ordered set of frame-rate rules.
     {
@@ -112,26 +113,46 @@ void catalog_av(Catalog& c) {
             if(std::find(modes.begin(),modes.end(),mode)==modes.end())modes.push_back(mode);
         }
         std::sort(modes.begin(),modes.end());
+        DEVMODEW currentMode={}; currentMode.dmSize=sizeof(currentMode);
+        dispmode chosen;
+        if(EnumDisplaySettingsW(display,ENUM_CURRENT_SETTINGS,&currentMode)) {
+            chosen.bValid=true; chosen.size=CSize(currentMode.dmPelsWidth,currentMode.dmPelsHeight);
+            chosen.bpp=currentMode.dmBitsPerPel; chosen.freq=currentMode.dmDisplayFrequency; chosen.dmDisplayFlags=currentMode.dmDisplayFlags;
+        } else if(!modes.empty()) chosen=modes.front();
+        std::vector<fpsmode> defaults;
+        if(chosen.bValid) {
+            fpsmode rule;rule.bValid=true;rule.bChecked=true;rule.dmFSRes=chosen;defaults.push_back(rule);
+            const double ranges[][2]={{23.400,23.988},{23.988,24.500},{24.500,25.500},{29.500,29.985},{29.985,30.500},{49.500,50.500},{59.500,59.970},{59.970,60.500},{99.500,100.500},{119.500,119.940},{119.940,120.500}};
+            for(const auto& range:ranges){rule.vfr_from=range[0];rule.vfr_to=range[1];defaults.push_back(rule);}
+        }
+        auto ensure=[&s,monitorId,defaults,locate]() -> fullScreenRes* {
+            if(auto* existing=locate()) {if(existing->dmFullscreenRes.empty())existing->dmFullscreenRes=defaults;return existing;}
+            if(defaults.empty())return nullptr;
+            if(s.fullScreenModes.res.size()>=MaxMonitorId)s.fullScreenModes.res.erase(s.fullScreenModes.res.begin());
+            s.fullScreenModes.res.push_back({defaults,monitorId});return &s.fullScreenModes.res.back();
+        };
+        c.group=L"Fullscreen";
+        c.choice(L"av.auto_mode",L"Automatic display mode",s.fullScreenModes.bEnabled,d.fullScreenModes.bEnabled,{L"Disabled",L"After playback starts",L"Before playback starts"},[&s,ensure](int v){if(v && !ensure())return CString(L"No display modes are available for this monitor.");s.fullScreenModes.bEnabled=v;return CString();});
+        auto* existing=locate();
+        std::vector<fpsmode> visible=existing&&!existing->dmFullscreenRes.empty()?existing->dmFullscreenRes:defaults;
         c.group=L"Fullscreen › Display rules";
-        c.action(L"av.rule_add",L"Add frame-rate rule",false,[&s,monitorId,modes](){
-            if(modes.empty())return CString(L"No display modes are available for this monitor.");
-            auto it=std::find_if(s.fullScreenModes.res.begin(),s.fullScreenModes.res.end(),[&](const fullScreenRes& x){return x.monitorId==monitorId;});
-            if(it==s.fullScreenModes.res.end()){if(s.fullScreenModes.res.size()>=MaxMonitorId)return CString(L"The monitor rule limit has been reached.");s.fullScreenModes.res.push_back({});it=std::prev(s.fullScreenModes.res.end());it->monitorId=monitorId;}
-            if(it->dmFullscreenRes.size()>=MaxFullScreenModes)return CString(L"The rule limit has been reached.");
-            if(it->dmFullscreenRes.empty()){fpsmode def;def.bValid=true;def.bChecked=true;def.dmFSRes=modes.front();it->dmFullscreenRes.push_back(def);} fpsmode rule;rule.bValid=true;rule.bChecked=true;rule.dmFSRes=modes.front();it->dmFullscreenRes.push_back(rule);return CString();
+        c.action(L"av.rule_add",L"Add frame-rate rule",false,[ensure,chosen](){
+            auto* list=ensure();if(!list)return CString(L"No display modes are available for this monitor.");
+            if(list->dmFullscreenRes.size()>=MaxFullScreenModes)return CString(L"The rule limit has been reached.");
+            fpsmode rule;rule.bValid=true;rule.bChecked=true;rule.dmFSRes=chosen;list->dmFullscreenRes.push_back(rule);return CString();
         });
-        if(auto* list=locate()) for(size_t n=0;n<list->dmFullscreenRes.size();++n) {
-            auto rule=list->dmFullscreenRes[n];CString group,id;if(n==0)group=L"Fullscreen › Display rules › Default";else group.Format(L"Fullscreen › Display rules › Rule %zu",n);c.group=group;
-            auto get=[locate,n]() -> fpsmode* {auto* l=locate();return l&&n<l->dmFullscreenRes.size()?&l->dmFullscreenRes[n]:nullptr;};
+        for(size_t n=0;n<visible.size();++n) {
+            auto rule=visible[n];CString group,id;if(n==0)group=L"Fullscreen › Display rules › Default";else group.Format(L"Fullscreen › Display rules › Rule %zu",n);c.group=group;
+            auto get=[ensure,n]() -> fpsmode* {auto* l=ensure();return l&&n<l->dmFullscreenRes.size()?&l->dmFullscreenRes[n]:nullptr;};
             id.Format(L"av.rule_%zu_enabled",n);c.toggle(id,L"Enabled",rule.bChecked,false,[get](bool v){if(auto* r=get()){r->bChecked=v;return CString();}return CString(L"Rule no longer exists.");});
             if(n) { id.Format(L"av.rule_%zu_from",n);c.decimal(id,L"Frame rate from",rule.vfr_from,0,0,1000,[get](double v){if(auto* r=get()){if(v>r->vfr_to && r->vfr_to>0)return CString(L"Start must not exceed end.");r->vfr_from=v;return CString();}return CString(L"Rule no longer exists.");});
             id.Format(L"av.rule_%zu_to",n);c.decimal(id,L"Frame rate to",rule.vfr_to,0,0,1000,[get](double v){if(auto* r=get()){if(v<r->vfr_from)return CString(L"End must not be below start.");r->vfr_to=v;return CString();}return CString(L"Rule no longer exists.");});
             } auto choices=modes;auto it=std::find(choices.begin(),choices.end(),rule.dmFSRes);if(it==choices.end()){choices.push_back(rule.dmFSRes);it=std::prev(choices.end());}int selected=int(it-choices.begin());Catalog::Labels names;
             for(auto& mode:choices){CString label;label.Format(L"%d × %d, %d Hz, %d-bit%s",mode.size.cx,mode.size.cy,mode.freq,mode.bpp,(mode.dmDisplayFlags&DM_INTERLACED)?L" interlaced":L"");names.push_back(label);}
             id.Format(L"av.rule_%zu_mode",n);c.choice(id,L"Display mode",selected,selected,names,[get,choices](int v){if(auto* r=get()){r->dmFSRes=choices[v];r->bValid=true;return CString();}return CString(L"Rule no longer exists.");});
-            if(n) { id.Format(L"av.rule_%zu_remove",n);c.action(id,L"Remove rule",false,[locate,n](){if(auto* l=locate();l&&n<l->dmFullscreenRes.size()){l->dmFullscreenRes.erase(l->dmFullscreenRes.begin()+n);return CString();}return CString(L"Rule no longer exists.");});
-            if(n>1){id.Format(L"av.rule_%zu_up",n);c.action(id,L"Move up",false,[locate,n](){if(auto* l=locate();l&&n<l->dmFullscreenRes.size()){std::swap(l->dmFullscreenRes[n],l->dmFullscreenRes[n-1]);return CString();}return CString(L"Rule no longer exists.");});}
-            if(n+1<list->dmFullscreenRes.size()){id.Format(L"av.rule_%zu_down",n);c.action(id,L"Move down",false,[locate,n](){if(auto* l=locate();l&&n+1<l->dmFullscreenRes.size()){std::swap(l->dmFullscreenRes[n],l->dmFullscreenRes[n+1]);return CString();}return CString(L"Rule no longer exists.");});}
+            if(n) { id.Format(L"av.rule_%zu_remove",n);c.action(id,L"Remove rule",false,[ensure,n](){if(auto* l=ensure();l&&n<l->dmFullscreenRes.size()){l->dmFullscreenRes.erase(l->dmFullscreenRes.begin()+n);return CString();}return CString(L"Rule no longer exists.");});
+            if(n>1){id.Format(L"av.rule_%zu_up",n);c.action(id,L"Move up",false,[ensure,n](){if(auto* l=ensure();l&&n<l->dmFullscreenRes.size()){std::swap(l->dmFullscreenRes[n],l->dmFullscreenRes[n-1]);return CString();}return CString(L"Rule no longer exists.");});}
+            if(n+1<visible.size()){id.Format(L"av.rule_%zu_down",n);c.action(id,L"Move down",false,[ensure,n](){if(auto* l=ensure();l&&n+1<l->dmFullscreenRes.size()){std::swap(l->dmFullscreenRes[n],l->dmFullscreenRes[n+1]);return CString();}return CString(L"Rule no longer exists.");});}
             }
         }
     }
@@ -176,6 +197,44 @@ void catalog_av(Catalog& c) {
         CComQIPtr<ISpecifyPropertyPages> pages=filter;if(!pages)return CString(L"Renderer properties are unavailable.");
         CAUUID ids={};if(FAILED(pages->GetPages(&ids)))return CString(L"Could not obtain renderer properties.");IUnknown* object=filter;HRESULT hr=OleCreatePropertyFrame(frame?frame->GetSafeHwnd():nullptr,0,0,L"Audio renderer properties",1,&object,ids.cElems,ids.pElems,0,0,nullptr);CoTaskMemFree(ids.pElems);return FAILED(hr)?CString(L"Could not open renderer properties."):CString();
     });
+
+    c.group=L"Audio › MPC Audio Renderer";
+    {
+        CComQIPtr<IMpcAudioRendererFilter> renderer;
+        if(frame && frame->m_pGB) renderer=FindFilter(CLSID_MpcAudioRenderer,frame->m_pGB);
+        if(!renderer) {
+            HRESULT hr=S_OK; CUnknown* instance=CreateInstance<CMpcAudioRenderer>(nullptr,&hr);
+            if(instance) { CComPtr<IUnknown> unknown=(IUnknown*)(INonDelegatingUnknown*)instance; if(SUCCEEDED(hr))renderer=unknown; }
+        }
+        if(renderer) {
+            auto apply=[renderer](HRESULT hr) {if(FAILED(hr))return CString(L"The audio renderer rejected the setting.");return FAILED(renderer->Apply())?CString(L"The audio renderer could not save its settings."):CString();};
+            AudioDevices::deviceList_t devices;AudioDevices::GetActiveAudioDevices(nullptr,&devices,nullptr,TRUE);
+            CString deviceId,deviceName;renderer->GetDeviceId(deviceId,deviceName);
+            if(devices.empty())devices.push_back({L"System default",L""});
+            auto it=std::find_if(devices.begin(),devices.end(),[&](const auto& device){return device.deviceId==deviceId;});
+            if(it==devices.end()){devices.push_back({L"Unavailable: "+deviceName,deviceId});it=std::prev(devices.end());}
+            int current=int(it-devices.begin());Catalog::Labels labels;for(auto& device:devices)labels.push_back(device.deviceName);
+            c.choice(L"av.mar_device",L"Sound device",current,0,labels,[renderer,apply,devices](int v){return apply(renderer->SetDeviceId(devices[v].deviceId,devices[v].deviceName));});
+            c.choice(L"av.mar_mode",L"WASAPI mode",renderer->GetWasapiMode(),MODE_WASAPI_SHARED,{L"Shared",L"Exclusive"},[renderer,apply](int v){return apply(renderer->SetWasapiMode(v));});
+            c.choice(L"av.mar_method",L"WASAPI method",renderer->GetWasapiMethod(),EVENT,{L"Event",L"Push"},[renderer,apply](int v){return apply(renderer->SetWasapiMethod(v));});
+            int period=renderer->GetDevicePeriod();int periodIndex=period==50?1:period==100?2:0;
+            c.choice(L"av.mar_period",L"Device period",periodIndex,1,{L"Default",L"50 ms",L"100 ms"},[renderer,apply](int v){const int values[]={0,50,100};return apply(renderer->SetDevicePeriod(values[v]));});
+#define MAR_BOOL(id,label,get,set,def) c.toggle(L"av.mar_" L##id,L##label,!!renderer->get(),def,[renderer,apply](bool v){return apply(renderer->set(v));})
+            MAR_BOOL("bit_exact","Bit-exact output",GetBitExactOutput,SetBitExactOutput,true).disabled=renderer->GetWasapiMode()!=MODE_WASAPI_EXCLUSIVE?L"Requires exclusive mode.":L"";
+            MAR_BOOL("system_layout","Use system channel layout",GetSystemLayoutChannels,SetSystemLayoutChannels,true).disabled=renderer->GetWasapiMode()!=MODE_WASAPI_EXCLUSIVE||!renderer->GetBitExactOutput()?L"Requires bit-exact output in exclusive mode.":L"";
+            MAR_BOOL("alternate_check","Alternative format check",GetAltCheckFormat,SetAltCheckFormat,false).disabled=renderer->GetWasapiMode()!=MODE_WASAPI_EXCLUSIVE||!renderer->GetBitExactOutput()?L"Requires bit-exact output in exclusive mode.":L"";
+            MAR_BOOL("release_idle","Release device when idle",GetReleaseDeviceIdle,SetReleaseDeviceIdle,true).disabled=renderer->GetPauseKeepActive()?L"Disable keep active while paused first.":L"";
+            MAR_BOOL("crossfeed","Crossfeed",GetCrossFeed,SetCrossFeed,false);
+            MAR_BOOL("dummy_channels","Dummy channels",GetDummyChannels,SetDummyChannels,false);
+            MAR_BOOL("pause_active","Keep device active while paused",GetPauseKeepActive,SetPauseKeepActive,false).disabled=renderer->GetReleaseDeviceIdle()?L"Disable release device when idle first.":L"";
+#undef MAR_BOOL
+            c.action(L"av.mar_reset",L"Reset renderer settings",false,[renderer,apply](){
+                renderer->SetWasapiMode(MODE_WASAPI_SHARED);renderer->SetWasapiMethod(EVENT);renderer->SetDevicePeriod(50);
+                renderer->SetBitExactOutput(TRUE);renderer->SetSystemLayoutChannels(TRUE);renderer->SetAltCheckFormat(FALSE);
+                renderer->SetReleaseDeviceIdle(TRUE);renderer->SetCrossFeed(FALSE);renderer->SetDummyChannels(FALSE);return apply(renderer->SetPauseKeepActive(FALSE));
+            });
+        }
+    }
 
     c.group=L"Processing";
 #define AUDIO_DEC(id,label,field,lo,hi) c.decimal(L"av." L##id,L##label,s.field,d.field,lo,hi,[&s](double v){s.field=v;canopy_apply_audio();return CString();})
