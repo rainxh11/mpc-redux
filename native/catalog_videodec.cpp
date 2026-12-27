@@ -15,8 +15,8 @@ struct CatalogAV {
 void catalog_videodec(Catalog& c)
 {
     CComQIPtr<IMPCVideoDecFilter> decoder;
-    if (auto graph = CatalogAV::graph(c.frame)) decoder=FindFilter(__uuidof(CMPCVideoDecFilter),graph);
-    if(!decoder) {
+    if (c.activeFilter) decoder=c.activeFilter; else if (auto graph = CatalogAV::graph(c.frame)) decoder=FindFilter(__uuidof(CMPCVideoDecFilter),graph);
+    if(!decoder && !c.activeFilter) {
         HRESULT hr=S_OK;CUnknown* instance=CreateInstance<CMPCVideoDecFilter>(nullptr,&hr);
         if(instance){CComPtr<IUnknown> owner=(IUnknown*)(INonDelegatingUnknown*)instance;if(SUCCEEDED(hr))decoder=owner;}
     }

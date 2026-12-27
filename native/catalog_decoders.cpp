@@ -21,7 +21,7 @@ CString result(HRESULT hr) {
 
 void catalog_decoders(Catalog& c)
 {
-    auto audio = decoder<CMpaDecFilter, IMpaDecFilter>();
+    CComQIPtr<IMpaDecFilter> audio; if (c.activeFilter) audio = c.activeFilter; else audio = decoder<CMpaDecFilter, IMpaDecFilter>();
     c.group = L"Internal filters › Audio decoder";
     if (audio) {
         c.toggle(L"decoder.audio.sync", L"Correct audio/video synchronization", audio->GetAVSyncCorrection(), true, [audio](bool v) {
@@ -50,7 +50,7 @@ void catalog_decoders(Catalog& c)
         c.action(L"decoder.audio.unavailable", L"Audio decoder unavailable", false, [] { return CString(L"Could not create the internal audio decoder."); }).disabled = L"Could not create the internal audio decoder.";
     }
 
-    auto video = decoder<CMpeg2DecFilter, IMpcDvdVideoDec>();
+    CComQIPtr<IMpcDvdVideoDec> video; if (c.activeFilter) video = c.activeFilter; else video = decoder<CMpeg2DecFilter, IMpcDvdVideoDec>();
     c.group = L"Internal filters › MPEG-2 video decoder";
     if (video) {
         c.toggle(L"decoder.video.interlaced", L"Set interlaced output flag", video->IsInterlacedEnabled(), true, [video](bool v) {

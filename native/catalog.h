@@ -22,6 +22,7 @@ struct Catalog {
     CAppSettings& s;
     const CAppSettings& defaults;
     CMainFrame* frame;
+    CComPtr<IBaseFilter> activeFilter;
     Catalog(CAppSettings& active, const CAppSettings& factory, CMainFrame* main)
         : s(active), defaults(factory), frame(main) {}
 

@@ -201,12 +201,28 @@ void catalog_av(Catalog& c) {
     c.group=L"Audio › MPC Audio Renderer";
     {
         CComQIPtr<IMpcAudioRendererFilter> renderer;
-        if(frame && frame->m_pGB) renderer=FindFilter(CLSID_MpcAudioRenderer,frame->m_pGB);
-        if(!renderer) {
+        if(c.activeFilter) renderer=c.activeFilter; else if(frame && frame->m_pGB) renderer=FindFilter(CLSID_MpcAudioRenderer,frame->m_pGB);
+        if(!renderer && !c.activeFilter) {
             HRESULT hr=S_OK; CUnknown* instance=CreateInstance<CMpcAudioRenderer>(nullptr,&hr);
             if(instance) { CComPtr<IUnknown> unknown=(IUnknown*)(INonDelegatingUnknown*)instance; if(SUCCEEDED(hr))renderer=unknown; }
         }
         if(renderer) {
+            if (c.activeFilter) {
+                c.group=L"Audio › MPC Audio Renderer › Status";
+                auto status=[&c](const wchar_t* id,const wchar_t* label,CString value) {
+                    c.text(id,label,value,value,[](CString){return CString(L"Status is read-only.");}).disabled=L"Status is read-only.";
+                };
+                status(L"av.mar_status.device",L"Current device",renderer->GetCurrentDeviceName());
+                CString mode; mode.Format(L"%u",renderer->GetMode());
+                status(L"av.mar_status.mode",L"Current output mode",mode);
+                WAVEFORMATEX *input=nullptr,*output=nullptr;
+                if (SUCCEEDED(renderer->GetStatus(&input,&output))) {
+                    auto describe=[](const WAVEFORMATEX* w) { CString text; if (w) text.Format(L"%u channels, %u Hz, %u-bit (0x%04X)",w->nChannels,w->nSamplesPerSec,w->wBitsPerSample,w->wFormatTag); else text=L"Unavailable"; return text; };
+                    status(L"av.mar_status.input",L"Input format",describe(input));
+                    status(L"av.mar_status.output",L"Output format",describe(output));
+                }
+                c.group=L"Audio › MPC Audio Renderer";
+            }
             auto apply=[renderer](HRESULT hr) {if(FAILED(hr))return CString(L"The audio renderer rejected the setting.");return FAILED(renderer->Apply())?CString(L"The audio renderer could not save its settings."):CString();};
             AudioDevices::deviceList_t devices;AudioDevices::GetActiveAudioDevices(nullptr,&devices,nullptr,TRUE);
             CString deviceId,deviceName;renderer->GetDeviceId(deviceId,deviceName);

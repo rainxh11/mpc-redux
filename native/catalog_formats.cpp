@@ -6,7 +6,7 @@
 #include "PPageExternalFilters.h"
 #include "FakeFilterMapper2.h"
 #include "FGFilter.h"
-#include "ComPropertySheet.h"
+#include "filters/filters/InternalPropertyPage.h"
 #include "SelectMediaType.h"
 #include "DSUtil/DSUtil.h"
 #include "DSUtil/SysVersion.h"
@@ -183,10 +183,14 @@ CString prop(FilterOverride* f, CWnd* owner) {
  else if (FAILED(LoadExternalFilter(f->path, f->clsid, &bf))) return L"Unable to load this filter.";
  CComQIPtr<ISpecifyPropertyPages> pages = bf.p;
  if (!pages) return L"This filter does not expose property pages.";
- CComPropertySheet sheet(filterName(*f), owner);
- if (!sheet.AddPages(pages)) return L"This filter does not expose property pages.";
+ if (CComQIPtr<ISpecifyPropertyPages2>(bf)) return L"Built-in filter properties are available in the player settings.";
+ CAUUID ids{};
+ if (FAILED(pages->GetPages(&ids))) return L"Unable to enumerate filter property pages.";
  CComPtr<IFilterGraph> graph; if (SUCCEEDED(graph.CoCreateInstance(CLSID_FilterGraph))) graph->AddFilter(bf, L"");
- sheet.DoModal(); return CString();
+ IUnknown* object=bf; HWND hwnd=GetActiveWindow(); if (!hwnd && owner) hwnd=owner->GetSafeHwnd();
+ HRESULT hr=OleCreatePropertyFrame(hwnd,0,0,filterName(*f),1,&object,ids.cElems,ids.pElems,0,0,nullptr);
+ CoTaskMemFree(ids.pElems);
+ return FAILED(hr) ? CString(L"Unable to open filter properties.") : CString();
 }
 }
 

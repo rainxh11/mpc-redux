@@ -27,11 +27,11 @@ CString failure(HRESULT hr) {
 }
 
 void catalog_readers(Catalog& c) {
- auto avi = makeReader<CAviSplitterFilter, IAviSplitterFilter>();
- auto mpeg = makeReader<CMpegSplitterFilter, IMpegSplitterFilter>();
- auto mkv = makeReader<CMatroskaSplitterFilter, IMatroskaSplitterFilter>();
- auto cdda = makeReader<CCDDAReader, ICDDAReaderFilter>();
- auto vts = makeReader<CVTSReader, IVTSReader>();
+ CComQIPtr<IAviSplitterFilter> avi; if (c.activeFilter) avi = c.activeFilter; else avi = makeReader<CAviSplitterFilter, IAviSplitterFilter>();
+ CComQIPtr<IMpegSplitterFilter> mpeg; if (c.activeFilter) mpeg = c.activeFilter; else mpeg = makeReader<CMpegSplitterFilter, IMpegSplitterFilter>();
+ CComQIPtr<IMatroskaSplitterFilter> mkv; if (c.activeFilter) mkv = c.activeFilter; else mkv = makeReader<CMatroskaSplitterFilter, IMatroskaSplitterFilter>();
+ CComQIPtr<ICDDAReaderFilter> cdda; if (c.activeFilter) cdda = c.activeFilter; else cdda = makeReader<CCDDAReader, ICDDAReaderFilter>();
+ CComQIPtr<IVTSReader> vts; if (c.activeFilter) vts = c.activeFilter; else vts = makeReader<CVTSReader, IVTSReader>();
  // The instances share their settings through the player profile, just as the
  // native property pages do. Keep each instance alive in its row callbacks.
 #define READER_BOOL(ptr, id, label, getter, setter, def) \
