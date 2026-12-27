@@ -403,6 +403,16 @@ fn group_subtitles(files: Vec<(Entry, String)>) -> (Vec<Entry>, HashMap<usize, u
     )
 }
 
+// MPC-BE probes the first KiB to choose its source filter, then reads in
+// 64 KiB blocks. If the first peer is slower than its HTTP receive timeout,
+// the probe can select a sequential source for the entire playback session.
+async fn prime_video(torrent: Arc<ManagedTorrent>, id: usize, bytes: u64) -> anyhow::Result<()> {
+    let mut reader = torrent.stream(id).await?;
+    let mut prefix = vec![0; bytes.min(64 * 1024) as usize];
+    reader.read_exact(&mut prefix).await?;
+    Ok(())
+}
+
 impl Active {
     async fn select(&mut self, id: usize, events: &Events) -> anyhow::Result<()> {
         self.cancel_subtitle().await;
@@ -417,21 +427,40 @@ impl Active {
             .update_only_files(&self.torrent, &[id].into())
             .await?;
         self.selected_video = Some(id);
-        let (url, server) = start_server(self.torrent.clone(), id, entry.bytes).await?;
+        let bytes = entry.bytes;
+        let (url, server) = start_server(self.torrent.clone(), id, bytes).await?;
         for task in self.playback_tasks.drain(..) {
             task.abort();
+            let _ = task.await;
         }
         self.playback_tasks.push(server);
-        events.send(Event::PlaybackReady {
-            id,
-            url,
-            bytes: entry.bytes,
-        });
         let torrent = self.torrent.clone();
         let api = Api::new(self.session.clone(), None);
         let events = events.clone();
         self.playback_tasks.push(tokio::spawn(async move {
-            let total = torrent.with_metadata(|m| m.file_infos[id].len).ok();
+            // Keep peer discovery off the request loop so a new selection or
+            // cancellation can abort a blocked read, even with no peers.
+            let prefix = prime_video(torrent.clone(), id, bytes);
+            tokio::pin!(prefix);
+            loop {
+                tokio::select! {
+                    result = &mut prefix => {
+                        if let Err(e) = result {
+                            error(&events, format!("Could not buffer the video header. {e:#}"));
+                            return;
+                        }
+                        break;
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                        if let Some(message) = torrent.stats().error {
+                            events.send(Event::Error { message });
+                            return;
+                        }
+                    }
+                }
+            }
+            events.send(Event::PlaybackReady { id, url, bytes });
+            let total = Some(bytes);
             let mut downloaded = 0;
             let mut previous = None;
             loop {
@@ -1017,11 +1046,16 @@ mod torrent {
             playback_tasks: Vec::new(),
         };
         active.select(video, &events).await?;
-        let url = loop {
-            if let (_, _, Event::PlaybackReady { url, .. }) = rx.try_recv()? {
-                break url;
+        let url = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match rx.try_recv() {
+                    Ok((_, _, Event::PlaybackReady { url, .. })) => break url,
+                    Ok((_, _, Event::Error { message })) => panic!("{message}"),
+                    _ => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
             }
-        };
+        })
+        .await?;
         active.subtitle(subtitle, &events).await?;
         let response = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
@@ -1046,6 +1080,71 @@ mod torrent {
         assert_eq!(response.bytes().await?.as_ref(), &movie[100..200]);
         active.close().await;
         seed_session.stop().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unavailable_prefix_never_opens_the_graph_or_blocks_shutdown() -> anyhow::Result<()> {
+        let source = tempfile::tempdir()?;
+        let file = source.path().join("missing.mp4");
+        tokio::fs::write(&file, vec![42; 100_000]).await?;
+        let meta = create_torrent(
+            &file,
+            CreateTorrentOptions::default(),
+            &BlockingSpawner::new(2),
+        )
+        .await?
+        .as_bytes()?;
+        let dir = tempfile::tempdir()?;
+        let session = Session::new_with_opts(
+            dir.path().to_path_buf(),
+            SessionOptions {
+                dht: None,
+                disable_trackers: true,
+                disable_local_service_discovery: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        let torrent = session
+            .add_torrent(AddTorrent::from_bytes(meta), None)
+            .await?
+            .into_handle()
+            .unwrap();
+        torrent.wait_until_initialized().await?;
+        let mut active = Active {
+            session,
+            torrent,
+            dir,
+            entries: vec![Entry {
+                id: 0,
+                name: "missing.mp4".into(),
+                kind: EntryKind::Video,
+                bytes: 100_000,
+            }],
+            subtitle_pairs: HashMap::new(),
+            selected_video: None,
+            playback_tasks: Vec::new(),
+            subtitle_task: None,
+        };
+        let (tx, rx) = mpsc::channel();
+        let events = Events {
+            generation: 1,
+            subtitle_revision: 0,
+            tx,
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            active.select(0, &events).await?;
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            active.select(0, &events).await?;
+            active.close().await;
+            anyhow::Ok(())
+        })
+        .await??;
+        assert!(rx.try_iter().all(|(_, _, event)| !matches!(
+            event,
+            Event::PlaybackReady { .. } | Event::Error { .. }
+        )));
         Ok(())
     }
 

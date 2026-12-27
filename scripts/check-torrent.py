@@ -1,4 +1,4 @@
-"""Test torrent video selection and subtitle loading with a localhost-only seed.
+"""Test slow startup, seeking, video selection and subtitles with a local seed.
 
 Requires Windows, ffmpeg, and the already-built target/player/MPC-REDUX.exe.
 The fixture, tracker, seed, profile and downloads are temporary. All desktop
@@ -8,6 +8,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import socketserver
@@ -16,6 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from smoke import ROOT, USER, dimensions, wait_for, windows
@@ -52,6 +54,8 @@ class Seed(socketserver.ThreadingTCPServer):
         self.piece_length = piece_length
         self.info_hash = info_hash
         self.requests = []
+        self.first_delay = 0
+        self.block_delay = 0
         super().__init__(("127.0.0.1", 0), Peer)
 
 
@@ -81,6 +85,10 @@ class Peer(socketserver.BaseRequestHandler):
                     offset = index * self.server.piece_length + begin
                     block = self.server.data[offset:offset + length]
                     assert len(block) == length
+                    if not self.server.requests:
+                        time.sleep(self.server.first_delay)
+                    if self.server.block_delay:
+                        time.sleep(self.server.block_delay)
                     self.server.requests.append((index, begin, length))
                     sock.sendall(struct.pack(">IBII", len(block) + 9, 7, index, begin) + block)
         except (EOFError, ConnectionError, TimeoutError, OSError):
@@ -122,8 +130,12 @@ def fixture(root):
             b"pieces": b"".join(hashlib.sha1(data[i:i + piece_length]).digest()
                                  for i in range(0, len(data), piece_length)),
             b"files": [{b"length": len(content), b"path": path} for content, path in files]}
+    return (*serve(root, data, info), sub_piece)
+
+
+def serve(root, data, info):
     info_hash = hashlib.sha1(bencode(info)).digest()
-    seed = Seed(data, piece_length, info_hash)
+    seed = Seed(data, info[b"piece length"], info_hash)
     tracker = ThreadingHTTPServer(("127.0.0.1", 0), Tracker)
     tracker.peer_port = seed.server_address[1]
     tracker.announces = 0
@@ -131,7 +143,82 @@ def fixture(root):
     torrent.write_bytes(bencode({b"announce": f"http://127.0.0.1:{tracker.server_port}/announce", b"info": info}))
     for server in (seed, tracker):
         threading.Thread(target=server.serve_forever, daemon=True).start()
-    return torrent, seed, tracker, sub_piece
+    return torrent, seed, tracker
+
+
+def check_delayed_seek(player):
+    with tempfile.TemporaryDirectory(prefix="redux-slow-peer-") as temp:
+        root = Path(temp)
+        video = root / "slow.mp4"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "testsrc2=size=960x540:rate=24:duration=180", "-an", "-c:v",
+                        "libx264", "-preset", "ultrafast", "-movflags", "+faststart",
+                        str(video)], check=True)
+        data = video.read_bytes()
+        video.unlink()
+        piece = 256 * 1024
+        info = {b"name": b"slow.mp4", b"private": 1, b"length": len(data), b"piece length": piece,
+                b"pieces": b"".join(hashlib.sha1(data[i:i + piece]).digest()
+                                     for i in range(0, len(data), piece))}
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        exe = root / "MPC-REDUX.exe"
+        shutil.copy2(player, exe)
+        exe.with_suffix(".ini").write_text(
+            "; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nNetworkReceiveTimeout=2\n"
+            f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
+            "[Video]\nVideoRenderer=5\n", encoding="utf-16")
+        torrent, seed, tracker = serve(root, data, info)
+        # Make the first piece arrive after the native HTTP format probe would
+        # have timed out. Keep the file incomplete during the subsequent jump.
+        seed.first_delay = 6
+        seed.block_delay = .005
+        proc = None
+        try:
+            env = dict(os.environ, TEMP=temp, TMP=temp, LOCALAPPDATA=temp)
+            proc = subprocess.Popen([str(exe), "/new", str(torrent)], cwd=temp, env=env)
+
+            def position():
+                assert proc.poll() is None, f"Player exited with {proc.returncode}"
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/variables.html", timeout=1) as r:
+                        match = re.search(rb'<p id="position">(\d+)</p>', r.read())
+                        return int(match[1]) if match else 0
+                except OSError:
+                    return 0
+
+            def window(cls):
+                return next((h for h, c, _ in windows(proc.pid) if c == cls), None)
+
+            ui = wait_for(lambda: window("Zed::Window"), 30)
+            frame = wait_for(lambda: window("MPC-BE"), 60)
+            start = wait_for(lambda: (p if (p := position()) > 500 else None), 30)
+            assert start < 10000
+            assert seed.requests and sum(block[2] for block in seed.requests) < len(data) // 2
+            USER.PostMessageW(frame, 0x111, 893, 0)  # Go to position
+            time.sleep(.7)
+            for char in "00:01:40.000":
+                USER.PostMessageW(ui, 0x102, ord(char), 1)
+            USER.PostMessageW(ui, 0x100, 13, 1)
+            USER.PostMessageW(ui, 0x101, 13, 0xc0000001)
+            try:
+                at = wait_for(lambda: (p if 99000 <= (p := position()) < 104000 else None), 15)
+                advanced = wait_for(lambda: (p if (p := position()) > at + 500 else None), 20)
+            except TimeoutError as e:
+                raise AssertionError(f"Seek to 100000 ms failed at {position()} ms") from e
+            assert advanced < 110000
+            assert sum(block[2] for block in seed.requests) < len(data)
+            USER.PostMessageW(ui, 0x10, 0, 0)
+            assert proc.wait(15) == 0
+            print(f"Delayed peer: jumped from {start} to {at} ms and advanced to {advanced} ms during download")
+        finally:
+            if proc and proc.poll() is None:
+                proc.terminate()
+                proc.wait()
+            for server in (tracker, seed):
+                server.shutdown()
+                server.server_close()
 
 
 def main():
@@ -215,4 +302,5 @@ def main():
 
 
 if __name__ == "__main__":
+    check_delayed_seek(ROOT / "target/player/MPC-REDUX.exe")
     main()

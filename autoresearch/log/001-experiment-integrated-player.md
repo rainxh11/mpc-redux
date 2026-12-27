@@ -66,6 +66,14 @@ The workspace passed 95 tests, the native-feature run passed 32 overlapping test
 
 Private local MP4 torrents of 83 MB and 3.08 GB (including a free box) both reached 100 seconds during download. Initial seek attempts on a live magnet sometimes left playback at the old position. On subsequent runs the same build reached 02:30, then 40:38 with advancing playback. A seekbar click reached 1:03:21.7 and the frame changed, but the clock was still stationary six seconds later. Early seek reliability remains open.
 
+## Delayed torrent startup, 2026-12-27
+
+A local seed held back the first MP4 piece for six seconds with the native receive timeout set to two seconds. The 0.1.0 portable executable was still at 16,279 ms after requesting 100,000 ms. The revised handoff uses rqbit to read the first 64 KiB before opening the native graph. Under identical conditions the linked player jumped from 502 ms to 100,000 ms and advanced to 100,502 ms before download completion.
+
+With default timeouts and the tracker delayed 16 seconds, playback began within 20 seconds and the jump advanced to 100,621 ms. In a separate run, the sole connected peer went silent for 16 seconds. That exceeded rqbit’s ten-second peer timeout. Playback recovered after a reconnect at about 106 seconds and advanced to 100,505 ms after the jump.
+
+All 21 stream tests passed, including reselecting and shutting down without a peer. The Windows two-video chooser test also verified on-demand subtitle loading and removal by comparing captured pixels. This covers the initial probe timeout. Availability of later pieces still depends on peers.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Explorer drag-and-drop, system clipboard paste, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

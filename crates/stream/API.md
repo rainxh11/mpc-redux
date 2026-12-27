@@ -14,7 +14,7 @@
 - `Request::DownloadSubtitle { id: usize }`: download a listed subtitle to a local temporary path.
 - `Request::Cancel`: stop and remove the current session.
 - `Event::Opened { entries: Vec<Entry> }`: entries have `id: usize`, `name: String`, `bytes: u64`, and `kind: EntryKind` (`Video` or `Subtitle`). IDs are valid only for the current session.
-- `Event::PlaybackReady { id: usize, url: String, bytes: u64 }`: the loopback URL is a per-session secret and supports HTTP byte ranges.
+- `Event::PlaybackReady { id: usize, url: String, bytes: u64 }`: the loopback URL is a per-session secret and supports HTTP byte ranges. For torrents, the first 64 KiB (or the entire file if smaller) must be verified before the URL is sent. The request loop remains available for reselection and cancellation during this wait.
 - `Event::VerifiedSpans { id: usize, spans: Vec<Span> }`: `Span { start: u64, end: u64 }` uses file-relative byte offsets, start inclusive and end exclusive.
 - `Event::Progress { id, downloaded, total, bytes_per_second }` reports verified selected-file bytes and the live session download rate.
 - `Event::SubtitleReady { id: usize, path: PathBuf }`.
