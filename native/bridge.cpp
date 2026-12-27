@@ -294,6 +294,8 @@ struct CanopyBridge {
         s->volume_step = settings.nVolumeStep;
         s->launch_fullscreen = settings.fLaunchfullscreen && !f->m_bAudioOnly;
         s->exit_focus = settings.fExitFullScreenAtFocusLost;
+        s->on_top = settings.iOnTop;
+        s->audio_only = f->m_bAudioOnly;
         s->exit_end = settings.fExitFullScreenAtTheEnd;
         s->show_bars = settings.fShowBarsWhenFullScreen;
         s->volume = f->GetVolume(); s->muted = AfxGetAppSettings().fMute;

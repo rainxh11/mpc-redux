@@ -152,6 +152,14 @@ With `MPC_TEST_SECONDARY=1`, the test verified the actual monitor of the player 
 
 All 112 workspace tests and 37 overlapping native-feature tests passed. The evaluation returned 8. The DirectVobSub single-language adjustment was checked against the source. Playback with that third-party filter still needs verification.
 
+### Fullscreen close and app activation
+
+The previous build remained at 2560 × 1440 after the manual Close command with **Exit fullscreen at end** enabled. Opening Settings with **Exit fullscreen on focus loss** enabled instead returned to 882 × 551. MPC-BE 1.9.3 left fullscreen for Close and stayed fullscreen for Settings.
+
+The visible player now handles manual Close and responds to Windows application activation changes. It checks the incoming window’s monitor and the current topmost mode. The player no longer treats focus moving to an owned dialog as switching applications. The Windows test used the secondary display at 125% scaling and a temporary profile. All 14 paired cases passed. They include O for Settings and the Ctrl+C command rebound to F12 with the exit preference both enabled and disabled.
+
+Five additional MPC-REDUX cases used a test thread with an active window and a targeted WM_ACTIVATEAPP message. They verified the focus preference, pinning and playing versus paused behavior. A Rust test covers all four topmost modes and audio-only playback. Physical switching between monitors was not exercised. The workspace run initially timed out in the private loopback torrent subtitle fixture. Four isolated reruns and the subsequent full run passed. All 112 workspace tests and 38 overlapping native-feature tests passed, and the evaluation returned 8.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

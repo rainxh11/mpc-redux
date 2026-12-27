@@ -11,6 +11,7 @@ Run `target/player/MPC-REDUX.exe` after building. Use Ctrl+Q for a file, Ctrl+O 
 - The playback header shows the filename first and the media title beneath it when the two differ. Search Settings for **Playback header** to show only the filename, show the full path or hide both lines. **Title bar text** controls the Windows taskbar title separately.
 - **Pause minimized video** pauses playback when you minimize the player and resumes it when you restore the window. If you paused it yourself, it stays paused. Enable **Show tray icon** to minimize to the notification area. Click the tray icon to restore the player.
 - Press **B** to pause, leave fullscreen and minimize. Restoring the player keeps playback paused. **Prevent minimize** applies when fullscreen moves the player to another monitor.
+- Ctrl+C closes the current file. **Exit fullscreen at end** also applies when you close a file manually. With **Exit fullscreen on focus loss** enabled, switching to another app on the same monitor leaves fullscreen unless the current **Always on top** mode keeps the player pinned. Opening Settings or working on a different monitor keeps the video fullscreen.
 - Ctrl+G opens **Go to position**. Enter a time such as `01:23.500` or choose **Frame** and enter a frame number. A comma followed by a rate such as `240, 24` overrides the detected frame rate. Enter submits the field and Escape cancels.
 - Ctrl+6 opens **Subtitle resync**. Pick a cue to seek, adjust timing or edit text and style metadata. F1 and F2 release start and end anchors, F3 and F4 pin the original times, and F5 and F6 pin the current playback time. The editor applies timing to the live track. Choose **Save a copy** to write a file. This uses MPC-BE’s text and VobSub timing support.
 - Ctrl+7 opens the playlist. Select several local videos in the file picker, drop them together, or pass them on the command line. Use **Add files** to extend the current playlist. For archives and torrents this shortcut opens the video chooser.
@@ -80,7 +81,7 @@ For a new release, use matching versions in the player and installer Cargo manif
 
 ## Checks
 
-To run the appearance, picker, torrent and subtitle comparison checks on a secondary monitor, set `$env:MPC_TEST_SECONDARY = "1"` in PowerShell before running them. Each uses a temporary player profile and verifies the selected display. The checks stop if no secondary monitor is available. Use `Remove-Item Env:MPC_TEST_SECONDARY` to restore default placement.
+To run the appearance, picker, torrent, hotkey and subtitle comparison checks on a secondary monitor, set `$env:MPC_TEST_SECONDARY = "1"` in PowerShell before running them. Each uses a temporary player profile and verifies the selected display. The checks stop if no secondary monitor is available. Use `Remove-Item Env:MPC_TEST_SECONDARY` to restore default placement.
 
 ```powershell
 cargo test --workspace --locked --lib --tests
@@ -108,7 +109,7 @@ The same script sends a Unicode torrent filename containing `#` to the empty pla
 
 Run `cargo test --locked --test windows_clipboard` from an interactive Windows session to check GPUI’s handling of HTTPS links, magnets and Explorer file lists. It uses the noninteractive window station for the logon session and checks that its clipboard is empty before writing any test data. The desktop clipboard stays untouched.
 
-Run `python -B scripts/check-hotkeys.py --reference PATH_TO_ORIGINAL_EXE` to compare fullscreen Escape, media buttons, shared assignments, the IME process key, minimize and restore, tray activation and playback completion against MPC-BE 1.9.3. Use `--case near-end` to check that pausing in the final half-second leaves fullscreen active. The test uses temporary profiles and sends messages only to its own player windows. It exercises B on MPC-REDUX alone because stock MPC-BE temporarily changes the Windows animation setting for that shortcut.
+Run `python -B scripts/check-hotkeys.py --reference PATH_TO_ORIGINAL_EXE` to compare fullscreen Escape, media buttons, shared assignments, the IME process key, minimize and restore, tray activation, Settings, manual close and playback completion against MPC-BE 1.9.3. Use `--case near-end` to check that pausing in the final half-second leaves fullscreen active. The test uses temporary profiles and sends messages only to its own windows. It exercises B on MPC-REDUX alone because stock MPC-BE temporarily changes the Windows animation setting for that shortcut. The `switch` cases send MPC-REDUX an app activation notification using a separate test window on the same display, leaving desktop input alone.
 
 Run `python -B scripts/check-gpu.py` on a Windows desktop with H.264 hardware decoding. It compares the same clip with acceleration disabled and enabled, then switches to a software codec and back. Add `--sample PATH` for an HEVC file your hardware can decode.
 

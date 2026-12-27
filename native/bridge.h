@@ -25,6 +25,7 @@ typedef struct mpc_snapshot {
     int32_t playlist_font_percent, toolbar_size;
     uint32_t logo_revision;
     int32_t flybar_enabled, flybar_pinned;
+    int32_t on_top, audio_only;
 } mpc_snapshot;
 void mpc_toggle_flybar_pin(void);
 /* A null path reads the effective player logo. A path previews a file without applying it. */

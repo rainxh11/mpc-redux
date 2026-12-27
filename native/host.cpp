@@ -49,8 +49,28 @@ extern "C" void mpc_hide_cursor(HWND ui) {
 static std::atomic<HWND> chrome{nullptr};
 HWND canopy_player_window() { return chrome; }
 
+// WM_ACTIVATEAPP describes a switch between applications. A GPUI tool
+// taking keyboard focus inside this process must not end fullscreen.
+static DWORD activatingThread = 0;
+static ULONGLONG activationDeadline = 0;
+static bool switched_on_player_display() {
+    if (!activationDeadline) return false;
+    // The incoming thread may not have activated its window yet. Give it
+    // the same 200 ms as OnActivateApp without blocking the GPUI thread.
+    GUITHREADINFO info = {sizeof(info)};
+    if (!GetGUIThreadInfo(activatingThread, &info) || !info.hwndActive) {
+        if (GetTickCount64() >= activationDeadline) activationDeadline = 0;
+        return false;
+    }
+    activationDeadline = 0;
+    DWORD pid = 0;
+    if (!GetWindowThreadProcessId(info.hwndActive, &pid) || pid == GetCurrentProcessId()) return false;
+    return MonitorFromWindow(chrome, MONITOR_DEFAULTTONEAREST)
+        == MonitorFromWindow(info.hwndActive, MONITOR_DEFAULTTONEAREST);
+}
+
 extern "C" int mpc_next_command() {
-    if (pending.empty()) return 0;
+    if (pending.empty()) return switched_on_player_display() ? 0x10012 : 0;
     int id = pending.front();
     pending.pop_front();
     return id;
@@ -470,6 +490,10 @@ extern "C" void mpc_minimize_window(HWND hwnd) {
 }
 
 static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_ACTIVATEAPP) {
+        activatingThread = static_cast<DWORD>(l);
+        activationDeadline = !w && wasFullscreen ? GetTickCount64() + 200 : 0;
+    }
     if (msg == WM_SYSCOMMAND && (w & 0xfff0) == SC_MINIMIZE && prevent_minimize()) return 0;
     if (msg == WM_SIZE && hwnd == chrome) {
         // Use the same native graph state and pause flag for taskbar, caption,
@@ -504,6 +528,7 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
     }
     if ((msg == WM_MOVING || msg == WM_SIZING) && adjust_drag(hwnd,msg,w,l)) return TRUE;
     if (msg == WM_NCDESTROY) {
+        activationDeadline = 0;
         RemoveWindowSubclass(hwnd, input_proc, id);
         chrome = nullptr;
         uiClip = {};

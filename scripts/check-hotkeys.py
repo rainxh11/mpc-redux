@@ -17,9 +17,11 @@ import tempfile
 import time
 import urllib.request
 
-from smoke import ROOT, USER, dimensions, wait_for, windows
+from smoke import ROOT, USER, check_display, dimensions, display_settings, wait_for, windows
 
 FINISH = ("near-end", "end", "rewind", "stay", "close", "close-minimize")
+MANUAL = ("close-key", "close-key-stay")
+FOCUS = ("options", "switch", "switch-stay", "switch-pinned", "switch-playing", "switch-paused")
 
 
 def check(folder, binary, clip, redux, case):
@@ -36,12 +38,18 @@ def check(folder, binary, clip, redux, case):
                 'CommandMod1=888 3 0 "" 5 0 27 0\n'
                 'CommandMod2=909 3 0 "" 5 0 27 0\n'
                 'CommandMod3=890 3 e5 "" 5 0 0 0\n') if case == "custom" else ""
+    if case in MANUAL:
+        # Use an unmodified accelerator to exercise the Ctrl+C command
+        # without sending modifiers to the desktop.
+        commands = '[Commands2]\nCommandMod0=804 3 7b "" 5 0 0 0\n'
+    on_top = {"switch-pinned": 1, "switch-playing": 2, "switch-paused": 2}.get(case, 0)
     exe.with_suffix(".ini").write_text(
-        "; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nShowOSD=0\n"
+        f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nShowOSD=0\n"
         "WindowModeStartup=2\nSpecifiedWindowSize=900;560\n"
         f"PauseMinimizedVideo={int(case in ('minimize', 'tray'))}\nTrayIcon={int(case == 'tray')}\n"
         f"PreventMinimize={int(case == 'minimize')}\n"
-        f"ExitFullscreenAtTheEnd={int(case != 'stay')}\nRewind={int(case == 'rewind')}\n"
+        f"ExitFullscreenAtTheEnd={int(case not in ('stay', 'close-key-stay'))}\nRewind={int(case == 'rewind')}\n"
+        f"ExitFullscreenAtFocusLost={int(case in FOCUS and case != 'switch-stay')}\nOnTop={on_top}\n"
         f"CloseFileAfterPlayBack={int(case == 'close')}\n"
         f"CloseFileAfterPlayBackAndMinimize={int(case == 'close-minimize')}\n"
         f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
@@ -66,6 +74,7 @@ def check(folder, binary, clip, redux, case):
         ui = wait_for(lambda: find("Zed::Window")) if redux else frame
         wait_for(lambda: state() == (2, 1))
         time.sleep(.5)
+        check_display(ui, frame)
         normal = dimensions(ui)
 
         def key(vk, held=False):
@@ -83,6 +92,7 @@ def check(folder, binary, clip, redux, case):
                 USER.PostMessageW(frame, 0x111, 830, 0)
             wait_for(lambda: dimensions(ui)[0] > normal[0])
             time.sleep(.4)
+            check_display(ui, frame)
 
         def minimize_and_restore(action, minimized_state, restored_state):
             action()
@@ -98,11 +108,63 @@ def check(folder, binary, clip, redux, case):
                 USER.PostMessageW(ui, 0x112, 0xf120, 0)  # SC_RESTORE
             wait_for(lambda: USER.IsWindowVisible(ui) and not USER.IsIconic(ui), 5)
             time.sleep(.5)
+            check_display(ui, frame)
             observed = state()
             assert observed == (restored_state, 1), (case, "restored", observed)
             assert dimensions(ui) == normal, (case, "restored bounds", dimensions(ui), normal)
 
-        if case in FINISH:
+        if case in MANUAL:
+            fullscreen()
+            expanded = dimensions(ui)
+            key(0x7b)
+            wait_for(lambda: not find("MPC-BE"), 5)
+            time.sleep(.6)
+            check_display(ui)
+            expected = expanded if case == "close-key-stay" else normal
+            assert dimensions(ui) == expected, (case, dimensions(ui), expected)
+            print(exe.name, case, "manual close", dimensions(ui))
+        elif case in FOCUS:
+            if case == "switch-paused":
+                key(32)
+                wait_for(lambda: state() == (1, 1))
+            fullscreen()
+            expanded = dimensions(ui)
+            if case == "options":
+                key(ord("O"))
+                dialog = wait_for(lambda: next((h for h, c, t in windows(proc.pid)
+                                  if h != ui and (("Settings" in t and c == "Zed::Window")
+                                                  if redux else (c == "#32770" and "Options" in t))), None), 6)
+                check_display(dialog)
+                time.sleep(.8)
+                observed = dimensions(ui)
+                USER.PostMessageW(dialog, 16, 0, 0)
+                wait_for(lambda: not USER.IsWindow(dialog))
+                assert observed == expanded, (case, observed, expanded)
+            else:
+                # Give the test thread its own active window, then deliver
+                # WM_ACTIVATEAPP only to the player. Leave foreground input
+                # with the user, even when another display has focus.
+                rect = wintypes.RECT()
+                assert USER.GetWindowRect(ui, ctypes.byref(rect))
+                USER.CreateWindowExW.restype = wintypes.HWND
+                other = USER.CreateWindowExW(0x80, "STATIC", "Focus check", 0x80000000,
+                                             rect.left + 32, rect.top + 32, 160, 40, None, None, None, None)
+                assert other
+                try:
+                    check_display(other)
+                    USER.ShowWindow(other, 4)  # SW_SHOWNOACTIVATE
+                    USER.SetActiveWindow(other)
+                    assert USER.GetActiveWindow() == other
+                    tid = USER.GetWindowThreadProcessId(other, None)
+                    assert tid and USER.PostMessageW(ui, 0x1c, 0, tid)
+                    time.sleep(.8)
+                    expected = normal if case in ("switch", "switch-paused") else expanded
+                    assert dimensions(ui) == expected, (case, dimensions(ui), expected)
+                finally:
+                    USER.DestroyWindow(other)
+            check_display(ui, frame)
+            print(exe.name, case, "fullscreen focus behavior passed")
+        elif case in FINISH:
             fullscreen()
             if case == "near-end":
                 # The UI used to treat a pause within 500 ms of the duration
@@ -170,7 +232,7 @@ def check(folder, binary, clip, redux, case):
             media(14)
             wait_for(lambda: state() == (1, 1))
             print(exe.name, "Escape exits and pauses, paused exit, Space and media toggle passed")
-        elif case not in FINISH:
+        elif case not in (*FINISH, *MANUAL, *FOCUS):
             def minimize():
                 USER.PostMessageW(ui, 0x112, 0xf020, 0)  # SC_MINIMIZE
 
@@ -213,7 +275,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, help="Also run against a stock MPC-BE 1.9.3 executable")
     parser.add_argument("--player", type=Path, default=ROOT / "target/player/MPC-REDUX.exe")
-    cases = ["default", "custom", "minimize", "continue", "tray", *FINISH]
+    cases = ["default", "custom", "minimize", "continue", "tray", *FINISH, *MANUAL, *FOCUS]
     parser.add_argument("--case", choices=cases, action="append")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="redux-hotkeys-") as temp:
@@ -228,6 +290,10 @@ def main():
         for player, redux in [(args.reference, False), (args.player, True)]:
             if player:
                 for case in args.case or cases:
+                    # Stock looks up the actual desktop foreground window.
+                    # Only Redux accepts the incoming activation thread ID.
+                    if not redux and case.startswith("switch"):
+                        continue
                     check(root / f"test-{redux}-{case}", player, short if case in FINISH else clip, redux, case)
 
 

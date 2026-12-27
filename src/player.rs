@@ -93,6 +93,16 @@ fn flybar_available(state: &State, fullscreen: bool) -> bool {
     state.flybar_enabled != 0 && state.load == 2 && (fullscreen || state.caption_mode >= 2)
 }
 
+fn exit_on_app_switch(state: &State) -> bool {
+    let pinned = match state.on_top {
+        1 => true,
+        2 => state.play == 2,
+        3 => state.play == 2 && state.audio_only == 0,
+        _ => false,
+    };
+    state.exit_focus != 0 && !pinned
+}
+
 fn toggle_maximize(w: &Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync};
@@ -714,10 +724,7 @@ impl Player {
             self.diagnostics = lines;
             self.next_diagnostics = Some(Instant::now() + Duration::from_millis(500));
         }
-        if w.is_fullscreen()
-            && ((next.exit_focus != 0 && !active)
-                || (next.exit_end != 0 && self.state.ended == 0 && next.ended != 0))
-        {
+        if w.is_fullscreen() && next.exit_end != 0 && self.state.ended == 0 && next.ended != 0 {
             w.toggle_fullscreen()
         }
         self.services
@@ -973,6 +980,12 @@ impl Player {
     }
     fn native_command(&mut self, id: i32, w: &mut Window, cx: &mut Context<Self>) {
         let cmd = match id {
+            0x10012 => {
+                if w.is_fullscreen() && exit_on_app_switch(&self.services.engine.state()) {
+                    w.toggle_fullscreen();
+                }
+                return;
+            }
             0x10003 => {
                 // The library already replaced the graph. Only retire the previous stream.
                 let path = self.services.engine.path();
@@ -1361,6 +1374,9 @@ impl Player {
             Command::Retry => self.open(self.source.clone()),
             Command::CloseFile | Command::Cancel => {
                 self.services.engine.command(804);
+                if w.is_fullscreen() && self.state.exit_end != 0 {
+                    w.toggle_fullscreen();
+                }
                 self.retire_file(w);
             }
         }
@@ -1477,6 +1493,29 @@ pub extern "C" fn canopy_run() -> i32 {
 #[cfg(test)]
 mod opening_tests {
     use super::{Instant, Opening, PathBuf, SourceSession, State};
+
+    #[test]
+    fn fullscreen_switch_obeys_each_topmost_mode() {
+        for (play, audio_only, expected) in [
+            (2, 0, [true, false, false, false]),
+            (2, 1, [true, false, false, true]),
+            (1, 0, [true, false, true, true]),
+            (0, 0, [true, false, true, true]),
+        ] {
+            for (on_top, exit) in expected.into_iter().enumerate() {
+                let mut state = State {
+                    play,
+                    audio_only,
+                    on_top: on_top as i32,
+                    exit_focus: 1,
+                    ..Default::default()
+                };
+                assert_eq!(super::exit_on_app_switch(&state), exit);
+                state.exit_focus = 0;
+                assert!(!super::exit_on_app_switch(&state));
+            }
+        }
+    }
 
     #[test]
     fn previous_graph_cannot_complete_a_pending_stream() {

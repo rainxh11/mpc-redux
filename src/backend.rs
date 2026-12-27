@@ -47,6 +47,8 @@ pub struct State {
     pub logo_revision: u32,
     pub flybar_enabled: i32,
     pub flybar_pinned: i32,
+    pub on_top: i32,
+    pub audio_only: i32,
 }
 #[derive(Default)]
 #[repr(C)]
