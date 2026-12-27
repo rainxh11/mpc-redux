@@ -204,7 +204,25 @@ impl Selector {
         cx.observe_window_activation(w, |this, w, cx| {
             if w.is_window_active() {
                 this.library = [shaders::files(9), shaders::files(11)];
-                if this.previewing {
+                // The player can change renderer or toggle a chain while this
+                // window is in the background. Keep only actual draft edits.
+                if let Ok((current, flags)) = Chains::read() {
+                    for i in 0..current.enabled.len() {
+                        if this.draft.enabled[i] == this.saved.enabled[i] {
+                            this.draft.enabled[i] = current.enabled[i];
+                        }
+                    }
+                    this.saved.enabled = current.enabled;
+                    this.dx11_available = flags & 4 != 0;
+                    if (this.renderer != flags >> 8 && flags >> 8 != 0)
+                        || (!this.dx11_available && this.target == POST11)
+                    {
+                        this.target = if flags & 8 != 0 { POST11 } else { PRE };
+                        this.catalog.set_offset(Point::default());
+                    }
+                    this.renderer = flags >> 8;
+                }
+                if this.previewing || this.draft != this.saved {
                     this.preview(cx);
                 }
                 cx.notify();
