@@ -213,7 +213,13 @@ void catalog_av(Catalog& c) {
                     c.text(id,label,value,value,[](CString){return CString(L"Status is read-only.");}).disabled=L"Status is read-only.";
                 };
                 status(L"av.mar_status.device",L"Current device",renderer->GetCurrentDeviceName());
-                CString mode; mode.Format(L"%u",renderer->GetMode());
+                CString mode;
+                switch (renderer->GetMode()) {
+                    case MODE_WASAPI_SHARED: mode=L"WASAPI shared"; break;
+                    case MODE_WASAPI_EXCLUSIVE: mode=L"WASAPI exclusive"; break;
+                    case MODE_WASAPI_EXCLUSIVE_BITSTREAM: mode=L"WASAPI exclusive bitstream"; break;
+                    default: mode=L"Unavailable"; break;
+                }
                 status(L"av.mar_status.mode",L"Current output mode",mode);
                 WAVEFORMATEX *input=nullptr,*output=nullptr;
                 if (SUCCEEDED(renderer->GetStatus(&input,&output))) {
