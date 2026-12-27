@@ -346,6 +346,25 @@ impl Settings {
         let query = self.query.read(cx).content.trim().to_lowercase();
         let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
         let mut rows = Vec::new();
+        if self.page == Page::Advanced && matches("All MPC-BE options") {
+            rows.push(
+                button("native-options", "All MPC-BE options", t)
+                    .h(px(42.))
+                    .px(px(12.))
+                    .gap(px(8.))
+                    .flex_none()
+                    .bg(rgb(t.raised))
+                    .child(icon("advanced", 18., t.accent))
+                    .child("All MPC-BE options")
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.send(Change::OriginalOptions, w, cx);
+                        if this.error.is_none() {
+                            w.remove_window();
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
         let kind = match self.page {
             Page::Audio => Some(TrackKind::Audio),
             Page::Subtitles => Some(TrackKind::Subtitle),

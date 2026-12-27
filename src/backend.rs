@@ -16,6 +16,13 @@ pub struct State {
     pub volume: i32,
     pub muted: i32,
     pub delay: i32,
+    pub volume_step: i32,
+    pub launch_fullscreen: i32,
+    pub exit_focus: i32,
+    pub exit_end: i32,
+    pub pause_minimized: i32,
+    pub prevent_minimize: i32,
+    pub show_bars: i32,
 }
 #[derive(Default)]
 #[repr(C)]
@@ -59,6 +66,8 @@ unsafe extern "C" {
     fn mpc_option_count() -> i32;
     fn mpc_option_get(i: i32, info: *mut OptionInfo) -> i32;
     fn mpc_option_choice(i: i32, j: i32, value: *mut i32, label: *mut *const u16) -> i32;
+    fn mpc_option_text(i: i32, factory: i32, b: *mut u16, n: usize) -> i32;
+    fn mpc_option_set_text(i: i32, value: *const u16) -> i32;
     fn mpc_option_set(i: i32, v: i32) -> i32;
     fn mpc_options_open_original() -> i32;
 }
@@ -245,10 +254,10 @@ impl Backend {
                 }
                 let group = label(opt.group);
                 let page = match group.as_str() {
-                    "Playback" | "Window size" => Page::Playback,
-                    "Audio" => Page::Audio,
-                    "Subtitles" => Page::Subtitles,
-                    "Video" | "Fullscreen" => Page::Video,
+                    "Playback" | "Window size" | "History" | "DVD" => Page::Playback,
+                    "Audio" | "Audio decoders" | "Processing" => Page::Audio,
+                    "Subtitles" | "Rendering" => Page::Subtitles,
+                    "Video" | "Fullscreen" | "Video decoders" => Page::Video,
                     _ => Page::Advanced,
                 };
                 let mut choices = vec![];
@@ -269,6 +278,7 @@ impl Backend {
                 let value = match opt.kind {
                     0 => Value::Bool(opt.value != 0),
                     2 => Value::Choice(selected),
+                    3 => Value::Text(text(|b, n| mpc_option_text(i, 0, b, n))),
                     _ => Value::Int(opt.value.into()),
                 };
                 let description = if opt.kind == 1 {
@@ -285,6 +295,7 @@ impl Backend {
                     default: match opt.kind {
                         0 => Value::Bool(opt.factory != 0),
                         2 => Value::Choice(default_choice),
+                        3 => Value::Text(text(|b, n| mpc_option_text(i, 1, b, n))),
                         _ => Value::Int(opt.factory.into()),
                     },
                     value,
@@ -331,6 +342,7 @@ impl Backend {
         // SAFETY: native setters validate indices and ranges. No pointer escapes this call.
         unsafe {
             match change {
+                Change::OriginalOptions => checked(mpc_options_open_original()),
                 Change::Bind { id, key, clear } => {
                     let id = index(&id)?;
                     if id == 831 || clear.iter().any(|k| k == "831") {
@@ -353,6 +365,9 @@ impl Backend {
                         return self.1.borrow_mut().change(&self.2, &id, value);
                     }
                     let v = match value {
+                        Value::Text(s) if !s.contains('\0') => {
+                            return checked(mpc_option_set_text(index(&id)?, wide(&s).as_ptr()));
+                        }
                         Value::Bool(v) => v.into(),
                         Value::Int(v) => i32::try_from(v).map_err(|_| "Outside supported range")?,
                         Value::Choice(j) => {

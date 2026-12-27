@@ -328,8 +328,21 @@ impl Player {
         }
         let next = self.services.engine.state();
         let loaded = next.load == 2;
+        if w.is_fullscreen()
+            && ((next.exit_focus != 0 && !active)
+                || (next.exit_end != 0
+                    && self.state.play == 2
+                    && next.play != 2
+                    && self.state.duration > 0
+                    && self.state.pos >= self.state.duration - 500))
+        {
+            w.toggle_fullscreen()
+        }
         self.services.engine.sync(loaded, self.panel == Panel::Link);
         if loaded && (self.state.load != 2 || self.awaiting.is_some()) {
+            if next.launch_fullscreen != 0 && !w.is_fullscreen() {
+                w.toggle_fullscreen()
+            }
             self.awaiting = None;
             self.message.clear();
             self.chapters = self
@@ -372,7 +385,8 @@ impl Player {
             && self.error.is_empty()
             && self.message.is_empty()
             && !self.overlay.busy()
-            && self.last_input.elapsed() >= Duration::from_millis(2200);
+            && (w.is_fullscreen() && next.show_bars == 0
+                || self.last_input.elapsed() >= Duration::from_millis(2200));
         let clearance = if hide || !loaded {
             0.
         } else if w.viewport_size().height < px(320.) {
@@ -525,7 +539,14 @@ impl Player {
                         self.error = e.to_string()
                     }
                 }
-                Action::Minimize => w.minimize_window(),
+                Action::Minimize => {
+                    if self.state.prevent_minimize == 0 {
+                        if self.state.pause_minimized != 0 && self.state.play == 2 {
+                            self.services.engine.command(889)
+                        }
+                        w.minimize_window()
+                    }
+                }
                 Action::Maximize => w.zoom_window(),
                 Action::Fullscreen => w.toggle_fullscreen(),
                 Action::Close => w.remove_window(),

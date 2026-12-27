@@ -527,7 +527,7 @@ impl Render for Player {
                 }))
                 .on_scroll(cx.listener(|p,e:&ScrollEvent,_,_|{
                     let y=e.delta.pixel_delta(px(16.)).y;
-                    if y!=px(0.){p.services.engine.volume((p.state.volume+if y>px(0.){5}else{-5}).clamp(0,100) as u8);p.wake()}
+                    if y!=px(0.){p.services.engine.volume((p.state.volume+if y>px(0.){p.state.volume_step}else{-p.state.volume_step}).clamp(0,100) as u8);p.wake()}
                 })));
         }
         root = root.child(overlay);

@@ -185,6 +185,7 @@ pub struct Track {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
+    OriginalOptions,
     Set {
         id: String,
         value: Value,
@@ -233,7 +234,7 @@ impl Snapshot {
                     }
                 }
             }
-            Change::Seek(_) => {}
+            Change::Seek(_) | Change::OriginalOptions => {}
         }
     }
 }

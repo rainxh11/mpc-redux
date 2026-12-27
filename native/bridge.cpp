@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "MainFrm.h"
 #include "bridge.h"
+#include "filters/switcher/AudioSwitcher/IAudioSwitcherFilter.h"
 #include "Subtitles/RTS.h"
 #include "DSUtil/DSUtil.h"
 #include <moreuuids.h>
@@ -77,7 +78,7 @@ struct CanopyBridge {
     static int open(const wchar_t* path) {
         auto f = frame(); if (!f || !path || !*path || f->m_eMediaLoadState == MLS_LOADING || f->m_eMediaLoadState == MLS_CLOSING) return 0;
         f->m_wndPlaylistBar.Open(CString(path));
-        return !!f->OpenCurPlaylistItem();
+        return !!f->OpenCurPlaylistItem(INVALID_TIME, wcsncmp(path, L"http://127.0.0.1:", 17) != 0);
     }
     static int transport(int op) {
         auto f = frame(); if (!loaded(f)) return 0;
@@ -108,6 +109,14 @@ struct CanopyBridge {
     static int snapshot(mpc_snapshot* s) {
         auto f = frame(); if (!f || !s) return 0;
         *s = {}; s->load_state = f->m_eMediaLoadState; s->play_state = -1;
+        const auto& settings = AfxGetAppSettings();
+        s->volume_step = settings.nVolumeStep;
+        s->launch_fullscreen = settings.fLaunchfullscreen && !f->m_bAudioOnly;
+        s->exit_focus = settings.fExitFullScreenAtFocusLost;
+        s->exit_end = settings.fExitFullScreenAtTheEnd;
+        s->pause_minimized = settings.bPauseMinimizedVideo;
+        s->prevent_minimize = settings.fPreventMinimize;
+        s->show_bars = settings.fShowBarsWhenFullScreen;
         s->volume = f->GetVolume(); s->muted = AfxGetAppSettings().fMute;
         if (loaded(f)) {
             auto state = f->GetMediaState();
@@ -203,8 +212,20 @@ struct CanopyBridge {
         f->m_pCAP->SetSubpicSettings(&subpic);
         if (f->GetMediaState() != State_Running) f->m_pCAP->Paint(false);
     }
+    static void apply_audio() {
+        auto frame = CanopyBridge::frame();
+        if (!loaded(frame)) return;
+        const auto& settings = AfxGetAppSettings();
+        if (CComQIPtr<IAudioSwitcherFilter> audio = frame->m_pSwitcherFilter.p) {
+            audio->SetChannelMixer(settings.bAudioMixer, settings.nAudioMixerLayout);
+            audio->SetBassRedirect(settings.bAudioBassRedirect);
+            audio->SetAutoVolumeControl(settings.bAudioAutoVolumeControl, settings.bAudioNormBoost, settings.iAudioNormLevel, settings.iAudioNormRealeaseTime);
+            audio->SetAudioTimeShift(settings.bAudioTimeShift ? 10000LL * settings.iAudioTimeShift : 0);
+        }
+    }
     static void* video() { auto f = frame(); return f ? f->m_wndView.GetSafeHwnd() : nullptr; }
 };
+void canopy_apply_audio() { CanopyBridge::apply_audio(); }
 extern "C" {
 void mpc_clearance(int pixels) { CanopyBridge::avoid_controls(pixels); }
 int32_t mpc_open(const wchar_t* p) { return CanopyBridge::open(p); }

@@ -13,6 +13,20 @@ function Write-OverlayFile($name, $value) {
 foreach ($name in 'host.cpp','bridge.h','bridge.cpp','options.h','options.cpp') {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
 }
+# Use the exact labels and enum indices compiled by the upstream filter page.
+$filterMap = @{
+    SOURCE_FILTER = @('Source filters','SrcFilters')
+    VIDEO_DECODER = @('Video decoders','VideoFilters')
+    AUDIO_DECODER = @('Audio decoders','AudioFilters')
+}
+$rows = foreach ($line in [IO.File]::ReadLines("$original/PPageInternalFilters.cpp")) {
+    if ($line -match '^\s*\{L("[^"]+"),\s*(SOURCE_FILTER|VIDEO_DECODER|AUDIO_DECODER),\s*(\w+),') {
+        $kind = $filterMap[$Matches[2]]
+        'BOOL_OPT("{0}", {1}, {2}[{3}]),' -f $kind[0], $Matches[1], $kind[1], $Matches[3]
+    }
+}
+if (!$rows) { throw 'Missing native filter descriptors' }
+Write-OverlayFile 'filters.inc' ($rows -join [Environment]::NewLine)
 $header = [IO.File]::ReadAllText("$original/MainFrm.h")
 Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge;')
 $header = [IO.File]::ReadAllText("$original/mplayerc.h")
@@ -25,6 +39,10 @@ Write-OverlayFile 'mplayerc.cpp' $cpp
 $cpp = [IO.File]::ReadAllText("$original/AppSettings.cpp")
 $cpp = $cpp -replace '(addcmd\(ID_VIEW_FULLSCREEN_2,\s+IDS_AG_FULLSCREEN_2,\s+VK_RETURN, )FALT', '$1 0'
 Write-OverlayFile 'AppSettings.cpp' $cpp
+# The GPUI surface owns fullscreen transitions, including launch preferences.
+$main = [IO.File]::ReadAllText("$original/MainFrm.cpp")
+$main = $main -replace '(?m)if \(s\.fLaunchfullscreen && !([^\r\n]+)\) \{\s*ToggleFullscreen\(true, true\);\s*\}', ''
+Write-OverlayFile 'MainFrm.cpp' $main
 # Keep the original status messages below the GPUI title.
 $osd = [IO.File]::ReadAllText("$original/OSD.cpp")
 $osd = $osd.Replace('//m_MemDC.BeginPath();','rectMessages.OffsetRect(0, ScaleY(50));')

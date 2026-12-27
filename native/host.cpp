@@ -13,7 +13,10 @@ int CMPlayerCApp::Run() {
     if (m_pMainWnd && IsWindow(m_pMainWnd->GetSafeHwnd())) {
         m_pMainWnd->SendMessage(WM_CLOSE);
     }
-    return status ? status : ExitInstance();
+    // MFC returns the last dispatched wParam (often IDCANCEL after a dialog).
+    // The GPUI event loop owns the process status. Always run profile cleanup.
+    ExitInstance();
+    return status;
 }
 
 static std::deque<UINT> pending;
