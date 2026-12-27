@@ -15,7 +15,8 @@ function Write-OverlayFile($name, $value) {
 }
 & "$PSScriptRoot/identity.ps1" -Root $root -App $app -Original $original
 $catalog = @(Get-ChildItem "$root/native/catalog*.cpp" -File | ForEach-Object { $_.Name })
-$adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp')
+$adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp','track_styles.cpp','pan_scan.cpp','tuner.cpp','graph_reports.cpp','active_filters.cpp')
+Write-OverlayFile 'active_filters.h' ([IO.File]::ReadAllText("$root/native/active_filters.h"))
 foreach ($name in @('host.cpp','bridge.h','bridge.cpp','options.h','options.cpp','catalog.h') + $catalog + $adapters) {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
 }
@@ -37,6 +38,7 @@ Write-OverlayFile 'filters.inc' ($rows -join [Environment]::NewLine)
 $bar = [IO.File]::ReadAllText("$original/PlayerSubresyncBar.h")
 $bar = $bar.Replace('DECLARE_DYNAMIC(CPlayerSubresyncBar)', 'DECLARE_DYNAMIC(CPlayerSubresyncBar)
     friend struct CanopyCues;
+    friend struct CanopyTrackStyles;
 public:
     unsigned canopyEditors = 0;
     unsigned long long canopyRevision = 1;')
@@ -45,6 +47,7 @@ $bar = [IO.File]::ReadAllText("$original/PlayerSubresyncBar.cpp")
 $bar = $bar -replace '(void CPlayerSubresyncBar::(?:ResetSubtitle|UpdatePreview)\(\)\s*\{)', '$1 ++canopyRevision;'
 $bar = $bar.Replace('m_sts.Empty();','m_sts.Empty(); m_subtimes.clear();')
 $bar = $bar -replace '(bool CPlayerSubresyncBar::ShiftSubtitle\([^\r\n]*\)\s*\{)', '$1 if (nItem < 0 || size_t(nItem) >= m_sts.GetCount()) return false;'
+$bar = $bar -replace '(?s)(else if \(id == STYLEEDIT\) \{).*?(\} else if \(id == LAYERDEC)', '$1 extern BOOL canopy_queue(UINT); canopy_queue(ID_SUBTITLES_STYLES); $2'
 Write-OverlayFile 'PlayerSubresyncBar.cpp' $bar
 # Reuse the graph metadata collectors without creating the MFC property sheet.
 foreach ($page in 'PPageFileInfoDetails','PPageFileInfoClip','PPageFileInfoRes') {
@@ -54,7 +57,7 @@ foreach ($page in 'PPageFileInfoDetails','PPageFileInfoClip','PPageFileInfoRes')
     Write-OverlayFile "$page.h" ($header.Replace($macro, "$macro`n    friend struct CanopyFileInfo;"))
 }
 $header = [IO.File]::ReadAllText("$original/MainFrm.h")
-$header = $header.Replace('DECLARE_DYNAMIC(CMainFrame)', 'DECLARE_DYNAMIC(CMainFrame) friend struct CanopyFileInfo; friend struct CanopyLibrary;')
+$header = $header.Replace('DECLARE_DYNAMIC(CMainFrame)', 'DECLARE_DYNAMIC(CMainFrame) friend struct CanopyFileInfo; friend struct CanopyLibrary; friend struct CanopyTrackStyles; friend struct CanopyTuner; friend struct CanopyPanScan; friend struct ActiveFilters;')
 Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge; friend struct CanopyCues; friend struct CanopyShaders; friend struct CanopyCapture; friend struct CatalogGeneral; friend void catalog_general(struct Catalog&); friend struct CatalogAV; friend void catalog_av(struct Catalog&); friend void catalog_network(struct Catalog&);')
 $header = [IO.File]::ReadAllText("$original/mplayerc.h")
 Write-OverlayFile 'mplayerc.h' ($header.Replace('virtual BOOL InitInstance();','virtual BOOL InitInstance(); virtual int Run() override;'))
@@ -133,6 +136,18 @@ if ($main.Contains('CPPageSheet options(')) { throw 'Unexpected legacy options e
 # The native command map also receives WM_COMMAND, web and remote inputs.
 # Use the same GPUI path as the configurable keyboard table.
 $routes = @{
+    OnMenuFilters = 'ID_MENU_FILTERS'
+    OnMenuPlayerShort = 'ID_MENU_PLAYER_SHORT'
+    OnMenuPlayerLong = 'ID_MENU_PLAYER_LONG'
+    OnMenuNavAudio = 'ID_MENU_AUDIOLANG'
+    OnMenuNavSubtitle = 'ID_MENU_SUBTITLELANG'
+    OnMenuNavJumpTo = 'ID_MENU_JUMPTO'
+    OnFileOpenMedia = 'ID_FILE_OPENFILEURL'
+    OnFileOpenQuick = 'ID_FILE_OPENFILE'
+    OnFileLoadSubtitle = 'ID_FILE_LOAD_SUBTITLE'
+    OnSelectShaders = 'ID_SHADERS_SELECT'
+    OnMenuSubtitlesStyle = 'ID_SUBTITLES_STYLES'
+    OnTunerScan = 'ID_NAVIGATE_TUNERSCAN'
     OnFileProperties = 'ID_FILE_PROPERTIES'
     OnMenuRecentFiles = 'ID_MENU_RECENT_FILES'
     OnMenuFavorites = 'ID_MENU_FAVORITES'
@@ -146,6 +161,41 @@ foreach ($route in $routes.GetEnumerator()) {
     if ($main -notmatch $pattern) { throw "Missing command handler $signature" }
     $main = $main -replace $pattern, "$signature { extern BOOL canopy_queue(UINT); canopy_queue($($route.Value)); }"
 }
+# The native filter menu contains both filters and individual pins.
+# Resolve a pin to its owning filter before translating to a snapshot index.
+$main = $main -replace '(?s)void CMainFrame::OnPlayFilters\(UINT nID\)\s*\{.*?\r?\n\}', @'
+void CMainFrame::OnPlayFilters(UINT nID)
+{
+    extern BOOL canopy_queue(UINT);
+    const size_t slot = nID - ID_FILTERS_SUBITEM_START;
+    if (m_pGB && slot < m_pparray.size()) {
+        CComQIPtr<IBaseFilter> target(m_pparray[slot]);
+        if (!target) {
+            CComQIPtr<IPin> pin(m_pparray[slot]);
+            PIN_INFO info{};
+            if (pin && SUCCEEDED(pin->QueryPinInfo(&info))) target.Attach(info.pFilter);
+        }
+        CComPtr<IEnumFilters> enumerator;
+        if (target && SUCCEEDED(m_pGB->EnumFilters(&enumerator))) {
+            CComPtr<IBaseFilter> filter;
+            for (UINT i=0; i<65536 && enumerator->Next(1,&filter,nullptr)==S_OK; ++i) {
+                if (filter.IsEqualObject(target)) { canopy_queue(0x20000+i); return; }
+                filter.Release();
+            }
+        }
+    }
+    canopy_queue(ID_MENU_FILTERS);
+}
+'@
+# Preserve the native preset math. The item after the final preset opens the editor.
+$main = $main -replace '(?s)CPnSPresetsDlg dlg;.*?s\.SaveSettings\(\);\s*\}\s*return;\s*\}', 'extern BOOL canopy_queue(UINT); canopy_queue(0x10004); return; } if ((INT_PTR)nID >= s.m_pnspresets.GetCount()) return;'
+$main = $main.Replace('#include "MediaTypesDlg.h"', "#include ""BaseGraph.h""`nvoid canopy_graph_report(IGraphBuilderDeadEnd*);")
+$main = $main.Replace('CMediaTypesDlg(pGBDE, GetModalParent()).DoModal();','canopy_graph_report(pGBDE);')
+if ([regex]::Matches($main,'canopy_graph_report\(pGBDE\)').Count -ne 3) { throw 'Unrecognized graph error paths' }
+$main = $main -replace '(?s)(void CMainFrame::DoTunerScan\(TunerScanData\* pTSD\))\s*\{.*?\r?\n\}', '$1 { extern void canopy_scan(TunerScanData*); canopy_scan(pTSD); }'
+$bda = [IO.File]::ReadAllText("$original/FGManagerBDA.cpp")
+$bda = $bda.Replace('::SendMessageW(hWnd, WM_TUNER_NEW_CHANNEL, 0, (LPARAM)(LPCWSTR)Channel.ToString());','extern void canopy_tuner_channel(CDVBChannel&); canopy_tuner_channel(Channel);')
+Write-OverlayFile 'FGManagerBDA.cpp' $bda
 # Do not persist the private HTTP endpoints used by downloads and archives.
 $main = $main.Replace('void CMainFrame::OnFavoritesQuickAdd()', "#include ""session_library.inc""`nvoid CMainFrame::OnFavoritesQuickAdd()")
 $main = $main.Replace('AddFavorite(true, false);','if (CanopyLibrary::supported(this)) AddFavorite(true, false);')
@@ -167,6 +217,9 @@ $osd = $osd.Replace('m_MainWndRect.top + 10, rectMessages.Width()', 'm_MainWndRe
 Write-OverlayFile 'OSD.cpp' $osd
 $project = [IO.File]::ReadAllText("$original/mpc-be.vcxproj")
 $project = $project.Replace('<ClCompile Include="AboutDlg.cpp" />','<ClCompile Include="host.cpp" /><ClCompile Include="bridge.cpp" /><ClCompile Include="options.cpp" /><ClCompile Include="AboutDlg.cpp" />')
+foreach ($dialog in 'MediaTypesDlg','TunerScanDlg','ShaderCombineDlg','PnSPresetsDlg','FavoriteAddDlg','HistoryDlg','PPageFileInfoSheet') {
+    $project = $project.Replace('<ClCompile Include="' + $dialog + '.cpp" />','')
+}
 $entries = ($catalog + $adapters | ForEach-Object { '<ClCompile Include="' + $_ + '" />' }) -join ''
 $project = $project.Replace('<ClCompile Include="host.cpp" />', $entries + '<ClCompile Include="host.cpp" />')
 $lib = "$root/target/x86_64-pc-windows-msvc/release/canopy.lib"

@@ -16,3 +16,6 @@ mod file_info;
 mod jump;
 #[cfg(any(test, feature = "native"))]
 mod timecode;
+
+#[cfg(all(test, not(feature = "native")))]
+mod pan_scan;

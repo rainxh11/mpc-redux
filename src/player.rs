@@ -16,10 +16,16 @@ use std::{
 };
 #[path = "about.rs"]
 mod about;
+#[path = "active_filters.rs"]
+mod active_filters;
 #[path = "capture.rs"]
 mod capture;
+#[path = "graph_reports.rs"]
+mod graph_reports;
 #[path = "library.rs"]
 mod library;
+#[path = "pan_scan.rs"]
+mod pan_scan;
 #[path = "panels.rs"]
 mod panels;
 #[path = "properties.rs"]
@@ -28,8 +34,14 @@ mod properties;
 mod resync;
 #[path = "sessions.rs"]
 mod sessions;
+#[path = "shader_selector.rs"]
+mod shader_selector;
 #[path = "shaders.rs"]
 mod shaders;
+#[path = "track_styles.rs"]
+mod track_styles;
+#[path = "tuner.rs"]
+mod tuner;
 
 #[builder]
 struct Services {
@@ -42,6 +54,8 @@ struct Services {
 enum Panel {
     None,
     More,
+    Tools,
+    Presets,
     Short,
     Link,
     GoTime,
@@ -78,6 +92,12 @@ enum Command {
     Resync,
     Capture,
     Shaders,
+    ShaderSelector,
+    ActiveFilters(Option<usize>),
+    TrackStyles,
+    Tuner,
+    PanScan,
+    Preset(usize),
     Cancel,
     Retry,
     CloseFile,
@@ -472,6 +492,9 @@ impl Player {
         }
     }
     fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = graph_reports::poll(&self.services.prefs, w, cx) {
+            self.show_notice(error.to_string());
+        }
         let active = w.is_window_active();
         if !self.services.prefs.read(cx).is_open(cx) {
             self.services.engine.release_settings();
@@ -829,6 +852,12 @@ impl Player {
             823 => Command::Resync,
             825 => Command::Capture,
             826 => Command::Shaders,
+            951 => Command::ActiveFilters(None),
+            0x20000..=0x2ffff => Command::ActiveFilters(Some((id - 0x20000) as usize)),
+            1039 => Command::ShaderSelector,
+            1172 => Command::TrackStyles,
+            974 => Command::Tuner,
+            0x10004 => Command::PanScan,
             824 => Command::Show(if matches!(self.panel, Panel::Playlist | Panel::Files) {
                 Panel::None
             } else {
@@ -975,6 +1004,42 @@ impl Player {
                     self.show_notice("Open the saved file to add this stream to Favorites.".into());
                 } else if let Err(e) = library::open(tab, self.services.prefs.clone(), w, cx) {
                     self.show_notice(e.to_string());
+                }
+            }
+            Command::ActiveFilters(index) => {
+                if let Err(e) = active_filters::open(self.services.prefs.clone(), w, cx, index) {
+                    self.show_notice(e.to_string())
+                }
+            }
+            Command::ShaderSelector => {
+                if let Err(e) = shader_selector::open(self.services.prefs.clone(), w, cx) {
+                    self.show_notice(e.to_string())
+                }
+            }
+            Command::TrackStyles => {
+                if let Err(e) = track_styles::open(self.services.prefs.clone(), w, cx) {
+                    self.show_notice(e.to_string())
+                }
+            }
+            Command::Tuner => {
+                if let Err(e) = tuner::open(
+                    self.services.prefs.clone(),
+                    self.services.engine.clone(),
+                    w,
+                    cx,
+                ) {
+                    self.show_notice(e.to_string())
+                }
+            }
+            Command::PanScan => pan_scan::open(
+                self.services.prefs.clone(),
+                self.services.engine.clone(),
+                w,
+                cx,
+            ),
+            Command::Preset(index) => {
+                if !pan_scan::activate(index) {
+                    self.show_notice("Unable to apply the selected preset.".into())
                 }
             }
             Command::About => about::open(self.services.prefs.clone(), w, cx),

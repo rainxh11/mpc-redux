@@ -163,6 +163,8 @@ static LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
         switch (LOWORD(w)) {
             case ID_VIEW_SUBRESYNC: case ID_VIEW_PLAYLIST:
             case ID_VIEW_CAPTURE: case ID_VIEW_SHADEREDITOR:
+            case ID_NAVIGATE_TUNERSCAN: case ID_SHADERS_SELECT:
+            case ID_MENU_FILTERS: case ID_SUBTITLES_STYLES:
                 return canopy_queue(LOWORD(w));
         }
     }

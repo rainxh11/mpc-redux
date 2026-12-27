@@ -188,6 +188,75 @@ impl Player {
         };
         let title = match self.panel {
             Panel::None => return div().into_any_element(),
+            Panel::Presets => {
+                rows.push((
+                    "chevron-left",
+                    "Playback tools".into(),
+                    String::new(),
+                    Command::Show(Panel::Tools),
+                ));
+                if self.state.load == 2 {
+                    for (i, name) in pan_scan::presets().into_iter().enumerate() {
+                        rows.push(("position", name, String::new(), Command::Preset(i)));
+                    }
+                }
+                rows.push((
+                    "edit",
+                    "Edit presets".into(),
+                    String::new(),
+                    Command::PanScan,
+                ));
+                "Pan and scan"
+            }
+            Panel::Tools => {
+                rows.extend([
+                    (
+                        "chip",
+                        "Active filters".into(),
+                        hint("951"),
+                        Command::ActiveFilters(None),
+                    ),
+                    (
+                        "chevron-left",
+                        "Player".into(),
+                        String::new(),
+                        Command::Show(Panel::More),
+                    ),
+                    (
+                        "layers",
+                        "Select shaders".into(),
+                        hint("1039"),
+                        Command::ShaderSelector,
+                    ),
+                    (
+                        "shaders",
+                        "Shader editor".into(),
+                        hint("826"),
+                        Command::Shaders,
+                    ),
+                    (
+                        "position",
+                        "Pan and scan".into(),
+                        String::new(),
+                        Command::Show(Panel::Presets),
+                    ),
+                    (
+                        "type",
+                        "Subtitle styles".into(),
+                        hint("1172"),
+                        Command::TrackStyles,
+                    ),
+                    (
+                        "resync",
+                        "Subtitle timing".into(),
+                        hint("823"),
+                        Command::Resync,
+                    ),
+                    ("capture", "Capture".into(), hint("825"), Command::Capture),
+                    ("network", "Tuner scan".into(), hint("974"), Command::Tuner),
+                ]);
+                "Playback tools"
+            }
             Panel::More | Panel::Short => {
                 rows.push((
                     "folder",
@@ -293,21 +362,12 @@ impl Player {
                     if self.state.load == 2 && self.state.duration > 0 {
                         rows.push(("goto", "Go to position".into(), hint("893"), Command::GoTo));
                     }
-                    rows.extend([
-                        (
-                            "resync",
-                            "Subtitle timing".into(),
-                            hint("823"),
-                            Command::Resync,
-                        ),
-                        ("capture", "Capture".into(), hint("825"), Command::Capture),
-                        (
-                            "shaders",
-                            "Shader editor".into(),
-                            hint("826"),
-                            Command::Shaders,
-                        ),
-                    ]);
+                    rows.push((
+                        "layers",
+                        "Playback tools".into(),
+                        String::new(),
+                        Command::Show(Panel::Tools),
+                    ));
                 }
                 rows.push((
                     "settings",

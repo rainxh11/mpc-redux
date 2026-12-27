@@ -258,7 +258,7 @@ impl Reports {
             (!selected.is_empty()).then_some((
                 selected,
                 HighlightStyle {
-                    background_color: Some(rgb(t.accent).opacity(0.32)),
+                    background_color: Some(rgb(t.accent).opacity(0.32).into()),
                     ..Default::default()
                 },
             )),
