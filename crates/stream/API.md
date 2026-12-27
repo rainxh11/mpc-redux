@@ -1,0 +1,15 @@
+# mpc-stream API
+
+`StreamService::new()` starts background work. `send(&self, request: Request)` queues a request without waiting; `poll(&self) -> Option<Event>` retrieves one pending event without waiting. Dropping the service cancels active work. Requests and events are owned values and can be passed across threads.
+
+- `Request::Open { source: String }`: source is a magnet URI, HTTP(S) torrent URL, or local `.torrent` path. Replaces any prior session.
+- `Request::SelectVideo { id: usize }`: select an entry from `Event::Opened`.
+- `Request::DownloadSubtitle { id: usize }`: download a listed subtitle to a local temporary path.
+- `Request::Cancel`: stop and remove the current session.
+- `Event::Opened { entries: Vec<Entry> }`: entries have `id: usize`, `name: String`, `bytes: u64`, and `kind: EntryKind` (`Video` or `Subtitle`). IDs are valid only for the current session.
+- `Event::PlaybackReady { id: usize, url: String, bytes: u64 }`: the loopback URL is a per-session secret and supports HTTP byte ranges.
+- `Event::VerifiedSpans { id: usize, spans: Vec<Span> }`: `Span { start: u64, end: u64 }` uses file-relative byte offsets, start inclusive and end exclusive.
+- `Event::SubtitleReady { id: usize, path: PathBuf }`.
+- `Event::Cancelled` and `Event::Error { message: String }`.
+
+Events may arrive asynchronously. Cancel invalidates all previous IDs, URLs and temporary paths.

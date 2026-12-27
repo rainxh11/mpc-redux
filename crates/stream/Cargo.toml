@@ -1,0 +1,13 @@
+[package]
+name = "mpc-stream"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+librqbit = { version = "9.1", default-features = false, features = ["default-tls"] }
+rand = "0.9"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs"] }
+tokio-util = { version = "0.7", features = ["io"] }
