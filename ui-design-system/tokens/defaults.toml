@@ -1,0 +1,14 @@
+version = 1
+[appearance]
+palette = "canopy"
+acrylic_opacity = 0.78
+chapter_markers = true
+seek_previews = true
+reduce_motion = false
+reduce_transparency = false
+
+[player]
+skip_seconds = 10
+auto_hide_ms = 2200
+preview_delay_ms = 110
+preview_cache_mib = 16

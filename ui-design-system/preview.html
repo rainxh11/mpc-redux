@@ -1,0 +1,182 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Canopy • Palette studio</title>
+<style>
+@font-face{font-family:Clock;src:url(fonts/JetBrainsMonoNerdFontMono-Regular.ttf)}
+*{box-sizing:border-box}body{margin:0;background:var(--base);color:var(--text);font:15px 'Segoe UI',sans-serif}main{max-width:1060px;margin:6vh auto;padding:24px}h1{font-weight:550;letter-spacing:-1px}p{color:var(--muted)}article{display:grid;grid-template-columns:1.45fr 1fr;gap:20px}section,aside{padding:24px;background:var(--panel);border-radius:14px}aside{display:grid;grid-template-columns:1fr 1fr;gap:8px}button{font:inherit;cursor:pointer;background:var(--raised);color:inherit;border:1px solid var(--edge);padding:14px 10px;border-radius:8px;text-align:left}button[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:-2px}button[aria-pressed=true]:after{content:' ✓';color:var(--accent)}button:focus-visible{outline:2px dashed var(--text);outline-offset:2px}i{display:inline-block;width:16px;height:16px;border:1px solid #8888;border-radius:100%;margin-right:-3px}header{margin-bottom:8px}div{background:var(--scrim);color:white;padding:20px;border-radius:12px;margin:16px 0}output,code,b{font:14px/20px Clock,monospace;font-variant-ligatures:none}input{width:100%;margin:0;accent-color:var(--videoAccent);cursor:pointer}label{display:block;position:relative}em{position:absolute;top:1px;height:17px;width:2px;background:white;pointer-events:none;box-shadow:0 0 2px black}b{display:block;width:fit-content;background:var(--videoAccent);color:var(--videoInk);padding:3px 9px;border-radius:8px;margin:0 auto 12px}footer{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}code{font-size:12px}strong{color:var(--accent)}@media(max-width:820px){article{grid-template-columns:1fr}main{margin:0;padding:12px}section,aside{padding:12px}}
+</style>
+<main><strong>MPC-BE / GPUI</strong><h1>Palette studio</h1><p>Choose a palette and scrub the sample timeline to compare timestamp legibility.</p>
+<article><section><strong id=titleText></strong><div><b>20:41</b><output id=clock></output><label><input aria-label="Elapsed seconds" id=seek type=range min=0 max=2068 value=797><em style="left:19%"></em><em style="left:39%"></em><em style="left:60%"></em><em style="left:80%"></em></label></div><footer></footer></section><aside aria-label="Color palette"></aside></article><p>JetBrainsMono Nerd Font Mono · Regular · 14 px &nbsp; <code>00:00:00 / 01:11:11 &nbsp; 08:08:08 / 88:88:88</code></p></main>
+<script>
+const themes={
+  "canopy": {
+    "base": "#0B1710",
+    "panel": "#14271B",
+    "raised": "#21392A",
+    "text": "#F5FCF7",
+    "muted": "#C1D7C9",
+    "accent": "#91F5BD",
+    "onAccent": "#082415",
+    "edge": "#64997A",
+    "name": "Canopy",
+    "light": false,
+    "videoAccent": "#91F5BD",
+    "videoInk": "#07100D",
+    "videoText": "#FFFFFF",
+    "scrim": "#0B1710"
+  },
+  "slate": {
+    "base": "#121416",
+    "panel": "#212428",
+    "raised": "#30353A",
+    "text": "#FAFBFC",
+    "muted": "#CFD3DA",
+    "accent": "#EEF1F5",
+    "onAccent": "#17191C",
+    "edge": "#858B92",
+    "name": "Slate",
+    "light": false,
+    "videoAccent": "#EEF1F5",
+    "videoInk": "#07100D",
+    "videoText": "#FFFFFF",
+    "scrim": "#121416"
+  },
+  "fjord": {
+    "base": "#0D172B",
+    "panel": "#182B49",
+    "raised": "#294161",
+    "text": "#F4F7FF",
+    "muted": "#C2D2EF",
+    "accent": "#C3B3FF",
+    "onAccent": "#211945",
+    "edge": "#829DC8",
+    "name": "Fjord",
+    "light": false,
+    "videoAccent": "#C3B3FF",
+    "videoInk": "#07100D",
+    "videoText": "#FFFFFF",
+    "scrim": "#0D172B"
+  },
+  "ember": {
+    "base": "#20130F",
+    "panel": "#352017",
+    "raised": "#4C3022",
+    "text": "#FFF7F0",
+    "muted": "#E9CDB9",
+    "accent": "#FFB476",
+    "onAccent": "#381B05",
+    "edge": "#B38767",
+    "name": "Ember",
+    "light": false,
+    "videoAccent": "#FFB476",
+    "videoInk": "#07100D",
+    "videoText": "#FFFFFF",
+    "scrim": "#20130F"
+  },
+  "porcelain": {
+    "base": "#E9F1FA",
+    "panel": "#F8FBFF",
+    "raised": "#E3ECF7",
+    "text": "#0E1B2D",
+    "muted": "#43556D",
+    "accent": "#0754D1",
+    "onAccent": "#FFFFFF",
+    "edge": "#6C809A",
+    "name": "Porcelain",
+    "light": true,
+    "videoAccent": "#86C1FF",
+    "videoInk": "#07100D",
+    "videoText": "#FFFFFF",
+    "scrim": "#10141C"
+  },
+  "orbit": {
+    "base": "#0B0E11",
+    "panel": "#171B20",
+    "raised": "#272E35",
+    "text": "#F5F8FB",
+    "muted": "#C4CDD5",
+    "accent": "#D6FF32",
+    "onAccent": "#151B02",
+    "edge": "#758393",
+    "name": "Orbit",
+    "light": false,
+    "videoAccent": "#D6FF32",
+    "videoInk": "#07100D",
+    "videoText": "#FFFFFF",
+    "scrim": "#0B0E11"
+  },
+  "iris": {
+    "base": "#20172D",
+    "panel": "#302340",
+    "raised": "#48335C",
+    "text": "#FBF6FF",
+    "muted": "#E0CCF3",
+    "accent": "#D69CFF",
+    "onAccent": "#2B0C43",
+    "edge": "#A788BD",
+    "name": "Iris",
+    "light": false,
+    "videoAccent": "#D69CFF",
+    "videoInk": "#07100D",
+    "videoText": "#FFFFFF",
+    "scrim": "#20172D"
+  },
+  "signal": {
+    "base": "#101215",
+    "panel": "#1D2126",
+    "raised": "#2D323A",
+    "text": "#F8F9FA",
+    "muted": "#CDD2DA",
+    "accent": "#FF7779",
+    "onAccent": "#310609",
+    "edge": "#88919F",
+    "name": "Signal",
+    "light": false,
+    "videoAccent": "#FF7779",
+    "videoInk": "#07100D",
+    "videoText": "#FFFFFF",
+    "scrim": "#101215"
+  },
+  "mist": {
+    "base": "#F7ECF0",
+    "panel": "#FFF9FB",
+    "raised": "#F4E4EB",
+    "text": "#291820",
+    "muted": "#694959",
+    "accent": "#963E5B",
+    "onAccent": "#FFFFFF",
+    "edge": "#95717F",
+    "name": "Mist",
+    "light": true,
+    "videoAccent": "#FFB9D0",
+    "videoInk": "#07100D",
+    "videoText": "#FFFFFF",
+    "scrim": "#10141C"
+  },
+  "tide": {
+    "base": "#06191E",
+    "panel": "#0B2B33",
+    "raised": "#123E49",
+    "text": "#EFFEFF",
+    "muted": "#B7DBE1",
+    "accent": "#50EBF3",
+    "onAccent": "#02272B",
+    "edge": "#629BA7",
+    "name": "Tide",
+    "light": false,
+    "videoAccent": "#50EBF3",
+    "videoInk": "#07100D",
+    "videoText": "#FFFFFF",
+    "scrim": "#06191E"
+  }
+};
+const dot=c=>'<i style="background:'+c+'"></i>';
+for(let t of Object.values(themes)){
+ let button=document.createElement('button');button.innerHTML='<header>'+[t.base,t.edge,t.accent].map(dot).join('')+'</header>'+t.name;
+ button.onclick=()=>{for(let [k,v] of Object.entries(t))document.body.style.setProperty('--'+k,v);
+ document.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x===button));
+ titleText.textContent=t.name+' / '+(t.light?'Light':'Dark');
+ document.querySelector('footer').innerHTML=Object.entries(t).slice(0,8).map(([k,v])=>'<code>'+dot(v)+' '+k+' '+v+'</code>').join('')};
+ document.querySelector('aside').append(button)
+}
+seek.oninput=()=>clock.textContent=[Math.floor(seek.value/60),seek.value%60].map(x=>String(x).padStart(2,'0')).join(':')+' / 34:28';
+seek.oninput();document.querySelector('button').click()
+</script></html>
