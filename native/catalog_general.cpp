@@ -43,6 +43,12 @@ void catalog_general(Catalog& c)
     c.group = L"Player";
     c.choice(L"general.instances", L"Multiple instances", s.iMultipleInst, d.iMultipleInst,
         {L"Force a single process", L"Use same process for every file", L"New process for every file"}, [&s](int v) { if (s.iMultipleInst != v && CPPageFormats::ShellExtExists()) { CRegKey key; if (ERROR_SUCCESS == key.Create(HKEY_CURRENT_USER, shellExtKeyName)) { key.SetDWORDValue(IDS_RS_MULTIINST, v); key.Close(); } if (ERROR_SUCCESS == key.Create(HKEY_LOCAL_MACHINE, shellExtKeyName)) key.SetDWORDValue(IDS_RS_MULTIINST, v); } s.iMultipleInst = v; return CString(); });
+    c.choice(L"general.topmost", L"Always on top", s.iOnTop, d.iOnTop,
+        {L"Never", L"Always", L"While playing", L"While playing video"}, [f](int mode) {
+            if (!f) return CString(L"The player window is unavailable.");
+            f->SetAlwaysOnTop(mode);
+            return CString();
+        });
     c.choice(L"general.title", L"Title bar text", s.iTitleBarTextStyle, d.iTitleBarTextStyle,
         {L"None", L"File name", L"Title", L"Full path"}, [&s, f](int v) { s.iTitleBarTextStyle = v; CatalogGeneral::title(f); return CString(); });
     c.choice(L"general.seektext", L"Seek bar text", s.iSeekBarTextStyle, d.iSeekBarTextStyle,

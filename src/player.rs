@@ -656,9 +656,11 @@ impl Player {
             },
             Command::Page(page) => {
                 self.refresh(true, cx);
-                if let Err(e) =
-                    Store::dialog_owner(w).open_settings(self.services.prefs.clone(), Some(page), cx)
-                {
+                if let Err(e) = Store::dialog_owner(w).open_settings(
+                    self.services.prefs.clone(),
+                    Some(page),
+                    cx,
+                ) {
                     self.error = e.to_string()
                 }
             }

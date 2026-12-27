@@ -57,6 +57,62 @@ def dimensions(hwnd):
     return rect.right, rect.bottom
 
 
+def check_dialog_order(folder, clip):
+    """Exercise the Windows owner chain in both topmost and normal modes."""
+    profile = folder / "MPC-REDUX.ini"
+    env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
+    for pinned in [1, 0]:
+        profile.write_text(f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\nOnTop={pinned}\n", encoding="utf-16")
+        proc = subprocess.Popen([str(folder / "MPC-REDUX.exe"), "/new", str(clip)], cwd=folder, env=env)
+        try:
+            def find(query):
+                return next((h for h, cls, title in windows(proc.pid) if query(cls, title)), None)
+            frame = wait_for(lambda: find(lambda cls, _: cls == "MPC-BE"))
+            player = wait_for(lambda: find(lambda cls, title: cls == "Zed::Window" and title.endswith(" · MPC-REDUX")))
+            topmost = lambda h: bool(USER.GetWindowLongW(h, -20) & 8)
+            time.sleep(.4)
+            assert topmost(player) == bool(pinned), (pinned, windows(proc.pid))
+            for cmd, name in [(815, "Settings"), (943, "About MPC-REDUX")]:
+                for repeat in range(2):
+                    USER.PostMessageW(frame, 0x111, cmd, 0)
+                    dialog = wait_for(lambda: find(lambda cls, title: cls == "Zed::Window" and title == name))
+                    time.sleep(.5)
+                    assert USER.GetWindow(dialog, 4) == player, f"{name} has the wrong owner"
+                    assert topmost(dialog) == bool(pinned), f"{name} has the wrong z-order band"
+                    ordered = [h for h, cls, title in windows(proc.pid)]
+                    assert ordered.index(dialog) < ordered.index(player), (name, pinned, windows(proc.pid))
+                    assert topmost(player) == bool(pinned)
+                    if repeat == 0:
+                        USER.SetWindowPos(player, -1 if pinned else 0, 0, 0, 0, 0, 3 | 16)
+                # Change always-on-top through MPC-BE while the dialog is open.
+                for mode in [1 - pinned, pinned]:
+                    USER.PostMessageW(frame, 0x111, 883 + mode, 0)
+                    wait_for(lambda: topmost(player) == bool(mode) and topmost(dialog) == bool(mode))
+                    order = [h for h, _, _ in windows(proc.pid)]
+                    assert order.index(dialog) < order.index(player)
+                USER.PostMessageW(dialog, 16, 0, 0)
+                wait_for(lambda: not USER.IsWindow(dialog))
+                assert topmost(player) == bool(pinned)
+            # Reopening either dialog must also bring it above its sibling.
+            dialogs = {}
+            for cmd, name in [(815, "Settings"), (943, "About MPC-REDUX"), (815, "Settings")]:
+                USER.PostMessageW(frame, 0x111, cmd, 0)
+                handle = wait_for(lambda: find(lambda cls, title: cls == "Zed::Window" and title == name))
+                assert dialogs.setdefault(name, handle) == handle
+                wait_for(lambda: windows(proc.pid)[0][0] == handle)
+                assert topmost(handle) == bool(pinned)
+            for dialog in dialogs.values():
+                USER.PostMessageW(dialog, 16, 0, 0)
+                wait_for(lambda: not USER.IsWindow(dialog))
+            USER.PostMessageW(player, 16, 0, 0)
+            assert proc.wait(15) == 0
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait()
+    print("About and Settings open and reopen above pinned and unpinned playback")
+
+
 def verify_settings(path):
     # Read actual descriptors from the statically linked Windows app, so source
     # encoding and native-side enumeration are covered as well as the UI.
@@ -81,6 +137,8 @@ def verify_settings(path):
         assert set(groups) <= actual, (page, set(groups) - actual)
     assert all(group == "Advanced" for page, _, group, _, _ in rows if page == "Advanced")
     assert len([r for r in rows if r[2]=="Mouse" and int(r[4])>100]) == 28
+    builtins = [r for r in rows if r[2]=="Internal filters"]
+    assert len(builtins) > 30 and all(" properties" not in r[3] for r in builtins)
     assert len([r for r in rows if r[2]=="On-screen display"]) >= 12
     assert {"Font family", "Font weight", "Font size", "Font character set", "Primary color",
             "Outline color", "Default text encoding"} <= {r[3] for r in rows if r[0]=="Subtitles"}
@@ -228,6 +286,8 @@ def main():
         run_player(folder, clip, mouse=True)
         print(f"Local video, Enter fullscreen and restore, mouse, {verify_settings(folder / 'settings.tsv')} settings and clean exit passed")
         profile.write_text(initial, encoding="utf-16")
+        check_dialog_order(folder, clip)
+        profile.write_text(initial, encoding='utf-16')
         for ranged in (True, False):
             check_http(folder, clip, ranged)
         if args.sample:
