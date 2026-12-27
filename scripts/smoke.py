@@ -102,6 +102,12 @@ def check_dialog_order(folder, clip):
                 assert dialogs.setdefault(name, handle) == handle
                 wait_for(lambda: windows(proc.pid)[0][0] == handle)
                 assert topmost(handle) == bool(pinned)
+            for mode in [1 - pinned, pinned]:
+                USER.PostMessageW(frame, 0x111, 883 + mode, 0)
+                wait_for(lambda: all(topmost(h) == bool(mode) for h in [player, *dialogs.values()]))
+                ordered = [h for h, _, _ in windows(proc.pid)]
+                for h in dialogs.values():
+                    assert USER.GetWindow(h, 4) == player and ordered.index(h) < ordered.index(player)
             for dialog in dialogs.values():
                 USER.PostMessageW(dialog, 16, 0, 0)
                 wait_for(lambda: not USER.IsWindow(dialog))
@@ -158,8 +164,24 @@ def check_tool_windows(folder, clip, initial):
             wait_for(lambda: windows(proc.pid)[0][0] == dialog)
             assert USER.GetWindow(dialog, 4) == player, name
             assert USER.GetWindowLongW(dialog, -20) & 8, name
+            if name == "Capture":
+                time.sleep(.5)
+                width, height = dimensions(dialog)
+                scale = USER.GetDpiForWindow(dialog) / 96
+                point = width // 2 - round(55 * scale) + ((height // 2 + round(97 * scale)) << 16)
+                for msg in (0x200, 0x201, 0x202):
+                    USER.PostMessageW(dialog, msg, int(msg == 0x201), point)
+                settings = wait_for(lambda: find("Settings"))
+                wait_for(lambda: windows(proc.pid)[0][0] == settings)
+                assert USER.GetWindow(settings, 4) == player, "Settings was owned by Capture"
             USER.PostMessageW(frame, 0x111, cmd, 0)
             wait_for(lambda: not USER.IsWindow(dialog))
+            if name == "Capture":
+                assert USER.IsWindowVisible(settings) and USER.GetWindowLongW(settings, -20) & 8
+                assert USER.GetWindow(settings, 4) == player
+                USER.PostMessageW(settings, 16, 0, 0)
+                wait_for(lambda: not USER.IsWindow(settings))
+                print("Device settings remained open above pinned playback after closing Capture")
             print(f"{name} toggle passed")
         USER.PostMessageW(player, 16, 0, 0)
         assert proc.wait(15) == 0
