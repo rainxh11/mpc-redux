@@ -82,7 +82,7 @@ For a new release, use matching versions in the player and installer Cargo manif
 
 ## Checks
 
-To run the appearance, picker, torrent, hotkey, click latency and subtitle comparison checks on a secondary monitor, set `$env:MPC_TEST_SECONDARY = "1"` in PowerShell before running them. Each uses a temporary player profile and verifies the selected display. The checks stop if no secondary monitor is available. Use `Remove-Item Env:MPC_TEST_SECONDARY` to restore default placement.
+To run the appearance, picker, torrent, hotkey, GPU, click latency and subtitle comparison checks on a secondary monitor, set `$env:MPC_TEST_SECONDARY = "1"` in PowerShell before running them. Each uses a temporary player profile and verifies the selected display. The checks stop if no secondary monitor is available. Use `Remove-Item Env:MPC_TEST_SECONDARY` to restore default placement.
 
 ```powershell
 cargo test --workspace --locked --lib --tests
@@ -101,7 +101,11 @@ python -B scripts/check-click-latency.py
 
 The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes actions under a temporary registry key, leaving Windows file associations unchanged.
 
-The click check times synchronous mouse-down handling and independently reads playback state through MPC-BE’s localhost status page before releasing the button. Use `--sample PATH` for a local video or `--baseline --player PATH` to measure an older build that waits for release. The optional `--marker` check requires MinGW-w64 g++ and an unobstructed secondary display. It compares GPUI presses with direct native commands using DXGI desktop presentation timestamps and a small changing patch in a 60 fps test clip. These timings include compositor latency and exclude physical mouse and monitor response.
+The click check times synchronous mouse-down handling and independently reads playback state through MPC-BE’s localhost status page before releasing the button. Use `--sample PATH` for a local video or `--baseline --player PATH` to measure an older build that waits for release.
+
+For visible response, run `python -B scripts/check-click-latency.py --marker --audio --fps 60 --renderer mpcvr` with MinGW-w64 g++ and an unobstructed secondary display. The test clip encodes a frame number in six bars between black and white reference bars. DXGI presentation timestamps show how many frames advanced after pause and when the first new frame appeared after resume. A two-second uninterrupted sample reports any missing numbers, including frames the capture process missed. These timings include compositor latency and exclude physical mouse and monitor response. Omit `--audio` to remove the silent audio track. Use `--fps 24` or `--fps 30` for other frame rates.
+
+Both the click and subtitle comparison checks accept `--renderer evr-cp` for the built-in EVR custom presenter or `--renderer mpcvr` for MPC Video Renderer. The latter requires the registered 64-bit filter. The click check uses the player's default renderer when unspecified. The subtitle comparison defaults to MPC Video Renderer.
 
 Run `python scripts/compare-subtitles.py --reference PATH_TO_ORIGINAL_EXE` with an unmodified MPC-BE 1.9.3 executable to compare captured frames from both players. It generates a silent clip with embedded SRT, then tests a CP1256 sidecar, positioned ASS, VobSub, Blu-ray PGS, Matroska subtitles and timed LRC captions. For the two bitmap formats and Matroska it cycles twice between the embedded and external tracks to catch duplicate entries. It compares source and fullscreen frames, checks visibility, track selection, timing, size and position commands, and verifies that showing or hiding the controls leaves subtitle placement unchanged in both windowed and fullscreen playback. The timing test edits two cues on a disposable sidecar, verifies interpolation and undo from captured pixels, and checks both time and frame entry. Run just that test with `--editor-only`. Use `--output NEW_DIRECTORY` to retain the comparison images.
 

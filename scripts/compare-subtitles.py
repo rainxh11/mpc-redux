@@ -5,6 +5,8 @@ Run against the same Windows monitor and renderer. No desktop capture or system
 key presses are involved. Every command targets one of our own child processes.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -101,7 +103,9 @@ def pgs_fixture(media):
         + segment(0x16, video + bytes([0, 1, 0, 0, 0, 0]), 58) + segment(0x80, seconds=58))
 
 
+@cache
 def pixels(image):
+    # Each completed snapshot has its own immutable path in a new directory.
     rgb = subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", str(image),
                                    "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
     width, height = struct.unpack(">II", image.read_bytes()[16:24])
@@ -109,13 +113,13 @@ def pixels(image):
     return width, height, sha256(rgb).hexdigest()
 
 
-def capture(folder, binary, media, redux, profile="", commands=None, extra=()):
+def capture(folder, binary, media, redux, profile="", commands=None, extra=(), *, renderer):
     folder.mkdir()
     exe = folder / binary.name
     shutil.copyfile(binary, exe)
     ini = (f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}SnapShotPath={folder}\\\nSnapShotExt=.png\n"
            "SnapShotSubtitles=1\nShowOSD=0\nEnableSubtitles=1\nKeepHistory=0\n"
-           f"PrioritizeExternalSubtitles=1\n{profile}\n[Video]\nVideoRenderer=5\n")
+           f"PrioritizeExternalSubtitles=1\n{profile}\n[Video]\nVideoRenderer={renderer}\n")
     exe.with_suffix(".ini").write_text(ini, encoding="utf-16")
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
     proc = subprocess.Popen([str(exe), "/new", str(media), *map(str, extra)], env=env, cwd=folder)
@@ -253,6 +257,18 @@ def capture(folder, binary, media, redux, profile="", commands=None, extra=()):
                 f"Expected {fullscreen}, got {dimensions(ui)}")
             snapshot(name, True)
             snapshot(name + "-source")
+            if renderer == 3 and action in (24000, 24001):
+                # EVR repaints the paused frame at its old subtitle timestamp.
+                # Compare that repaint above, then let the next samples pick up
+                # the changed delay. The generated video is visually constant.
+                command(887)
+                time.sleep(.5)
+                command(888)
+                time.sleep(.35)
+                if redux:
+                    hide_controls()
+                snapshot(name + "-resumed", True)
+                snapshot(name + "-resumed-source")
         USER.PostMessageW(ui, 16, 0, 0)
         assert proc.wait(12) == 0
     finally:
@@ -261,17 +277,21 @@ def capture(folder, binary, media, redux, profile="", commands=None, extra=()):
             proc.wait()
 
 
-def compare(folder, reference, player, media, profile="", commands=None, extra=()):
+def compare(folder, reference, player, media, profile="", commands=None, extra=(), *, renderer):
     folder.mkdir()
     original = folder / "reference"
     port = folder / "redux"
-    capture(original, reference, media, False, profile, commands)
-    capture(port, player, media, True, profile, commands, extra)
-    for image in sorted(original.glob("*.png")):
-        expected = pixels(image)
-        actual = pixels(port / image.name)
-        print(folder.name, image.stem, expected[:2], expected[2][:12], actual[:2], actual[2][:12], flush=True)
-        assert expected == actual, f"{folder.name}/{image.name} differs"
+    capture(original, reference, media, False, profile, commands, renderer=renderer)
+    capture(port, player, media, True, profile, commands, extra, renderer=renderer)
+    images = sorted(original.glob("*.png"))
+    assert images, f"No reference frames for {folder.name}"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for image in images:
+            reference_frame = pool.submit(pixels, image)
+            actual = pixels(port / image.name)
+            expected = reference_frame.result()
+            print(folder.name, image.stem, expected[:2], expected[2][:12], actual[:2], actual[2][:12], flush=True)
+            assert expected == actual, f"{folder.name}/{image.name} differs"
     assert pixels(port / "controls.png") == pixels(port / "active.png"), (
         "Hiding the GPUI transport moved the caption")
     for suffix in ["", "-source"]:
@@ -281,7 +301,7 @@ def compare(folder, reference, player, media, profile="", commands=None, extra=(
         assert on == pixels(original / f"restored{suffix}.png"), "Toggling subtitles changed the image"
 
 
-def check_selection(root, reference, player, media):
+def check_selection(root, reference, player, media, renderer):
     # Stock auto-loads each sidecar. Select it explicitly as well in Redux.
     # A duplicate would add a third stop when cycling with S.
     cycle = [("active", 0, 0), ("embedded", 954, ord("S")), ("sidecar", 954, ord("S")),
@@ -289,7 +309,7 @@ def check_selection(root, reference, player, media):
              ("off", 956, ord("W")), ("restored", 956, ord("W"))]
     def cycle_file(name, ext):
         caption = media.with_suffix(ext)
-        compare(root / name, reference, player, media, commands=cycle, extra=[caption])
+        compare(root / name, reference, player, media, commands=cycle, extra=[caption], renderer=renderer)
         source = root / name / "reference"
         assert pixels(source / "active.png") != pixels(source / "embedded.png")
         assert pixels(source / "embedded.png") == pixels(source / "embedded-again.png")
@@ -308,11 +328,11 @@ def check_selection(root, reference, player, media):
     cycle_file("matroska", ".mks")
     timed = media.with_suffix(".lrc")
     timed.write_text("[00:00.00]Timed caption\n[00:58.00]End\n", encoding="utf-8-sig")
-    compare(root / "timed", reference, player, media, extra=[timed])
+    compare(root / "timed", reference, player, media, extra=[timed], renderer=renderer)
     assert pixels(root / "timed/reference/active.png") != pixels(root / "bitmap/reference/embedded.png")
 
 
-def verify_editor(root, player, media):
+def verify_editor(root, player, media, renderer):
     sidecar = media.with_suffix(".srt")
     data = ("1\n00:00:10,000 --> 00:00:17,000\nFirst anchor\n\n"
             "2\n00:00:20,000 --> 00:00:26,000\nSecond caption\n").encode("utf-8-sig")
@@ -320,7 +340,7 @@ def verify_editor(root, player, media):
     for frame in [False, True]:
         output = root / ("frame-entry" if frame else "time-entry")
         settings = "UseSubresync=0\n[Dialogs\\GoTo]\nLastTimeFmt=" + str(int(frame))
-        capture(output, player, media, True, settings, "editor")
+        capture(output, player, media, True, settings, "editor", renderer=renderer)
         assert sidecar.read_bytes() == data, "Editing changed the original subtitle file"
         images = {f.stem: pixels(f) for f in output.glob("*.png")}
         assert images["before"] == images["undo"]
@@ -337,20 +357,22 @@ def main():
     parser.add_argument("--player", type=Path, default=ROOT / "target/player/MPC-REDUX.exe")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--editor-only", action="store_true")
+    parser.add_argument("--renderer", choices=["mpcvr", "evr-cp"], default="mpcvr")
     args = parser.parse_args()
+    renderer = {"mpcvr": 5, "evr-cp": 3}[args.renderer]
     with tempfile.TemporaryDirectory(prefix="redux-frames-") as tmp:
         root = Path(tmp)
         if args.output:
             root = args.output.resolve()
             root.mkdir(parents=True)
         media = fixture(root)
-        verify_editor(root, args.player, media)
+        verify_editor(root, args.player, media, renderer)
         if args.editor_only:
             return
         placement = [("active", 0, 0), ("up", 1100, 0), ("left", 1102, 0),
                      ("reset", 1104, 0), ("larger", 1108, 0), ("smaller", 1107, 0),
                      ("off", 956, ord("W")), ("restored", 956, ord("W"))]
-        compare(root / "embedded", args.reference, args.player, media, commands=placement)
+        compare(root / "embedded", args.reference, args.player, media, commands=placement, renderer=renderer)
         source = root / "embedded/reference"
         original = pixels(source / "active.png")
         assert len({original, pixels(source / "up.png"), pixels(source / "left.png")}) == 3
@@ -364,12 +386,16 @@ def main():
         srt.write_bytes("1\n00:00:00,000 --> 00:00:58,000\nرحلة إلى الجزائر\nCafé à Alger\n".encode("cp1256"))
         compare(root / "sidecar", args.reference, args.player, media,
                 f"SPDefaultStyle={STYLE}\nSubtitleDefaultCodePage=1256\nSubtitleAutoDetectCodePage=0\n"
-                "SPOverridePlacement=1\nSPHorPos=42\nSPVerPos=74\nSubDelayInterval=10000", alternate)
+                "SPOverridePlacement=1\nSPHorPos=42\nSPVerPos=74\nSubDelayInterval=10000", alternate,
+                renderer=renderer)
         source = root / "sidecar/reference"
         assert pixels(source / "active.png") != pixels(source / "embedded.png")
         assert pixels(source / "sidecar.png") == pixels(source / "active.png")
-        assert pixels(source / "later.png") == pixels(source / "off.png")
-        assert pixels(source / "earlier.png") == pixels(source / "active.png")
+        suffix = "-resumed" if renderer == 3 else ""
+        # Check timing on the displayed image. The source snapshot has its own
+        # composition path and is compared pixel for pixel with stock above.
+        assert pixels(source / f"later{suffix}.png") == pixels(source / "off.png")
+        assert pixels(source / f"earlier{suffix}.png") == pixels(source / "active.png")
         srt.unlink()
         media.with_suffix(".ass").write_text(
             "[Script Info]\nScriptType: v4.00+\nPlayResX: 960\nPlayResY: 540\n"
@@ -380,10 +406,10 @@ def main():
             "1,2,3,2,10,10,10,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, "
             "MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:58.00,Default,,0,0,0,,"
             "{\\pos(420,155)\\frz-7}Caption test\\N{\\i1}Café à Alger\n", encoding="utf-8-sig")
-        compare(root / "authored", args.reference, args.player, media)
+        compare(root / "authored", args.reference, args.player, media, renderer=renderer)
         assert pixels(root / "authored/reference/active.png") != pixels(root / "embedded/reference/active.png")
         media.with_suffix(".ass").unlink()
-        check_selection(root, args.reference, args.player, media)
+        check_selection(root, args.reference, args.player, media, renderer)
         print("All source and fullscreen pixel comparisons passed.")
 
 

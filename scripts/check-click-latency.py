@@ -14,7 +14,7 @@ import time
 from smoke import ROOT, USER, check_display, dimensions, display_settings, wait_for, windows
 
 
-def run(folder, binary, clip, baseline, count, bindings="", marker=None):
+def run(folder, binary, clip, baseline, count, bindings="", marker=None, renderer=None, fps=60):
     folder.mkdir()
     exe = folder / "MPC-REDUX.exe"
     shutil.copy2(binary, exe)
@@ -25,7 +25,8 @@ def run(folder, binary, clip, baseline, count, bindings="", marker=None):
         f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nShowOSD=1\n"
         "WindowModeStartup=2\nSpecifiedWindowSize=1200;680\n"
         f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
-        "[Mouse]\n" + bindings, encoding="utf-16")
+        "[Mouse]\n" + bindings + (f"[Video]\nVideoRenderer={renderer}\n" if renderer else ""),
+        encoding="utf-16")
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
     proc = subprocess.Popen([str(exe), "/new", str(clip)], cwd=folder, env=env)
     ui = None
@@ -125,11 +126,18 @@ def run(folder, binary, clip, baseline, count, bindings="", marker=None):
         if marker:
             test = subprocess.run([str(marker), str(ui), str(count // 2), str(proc.pid), str(frame)],
                                   text=True, stdout=subprocess.PIPE, check=True, timeout=15 + count)
+            steady, changes, gaps = test.stdout.splitlines()[0].split()
+            assert steady == "steady" and int(changes) > 0, "Could not read the frame counter"
+            print(f"Continuous playback (2 s at {fps} fps) observed {changes} frame changes, "
+                  f"{gaps} missing frame numbers")
             for path in ("GPUI", "native"):
                 rows = [line.split() for line in test.stdout.splitlines() if line.startswith(path)]
                 assert len(rows) == count // 2
                 delay = [float(row[2]) for row in rows]
-                print(path, "desktop updates of marker after pause", [int(row[1]) for row in rows])
+                advance = [int(row[1]) for row in rows]
+                print(f"{path} within one frame of {fps} fps (n={len(rows)}) "
+                      f"pause={sum(n <= 1 for n in advance)} resume={sum(t <= 1000 / fps for t in delay)} "
+                      f"max frames advanced after pause={max(advance)}")
                 print(f"{path} first marker change after resume (ms) min={min(delay):.2f} "
                       f"median={statistics.median(delay):.2f} max={max(delay):.2f}")
     finally:
@@ -152,9 +160,15 @@ if __name__ == "__main__":
     parser.add_argument("--sample", type=Path)
     parser.add_argument("--marker", action="store_true", help="Probe visible frames on an unobstructed display")
     parser.add_argument("--pairs", type=int, default=10)
+    parser.add_argument("--renderer", choices=["evr-cp", "mpcvr"], help="Override the default renderer")
+    parser.add_argument("--audio", action="store_true", help="Include a silent audio stream in the fixture")
+    parser.add_argument("--fps", type=int, choices=[24, 30, 60], default=60)
     args = parser.parse_args()
     if args.pairs < 1 or (args.marker and (args.sample or args.baseline)):
         parser.error("Use positive --pairs, and use --marker only with the generated test video")
+    if args.sample and (args.audio or args.fps != 60):
+        parser.error("--audio and --fps require the generated test video")
+    renderer = {"evr-cp": 3, "mpcvr": 5}.get(args.renderer)
     with tempfile.TemporaryDirectory(prefix="redux-click-") as tmp:
         root = Path(tmp)
         marker = None
@@ -168,11 +182,16 @@ if __name__ == "__main__":
             shutil.copy2(args.sample, video)
         else:
             video = root / "latency.mkv"
+            audio = (["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=60", "-c:a", "aac"]
+                     if args.audio else ["-an"])
             subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                            "nullsrc=s=48x48:r=60:d=60,geq=lum='48+10*mod(N,6)':cb=128:cr=128,"
-                            "pad=1280:720:616:336:color=black", "-an",
+                            f"nullsrc=s=64x32:r={args.fps}:d=60,"
+                            "geq=lum='if(lt(X,8),16,if(gte(X,56),200,"
+                            "if(bitand(N,pow(2,floor(X/8)-1)),200,16)))':cb=128:cr=128,"
+                            "pad=1280:720:608:344:color=black", *audio,
                             "-c:v", "libx264", "-preset", "ultrafast", str(video)], check=True)
-        run(root / "default", args.player, video, args.baseline, args.pairs * 2, marker=marker)
+        run(root / "default", args.player, video, args.baseline, args.pairs * 2,
+            marker=marker, renderer=renderer, fps=args.fps)
         if not args.baseline:
             run(root / "custom", args.player, video, False, 2, "ButtonLeft=0\nButtonLeftDblClick=889\n")
             run(root / "singles", args.player, video, False, 2, "ButtonLeftDblClick=0\n")

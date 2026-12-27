@@ -1,4 +1,4 @@
-// Optional helper for check-click-latency.py. Timestamp the center marker with
+// Optional helper for check-click-latency.py. Timestamp the center frame number with
 // DXGI on the test display without including GDI screen readback in the latency.
 #include <windows.h>
 #include <d3d11.h>
@@ -68,7 +68,11 @@ int main(int argc, char **argv) {
         }
     }
     D3D11_TEXTURE2D_DESC td{};
-    td.Width = td.Height = td.MipLevels = td.ArraySize = td.SampleDesc.Count = 1;
+    const double scale = fmin(r.right / 1280., r.bottom / 720.);
+    td.Width = UINT(round(64 * scale));
+    if (td.Width < 16 || p.x < int(td.Width / 2) || p.y < 0)
+        return 2;
+    td.Height = td.MipLevels = td.ArraySize = td.SampleDesc.Count = 1;
     td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     td.Usage = D3D11_USAGE_STAGING;
     td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -77,8 +81,8 @@ int main(int argc, char **argv) {
     LARGE_INTEGER freq;
     QueryPerformanceFrequency(&freq);
     double ms = freq.QuadPart / 1000.;
-    // Copy one marker pixel to the CPU. Only compare changes because HDR tone mapping
-    // can change the absolute luminance. Ignore pointer-only DXGI notifications.
+    // Decode a six-bit frame number between black and white reference bars.
+    // Absolute brightness can change during HDR tone mapping and overlay fades.
     int prev = -1;
     long long last = 0;
     auto sample = [&](DWORD timeout) {
@@ -92,13 +96,22 @@ int main(int argc, char **argv) {
         if (fi.LastPresentTime.QuadPart) {
             ComPtr<ID3D11Texture2D> tex;
             OK(frame.As(&tex));
-            D3D11_BOX box{UINT(p.x), UINT(p.y), 0, UINT(p.x + 1), UINT(p.y + 1), 1};
+            UINT left = UINT(p.x) - td.Width / 2;
+            D3D11_BOX box{left, UINT(p.y), 0, left + td.Width, UINT(p.y + 1), 1};
             ctx->CopySubresourceRegion(pixel.Get(), 0, 0, 0, 0, tex.Get(), 0, &box);
             D3D11_MAPPED_SUBRESOURCE map;
             OK(ctx->Map(pixel.Get(), 0, D3D11_MAP_READ, 0, &map));
-            int v = *(unsigned char *)map.pData;
+            auto bar = [&](int index) {
+                auto x = td.Width * (2 * index + 1) / 16;
+                return static_cast<const unsigned char *>(map.pData)[4 * x + 1];
+            };
+            const int black = bar(0), white = bar(7);
+            int v = 0;
+            for (int bit = 0; bit < 6; ++bit)
+                if (2 * bar(bit + 1) > black + white)
+                    v |= 1 << bit;
             ctx->Unmap(pixel.Get(), 0);
-            if (abs(v - prev) > 4) {
+            if (white - black >= 60 && v != prev) {
                 prev = v;
                 change = true;
                 last = fi.LastPresentTime.QuadPart;
@@ -107,6 +120,21 @@ int main(int argc, char **argv) {
         OK(dup->ReleaseFrame());
         return change;
     };
+    // Check uninterrupted playback before measuring presses. A gap here can
+    // also mean that desktop duplication missed a frame under load.
+    const auto warmup = now() + ms * 250;
+    while (now() < warmup)
+        sample(5);
+    int changes = 0, gaps = 0;
+    const auto steady = now() + ms * 2000;
+    while (now() < steady) {
+        int previous = prev;
+        if (sample(5) && previous >= 0) {
+            ++changes;
+            gaps += (prev - previous + 63) % 64;
+        }
+    }
+    printf("steady %d %d\n", changes, gaps);
     for (int i = 0; i < pairs * 2; i++) {
         // Reverse the order for each pair to avoid favoring one path at a
         // recurring phase of the presentation cycle.
@@ -124,13 +152,18 @@ int main(int argc, char **argv) {
         auto end = now() + ms * (175 + i % 7 * 3);
         while (now() < end)
             sample(2);
+        if (prev < 0 || now() - last > ms * 150) {
+            fprintf(stderr, "Frame number unavailable or stationary before pause.\n");
+            return 3;
+        }
+        int before = prev;
         auto pause = now();
         press(true, false);
-        int updates = 0;
         while (now() - pause < ms * 130) {
-            if (sample(3) && last >= pause)
-                ++updates;
+            if (sample(3) && last < pause)
+                before = prev;
         }
+        int advanced = (prev - before + 64) % 64;
         press(false, false);
         auto start = now();
         press(true, true);
@@ -143,6 +176,6 @@ int main(int argc, char **argv) {
             fprintf(stderr, "No marker change on resume. Check that the test window is unobstructed.\n");
             return 3;
         }
-        printf("%s %d %.3f\n", native ? "native" : "GPUI", updates, (last - start) / ms);
+        printf("%s %d %.3f\n", native ? "native" : "GPUI", advanced, (last - start) / ms);
     }
 }

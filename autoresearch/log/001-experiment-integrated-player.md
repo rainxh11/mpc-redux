@@ -168,6 +168,23 @@ The final linked player ran on the secondary display at 125% scaling with an iso
 
 The optional DXGI test alternated 16 GPUI trials and 16 direct commands to the native window on the same graph. The first desktop marker change after resume took 24.92–64.96 ms through GPUI (median 46.27 ms) and 25.40–78.10 ms through native commands (median 43.34 ms). After pause, the marker changed up to four times through GPUI and five times through native commands within 130 ms. These are desktop observations, including presentation and measurement overhead. A one-frame visible response at 60 fps remains unverified and the measured runs exceeded it. No renderer clocks, subtitle timing or audio buffers were changed. All 112 workspace tests and 38 overlapping native-feature tests passed, and the evaluation returned 8.
 
+### EVR wake-up and presentation measurements
+
+The original brightness marker could report a desktop brightness change as another frame. The new fixture encodes the frame number in six bars with black and white references. It also checks uninterrupted playback and can include a silent AAC track. These are desktop presentation measurements. They exclude the physical mouse and the monitor's response.
+
+On the secondary monitor with 24 fps video and audio, the built-in EVR custom presenter could sleep for nearly 40 ms after a resume command. The overlay adds an auto-reset event to its existing wait. Clock start and restart wake the presentation thread to check the next sample against the normal clock. This preserves the renderer’s timing, subtitle queue and seek logic.
+
+| 24 fps EVR test | Median visible resume before | After | Resumes within one frame before | After |
+| --- | ---: | ---: | ---: | ---: |
+| 12 trials per build | 39.70 ms | 23.26 ms | 6 | 10 |
+| 24 trials per build, reversed order | 33.05 ms | 26.00 ms | 17 | 18 |
+
+Both builds paused within one video frame on all 36 EVR trials at 24 fps. With the wake-up, a further 60 fps check paused within one frame 10 out of 10 times. Only one of ten visible resumes met 16.67 ms. Median resume was 22.99 ms for the player and 24.10 ms for direct native commands. All uninterrupted two-second checks had no missing frame numbers.
+
+The default renderer on this machine is the separately installed MPC Video Renderer 0.11.1.2636. A temporary diagnostic build confirmed that its D3D11 queue limit was three. Setting it to one initially appeared promising, but both longer comparisons failed to improve median resume. At 60 fps, the medians with the original and reduced limits were 19.50 and 28.36 ms, then 22.79 and 23.31 ms in reverse order. The change was discarded. The final build recompiled the original device setup and passed software, H.264 hardware, FFV1 fallback and 4K HEVC checks.
+
+On both renderers the first cue timing anchor, interpolation, reset, undo and original subtitle file checks passed in time and frame modes. All 91 MPC Video Renderer and 95 EVR image pairs matched stock MPC-BE 1.9.3. The first EVR run exposed a mistaken assumption in the test. Both players kept the original timestamp while repainting a paused frame after a delay change. The new test compares those repaints and checks the caption again after playback resumes. It confirms the displayed caption disappears with a ten-second delay and returns after undoing it.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

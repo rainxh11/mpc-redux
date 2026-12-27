@@ -30,6 +30,37 @@ foreach ($rel in 'Subtitles/STS.cpp','filters/renderer/VideoRenderers/PixelShade
         [IO.File]::WriteAllText($target, $body, [Text.UTF8Encoding]::new($true))
     }
 }
+# The custom EVR presenter sleeps for almost a frame while paused. Let the
+# clock interrupt that wait without flushing queued samples or forcing a paint.
+$evr = 'src/filters/renderer/VideoRenderers/EVRAllocatorPresenter'
+foreach ($ext in 'h','cpp') {
+    $file = "$evr.$ext"
+    $body = [IO.File]::ReadAllText("$root/MPC-BE-1.9.3/$file")
+    if ($ext -eq 'h') {
+        $body = $body.Replace('enum RENDER_STATE {', "CAMEvent m_resumePresentation;`n`t`tenum RENDER_STATE {")
+    } else {
+        foreach ($callback in 'OnClockStart','OnClockRestart') {
+            $start = $body.IndexOf("CEVRAllocatorPresenter::$callback(")
+            if ($start -lt 0) { throw "Missing EVR clock callback $callback" }
+            $end = $body.IndexOf('m_ModeratedClockLast = -1;', $start)
+            if ($end -lt 0) { throw "Missing EVR clock reset in $callback" }
+            $body = $body.Insert($body.IndexOf(';', $end) + 1,
+                "`n`tif (m_resumePresentation) m_resumePresentation.Set();")
+        }
+        $body = $body.Replace('g_hNewSegmentEvent };', "g_hNewSegmentEvent, m_resumePresentation };`n" +
+            "`tconst DWORD eventCount = m_resumePresentation ? 4 : 3;")
+        $body = $body.Replace('std::size(hEvts), hEvts, FALSE, std::max(NextSleepTime',
+            'eventCount, hEvts, FALSE, std::max(NextSleepTime')
+        $body = $body -replace 'case WAIT_TIMEOUT :(?=\r?\n)', "case WAIT_OBJECT_0 + 3:`n`t`t`tcase WAIT_TIMEOUT :"
+        if (!$body.Contains('case WAIT_OBJECT_0 + 3:') -or !$body.Contains('g_hNewSegmentEvent, m_resumePresentation') -or
+            !$body.Contains('WaitForMultipleObjects(eventCount,')) {
+            throw 'Missing EVR presentation wait'
+        }
+    }
+    if ([IO.File]::ReadAllText("$Source/$file") -cne $body) {
+        [IO.File]::WriteAllText("$Source/$file", $body, [Text.UTF8Encoding]::new($true))
+    }
+}
 foreach ($name in 'PlayerCaptureDialog.cpp','PlayerYtDlp.cpp','UpdateChecker.cpp','FGManager.cpp') {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$original/$name"))
 }

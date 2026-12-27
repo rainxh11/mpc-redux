@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 
-from smoke import ROOT, USER, dimensions, wait_for, windows
+from smoke import ROOT, USER, check_display, dimensions, display_settings, wait_for, windows
 
 capture = runpy.run_path(str(Path(__file__).with_name("check-startup.py")))["capture"]
 
@@ -54,7 +54,7 @@ def check(root, files, hardware, output):
     exe = app / "MPC-REDUX.exe"
     shutil.copy2(ROOT / "target/player/MPC-REDUX.exe", exe)
     exe.with_suffix(".ini").write_text(
-        "; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nShowOSD=0\n"
+        f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nShowOSD=0\n"
         "WindowModeStartup=2\nSpecifiedWindowSize=1298;729\n"
         f"[Filters\\MPC Video Decoder]\nHw_H264={int(hardware)}\nHw_HEVC={int(hardware)}\n"
         "[Video]\nVideoRenderer=5\n", encoding="utf-16")
@@ -78,6 +78,7 @@ def check(root, files, hardware, output):
             if width / scale < 640 or height / scale < 320:
                 assert USER.SetWindowPos(ui, 0, 0, 0, round(720 * scale), round(405 * scale), 0x16)
             time.sleep(.6)
+            check_display(ui, frame)
             inspect(ui, label, accelerated, output)
 
         verify(app.name, hardware)
