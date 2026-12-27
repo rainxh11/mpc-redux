@@ -17,7 +17,7 @@ typedef struct mpc_snapshot {
     int32_t muted;
     int32_t subtitle_delay_ms;
     int32_t volume_step, launch_fullscreen, exit_focus, exit_end;
-    int32_t pause_minimized, prevent_minimize, show_bars;
+    int32_t ended, show_bars;
     int32_t control_bars, caption_mode, zero_hours, remaining_time;
     uint32_t playlist_id;
     int32_t timeout, title_style, seek_style, tooltip, tooltip_position, preview_size, online_preview, hide_cursor;

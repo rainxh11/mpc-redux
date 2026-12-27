@@ -713,11 +713,7 @@ impl Player {
         }
         if w.is_fullscreen()
             && ((next.exit_focus != 0 && !active)
-                || (next.exit_end != 0
-                    && self.state.play == 2
-                    && next.play != 2
-                    && self.state.duration > 0
-                    && self.state.pos >= self.state.duration - 500))
+                || (next.exit_end != 0 && self.state.ended == 0 && next.ended != 0))
         {
             w.toggle_fullscreen()
         }
@@ -1082,11 +1078,34 @@ impl Player {
             949 => Command::Show(Panel::More),
             950 => Command::Show(Panel::Short),
             804 => Command::CloseFile,
-            944 => {
-                if self.state.play == 2 {
-                    self.services.engine.command(889)
+            944 | 0x10010 | 0x10011 => {
+                let minimize = id != 0x10011;
+                if id == 944 {
+                    // The boss key deliberately pauses *before* minimizing.
+                    // It must stay paused when the user restores the window.
+                    if self.services.engine.state().play == 2 {
+                        self.services.engine.command(888);
+                    }
+                    self.show(Panel::None, w, cx);
+                } else {
+                    // EOF already closed the native graph. A replacement source
+                    // may have started resolving before we drained this event.
+                    if self.session.opening != Opening::Idle
+                        || self.services.engine.state().load != 0
+                    {
+                        return;
+                    }
+                    self.retire_file(w);
                 }
-                Command::Ui(Action::Minimize)
+                if w.is_fullscreen() && (id == 944 || self.state.exit_end != 0) {
+                    w.toggle_fullscreen();
+                    if minimize {
+                        w.on_next_frame(|w, _| w.minimize_window());
+                    }
+                } else if minimize {
+                    w.minimize_window();
+                }
+                return;
             }
             _ => {
                 self.wake();
@@ -1134,14 +1153,7 @@ impl Player {
                         self.error = e.to_string()
                     }
                 }
-                Action::Minimize => {
-                    if self.state.prevent_minimize == 0 {
-                        if self.state.pause_minimized != 0 && self.state.play == 2 {
-                            self.services.engine.command(889)
-                        }
-                        w.minimize_window()
-                    }
-                }
+                Action::Minimize => self.services.engine.minimize(),
                 Action::Properties => return self.dispatch(Command::Properties(None), w, cx),
                 Action::ToggleFlybarPin => self.services.engine.toggle_flybar_pin(),
                 Action::Maximize if w.is_fullscreen() => {
@@ -1346,15 +1358,18 @@ impl Player {
             Command::Retry => self.open(self.source.clone()),
             Command::CloseFile | Command::Cancel => {
                 self.services.engine.command(804);
-                self.selected = None;
-                self.replace_source(String::new());
-                self.title = APP_NAME.into();
-                self.display_title = APP_NAME.into();
-                self.media_title.clear();
-                w.set_window_title(APP_NAME);
+                self.retire_file(w);
             }
         }
         cx.notify();
+    }
+    fn retire_file(&mut self, w: &mut Window) {
+        self.selected = None;
+        self.replace_source(String::new());
+        self.title = APP_NAME.into();
+        self.display_title = APP_NAME.into();
+        self.media_title.clear();
+        w.set_window_title(APP_NAME);
     }
 }
 

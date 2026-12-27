@@ -291,12 +291,11 @@ struct CanopyBridge {
         s->launch_fullscreen = settings.fLaunchfullscreen && !f->m_bAudioOnly;
         s->exit_focus = settings.fExitFullScreenAtFocusLost;
         s->exit_end = settings.fExitFullScreenAtTheEnd;
-        s->pause_minimized = settings.bPauseMinimizedVideo;
-        s->prevent_minimize = settings.fPreventMinimize;
         s->show_bars = settings.fShowBarsWhenFullScreen;
         s->volume = f->GetVolume(); s->muted = AfxGetAppSettings().fMute;
         if (loaded(f)) {
             auto state = f->GetMediaState();
+            s->ended = f->m_bEndOfStream;
             // Use the same runtime signal as MPC-BE's GPU indicator. Selecting
             // a hardware backend does not mean it accepted this video.
             s->gpu_decoding = state != -1 && !f->m_bAudioOnly && DXVAState::GetState();

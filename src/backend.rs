@@ -26,8 +26,7 @@ pub struct State {
     pub launch_fullscreen: i32,
     pub exit_focus: i32,
     pub exit_end: i32,
-    pub pause_minimized: i32,
-    pub prevent_minimize: i32,
+    pub ended: i32,
     pub show_bars: i32,
     pub control_bars: i32,
     pub caption_mode: i32,
@@ -113,6 +112,7 @@ unsafe extern "C" {
     fn canopy_release_catalog();
     fn mpc_attach(hwnd: *mut c_void) -> i32;
     fn mpc_align(hwnd: *mut c_void, visible: i32, fullscreen: i32);
+    fn mpc_minimize_window(hwnd: *mut c_void);
     fn mpc_bar(style: i32, out: *mut u16, size: usize) -> i32;
     fn mpc_editing(active: i32);
     fn mpc_take_drop(ctx: *mut c_void, visit: unsafe extern "C" fn(*mut c_void, *const u16, usize));
@@ -262,6 +262,9 @@ impl Backend {
     pub fn zoom(&self, id: i32, window: &mut Window, cx: &mut App) {
         unsafe { mpc_zoom_window(self.0, id) }
         Self::sync_viewport(window, cx);
+    }
+    pub fn minimize(&self) {
+        unsafe { mpc_minimize_window(self.0) }
     }
     pub fn information(&self, stats: bool) -> Vec<(String, String)> {
         let mut lines = vec![];
@@ -492,6 +495,8 @@ impl Backend {
                 };
                 let description = match label(opt.id).as_str() {
                     "strWinLircAddr" => "Host and port, for example 127.0.0.1:8765".into(),
+                    "bPauseMinimizedVideo" => "Resume on restore only if minimizing paused playback.".into(),
+                    "fPreventMinimize" => "Applies when fullscreen moves the player to another monitor.".into(),
                     "fUseDefaultSubtitlesStyle" => "Override styles defined by the subtitle file.".into(),
                     "bSubtitleAutoDetectCodePage" => "Detect the character encoding of external text subtitles.".into(),
                     "iSubtitleDefaultCodePage" => "Used when detection is off or fails. Reopen the subtitle file after changing this.".into(),

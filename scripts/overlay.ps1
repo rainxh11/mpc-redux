@@ -92,6 +92,7 @@ foreach ($page in 'PPageFileInfoDetails','PPageFileInfoClip','PPageFileInfoRes')
     Write-OverlayFile "$page.h" ($header.Replace($macro, "$macro`n    friend struct CanopyFileInfo;"))
 }
 $header = [IO.File]::ReadAllText("$original/MainFrm.h")
+$header = $header.Replace('void ShowTrayIcon(bool fShow);', 'void ShowTrayIcon(bool fShow); void OnPlayerSize(UINT nType);')
 $header = $header.Replace('DECLARE_DYNAMIC(CMainFrame)', 'DECLARE_DYNAMIC(CMainFrame) friend struct CanopyFileInfo; friend struct CanopyLibrary; friend struct CanopyTrackStyles; friend struct CanopyTuner; friend struct CanopyPanScan; friend struct ActiveFilters; friend struct CanopyThumbnails; friend struct CanopySaveCopy; friend struct CanopySaveSubtitle; friend struct CanopyOpenMedia; friend struct CanopyNavigation;')
 Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge; friend struct CanopyCues; friend struct CanopyShaders; friend struct CanopyCapture; friend struct CatalogGeneral; friend void catalog_general(struct Catalog&); friend struct CatalogAV; friend void catalog_av(struct Catalog&); friend void catalog_network(struct Catalog&);')
 $header = [IO.File]::ReadAllText("$original/mplayerc.h")
@@ -156,6 +157,24 @@ $cpp = $cpp.Replace('std::vector<ACCEL> Accel(wmcmds.size());', $reserve.Replace
 Write-OverlayFile 'AppSettings.cpp' $cpp
 # The GPUI surface owns fullscreen transitions, including launch preferences.
 $main = [IO.File]::ReadAllText("$original/MainFrm.cpp")
+# Only the visible GPUI window owns minimize and restore transitions. Move
+# the original pause/resume block intact so resizes of the clipped video
+# owner cannot consume the flag. MPC-BE clears it when it opens a new graph.
+$start = $main.IndexOf('if (nType == SIZE_MINIMIZED', $main.IndexOf('void CMainFrame::OnSize('))
+$end = $main.IndexOf('if (nType == SIZE_RESTORED || nType == SIZE_MINIMIZED', $start)
+$pause = $main.Substring($start, $end - $start)
+if (!$pause.Contains('s.bPauseMinimizedVideo') -or !$pause.Contains('m_bWasPausedOnMinimizedVideo = false;')) {
+    throw 'Missing native minimize handling'
+}
+$main = $main.Remove($start, $pause.Length)
+$main += @"
+
+void CMainFrame::OnPlayerSize(UINT nType)
+{
+    const auto& s = AfxGetAppSettings();
+    $pause
+}
+"@
 # The GPUI flybar reads the same settings. Never create the topmost MFC
 # popup or its polling timer, even when a saved profile pins the bar.
 $main = $main -replace '(?s)void CMainFrame::CreateFlyBar\(\)\s*\{.*?\r?\n\}', 'void CMainFrame::CreateFlyBar() {}'
@@ -185,6 +204,7 @@ foreach ($name in 'save-copy','thumbnails','save-subtitle') {
     $main = & "$PSScriptRoot/overlay-$name.ps1" -Main $main -Original $original -App $app -Root $root
 }
 $routes = @{
+    OnBossKey = 'ID_BOSS'
     OnViewNavigation = 'ID_VIEW_NAVIGATION'
     OnFileOpenDirectory = 'ID_FILE_OPENDIRECTORY'
     OnFileSaveImage = 'ID_FILE_SAVE_IMAGE'
@@ -245,6 +265,13 @@ void CMainFrame::OnPlayFilters(UINT nID)
 '@
 # Tray activation must raise the GPUI window, including its menu, without
 # bringing the untrimmed backend frame to the foreground.
+$main = $main.Replace('std::size(tnid.szTip), L"MPC-BE"', 'std::size(tnid.szTip), L"MPC-REDUX"')
+$main = $main -replace 'Shell_NotifyIconW\(NIM_ADD, &tnid\);\s*m_bTrayIcon = true;', 'm_bTrayIcon = !!Shell_NotifyIconW(NIM_ADD, &tnid);'
+# File closure belongs to the graph. Retire the corresponding GPUI stream,
+# then apply the requested window action to the visible player.
+$main = $main -replace '(else if \(s\.bCloseFileAfterPlayback\) \{\s*ExitFullScreen\(\);\s*SendMessageW\(WM_COMMAND, ID_FILE_CLOSEMEDIA\);)', '$1 canopy_queue(0x10011);'
+$main = $main -replace '(else if \(s\.bCloseFileAfterPlaybackAndMinimize\) \{\s*ExitFullScreen\(\);\s*SendMessageW\(WM_COMMAND, ID_FILE_CLOSEMEDIA\);)\s*ShowWindow\(SW_MINIMIZE\);', '$1 canopy_queue(0x10010);'
+if (!$main.Contains('canopy_queue(0x10010)') -or !$main.Contains('canopy_queue(0x10011)')) { throw 'Missing close after playback routes' }
 $main = $main -replace '(?s)(LRESULT CMainFrame::OnNotifyIcon\(.*?case WM_RBUTTONDOWN: \{).*?break;\s*\}', '$1 extern BOOL canopy_queue(UINT); canopy_queue(0x10008); canopy_queue(ID_MENU_PLAYER_LONG); break; }'
 $main = $main -replace '(?s)(LRESULT CMainFrame::OnRestore\(WPARAM wParam, LPARAM lParam\))\s*\{.*?\r?\n\}', '$1 { extern BOOL canopy_queue(UINT); canopy_queue(0x10008); return 0; }'
 # Persisted floating docks must not appear when the hidden frame is restored.

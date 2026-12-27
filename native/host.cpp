@@ -191,6 +191,7 @@ static LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
 // the hidden caption, playlist, and toolbar and must never become the next size.
 
 static bool wasPlaying = false, wasFullscreen = false;
+static bool fullscreenMovedMonitor = false;
 static CSize movie;
 static double fit_scale(const CAppSettings& s, CSize video, const CRect& area) {
     double factor = s.nAutoFitFactor==33 ? 1./3 : s.nAutoFitFactor==67 ? 2./3 : s.nAutoFitFactor/100.;
@@ -239,6 +240,7 @@ static void position_player(HWND ui, bool playing, bool fullscreen) {
         }
         lastNormal = rect;
     }
+    if (!fullscreen) fullscreenMovedMonitor = false;
     if (fullscreen && !wasFullscreen && s.strFullScreenMonitor != L"Current") {
         MONITORINFOEXW target = {};
         target.cbSize = sizeof(target);
@@ -252,7 +254,11 @@ static void position_player(HWND ui, bool playing, bool fullscreen) {
             return TRUE;
         },reinterpret_cast<LPARAM>(&target));
         CRect monitor(target.rcMonitor);
-        if (!monitor.IsRectEmpty()) SetWindowPos(ui,nullptr,monitor.left,monitor.top,monitor.Width(),monitor.Height(),SWP_NOZORDER|SWP_NOACTIVATE);
+        if (!monitor.IsRectEmpty()) {
+            const auto previous = MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST);
+            SetWindowPos(ui,nullptr,monitor.left,monitor.top,monitor.Width(),monitor.Height(),SWP_NOZORDER|SWP_NOACTIVATE);
+            fullscreenMovedMonitor = previous != MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST);
+        }
     }
     if (transition) {
         int w=0,h=0;
@@ -455,7 +461,26 @@ extern "C" void mpc_take_drop(void* context, mpc_path_visitor visitor) {
     for (const auto& path : batch) visitor(context, path.data(), path.size());
 }
 
+static bool prevent_minimize() {
+    return fullscreenMovedMonitor && AfxGetAppSettings().fPreventMinimize;
+}
+
+extern "C" void mpc_minimize_window(HWND hwnd) {
+    if (!prevent_minimize()) ShowWindowAsync(hwnd, SW_MINIMIZE);
+}
+
 static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_SYSCOMMAND && (w & 0xfff0) == SC_MINIMIZE && prevent_minimize()) return 0;
+    if (msg == WM_SIZE && hwnd == chrome) {
+        // Use the same native graph state and pause flag for taskbar, caption,
+        // keyboard and tray transitions, irrespective of the initiating control.
+        if (auto frame = AfxGetMainFrame(); frame && IsWindow(frame->GetSafeHwnd())) {
+            frame->OnPlayerSize(static_cast<UINT>(w));
+            if (w == SIZE_MINIMIZED && frame->m_bTrayIcon && IsIconic(hwnd)) {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
     if (msg == WM_NCHITTEST && !IsZoomed(hwnd) && (GetWindowLongPtr(hwnd, GWL_STYLE) & WS_THICKFRAME)) {
         if (int hit = resize_hit(hwnd, l)) return hit;
     }

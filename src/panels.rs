@@ -1226,9 +1226,7 @@ impl Render for Player {
             maximized,
             playing: self.state.play == 2,
             gpu_decoding: loaded && self.state.gpu_decoding != 0,
-            ended: self.state.play == 0
-                && self.state.duration > 0
-                && self.state.pos >= self.state.duration - 50,
+            ended: self.state.ended != 0,
             position_ms: self.state.pos.max(0) as u64,
             duration_ms: (self.state.duration > 0).then_some(self.state.duration as u64),
             live: loaded && self.state.duration <= 0,

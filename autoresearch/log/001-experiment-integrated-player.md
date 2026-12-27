@@ -132,6 +132,14 @@ The previous default displayed only the media title, so episodes with a shared s
 
 The GPUI Formats page still targeted MPC-BE’s folder verbs while the native registration page used MPC-REDUX. Both now use the same helper. The temporary registry test verified quoted play and enqueue commands, removal, repeated removal and preservation of both an MPC-BE entry and another copy’s command. It also checked the generated association icon lookup, including aliases and fallbacks. Windows extracted all 773 icon frames from the linked build. The playback smoke test passed with 192 command assignments, 1,263 settings, both HTTP modes and the supplied 4K sample. No live Explorer associations or defaults were changed.
 
+### Minimize, restore and playback completion
+
+With the previous build, minimizing through a Windows system command left a running graph playing even with **Pause minimized video** enabled. The tray option did not hide the GPUI window. B restored to 3840 × 2160 fullscreen instead of the original 872 × 546 client. Pausing a five-second fixture in its last half-second also exited fullscreen early.
+
+The visible window now drives MPC-BE’s pause and restore block. The player reads the native end-of-stream flag, uses it for Replay and routes the after-playback close actions back to GPUI. All 11 cases in the comparison ran on both the stock 1.9.3 executable and MPC-REDUX. They cover the default and custom keyboard profiles, paused and running minimize cycles, tray restoration, a late manual pause, completion, rewind, staying fullscreen, file close and close with minimize. B was checked on MPC-REDUX alone to avoid changing Windows animation preferences. A separate non-client caption click verified pause and resume with **Prevent minimize** enabled in a normal window. The secondary-monitor restriction still needs a multi-display check.
+
+All 111 workspace tests and 37 overlapping native-feature tests passed. The evaluation returned 8.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
