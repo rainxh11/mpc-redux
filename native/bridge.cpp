@@ -184,6 +184,15 @@ struct CanopyBridge {
         auto f = frame(); if (!loaded(f) || !f->m_pMS || ms < 0 || ms > (std::numeric_limits<int64_t>::max)() / 10000) return 0;
         f->SeekTo(ms * 10000, false); return 1;
     }
+    static int go_to(int64_t ticks, bool byFrame) {
+        auto f = frame();
+        if (!loaded(f) || !f->m_pMS || ticks < 0 || ticks > f->m_wndSeekBar.GetRange() ||
+            f->GetPlaybackMode() == PM_CAPTURE ||
+            (f->GetPlaybackMode() == PM_DVD && f->m_iDVDDomain != DVD_DOMAIN_Title)) return 0;
+        AfxGetProfile().WriteInt(IDS_R_DLG_GOTO, IDS_RS_DLG_GOTO_LASTTIMEFMT, int(byFrame));
+        f->SeekTo(ticks);
+        return 1;
+    }
     static int volume(int v) {
         auto f = frame(); if (!f || v < 0 || v > 100) return 0;
         f->m_wndToolBar.SetVolume(v);
@@ -500,3 +509,32 @@ void* mpc_frame_hwnd(void) { auto f = CanopyBridge::frame(); return f ? f->GetSa
 void* mpc_video_hwnd(void) { return CanopyBridge::video(); }
 }
 
+
+// OnPlayGoto computes timing on the owning UI thread. GPUI consumes it
+// on the next command drain, retaining DirectShow's 100 ns precision.
+static int64_t gotoPosition = 0, gotoDuration = 0;
+static double gotoRate = 0;
+void canopy_goto(REFERENCE_TIME position, REFERENCE_TIME duration, double fps) {
+    if (duration <= 0) return;
+    gotoPosition = position;
+    gotoDuration = duration;
+    if (!(fps > 0)) {
+        CString value;
+        AfxGetProfile().ReadString(IDS_R_DLG_GOTO, IDS_RS_DLG_GOTO_FPS, value);
+        fps = _wtof(value);
+    }
+    gotoRate = fps > 0 ? fps : 0;
+    extern BOOL canopy_queue(UINT);
+    canopy_queue(0x10001);
+}
+extern "C" int mpc_goto_info(int64_t* position, int64_t* duration, double* fps) {
+    *position = gotoPosition;
+    *duration = gotoDuration;
+    *fps = gotoRate;
+    int mode = 0;
+    AfxGetProfile().ReadInt(IDS_R_DLG_GOTO, IDS_RS_DLG_GOTO_LASTTIMEFMT, mode);
+    return mode == 1;
+}
+extern "C" int mpc_goto_seek(int64_t ticks, int byFrame) {
+    return CanopyBridge::go_to(ticks, byFrame != 0);
+}

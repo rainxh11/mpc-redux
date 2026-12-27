@@ -84,6 +84,53 @@ def capture(folder, binary, media, redux, profile="", commands=None):
         command(888)
         time.sleep(.3)
         before = dimensions(ui)
+        if commands == "editor":
+            # Only foreground our own isolated modeless tool. Leave user input alone.
+            def dialog():
+                return next((h for h, cls, title in windows(proc.pid)
+                             if cls == "Zed::Window" and title == "Subtitle resync"), None)
+
+            def jump(value):
+                command(893)
+                time.sleep(.55)
+                if "LastTimeFmt=1" in profile:
+                    # 24 fps is the real fixture rate. Use an override to
+                    # check that frame entry honors a user-supplied rate.
+                    value = f"{int(value[3:5]) * 25}, 25"
+                for ch in value:
+                    USER.PostMessageW(ui, 0x102, ord(ch), 1)
+                time.sleep(.2)
+                key(13)
+                time.sleep(.65)
+                assert dimensions(ui) == before, "Submitting Go To also toggled fullscreen"
+
+            def editor_key(vk):
+                USER.PostMessageW(tool, 0x100, vk, 1)
+                USER.PostMessageW(tool, 0x101, vk, 0xc0000001)
+                time.sleep(.45)
+
+            # First cue starts at 10s. A timing anchor at 2s also shifts
+            # the second cue from 20s to 12s until F1 removes the anchor.
+            jump("00:02.000")
+            snapshot("before")
+            command(823)
+            tool = wait_for(dialog)
+            time.sleep(.6)
+            editor_key(0x74)
+            snapshot("anchored")
+            jump("00:13.000")
+            snapshot("interpolated")
+            editor_key(0x70)
+            snapshot("reset")
+            command(823)
+            wait_for(lambda: not USER.IsWindow(tool))
+            jump("00:21.000")
+            snapshot("second")
+            jump("00:02.000")
+            snapshot("undo")
+            USER.PostMessageW(ui, 16, 0, 0)
+            assert proc.wait(12) == 0
+            return
         if redux:
             key(13)
         else:
@@ -131,11 +178,31 @@ def compare(folder, reference, player, media, profile="", commands=None):
         assert on == pixels(original / f"restored{suffix}.png"), "Toggling subtitles changed the image"
 
 
+def verify_editor(root, player, media):
+    sidecar = media.with_suffix(".srt")
+    data = ("1\n00:00:10,000 --> 00:00:17,000\nFirst anchor\n\n"
+            "2\n00:00:20,000 --> 00:00:26,000\nSecond caption\n").encode("utf-8-sig")
+    sidecar.write_bytes(data)
+    for frame in [False, True]:
+        output = root / ("frame-entry" if frame else "time-entry")
+        settings = "UseSubresync=0\n[Dialogs\\GoTo]\nLastTimeFmt=" + str(int(frame))
+        capture(output, player, media, True, settings, "editor")
+        assert sidecar.read_bytes() == data, "Editing changed the original subtitle file"
+        images = {f.stem: pixels(f) for f in output.glob("*.png")}
+        assert images["before"] == images["undo"]
+        assert images["anchored"] == images["reset"]
+        assert images["interpolated"] == images["second"]
+        assert len(set(images.values())) == 3, images
+        print(output.name, "cue anchor, interpolation, undo and unchanged sidecar passed")
+    sidecar.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, default=ROOT / ".cache/baseline.exe")
     parser.add_argument("--player", type=Path, default=ROOT / "target/player/MPC-REDUX.exe")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--editor-only", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="redux-frames-") as tmp:
         root = Path(tmp)
@@ -143,6 +210,9 @@ def main():
             root = args.output.resolve()
             root.mkdir(parents=True)
         media = fixture(root)
+        verify_editor(root, args.player, media)
+        if args.editor_only:
+            return
         compare(root / "embedded", args.reference, args.player, media)
         alternate = [("active", 0, 0), ("embedded", 954, ord("S")), ("sidecar", 954, ord("S")),
                      ("off", 956, ord("W")), ("restored", 956, ord("W")),

@@ -1,7 +1,10 @@
 //! All FFI is confined to the owning MFC apartment. The handle is !Send and !Sync.
 #[path = "catalog.rs"]
 mod catalog;
+#[path = "cues.rs"]
+mod cues;
 use crate::hotkeys;
+pub use cues::{Cue, CueSession};
 use mpc_preferences::{
     Change, Chapter, Page, Setting, Shortcut, Snapshot, Track, TrackKind, Value,
 };
@@ -67,6 +70,8 @@ unsafe extern "C" {
     fn mpc_command(id: u32) -> i32;
     fn mpc_get_snapshot(s: *mut State) -> i32;
     fn mpc_get_error(b: *mut u16, n: usize) -> i32;
+    fn mpc_goto_info(position: *mut i64, duration: *mut i64, fps: *mut f64) -> i32;
+    fn mpc_goto_seek(ticks: i64, by_frame: i32) -> i32;
     fn mpc_seek(ms: i64) -> i32;
     fn mpc_set_volume(v: i32) -> i32;
     fn mpc_set_mute(v: i32) -> i32;
@@ -286,6 +291,14 @@ impl Backend {
     }
     pub fn subtitle(&self, path: &str) -> bool {
         !path.contains('\0') && unsafe { mpc_load_subtitle(wide(path).as_ptr()) != 0 }
+    }
+    pub fn goto_info(&self) -> (i64, i64, f64, bool) {
+        let (mut pos, mut duration, mut fps) = (0, 0, 0.);
+        let frame = unsafe { mpc_goto_info(&mut pos, &mut duration, &mut fps) };
+        (pos.max(0), duration, fps, frame != 0)
+    }
+    pub fn goto_seek(&self, ticks: i64, by_frame: bool) -> bool {
+        unsafe { mpc_goto_seek(ticks, by_frame.into()) != 0 }
     }
     pub fn seek(&self, ms: i64) {
         unsafe {

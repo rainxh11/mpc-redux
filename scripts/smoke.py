@@ -135,6 +135,42 @@ def check_dialog_order(folder, clip):
     print("About and Settings open and reopen above pinned and unpinned playback")
 
 
+def check_tool_windows(folder, clip, initial):
+    """Open the ported modeless tools without requesting any hardware."""
+    profile = folder / "MPC-REDUX.ini"
+    commands = [(823, "Subtitle resync"), (825, "Capture"), (826, "Shader editor")]
+    bindings = "".join(f'CommandMod{i}={cmd} 3 {0x79+i:x} "" 5 0 0 0\n'
+                       for i, (cmd, _) in enumerate(commands))
+    profile.write_text(initial + "[Settings]\nOnTop=1\n[Commands2]\n" + bindings, encoding="utf-16")
+    env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
+    proc = subprocess.Popen([str(folder / "MPC-REDUX.exe"), "/new", str(clip)], cwd=folder, env=env)
+    try:
+        def find(name):
+            assert proc.poll() is None, f"Player exited while opening {name}"
+            return next((h for h, cls, title in windows(proc.pid)
+                         if cls == "Zed::Window" and title.endswith(name)), None)
+        player = wait_for(lambda: find(" · MPC-REDUX"))
+        frame = wait_for(lambda: next((h for h, cls, _ in windows(proc.pid) if cls == "MPC-BE"), None))
+        time.sleep(.5)
+        for i, (cmd, name) in enumerate(commands):
+            USER.PostMessageW(player, 0x100, 0x79 + i, 1)
+            dialog = wait_for(lambda: find(name))
+            wait_for(lambda: windows(proc.pid)[0][0] == dialog)
+            assert USER.GetWindow(dialog, 4) == player, name
+            assert USER.GetWindowLongW(dialog, -20) & 8, name
+            USER.PostMessageW(frame, 0x111, cmd, 0)
+            wait_for(lambda: not USER.IsWindow(dialog))
+            print(f"{name} toggle passed")
+        USER.PostMessageW(player, 16, 0, 0)
+        assert proc.wait(15) == 0
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait()
+        profile.write_text(initial, encoding="utf-16")
+    print("Pinned GPUI subtitle timing, capture and shader windows opened and toggled closed")
+
+
 def check_playlist(folder, clip, initial):
     """Drive a rebound Playlist command, choose a row, then skip back natively."""
     profile = folder / "MPC-REDUX.ini"
@@ -392,6 +428,7 @@ def main():
         verify_bindings(folder / "bindings.tsv")
         print(f"Local video, Enter fullscreen and restore, mouse, {verify_settings(folder / 'settings.tsv')} settings and clean exit passed")
         profile.write_text(initial, encoding="utf-16")
+        check_tool_windows(folder, clip, initial)
         check_playlist(folder, clip, initial)
         check_dialog_order(folder, clip)
         profile.write_text(initial, encoding='utf-16')

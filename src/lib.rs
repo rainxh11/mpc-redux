@@ -8,3 +8,8 @@ pub mod media;
 mod player;
 
 pub mod settings;
+
+#[cfg(any(test, feature = "native"))]
+mod jump;
+#[cfg(any(test, feature = "native"))]
+mod timecode;

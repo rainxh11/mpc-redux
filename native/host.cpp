@@ -154,6 +154,15 @@ extern "C" int mpc_set_remote(int id, int field, int value, const wchar_t* alias
 // The containing frame has extra non-client area beyond the video. Its
 // original desktop-height limit would cut off the movie in fullscreen.
 static LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    // MFC rejects disabled dock commands before invoking their handlers.
+    // The GPUI windows can show an empty state even without a capture source.
+    if (msg == WM_COMMAND && !l) {
+        switch (LOWORD(w)) {
+            case ID_VIEW_SUBRESYNC: case ID_VIEW_PLAYLIST:
+            case ID_VIEW_CAPTURE: case ID_VIEW_SHADEREDITOR:
+                return canopy_queue(LOWORD(w));
+        }
+    }
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, frame_proc, id);
     LRESULT result = DefSubclassProc(hwnd, msg, w, l);
     if (msg == WM_GETMINMAXINFO) {

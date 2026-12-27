@@ -217,6 +217,26 @@ impl Player {
                         ),
                     ]);
                 }
+                if self.panel == Panel::More {
+                    if self.state.load == 2 && self.state.duration > 0 {
+                        rows.push(("goto", "Go to position".into(), hint("893"), Command::GoTo));
+                    }
+                    rows.extend([
+                        (
+                            "resync",
+                            "Subtitle timing".into(),
+                            hint("823"),
+                            Command::Resync,
+                        ),
+                        ("capture", "Capture".into(), hint("825"), Command::Capture),
+                        (
+                            "shaders",
+                            "Shader editor".into(),
+                            hint("826"),
+                            Command::Shaders,
+                        ),
+                    ]);
+                }
                 rows.push((
                     "settings",
                     "Settings".into(),
@@ -342,6 +362,7 @@ impl Player {
                 }
             }
             Panel::Link => "Open a link",
+            Panel::GoTime | Panel::GoFrame => "Go to position",
         };
         let mut content = div()
             .id("choices")
@@ -413,7 +434,35 @@ impl Player {
                     })),
             );
         }
-        if self.panel == Panel::Link {
+        if self.panel.editing() {
+            let link = self.panel == Panel::Link;
+            let frames = self.panel == Panel::GoFrame;
+            if !link {
+                content = content.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(button(
+                            cx,
+                            "goto-time",
+                            "goto",
+                            "Time",
+                            Command::Show(Panel::GoTime),
+                            t,
+                            !frames,
+                        ))
+                        .child(button(
+                            cx,
+                            "goto-frame",
+                            "video",
+                            "Frame",
+                            Command::Show(Panel::GoFrame),
+                            t,
+                            frames,
+                        )),
+                );
+            }
             content = content
                 .gap(px(12.))
                 .px(px(6.))
@@ -430,12 +479,28 @@ impl Player {
                         .bg(rgb(t.raised))
                         .child(div().flex_1().min_w_0().h(px(20.)).child(self.link.clone())),
                 )
+                .when(!link, |el| {
+                    el.child(
+                        div()
+                            .typeset(Type::Help)
+                            .text_color(rgb(if self.jump.error.is_some() {
+                                t.text
+                            } else {
+                                t.muted
+                            }))
+                            .child(self.jump.error.unwrap_or(if frames {
+                                "Frame number, optionally followed by a comma and frame rate."
+                            } else {
+                                "Enter minutes and seconds, or hh:mm:ss.mmm."
+                            })),
+                    )
+                })
                 .child(button(
                     cx,
                     "link-go",
-                    "link",
-                    "Open",
-                    Command::Link,
+                    if link { "link" } else { "goto" },
+                    if link { "Open" } else { "Go" },
+                    if link { Command::Link } else { Command::Jump },
                     t,
                     true,
                 ));
@@ -538,7 +603,7 @@ impl Player {
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.wake();
         // Native accelerators take priority over the extra GPUI conveniences.
-        if self.panel != Panel::Link {
+        if !self.panel.editing() {
             let key = e.keystroke.unparse(OperatingSystem::Windows);
             if self
                 .services
@@ -564,7 +629,20 @@ impl Player {
             "escape" if self.panel != Panel::None => self.show(Panel::None, w, cx),
             "escape" if self.overlay.cancel() => {}
             "escape" if w.is_fullscreen() => w.toggle_fullscreen(),
-            "enter" if self.panel == Panel::Link => self.dispatch(Command::Link, w, cx),
+            "enter" if self.panel.editing() => {
+                // GPUI processes accelerators before the Win32 subclass. Once
+                // submission closes the field, this key must not reach fullscreen.
+                cx.stop_propagation();
+                w.prevent_default();
+                if !e.is_held && !e.keystroke.modifiers.alt {
+                    let cmd = if self.panel == Panel::Link {
+                        Command::Link
+                    } else {
+                        Command::Jump
+                    };
+                    self.dispatch(cmd, w, cx);
+                }
+            }
             "f1" if e.keystroke.modifiers == Modifiers::control() && !e.is_held => {
                 self.dispatch(Command::About, w, cx)
             }

@@ -52,6 +52,15 @@ int32_t mpc_select_subtitle_track(int32_t index);
 int32_t mpc_subtitle_off(void);
 int32_t mpc_load_subtitle(const wchar_t *path);
 int32_t mpc_set_subtitle_delay(int32_t delay_ms);
+typedef struct mpc_cue {
+    int32_t start, end, preview_start, preview_end;
+    uint32_t flags;
+    int32_t layer, bitmap;
+    const wchar_t *text, *style, *actor, *effect;
+} mpc_cue;
+void mpc_cue_session(int32_t begin);
+uint64_t mpc_cues(void* context, void (*visitor)(void*, const mpc_cue*));
+int32_t mpc_cue_edit(uint64_t revision, size_t index, int32_t action, const wchar_t* value);
 void mpc_clearance(int32_t pixels);
 void *mpc_frame_hwnd(void);
 void *mpc_video_hwnd(void);

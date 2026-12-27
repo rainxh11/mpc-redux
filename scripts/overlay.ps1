@@ -15,7 +15,8 @@ function Write-OverlayFile($name, $value) {
 }
 & "$PSScriptRoot/identity.ps1" -Root $root -App $app -Original $original
 $catalog = @(Get-ChildItem "$root/native/catalog*.cpp" -File | ForEach-Object { $_.Name })
-foreach ($name in @('host.cpp','bridge.h','bridge.cpp','options.h','options.cpp','catalog.h') + $catalog) {
+$adapters = @('resync.cpp','capture.cpp','shaders.cpp')
+foreach ($name in @('host.cpp','bridge.h','bridge.cpp','options.h','options.cpp','catalog.h') + $catalog + $adapters) {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
 }
 # Use the exact labels and enum indices compiled by the upstream filter page.
@@ -32,8 +33,21 @@ $rows = foreach ($line in [IO.File]::ReadLines("$original/PPageInternalFilters.c
 }
 if (!$rows) { throw 'Missing native filter descriptors' }
 Write-OverlayFile 'filters.inc' ($rows -join [Environment]::NewLine)
+# Use MPC-BE's timing anchors and interpolation directly in the GPUI editor.
+$bar = [IO.File]::ReadAllText("$original/PlayerSubresyncBar.h")
+$bar = $bar.Replace('DECLARE_DYNAMIC(CPlayerSubresyncBar)', 'DECLARE_DYNAMIC(CPlayerSubresyncBar)
+    friend struct CanopyCues;
+public:
+    unsigned canopyEditors = 0;
+    unsigned long long canopyRevision = 1;')
+Write-OverlayFile 'PlayerSubresyncBar.h' $bar
+$bar = [IO.File]::ReadAllText("$original/PlayerSubresyncBar.cpp")
+$bar = $bar -replace '(void CPlayerSubresyncBar::(?:ResetSubtitle|UpdatePreview)\(\)\s*\{)', '$1 ++canopyRevision;'
+$bar = $bar.Replace('m_sts.Empty();','m_sts.Empty(); m_subtimes.clear();')
+$bar = $bar -replace '(bool CPlayerSubresyncBar::ShiftSubtitle\([^\r\n]*\)\s*\{)', '$1 if (nItem < 0 || size_t(nItem) >= m_sts.GetCount()) return false;'
+Write-OverlayFile 'PlayerSubresyncBar.cpp' $bar
 $header = [IO.File]::ReadAllText("$original/MainFrm.h")
-Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge; friend struct CatalogGeneral; friend void catalog_general(struct Catalog&); friend struct CatalogAV; friend void catalog_av(struct Catalog&); friend void catalog_network(struct Catalog&);')
+Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge; friend struct CanopyCues; friend struct CanopyShaders; friend struct CanopyCapture; friend struct CatalogGeneral; friend void catalog_general(struct Catalog&); friend struct CatalogAV; friend void catalog_av(struct Catalog&); friend void catalog_network(struct Catalog&);')
 $header = [IO.File]::ReadAllText("$original/mplayerc.h")
 Write-OverlayFile 'mplayerc.h' ($header.Replace('virtual BOOL InitInstance();','virtual BOOL InitInstance(); virtual int Run() override;'))
 $cpp = [IO.File]::ReadAllText("$original/mplayerc.cpp")
@@ -89,7 +103,14 @@ $cpp = $cpp.Replace('std::vector<ACCEL> Accel(wmcmds.size());', $reserve.Replace
 Write-OverlayFile 'AppSettings.cpp' $cpp
 # The GPUI surface owns fullscreen transitions, including launch preferences.
 $main = [IO.File]::ReadAllText("$original/MainFrm.cpp")
+$main = $main.Replace('if (s.fUseSybresync) {', 'if (s.fUseSybresync || m_wndSubresyncBar.canopyEditors) {')
+$main = $main.Replace('if (AfxGetAppSettings().fUseSybresync) {', 'if (AfxGetAppSettings().fUseSybresync || m_wndSubresyncBar.canopyEditors) {')
 $main = $main -replace '(?m)if \(s\.fLaunchfullscreen && !([^\r\n]+)\) \{\s*ToggleFullscreen\(true, true\);\s*\}', ''
+# Retain native frame-rate detection, including the filter-pin fallback.
+$main = $main -replace '(?s)CGoToDlg dlg\(m_wndSeekBar.GetPos\(\), dur, .*?SeekTo\(dlg.m_time\);', 'extern void canopy_goto(REFERENCE_TIME, REFERENCE_TIME, double); canopy_goto(m_wndSeekBar.GetPos(), dur, atpf > 0 ? 1.0 / atpf : 0);'
+if (!$main.Contains('canopy_goto(m_wndSeekBar.GetPos()')) { throw 'Missing native Go To rate detection' }
+# A native menu or remote must not unclip the old frame or open a hidden dock bar.
+$main = $main -replace '(?s)(void CMainFrame::OnFileOpenDevice\(\).*?ID_FILE_CLOSEMEDIA\);)\s*SetForegroundWindow\(\);\s*ShowWindow\(SW_SHOW\);', '$1'
 $main = $main.Replace('SendMessageW(WM_COMMAND, wc.cmd)', 'canopy_queue(wc.cmd)')
 $main = $main.Replace('LRESULT CMainFrame::OnAppCommand(', "BOOL canopy_queue(UINT);`nLRESULT CMainFrame::OnAppCommand(")
 $main = $main -replace '(?s)void CMainFrame::ShowOptions\(int idPage\).*?\r?\n\}', @'
@@ -109,7 +130,7 @@ $osd = $osd.Replace('m_MainWndRect.top + 10, rectMessages.Width()', 'm_MainWndRe
 Write-OverlayFile 'OSD.cpp' $osd
 $project = [IO.File]::ReadAllText("$original/mpc-be.vcxproj")
 $project = $project.Replace('<ClCompile Include="AboutDlg.cpp" />','<ClCompile Include="host.cpp" /><ClCompile Include="bridge.cpp" /><ClCompile Include="options.cpp" /><ClCompile Include="AboutDlg.cpp" />')
-$entries = ($catalog | ForEach-Object { '<ClCompile Include="' + $_ + '" />' }) -join ''
+$entries = ($catalog + $adapters | ForEach-Object { '<ClCompile Include="' + $_ + '" />' }) -join ''
 $project = $project.Replace('<ClCompile Include="host.cpp" />', $entries + '<ClCompile Include="host.cpp" />')
 $lib = "$root/target/x86_64-pc-windows-msvc/release/canopy.lib"
 $libs = (Get-Content "$root/.cache/rust-libs.txt" -Raw).Trim()

@@ -16,8 +16,14 @@ use std::{
 };
 #[path = "about.rs"]
 mod about;
+#[path = "capture.rs"]
+mod capture;
 #[path = "panels.rs"]
 mod panels;
+#[path = "resync.rs"]
+mod resync;
+#[path = "shaders.rs"]
+mod shaders;
 
 #[builder]
 struct Services {
@@ -32,16 +38,26 @@ enum Panel {
     More,
     Short,
     Link,
+    GoTime,
+    GoFrame,
     Files,
     Playlist,
     Captions,
     Audio,
 }
+impl Panel {
+    fn editing(self) -> bool {
+        matches!(self, Self::Link | Self::GoTime | Self::GoFrame)
+    }
+}
+
 #[derive(Clone)]
 enum Command {
     Ui(Action),
     Show(Panel),
     File(bool),
+    GoTo,
+    Jump,
     AddFiles,
     PlayItem(u32),
     Link,
@@ -51,6 +67,9 @@ enum Command {
     Track(TrackKind, i32),
     Page(Page),
     About,
+    Resync,
+    Capture,
+    Shaders,
     Cancel,
     Retry,
     CloseFile,
@@ -60,6 +79,7 @@ struct Player {
     overlay: Overlay,
     focus: FocusHandle,
     link: Entity<Input>,
+    jump: crate::jump::Jump,
     panel: Panel,
     state: State,
     source: String,
@@ -122,6 +142,7 @@ impl Player {
             overlay: Overlay::default(),
             focus,
             link,
+            jump: Default::default(),
             panel: Panel::None,
             state: State::default(),
             source: String::new(),
@@ -454,7 +475,7 @@ impl Player {
         }
         self.services
             .engine
-            .sync(loaded, self.panel == Panel::Link, w.is_fullscreen());
+            .sync(loaded, self.panel.editing(), w.is_fullscreen());
         let changed = next.playlist_id != self.state.playlist_id;
         let opened = loaded && (self.state.load != 2 || self.awaiting.is_some() || changed);
         if opened
@@ -590,13 +611,20 @@ impl Player {
             };
         }
         self.panel = panel;
-        self.services.engine.sync(
-            self.state.load == 2,
-            panel == Panel::Link,
-            w.is_fullscreen(),
-        );
-        if panel == Panel::Link {
-            self.link.update(cx, |i, cx| i.reset(String::new(), cx));
+        self.services
+            .engine
+            .sync(self.state.load == 2, panel.editing(), w.is_fullscreen());
+        if panel.editing() {
+            self.jump.error = None;
+            let (value, hint) = match panel {
+                Panel::GoTime => (self.jump.initial(false), "hh:mm:ss.mmm"),
+                Panel::GoFrame => (self.jump.initial(true), "Frame, fps"),
+                _ => (String::new(), "Paste a magnet link or media URL"),
+            };
+            self.link.update(cx, |i, cx| {
+                i.set_placeholder(hint, cx);
+                i.reset(value, cx);
+            });
             w.focus(&self.link.read(cx).focus.clone(), cx);
         } else {
             w.focus(&self.focus, cx);
@@ -676,6 +704,9 @@ impl Player {
                 return;
             }
             830 | 831 => Command::Ui(Action::Fullscreen),
+            823 => Command::Resync,
+            825 => Command::Capture,
+            826 => Command::Shaders,
             824 => Command::Show(if matches!(self.panel, Panel::Playlist | Panel::Files) {
                 Panel::None
             } else {
@@ -686,6 +717,16 @@ impl Player {
             1160 => Command::Page(Page::Audio),
             1170 => Command::Page(Page::Subtitles),
             0x10000 => Command::Page(Page::Player),
+            0x10001 => {
+                let (position, duration, rate, frame) = self.services.engine.goto_info();
+                self.jump = crate::jump::Jump {
+                    position,
+                    duration,
+                    rate,
+                    error: None,
+                };
+                Command::Show(if frame { Panel::GoFrame } else { Panel::GoTime })
+            }
             969 => Command::File(false),
             800 => Command::Show(Panel::Link),
             809 => Command::File(true),
@@ -722,7 +763,7 @@ impl Player {
         }
         self.wake();
         self.pending_click = None;
-        if self.panel != Panel::None && !matches!(cmd, Command::Show(_)) {
+        if self.panel != Panel::None && !matches!(cmd, Command::Show(_) | Command::Jump) {
             self.show(Panel::None, w, cx)
         }
         match cmd {
@@ -771,7 +812,36 @@ impl Player {
                     self.error = e.to_string()
                 }
             }
+            Command::Resync => resync::toggle(
+                self.services.prefs.clone(),
+                self.services.engine.clone(),
+                w,
+                cx,
+            ),
+            Command::Capture => capture::toggle(
+                self.services.prefs.clone(),
+                self.services.engine.clone(),
+                w,
+                cx,
+            ),
+            Command::Shaders => shaders::toggle(
+                self.services.prefs.clone(),
+                self.services.engine.clone(),
+                w,
+                cx,
+            ),
             Command::About => about::open(self.services.prefs.clone(), w, cx),
+            Command::GoTo => self.services.engine.command(893),
+            Command::Jump => {
+                let frames = self.panel == Panel::GoFrame;
+                match self.jump.target(&self.link.read(cx).content, frames) {
+                    Ok(ticks) if self.services.engine.goto_seek(ticks, frames) => {
+                        self.show(Panel::None, w, cx);
+                    }
+                    Ok(_) => self.jump.error = Some("Seeking is unavailable for this source."),
+                    Err(reason) => self.jump.error = Some(reason),
+                }
+            }
             Command::Link => self.open(self.link.read(cx).content.clone()),
             Command::Show(p) => self.show(p, w, cx),
             Command::File(sub) => self.pick(sub, false, cx),
