@@ -5,6 +5,7 @@ mod catalog;
 mod cues;
 use crate::hotkeys;
 pub use cues::{Cue, CueSession};
+use gpui::{App, Window};
 use mpc_preferences::{
     Change, Chapter, Page, Setting, Shortcut, Snapshot, Track, TrackKind, Value,
 };
@@ -211,8 +212,17 @@ impl Backend {
     pub fn downloads(&self) -> crate::settings::Downloads {
         self.1.borrow().clone()
     }
-    pub fn zoom(&self, id: i32) {
+    fn sync_viewport(window: &mut Window, cx: &mut App) {
+        // SetWindowPos delivers WM_SIZE synchronously. GPUI's Windows backend
+        // updates bounds, but its resize callback can't re-enter this window
+        // during a player update. Refresh the cached layout before drawing.
+        if window.bounds().size != window.viewport_size() {
+            window.bounds_changed(cx);
+        }
+    }
+    pub fn zoom(&self, id: i32, window: &mut Window, cx: &mut App) {
         unsafe { mpc_zoom_window(self.0, id) }
+        Self::sync_viewport(window, cx);
     }
     pub fn information(&self, stats: bool) -> Vec<(String, String)> {
         let mut lines = vec![];
@@ -237,12 +247,13 @@ impl Backend {
     pub fn bar(&self, seek: bool) -> String {
         unsafe { text(|b, n| mpc_bar(seek.into(), b, n)) }
     }
-    pub fn sync(&self, visible: bool, editing: bool, fullscreen: bool) {
+    pub fn sync(&self, visible: bool, editing: bool, window: &mut Window, cx: &mut App) {
         // SAFETY: accessed only by Player on its owner thread, before window destruction.
         unsafe {
             mpc_editing(editing.into());
-            mpc_align(self.0, visible.into(), fullscreen.into())
+            mpc_align(self.0, visible.into(), window.is_fullscreen().into())
         }
+        Self::sync_viewport(window, cx);
     }
     pub fn take_drop(&self) -> Vec<std::path::PathBuf> {
         use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};

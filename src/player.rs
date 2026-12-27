@@ -613,7 +613,7 @@ impl Player {
         }
         self.services
             .engine
-            .sync(loaded, self.panel.editing(), w.is_fullscreen());
+            .sync(loaded, self.panel.editing(), w, cx);
         let changed = next.playlist_id != self.state.playlist_id;
         let opened = loaded && (self.state.load != 2 || self.awaiting.is_some() || changed);
         if loaded
@@ -772,7 +772,7 @@ impl Player {
         self.panel = panel;
         self.services
             .engine
-            .sync(self.state.load == 2, panel.editing(), w.is_fullscreen());
+            .sync(self.state.load == 2, panel.editing(), w, cx);
         if panel.editing() {
             self.jump.error = None;
             let (value, hint) = match panel {
@@ -887,9 +887,9 @@ impl Player {
                 if w.is_fullscreen() {
                     w.toggle_fullscreen();
                     let engine = self.services.engine.clone();
-                    w.on_next_frame(move |_, _| engine.zoom(id));
+                    w.on_next_frame(move |w, cx| engine.zoom(id, w, cx));
                 } else {
-                    self.services.engine.zoom(id);
+                    self.services.engine.zoom(id, w, cx);
                 }
                 self.wake();
                 return;
