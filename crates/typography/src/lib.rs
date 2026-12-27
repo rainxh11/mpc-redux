@@ -95,8 +95,29 @@ pub fn clock(ms: u64, duration: u64) -> String {
 }
 
 pub fn pair(ms: u64, duration: Option<u64>, live: bool) -> String {
+    status_time(ms, duration, live, true, false)
+}
+
+/// MPC-BE only pads a zero hour when the file itself is at least an hour
+/// long. Remaining time counts down from duration and uses a minus prefix.
+pub fn status_time(
+    ms: u64,
+    duration: Option<u64>,
+    live: bool,
+    zero_hours: bool,
+    remaining: bool,
+) -> String {
     match duration {
-        Some(d) if d > 0 => format!("{} / {}", clock(ms.min(d), d), clock(d, d)),
+        Some(d) if d > 0 => {
+            let position = if remaining {
+                d.saturating_sub(ms)
+            } else {
+                ms.min(d)
+            };
+            let prefix = if remaining { "- " } else { "" };
+            let now = clock(position, if zero_hours { d } else { position });
+            format!("{prefix}{now} / {}", clock(d, d))
+        }
         _ if live => "LIVE".into(),
         _ => format!("{} / --:--", clock(ms, ms)),
     }

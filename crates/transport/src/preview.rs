@@ -205,7 +205,7 @@ pub(super) fn render(
     .bottom(px(-6.))
     .w(px(10.))
     .h(px(6.));
-    let transfer_width = if m.transfer.is_empty() {
+    let transfer_width = if m.hide_status || m.transfer.is_empty() {
         0.
     } else {
         Type::Speed.width(window, &m.transfer)
@@ -238,7 +238,7 @@ pub(super) fn readout_gap(
 ) -> f32 {
     if transfer > 0. && left + width > viewport - inset - transfer - 6. {
         if viewport < 520. { 64. } else { 42. }
-    } else if left < inset + clock + 6. {
+    } else if clock > 0. && left < inset + clock + 6. {
         42.
     } else {
         16.

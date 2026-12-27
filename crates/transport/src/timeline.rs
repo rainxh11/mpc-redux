@@ -407,3 +407,88 @@ fn time_chip_clears_both_readouts_at_full_and_compact_widths() {
     assert_eq!(readout_gap(360., 16., 260., 56., 105., 225.), 64.);
     assert_eq!(readout_gap(1120., 24., 12., 160., 105., 225.), 42.);
 }
+
+#[test]
+fn native_bar_presets_reflow_without_hidden_click_targets() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.hide_caption = true;
+    player.model.hide_transport = true;
+    player.model.hide_status = true;
+    player.model.availability = vec![(0.2, 0.4)];
+    let actions = player.commands.clone();
+    let film = player.film.clone();
+    let state = player.overlay.state.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    cx.simulate_resize(size(px(1048.), px(630.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    draw(cx);
+    let mods = Modifiers::default();
+    cx.simulate_click(pos(1025., 24.), mods);
+    cx.simulate_click(pos(524., 554.), mods);
+    assert_eq!(film.replace(0), 2);
+    // The verified piece rail remains interactive at the bottom edge.
+    cx.simulate_click(pos(524., 610.), mods);
+    assert_eq!(actions.take(), [Action::Seek(500)]);
+    cx.simulate_mouse_down(pos(305., 610.), MouseButton::Left, mods);
+    assert_eq!(state.borrow().dragging, Some(Track::Time));
+    view.update(cx, |p, cx| {
+        p.model.hide_seekbar = true;
+        cx.notify()
+    });
+    draw(cx);
+    assert!(state.borrow().dragging.is_none());
+    cx.simulate_mouse_up(pos(890., 610.), MouseButton::Left, mods);
+    for y in [554., 594., 610.] {
+        cx.simulate_click(pos(524., y), mods);
+    }
+    assert_eq!(film.get(), 3);
+    assert!(actions.take().is_empty());
+    view.update(cx, |p, cx| {
+        p.model.hide_transport = false;
+        cx.notify()
+    });
+    draw(cx);
+    cx.simulate_click(pos(524., 594.), mods);
+    assert_eq!(actions.take(), [Action::TogglePlay]);
+}
+
+#[test]
+fn hidden_rows_shrink_the_scrim_and_preserve_compact_rail_bounds() {
+    for (width, height, normal) in [(1120., 630., 116.), (360., 216., 84.)] {
+        let layout = Layout::new(width, height);
+        let mut m = Model::default();
+        assert_eq!(layout.footer_height(&m), normal);
+        m.hide_status = true;
+        assert!(layout.footer_height(&m) < normal);
+        m.hide_transport = true;
+        let rail = layout.for_model(&m);
+        assert!(rail.track >= 14. && rail.track < layout.track);
+        assert!(rail.footer_height(&m) < layout.footer_height(&m));
+        m.hide_seekbar = true;
+        assert_eq!(rail.footer_height(&m), 0.);
+        m.hide_status = false;
+        assert_eq!(rail.status_bottom(&m), 8.);
+    }
+}
+
+#[test]
+fn status_timer_uses_native_countdown_and_zero_hour_preferences() {
+    let mut m = Model {
+        position_ms: 1500,
+        duration_ms: Some(3600500),
+        ..Default::default()
+    };
+    assert_eq!(readout(&m), "00:01 / 01:00:00");
+    m.zero_hours = true;
+    assert_eq!(readout(&m), "00:00:01 / 01:00:00");
+    m.remaining_time = true;
+    assert_eq!(readout(&m), "- 00:59:59 / 01:00:00");
+    m.duration_ms = Some(9500);
+    assert_eq!(readout(&m), "- 00:08 / 00:09");
+    m.duration_ms = None;
+    assert_eq!(readout(&m), "00:01 / --:--");
+    m.live = true;
+    assert_eq!(readout(&m), "LIVE");
+}

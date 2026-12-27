@@ -53,6 +53,12 @@ pub struct Model {
     pub ink: u32,    // videoInk
     pub scrim: u32,
     pub hide_backdrop: bool,
+    pub hide_caption: bool,
+    pub hide_seekbar: bool,
+    pub hide_transport: bool,
+    pub hide_status: bool,
+    pub zero_hours: bool,
+    pub remaining_time: bool,
     pub shortcuts: Vec<(Action, String)>, // optional overrides, empty string hides shortcut
     pub preview: Option<(u64, std::sync::Arc<gpui::RenderImage>)>, // exact target ms, optional
 }
@@ -88,13 +94,28 @@ pub struct Overlay {
 
 #[derive(Default)]
 struct ClockLabel {
-    key: Option<(u64, Option<u64>, bool)>,
+    key: Option<(u64, Option<u64>, bool, bool, bool)>,
     text: gpui::SharedString,
     width: f32,
 }
 impl ClockLabel {
     fn update(&mut self, model: &Model, window: &Window) {
-        let key = (model.position_ms / 1000, model.duration_ms, model.live);
+        // With a fractional duration the countdown changes between elapsed
+        // second boundaries. Key the cache by the second actually displayed.
+        let second = if model.remaining_time
+            && let Some(d) = model.duration_ms.filter(|d| *d > 0)
+        {
+            d.saturating_sub(model.position_ms) / 1000
+        } else {
+            model.position_ms / 1000
+        };
+        let key = (
+            second,
+            model.duration_ms,
+            model.live,
+            model.zero_hours,
+            model.remaining_time,
+        );
         if self.key != Some(key) {
             self.key = Some(key);
             self.text = format!("\u{2066}{}\u{2069}", rail::readout(model)).into();
@@ -166,6 +187,40 @@ impl Layout {
         }
     }
 
+    fn for_model(mut self, m: &Model) -> Self {
+        if m.hide_transport {
+            self.track = if self.compact { 14. } else { 20. };
+        }
+        self
+    }
+
+    fn status_bottom(self, m: &Model) -> f32 {
+        if !m.hide_seekbar {
+            self.track + 15.
+        } else if !m.hide_transport {
+            self.controls + 24.
+        } else {
+            8.
+        }
+    }
+
+    fn footer_height(self, m: &Model) -> f32 {
+        if !m.hide_status {
+            let transfer = if !m.transfer.is_empty() && self.width < 520. {
+                22.
+            } else {
+                0.
+            };
+            self.status_bottom(m) + if self.compact { 15. } else { 25. } + transfer
+        } else if !m.hide_seekbar {
+            self.track + 16.
+        } else if !m.hide_transport {
+            self.controls + 22.
+        } else {
+            0.
+        }
+    }
+
     fn rail_width(self) -> f32 {
         (self.width - 2. * self.inset).max(0.)
     }
@@ -232,7 +287,7 @@ impl Overlay {
     ) -> AnyElement {
         model.reduce_motion |= cx.reduce_motion();
         let viewport = window.viewport_size();
-        let layout = Layout::new(viewport.width.into(), viewport.height.into());
+        let layout = Layout::new(viewport.width.into(), viewport.height.into()).for_model(&model);
         let now = Instant::now();
         let dispatch: Dispatch = Rc::new(dispatch);
         let mut state = self.state.borrow_mut();
@@ -245,14 +300,20 @@ impl Overlay {
         if !model.visible || !window.is_window_active() {
             state.cancel();
         }
-        if !model.seekable || model.duration_ms.unwrap_or_default() == 0 {
+        if model.hide_seekbar || !model.seekable || model.duration_ms.unwrap_or_default() == 0 {
             state.hover = None;
             state.pending = None;
             if state.dragging == Some(Track::Time) {
                 state.dragging = None;
             }
         }
-        if layout.width >= 800. {
+        if model.hide_transport {
+            state.volume_hover = false;
+            if state.dragging == Some(Track::Volume) {
+                state.dragging = None;
+            }
+        }
+        if model.hide_transport || layout.width >= 800. {
             state.flyout = false;
         }
         let scrubbing = state.dragging == Some(Track::Time);
@@ -283,7 +344,11 @@ impl Overlay {
             .focus
             .get_or_insert_with(|| cx.focus_handle().tab_stop(false));
         self.focused = model.visible && focus.contains_focused(window, cx);
-        self.clock.update(&model, window);
+        if model.hide_status {
+            self.clock.width = 0.;
+        } else {
+            self.clock.update(&model, window);
+        }
         let preview = preview::render(
             &model,
             layout,
@@ -293,6 +358,11 @@ impl Overlay {
             &dispatch,
             self.clock.width,
         );
+        let show_footer = model.loaded && layout.footer_height(&model) > 0.;
+        if model.hide_caption && !show_footer {
+            self.focused = false;
+            return div().into_any_element();
+        }
         if opacity == 0. && !model.visible {
             return div().into_any_element();
         }
@@ -320,10 +390,10 @@ impl Overlay {
             .typeset(Type::Label)
             .text_color(rgb(0xffffff))
             .opacity(opacity);
-        if !(scrubbing && layout.height < 260. && model.fullscreen) {
+        if !model.hide_caption && !(scrubbing && layout.height < 260. && model.fullscreen) {
             overlay = overlay.child(header(&model, layout, offset, scrubbing, &dispatch));
         }
-        if model.loaded {
+        if show_footer {
             overlay = overlay
                 .child(footer(
                     &model,
@@ -412,7 +482,7 @@ fn footer(
     clock: &ClockLabel,
 ) -> Div {
     let tint = rgb(m.scrim);
-    let height = if l.compact { 84. } else { 116. };
+    let height = l.footer_height(m);
     let fade = if l.compact { 30. } else { 68. };
     let fill = if m.reduce_transparency {
         solid_background(tint)
@@ -436,44 +506,51 @@ fn footer(
         .h(px(h))
         .when(!m.hide_backdrop, |bar| bar.bg(fill));
     let duration = m.duration_ms.unwrap_or_default();
-    footer = footer.child(
-        div()
-            .absolute()
-            .left(px(l.inset))
-            .bottom(px(l.track + 15.))
-            .typeset(Type::ElapsedTotal)
-            .w(px(clock.width))
-            .whitespace_nowrap()
-            .child(clock.text.clone()),
-    );
-    if !m.transfer.is_empty() {
-        let narrow = l.width < 520.;
+    if !m.hide_status {
+        let status_bottom = l.status_bottom(m);
         footer = footer.child(
             div()
                 .absolute()
-                .right(px(l.inset))
-                .bottom(px(l.track + if narrow { 37. } else { 15. }))
-                .typeset(Type::Speed)
-                .max_w(px(l.width - 2. * l.inset))
-                .truncate()
+                .left(px(l.inset))
+                .bottom(px(status_bottom))
+                .typeset(Type::ElapsedTotal)
+                .w(px(clock.width))
                 .whitespace_nowrap()
-                .child(m.transfer.clone()),
+                .child(clock.text.clone()),
+        );
+        if !m.transfer.is_empty() {
+            let narrow = l.width < 520.;
+            footer = footer.child(
+                div()
+                    .absolute()
+                    .right(px(l.inset))
+                    .bottom(px(status_bottom + if narrow { 22. } else { 0. }))
+                    .typeset(Type::Speed)
+                    .max_w(px(l.width - 2. * l.inset))
+                    .truncate()
+                    .whitespace_nowrap()
+                    .child(m.transfer.clone()),
+            );
+        }
+    }
+    if !m.hide_seekbar {
+        let timeline = Rail {
+            track: Track::Time,
+            width: l.rail_width(),
+            value: position.min(duration),
+            max: duration,
+        };
+        footer = footer.child(
+            div()
+                .absolute()
+                .left(px(l.inset))
+                .bottom(px(l.track - 14.))
+                .child(timeline.render(m, state, dispatch)),
         );
     }
-    let timeline = Rail {
-        track: Track::Time,
-        width: l.rail_width(),
-        value: position.min(duration),
-        max: duration,
-    };
-    footer = footer.child(
-        div()
-            .absolute()
-            .left(px(l.inset))
-            .bottom(px(l.track - 14.))
-            .child(timeline.render(m, state, dispatch)),
-    );
-
+    if m.hide_transport {
+        return footer;
+    }
     let row = || {
         div()
             .absolute()

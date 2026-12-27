@@ -31,6 +31,12 @@ pub struct Model {
     pub title: String,
     pub generation: u64,
     pub visible: bool,
+    pub hide_caption: bool, // omit title, buttons, drag region and backdrop
+    pub hide_seekbar: bool, // cancels active seek and preview
+    pub hide_transport: bool, // omits playback, audio and window buttons
+    pub hide_status: bool, // omit time and transfer labels
+    pub zero_hours: bool, // pad the current time on hour-long files
+    pub remaining_time: bool, // countdown for known-duration media
     pub loaded: bool, // false renders header only
     pub fullscreen: bool,
     pub maximized: bool,

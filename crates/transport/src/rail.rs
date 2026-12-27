@@ -24,7 +24,13 @@ pub(super) struct Rail {
 
 pub(super) use mpc_typography::clock;
 pub(super) fn readout(m: &Model) -> String {
-    mpc_typography::pair(m.position_ms, m.duration_ms, m.live)
+    mpc_typography::status_time(
+        m.position_ms,
+        m.duration_ms,
+        m.live,
+        m.zero_hours,
+        m.remaining_time,
+    )
 }
 
 pub(super) fn fraction(value: u64, max: u64) -> f64 {
