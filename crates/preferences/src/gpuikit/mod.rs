@@ -1,0 +1,211 @@
+//! Vendored source excerpts from GPUiKit 0.9.0, © 2024–2026 Nate Butler.
+//! MIT, see LICENSE-MIT beside this file.
+//! https://github.com/iamnbutler/gpuikit/tree/57551729cde74de87c3c2f4ed5e4cb98e719b099
+//! Adaptations of src/elements/{switch,slider}.rs. Use the parent's state,
+//! fixed DIP metrics, local color roles and GPUI 0.3 accessibility semantics.
+//! No assets, theme globals, or toolkit initialization are required.
+
+use super::{Theme, window::Settings};
+use gpui::{prelude::*, *};
+use std::{cell::Cell, rc::Rc};
+
+mod input;
+pub use input::Input;
+
+pub(crate) fn switch(
+    id: impl Into<ElementId>,
+    label: String,
+    on: bool,
+    disabled: bool,
+    reduce_motion: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let track_bg = if on { theme.accent } else { theme.raised };
+    let track_border = if on { theme.accent } else { theme.edge };
+    let thumb_bg = if on { theme.on_accent } else { theme.text };
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_none()
+        .h(px(34.))
+        .w(px(48.))
+        .rounded(px(8.))
+        .border_2()
+        .border_color(transparent_black())
+        .role(Role::Switch)
+        .debug_selector(|| label.clone())
+        .aria_label(label)
+        .aria_toggled(on.into())
+        .when(!disabled, |this| {
+            this.tab_index(0)
+                .cursor_pointer()
+                .focus_visible(|style| style.border_color(rgb(theme.accent)))
+                .hover(|style| style.bg(rgb(theme.text).opacity(0.09)))
+        })
+        .when(disabled, |this| this.cursor_not_allowed().opacity(0.45))
+        .child(
+            div()
+                .relative()
+                .w(px(40.))
+                .h(px(22.))
+                .bg(rgb(track_bg))
+                .border_1()
+                .border_color(rgb(track_border))
+                .rounded_full()
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .size(px(16.))
+                        .bg(rgb(thumb_bg))
+                        .rounded_full()
+                        .shadow_sm()
+                        .with_spring(
+                            "thumb",
+                            SpringAnimation::new(SpringConfig::new(4900., 140., 1.))
+                                .to(px(if on { 20. } else { 2. }))
+                                .with_epsilon(0.05)
+                                .playback(if reduce_motion {
+                                    SpringPlayback::Completed
+                                } else {
+                                    SpringPlayback::Running
+                                }),
+                            |knob, x| knob.left(x),
+                        ),
+                ),
+        )
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct Slider {
+    track_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    dragging: Rc<Cell<bool>>,
+}
+
+impl Slider {
+    const THUMB: f32 = 16.;
+
+    pub(crate) fn value_from_position(&self, position: Point<Pixels>) -> Option<u8> {
+        let bounds = self.track_bounds.get()?;
+        let thumb_radius = px(Self::THUMB / 2.);
+        let usable_width = bounds.size.width - thumb_radius * 2.;
+        if usable_width <= px(0.) {
+            return None;
+        }
+        let relative_x = (position.x - bounds.origin.x - thumb_radius).max(px(0.));
+        let percentage = (relative_x / usable_width).clamp(0., 1.);
+        Some(60 + (percentage * 40.).round() as u8)
+    }
+
+    pub(crate) fn stop(&self) {
+        self.dragging.set(false);
+    }
+
+    pub(crate) fn render(&self, value: u8, theme: &Theme, cx: &Context<Settings>) -> Stateful<Div> {
+        let percentage = (value as f32 - 60.) / 40.;
+        let radius = px(Self::THUMB / 2.);
+        let slider = self.clone();
+        let start = self.clone();
+        let entity = cx.entity();
+        div()
+            .id("opacity")
+            .debug_selector(|| "opacity".into())
+            .tab_index(0)
+            .role(Role::Slider)
+            .aria_label("Acrylic opacity")
+            .aria_numeric_value(value as f64)
+            .aria_min_numeric_value(60.)
+            .aria_max_numeric_value(100.)
+            .aria_value(format!("{value}%"))
+            .aria_numeric_value_step(1.)
+            .relative()
+            .h(px(34.))
+            .w_full()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .border_2()
+            .border_color(transparent_black())
+            .rounded(px(6.))
+            .focus_visible(|style| style.border_color(rgb(theme.accent)))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let v = match event.keystroke.key.as_str() {
+                    "left" | "down" => value - 1,
+                    "right" | "up" => value + 1,
+                    "pageup" => value + 5,
+                    "pagedown" => value - 5,
+                    "home" => 60,
+                    "end" => 100,
+                    _ => return,
+                };
+                this.set_opacity(v.clamp(60, 100), cx);
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    start.dragging.set(true);
+                    if let Some(v) = start.value_from_position(e.position) {
+                        this.set_opacity(v, cx);
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(radius)
+                    .right(radius)
+                    .h(px(4.))
+                    .bg(rgb(theme.text).opacity(0.28))
+                    .rounded_full()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(percentage))
+                            .bg(rgb(theme.accent))
+                            .rounded_full(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(relative(percentage))
+                            .ml(-radius)
+                            .top(px(-6.))
+                            .size(px(Self::THUMB))
+                            .rounded_full()
+                            .bg(rgb(theme.accent))
+                            .shadow_sm(),
+                    ),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        slider.track_bounds.set(Some(bounds));
+                        let drag = slider.clone();
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                            if phase != DispatchPhase::Bubble || !drag.dragging.get() {
+                                return;
+                            }
+                            if !e.dragging() {
+                                drag.stop();
+                                return;
+                            }
+                            if let Some(value) = drag.value_from_position(e.position) {
+                                entity.update(cx, |this, cx| this.set_opacity(value, cx));
+                            }
+                        });
+                        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, _| {
+                            if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                                slider.stop();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+}

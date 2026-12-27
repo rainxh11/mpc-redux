@@ -1,0 +1,590 @@
+use super::{
+    Appearance, Change, Page, Setting, Snapshot, Store, THEMES, Theme, TrackKind, Value,
+    gpuikit::{self, Input, Slider},
+};
+use gpui::{prelude::*, *};
+use std::time::Instant;
+
+pub(super) mod editor;
+mod palette;
+
+const PAGES: [Page; 8] = [
+    Page::Appearance,
+    Page::Playback,
+    Page::Video,
+    Page::Audio,
+    Page::Subtitles,
+    Page::Chapters,
+    Page::Hotkeys,
+    Page::Advanced,
+];
+
+impl Page {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Playback => "Playback",
+            Self::Video => "Video",
+            Self::Audio => "Audio",
+            Self::Subtitles => "Subtitles",
+            Self::Chapters => "Chapters",
+            Self::Hotkeys => "Hotkeys",
+            Self::Advanced => "Advanced",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Appearance => "appearance",
+            Self::Playback => "play",
+            Self::Video => "video",
+            Self::Audio => "volume",
+            Self::Subtitles => "subtitles",
+            Self::Chapters => "chapters",
+            Self::Hotkeys => "keyboard",
+            Self::Advanced => "advanced",
+        }
+    }
+}
+
+/// Open or activate the store's single modeless Settings window.
+pub fn open(store: Entity<Store>, cx: &mut App) -> anyhow::Result<()> {
+    let page = store.read(cx).prefs.page;
+    open_page(store, page, cx)
+}
+
+pub fn open_page(store: Entity<Store>, page: Page, cx: &mut App) -> anyhow::Result<()> {
+    if let Some(handle) = store.read(cx).window
+        && handle
+            .update(cx, |this, window, cx| {
+                if this.page != page {
+                    this.navigate(page, window, cx);
+                }
+                window.activate_window();
+            })
+            .is_ok()
+    {
+        return Ok(());
+    }
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(660.), px(680.)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(420.), px(420.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Settings".into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        window_background: WindowBackgroundAppearance::Blurred,
+        ..Default::default()
+    };
+    let pending = store.update(cx, |s, cx| {
+        if s.prefs.page != page {
+            s.prefs.page = page;
+            s.changed(cx);
+        }
+        std::mem::replace(&mut s.opening, true)
+    });
+    if pending {
+        return Ok(());
+    }
+    let root = store.clone();
+    let task = cx.open_window(options, move |window, cx| {
+        let page = root.read(cx).prefs.page;
+        cx.new(|cx| Settings::new(root, page, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            store.update(cx, |s, cx| {
+                s.opening = false;
+                s.window = result.as_ref().ok().copied();
+                cx.notify();
+            })
+        });
+        result.map(|_| ())
+    })
+    .detach_and_log_err(cx);
+    Ok(())
+}
+
+#[derive(Clone, PartialEq)]
+enum Mode {
+    Browse,
+    Edit(String),
+    Choices(String),
+    Capture(String),
+    Conflict {
+        id: String,
+        key: String,
+        clear: Vec<String>,
+    },
+}
+
+pub(super) struct Settings {
+    store: Entity<Store>,
+    page: Page,
+    menu: bool,
+    mode: Mode,
+    focus: FocusHandle,
+    palette: FocusHandle,
+    query: Entity<Input>,
+    value: Entity<Input>,
+    slider: Slider,
+    scroll: ScrollHandle,
+    surface: Option<Surface>,
+    page_changed: Option<Instant>,
+    error: Option<String>,
+}
+
+// Retarget a transition from the last painted colors to avoid a jump on
+// rapid key repeats. Light/dark switches always replace the surface directly.
+struct Surface {
+    target: u32,
+    light: bool,
+    started: Instant,
+    from: [Rgba; 2],
+    painted: [Rgba; 2],
+}
+
+impl Surface {
+    fn colors(state: &mut Option<Self>, t: &Theme, instant: bool, w: &Window) -> [Rgba; 2] {
+        let end = [rgb(t.base), rgb(t.panel)];
+        if instant || state.as_ref().is_none_or(|s| s.light != t.light) {
+            *state = None;
+            if instant {
+                return end;
+            }
+        }
+        let s = state.get_or_insert_with(|| Self {
+            target: t.panel,
+            light: t.light,
+            started: Instant::now(),
+            from: end,
+            painted: end,
+        });
+        if s.target != t.panel {
+            s.from = s.painted;
+            s.target = t.panel;
+            s.started = Instant::now();
+        }
+        let progress = (s.started.elapsed().as_secs_f32() / 0.2).min(1.);
+        if progress < 1. && s.from != end {
+            w.request_animation_frame();
+            let blend = 1. - (1. - progress).powi(3);
+            s.painted = std::array::from_fn(|i| s.from[i].blend(end[i].opacity(blend)));
+        } else {
+            s.painted = end;
+        }
+        s.painted
+    }
+}
+
+impl Settings {
+    fn new(store: Entity<Store>, page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let query = cx.new(Input::new);
+        let value = cx.new(Input::new);
+        cx.observe(&store, |this, store, cx| {
+            let data = store.read(cx).snapshot();
+            let stale = match &this.mode {
+                Mode::Edit(id) | Mode::Choices(id) => !data
+                    .options
+                    .iter()
+                    .any(|s| s.id == *id && s.unavailable.is_none()),
+                Mode::Capture(id) | Mode::Conflict { id, .. } => {
+                    !data.shortcuts.iter().any(|s| s.id == *id)
+                }
+                _ => false,
+            };
+            if stale {
+                this.mode = Mode::Browse;
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&query, |this, _, cx| {
+            this.scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&value, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.slider.stop();
+                if matches!(this.mode, Mode::Capture(_)) {
+                    this.mode = Mode::Browse;
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+        cx.on_app_quit(|this, cx| {
+            let _ = this.store.update(cx, |s, _| s.flush());
+            async {}
+        })
+        .detach();
+        Self {
+            store,
+            page,
+            menu: false,
+            mode: Mode::Browse,
+            focus,
+            palette: cx.focus_handle().tab_stop(true),
+            query,
+            value,
+            slider: Slider::default(),
+            scroll: ScrollHandle::new(),
+            surface: None,
+            page_changed: None,
+            error: None,
+        }
+    }
+
+    fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = false;
+        self.page = page;
+        self.page_changed = Some(Instant::now());
+        self.mode = Mode::Browse;
+        self.error = None;
+        self.slider.stop();
+        self.query.update(cx, |q, cx| q.reset(String::new(), cx));
+        self.scroll = ScrollHandle::new();
+        self.store.update(cx, |s, cx| {
+            if s.prefs.page != page {
+                s.prefs.page = page;
+                s.changed(cx);
+            }
+        });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = Mode::Browse;
+        self.menu = false;
+        self.error = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let key = stroke.key.as_str();
+        if let Mode::Capture(id) = self.mode.clone() {
+            window.prevent_default();
+            cx.stop_propagation();
+            if event.is_held {
+                return;
+            }
+            match key {
+                "escape" => self.cancel(window, cx),
+                "backspace" | "delete" if !stroke.modifiers.modified() => {
+                    self.bind(id, String::new(), window, cx)
+                }
+                "control" | "shift" | "alt" | "win" | "fn" | "" => {}
+                _ => self.bind(id, stroke.unparse(OperatingSystem::Windows), window, cx),
+            }
+            return;
+        }
+        match key {
+            "escape" => {
+                if self.mode != Mode::Browse || self.menu || self.error.is_some() {
+                    self.cancel(window, cx);
+                } else if !self.query.read(cx).content.is_empty() {
+                    self.query.update(cx, |q, cx| q.reset(String::new(), cx));
+                } else {
+                    window.remove_window();
+                }
+            }
+            "tab" => {
+                if stroke.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            }
+            "pageup" | "pagedown" if self.page != Page::Appearance && !self.menu => {
+                let page = (self.scroll.bounds().size.height - px(44.)).max(px(44.));
+                let dy = if key == "pageup" { page } else { -page };
+                let y = (self.scroll.offset().y + dy).clamp(-self.scroll.max_offset().y, px(0.));
+                self.scroll.set_offset(point(px(0.), y));
+                cx.notify();
+            }
+            "enter" if self.value.read(cx).focus.is_focused(window) => self.submit(window, cx),
+            "f" if stroke.modifiers.control
+                && self.page != Page::Appearance
+                && self.mode == Mode::Browse
+                && !self.menu =>
+            {
+                window.focus(&self.query.read(cx).focus.clone(), cx);
+            }
+            _ => return,
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    fn header(&self, t: &Theme, cx: &Context<Self>) -> Div {
+        row()
+            .h(px(48.))
+            .flex_none()
+            .pl(px(22.))
+            .pr(px(4.))
+            .border_b_1()
+            .border_color(divider(t))
+            .child(
+                row()
+                    .h_full()
+                    .flex_1()
+                    .gap(px(12.))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(icon("settings", 21., t.text))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(16.))
+                            .child("Settings"),
+                    ),
+            )
+            .child(
+                button_base("close", "Close Settings", t)
+                    .w(px(46.))
+                    .h(px(40.))
+                    .child(icon("close", 18., t.text))
+                    .hover(|s| s.bg(rgb(0xb42336)))
+                    .on_click(cx.listener(|_, _, w, _| w.remove_window())),
+            )
+    }
+
+    fn navigation(&self, t: &Theme, cx: &Context<Self>) -> Stateful<Div> {
+        column()
+            .id("navigation")
+            .overflow_y_scroll()
+            .gap(px(4.))
+            .p(px(12.))
+            .children(PAGES.into_iter().enumerate().map(|(i, page)| {
+                let selected = self.page == page;
+                button(("page", i), page.name(), t)
+                    .aria_selected(selected)
+                    .h(px(40.))
+                    .flex_none()
+                    .justify_start()
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .when(selected, |d| d.bg(rgb(t.accent).opacity(0.16)))
+                    .child(icon(
+                        page.icon(),
+                        18.,
+                        if selected { t.accent } else { t.text },
+                    ))
+                    .child(page.name())
+                    .on_click(cx.listener(move |this, _, w, cx| this.navigate(page, w, cx)))
+            }))
+    }
+
+    fn notice(&self, text: String, retry: bool, t: &Theme, cx: &Context<Self>) -> Div {
+        row()
+            .gap(px(8.))
+            .flex_none()
+            .px(px(16.))
+            .py(px(6.))
+            .bg(rgb(t.raised))
+            .child(icon("warning", 18., t.text))
+            .child(div().flex_1().text_size(px(13.)).child(text))
+            .child(
+                button(
+                    if retry { "retry" } else { "dismiss" },
+                    if retry { "Retry" } else { "Dismiss" },
+                    t,
+                )
+                .px(px(10.))
+                .h(px(34.))
+                .text_color(rgb(t.accent))
+                .child(if retry { "Retry" } else { "Dismiss" })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if retry {
+                        this.store.update(cx, |s, cx| {
+                            let _ = s.flush();
+                            cx.notify();
+                        });
+                    } else {
+                        this.error = None;
+                        cx.notify();
+                    }
+                })),
+            )
+    }
+}
+
+impl Render for Settings {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = window.viewport_size().width;
+        let compact = width < px(580.);
+        let single = width - if compact { px(48.) } else { px(216.) } < px(328.);
+        let store = self.store.read(cx);
+        let t = store.theme();
+        let a = store.appearance();
+        let opacity = if a.reduce_transparency {
+            1.
+        } else {
+            a.acrylic_opacity
+        };
+        let reduce_motion = a.reduce_motion || cx.reduce_motion();
+        let [base, panel] = Surface::colors(&mut self.surface, t, reduce_motion, window);
+        let panel = panel.opacity(opacity);
+        let mut body = column()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(panel)
+            .p(px(24.))
+            .gap(px(16.));
+        if compact {
+            body = body.child(
+                button("picker", "Settings page", t)
+                    .flex_none()
+                    .h(px(40.))
+                    .px(px(10.))
+                    .aria_expanded(self.menu)
+                    .justify_between()
+                    .border_color(rgb(t.edge))
+                    .child(
+                        row()
+                            .gap(px(10.))
+                            .child(icon(self.page.icon(), 18., t.accent))
+                            .child(self.page.name()),
+                    )
+                    .child(icon("chevron-down", 16., t.text))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = !this.menu;
+                        cx.notify();
+                    })),
+            );
+        }
+        if self.menu && compact {
+            body = body.child(self.navigation(t, cx).flex_1().min_h_0());
+        } else {
+            body = body.child(
+                div()
+                    .flex_none()
+                    .text_size(px(22.))
+                    .line_height(px(28.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.page.name()),
+            );
+            if self.page != Page::Appearance && self.mode == Mode::Browse {
+                body = body.child(self.search(t, cx));
+            }
+            let content = column()
+                .id("content")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .gap(px(12.))
+                .pb(px(8.));
+            let content = if self.page == Page::Appearance {
+                content.child(self.appearance(t, a, single, cx))
+            } else {
+                content.children(self.editor(t, &store.snapshot, cx))
+            };
+            let mut travel = 0.;
+            if let Some(start) = self.page_changed {
+                let progress = start.elapsed().as_secs_f32() / 0.15;
+                if !reduce_motion && progress < 1. {
+                    travel = (1. - progress).powi(3);
+                    window.request_animation_frame();
+                } else {
+                    self.page_changed = None;
+                }
+            }
+            body = body.child(content.mt(px(4. * travel)).opacity(1. - travel));
+        }
+        column()
+            .id("settings")
+            .track_focus(&self.focus)
+            .key_context("Settings")
+            .capture_key_down(cx.listener(Self::keys))
+            .size_full()
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgba(0xffffff24))
+            .font_family("Segoe UI Variable")
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(rgb(t.text))
+            .child(self.header(t, cx).bg(panel))
+            .when_some(store.save_error.as_ref(), |d, error| {
+                d.child(self.notice(format!("Could not save preferences. {error}"), true, t, cx))
+            })
+            .when_some(self.error.clone(), |d, text| {
+                d.child(self.notice(text, false, t, cx))
+            })
+            .child(
+                row()
+                    .items_stretch()
+                    .min_h_0()
+                    .flex_1()
+                    .when(!compact, |r| {
+                        r.child(
+                            self.navigation(t, cx)
+                                .w(px(168.))
+                                .flex_none()
+                                .border_r_1()
+                                .border_color(divider(t))
+                                .bg(base.opacity(opacity)),
+                        )
+                    })
+                    .child(body),
+            )
+    }
+}
+
+fn row() -> Div {
+    div().flex().flex_row().items_center()
+}
+fn column() -> Div {
+    div().flex().flex_col()
+}
+fn divider(t: &Theme) -> Rgba {
+    rgb(t.text).opacity(0.14)
+}
+fn icon(name: &str, size: f32, color: u32) -> Svg {
+    svg()
+        .path(format!("icons/{name}.svg"))
+        .size(px(size))
+        .flex_none()
+        .text_color(rgb(color))
+}
+
+fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    button_base(id, label, t)
+        .hover(|s| s.bg(rgb(t.text).opacity(0.09)))
+        .active(|s| s.bg(rgb(t.text).opacity(0.15)))
+}
+
+fn button_base(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    let label = label.into();
+    row()
+        .id(id)
+        .debug_selector(|| label.to_string())
+        .tab_index(0)
+        .role(Role::Button)
+        .aria_label(label)
+        .justify_center()
+        .cursor_pointer()
+        .rounded(px(8.))
+        .border_2()
+        .border_color(transparent_black())
+        .focus_visible(|s| s.border_color(rgb(t.accent)))
+}

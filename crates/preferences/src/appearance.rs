@@ -1,0 +1,478 @@
+use super::*;
+
+#[test]
+fn ordered_color_tokens_are_complete() {
+    assert_eq!(
+        THEMES.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        [
+            "canopy",
+            "slate",
+            "fjord",
+            "ember",
+            "porcelain",
+            "orbit",
+            "iris",
+            "signal",
+            "mist",
+            "tide"
+        ]
+    );
+    assert_eq!(THEMES[0].accent, 0x91f5bd);
+    assert_eq!(THEMES[4].video_accent, 0x86c1ff);
+    assert_eq!(THEMES[8].video_accent, 0xffb9d0);
+    for theme in THEMES.iter() {
+        assert_eq!(theme.light, matches!(&*theme.id, "porcelain" | "mist"));
+        assert_ne!(theme.panel, theme.text);
+        assert_ne!(theme.accent, theme.on_accent);
+        assert_eq!(theme.video_text, 0xffffff);
+    }
+}
+
+#[test]
+fn first_launch_and_invalid_preferences_are_safe() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let defaults = Appearance::default();
+    assert_eq!(defaults.palette, "canopy");
+    assert_eq!(defaults.acrylic_opacity, 0.78);
+    assert!(defaults.chapter_markers && defaults.seek_previews);
+    assert!(!defaults.reduce_motion && !defaults.reduce_transparency);
+    assert_eq!(Preferences::load(&path).appearance, defaults);
+    fs::write(&path, b"{").unwrap();
+    assert_eq!(Preferences::load(&path).appearance, defaults);
+    fs::write(
+        &path,
+        r#"{"appearance":{"palette":"missing","acrylic_opacity":0.05,"chapter_markers":false}}"#,
+    )
+    .unwrap();
+    let prefs = Preferences::load(&path);
+    assert_eq!(prefs.appearance.palette, "canopy");
+    assert_eq!(prefs.appearance.acrylic_opacity, 0.60);
+    assert!(!prefs.appearance.chapter_markers);
+    assert!(prefs.appearance.seek_previews);
+}
+
+#[test]
+fn atomic_replacements_restore_every_palette_page_and_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("subfolder/appearance.json");
+    for theme in THEMES.iter() {
+        let mut prefs = Preferences {
+            page: Page::Chapters,
+            ..Default::default()
+        };
+        prefs.appearance = Appearance {
+            palette: theme.id.clone(),
+            acrylic_opacity: 0.96,
+            chapter_markers: false,
+            seek_previews: false,
+            reduce_motion: true,
+            reduce_transparency: true,
+        };
+        prefs.save(&path).unwrap();
+        let s = Store::new(path.clone(), Snapshot::default(), |_, _| Ok(()));
+        assert_eq!(s.theme(), theme);
+        assert_eq!(s.prefs.page, Page::Chapters);
+        assert_eq!(s.appearance(), &prefs.appearance);
+    }
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn failed_save_keeps_session_state_and_retry_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let block = dir.path().join("not-a-directory");
+    fs::write(&block, "").unwrap();
+    let mut store = Store::new(block.join("settings.json"), Snapshot::default(), |_, _| {
+        Ok(())
+    });
+    store.prefs.appearance.palette = "fjord".into();
+    store.dirty = true;
+    assert!(store.flush().is_err());
+    assert_eq!(store.theme().id, "fjord");
+    assert!(store.dirty && store.save_error.is_some());
+    fs::remove_file(&block).unwrap();
+    store.flush().unwrap();
+    assert!(!store.dirty && store.save_error.is_none());
+    assert_eq!(Preferences::load(&store.path).appearance.palette, "fjord");
+}
+
+#[test]
+fn editor_preserves_text_and_rejects_invalid_numbers() {
+    assert_eq!(Value::Int(0).parse(" -23 "), Ok(Value::Int(-23)));
+    assert!(Value::Int(0).parse("1.5").is_err());
+    assert!(Value::Int(0).parse("9223372036854775808").is_err());
+    assert_eq!(Value::Float(0.).parse("1.25"), Ok(Value::Float(1.25)));
+    for bad in ["NaN", "-inf", "1e9999", ""] {
+        assert!(Value::Float(0.).parse(bad).is_err());
+    }
+    let text = " 字幕 🎞 ";
+    assert_eq!(
+        Value::Text(String::new()).parse(text),
+        Ok(Value::Text(text.into()))
+    );
+}
+
+#[test]
+fn shortcut_conflicts_exclude_self_and_unbound_and_clear_every_colliding_command() {
+    let mut snapshot = Snapshot::default();
+    for (id, key) in [("a", "space"), ("b", "CTRL-k"), ("c", "ctrl-k"), ("d", "")] {
+        snapshot.shortcuts.push(Shortcut {
+            id: id.into(),
+            label: id.into(),
+            key: key.into(),
+            default: key.into(),
+        });
+    }
+    assert!(snapshot.conflicts("a", "space").is_empty());
+    assert!(snapshot.conflicts("a", "").is_empty());
+    let clear = snapshot.conflicts("a", "ctrl-k");
+    assert_eq!(clear, ["b", "c"]);
+    snapshot.accept(Change::Bind {
+        id: "a".into(),
+        key: "ctrl-k".into(),
+        clear,
+    });
+    assert_eq!(
+        snapshot
+            .shortcuts
+            .iter()
+            .map(|s| s.key.as_str())
+            .collect::<Vec<_>>(),
+        ["ctrl-k", "", "", ""]
+    );
+    assert_eq!(snapshot.shortcuts[0].default, "space");
+}
+
+#[test]
+fn track_selection_is_scoped_by_kind() {
+    let mut snapshot = Snapshot::default();
+    for (kind, id, selected) in [
+        (TrackKind::Audio, 1, true),
+        (TrackKind::Subtitle, 1, true),
+        (TrackKind::Subtitle, -1, false),
+    ] {
+        snapshot.tracks.push(Track {
+            kind,
+            id,
+            label: "track".into(),
+            selected,
+        });
+    }
+    snapshot.accept(Change::SelectTrack {
+        kind: TrackKind::Subtitle,
+        id: -1,
+    });
+    assert_eq!(
+        snapshot
+            .tracks
+            .iter()
+            .map(|t| t.selected)
+            .collect::<Vec<_>>(),
+        [true, false, true]
+    );
+}
+
+#[test]
+fn chapter_times_floor_without_wrapping_hours() {
+    use window::editor::timestamp;
+    assert_eq!(timestamp(3_599_999, false), "59:59");
+    assert_eq!(timestamp(3_600_000, true), "01:00:00");
+    assert_eq!(timestamp(360_000_999, true), "100:00:00");
+    assert_eq!(timestamp(1_234, true), "00:00:01");
+}
+
+#[cfg(debug_assertions)]
+use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+
+#[cfg(debug_assertions)]
+fn show(data: Snapshot) -> (tempfile::TempDir, Entity<Store>, VisualTestContext) {
+    show_with(data, |_, _| Ok(()))
+}
+
+#[cfg(debug_assertions)]
+fn show_with(
+    data: Snapshot,
+    handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static,
+) -> (tempfile::TempDir, Entity<Store>, VisualTestContext) {
+    let app = TestAppContext::single();
+    let dir = tempfile::tempdir().unwrap();
+    let store = app.update(|cx| {
+        let s = cx.new(|_| Store::new(dir.path().join("settings.json"), data, handler));
+        open(s.clone(), cx).unwrap();
+        open(s.clone(), cx).unwrap();
+        s
+    });
+    app.run_until_parked();
+    assert_eq!(app.windows().len(), 1);
+    let mut visual = VisualTestContext::from_window(app.windows()[0], &app);
+    visual.simulate_resize(size(px(660.), px(680.)));
+    draw(&mut visual);
+    (dir, store, visual)
+}
+
+#[cfg(debug_assertions)]
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+}
+
+#[cfg(debug_assertions)]
+fn click(cx: &mut VisualTestContext, label: &'static str) {
+    draw(cx);
+    let bounds = cx
+        .debug_bounds(label)
+        .unwrap_or_else(|| panic!("Missing {label}"));
+    cx.simulate_click(bounds.center(), Modifiers::default());
+    draw(cx);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn rendered_palette_and_key_navigation_update_shared_state_after_idle() {
+    let (dir, store, mut cx) = show(Snapshot::default());
+    let canopy = cx.debug_bounds("Canopy").unwrap();
+    let slate = cx.debug_bounds("Slate").unwrap();
+    assert_eq!(canopy.size.height, px(52.));
+    assert_eq!(canopy.top(), slate.top());
+    assert_eq!(slate.left() - canopy.right(), px(10.));
+    click(&mut cx, "Slate");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).theme().id.clone()),
+        "slate"
+    );
+    cx.simulate_keystrokes("down");
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).theme().id.clone()),
+        "ember"
+    );
+    click(&mut cx, "Chapter markers");
+    assert!(!cx.update(|_, cx| store.read(cx).appearance().chapter_markers));
+    let path = dir.path().join("settings.json");
+    cx.executor().advance_clock(Duration::from_millis(299));
+    assert!(!path.exists());
+    cx.executor().advance_clock(Duration::from_millis(2));
+    cx.run_until_parked();
+    let saved = Preferences::load(&path);
+    assert_eq!(saved.appearance.palette, "ember");
+    assert!(!saved.appearance.chapter_markers);
+    cx.simulate_resize(size(px(420.), px(420.)));
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Settings page").is_some());
+    click(&mut cx, "Settings page");
+    click(&mut cx, "Playback");
+    assert!(cx.debug_bounds("Search playback").is_some());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn rendered_editor_filters_edits_resets_and_handles_binding_conflicts() {
+    let mut data = Snapshot::default();
+    data.options.push(Setting {
+        id: "seconds".into(),
+        label: "Skip".into(),
+        page: Page::Playback,
+        description: String::new(),
+        group: "Seeking".into(),
+        value: Value::Int(10),
+        default: Value::Int(10),
+        choices: vec![],
+        unavailable: None,
+    });
+    for (id, key) in [("Play", "space"), ("Mute", "m")] {
+        data.shortcuts.push(Shortcut {
+            id: id.into(),
+            label: id.into(),
+            key: key.into(),
+            default: key.into(),
+        });
+    }
+    let (_dir, store, mut cx) = show(data);
+    click(&mut cx, "Playback");
+    click(&mut cx, "Search playback");
+    cx.simulate_keystrokes("z");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Skip · 10").is_none());
+    click(&mut cx, "Clear search");
+    click(&mut cx, "Skip · 10");
+    cx.simulate_keystrokes("2 5 enter");
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+        Value::Int(25)
+    );
+    click(&mut cx, "Reset Skip");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+        Value::Int(10)
+    );
+    click(&mut cx, "Hotkeys");
+    click(&mut cx, "Change Play · SPACE");
+    cx.simulate_keystrokes("m");
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.shortcuts[0].key.clone()),
+        "space"
+    );
+    click(&mut cx, "Reassign shortcut");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.shortcuts[0].key.clone()),
+        "m"
+    );
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.shortcuts[1].key.clone()),
+        ""
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn rendered_media_callbacks_and_backend_veto_are_exact() {
+    use std::{cell::RefCell, rc::Rc};
+    let mut data = Snapshot::default();
+    data.chapters.push(Chapter {
+        start_ms: 61_439,
+        title: "Second".into(),
+    });
+    data.tracks.push(Track {
+        id: 42,
+        label: "Commentary".into(),
+        selected: false,
+        kind: TrackKind::Audio,
+    });
+    data.options.push(Setting {
+        id: "mode".into(),
+        page: Page::Audio,
+        group: "Output".into(),
+        label: "Channels".into(),
+        description: String::new(),
+        value: Value::Choice(0),
+        default: Value::Choice(0),
+        choices: vec!["Auto".into(), "Stereo".into()],
+        unavailable: None,
+    });
+    data.options.push(Setting {
+        id: "exclusive".into(),
+        page: Page::Audio,
+        group: "Output".into(),
+        label: "Exclusive".into(),
+        description: String::new(),
+        value: Value::Bool(false),
+        default: Value::Bool(false),
+        choices: vec![],
+        unavailable: None,
+    });
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let log = changes.clone();
+    let (_dir, store, mut cx) = show_with(data, move |change, _| {
+        let reject = matches!(
+            change,
+            Change::Set {
+                value: Value::Bool(_),
+                ..
+            }
+        );
+        log.borrow_mut().push(change);
+        if reject {
+            Err("Device busy".into())
+        } else {
+            Ok(())
+        }
+    });
+    click(&mut cx, "Chapters");
+    click(&mut cx, "Seek to Second at 01:01");
+    click(&mut cx, "Audio");
+    click(&mut cx, "Commentary");
+    click(&mut cx, "Channels · Auto");
+    click(&mut cx, "Stereo");
+    click(&mut cx, "Exclusive");
+    assert_eq!(
+        changes.take(),
+        [
+            Change::Seek(61_439),
+            Change::SelectTrack {
+                kind: TrackKind::Audio,
+                id: 42
+            },
+            Change::Set {
+                id: "mode".into(),
+                value: Value::Choice(1)
+            },
+            Change::Set {
+                id: "exclusive".into(),
+                value: Value::Bool(true)
+            },
+        ]
+    );
+    assert!(cx.debug_bounds("Dismiss").is_some());
+    let saved = cx.update(|_, cx| store.read(cx).snapshot().clone());
+    assert_eq!(saved.options[0].value, Value::Choice(1));
+    assert_eq!(saved.options[1].value, Value::Bool(false));
+    assert!(saved.tracks[0].selected);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn opacity_drag_keyboard_and_reset_preserve_one_store() {
+    use gpui::{MouseButton, point};
+    let (_dir, store, mut cx) = show(Snapshot::default());
+    cx.simulate_resize(size(px(660.), px(900.)));
+    draw(&mut cx);
+    let bounds = cx.debug_bounds("opacity").unwrap();
+    cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).appearance().acrylic_opacity),
+        0.8
+    );
+    let outside = point(bounds.right() + px(30.), bounds.center().y + px(60.));
+    cx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).appearance().acrylic_opacity),
+        1.
+    );
+    cx.simulate_keystrokes("pagedown");
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).appearance().acrylic_opacity),
+        0.95
+    );
+    click(&mut cx, "Reduce motion");
+    click(&mut cx, "Reduce transparency");
+    click(&mut cx, "Mist");
+    click(&mut cx, "Reset appearance");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).appearance().clone()),
+        Appearance::default()
+    );
+}
+
+#[test]
+fn reusable_input_accepts_unicode_paste_and_tracks_grapheme_deletion() {
+    use gpui::{ClipboardItem, TestAppContext};
+    let mut app = TestAppContext::single();
+    let (input, cx) = app.add_window_view(|window, cx| {
+        let mut field = Input::new(cx);
+        field.set_placeholder("Paste a magnet or URL", cx);
+        field.set_theme(&THEMES[0], cx);
+        window.focus(&field.focus, cx);
+        field
+    });
+    cx.update(|w, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("magnet:?dn=字幕🎞️".into()));
+        w.draw(cx).clear(cx);
+    });
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(
+        cx.update(|_, cx| input.read(cx).content.clone()),
+        "magnet:?dn=字幕🎞️"
+    );
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(
+        cx.update(|_, cx| input.read(cx).content.clone()),
+        "magnet:?dn=字幕"
+    );
+    cx.simulate_keystrokes("ctrl-a backspace");
+    assert!(cx.update(|_, cx| input.read(cx).content.is_empty()));
+}

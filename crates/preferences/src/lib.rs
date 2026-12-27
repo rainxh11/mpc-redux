@@ -1,0 +1,370 @@
+//! Shared preferences and modeless Canopy Settings for GPUI.
+use gpui::{App, Context, Task, WindowHandle};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::Duration,
+};
+
+mod gpuikit;
+pub use gpuikit::Input;
+mod window;
+pub use window::{open, open_page};
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Theme {
+    #[serde(skip)]
+    pub id: String,
+    pub name: String,
+    pub light: bool,
+    #[serde(deserialize_with = "color")]
+    pub base: u32,
+    #[serde(deserialize_with = "color")]
+    pub panel: u32,
+    #[serde(deserialize_with = "color")]
+    pub raised: u32,
+    #[serde(deserialize_with = "color")]
+    pub text: u32,
+    #[serde(deserialize_with = "color")]
+    pub muted: u32,
+    #[serde(deserialize_with = "color")]
+    pub accent: u32,
+    #[serde(deserialize_with = "color")]
+    pub on_accent: u32,
+    #[serde(deserialize_with = "color")]
+    pub edge: u32,
+    #[serde(deserialize_with = "color")]
+    pub video_accent: u32,
+    #[serde(deserialize_with = "color")]
+    pub video_ink: u32,
+    #[serde(deserialize_with = "color")]
+    pub video_text: u32,
+    #[serde(deserialize_with = "color")]
+    pub scrim: u32,
+}
+
+fn color<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u32, D::Error> {
+    let s = String::deserialize(de)?;
+    s.strip_prefix('#')
+        .filter(|v| v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|v| u32::from_str_radix(v, 16).ok())
+        .ok_or_else(|| serde::de::Error::custom("expected #RRGGBB"))
+}
+
+pub static THEMES: LazyLock<Vec<Theme>> = LazyLock::new(|| {
+    let tokens: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(include_str!("../../../ui-design-system/tokens/themes.json"))
+            .expect("invalid bundled theme file");
+    tokens
+        .into_iter()
+        .map(|(id, value)| {
+            let mut theme: Theme = serde_json::from_value(value).expect("invalid bundled colors");
+            theme.id = id;
+            theme
+        })
+        .collect()
+});
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub palette: String,
+    pub acrylic_opacity: f32,
+    pub chapter_markers: bool,
+    pub seek_previews: bool,
+    pub reduce_motion: bool,
+    pub reduce_transparency: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            palette: "canopy".into(),
+            acrylic_opacity: 0.78,
+            chapter_markers: true,
+            seek_previews: true,
+            reduce_motion: false,
+            reduce_transparency: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Page {
+    #[default]
+    Appearance,
+    Playback,
+    Video,
+    Audio,
+    Subtitles,
+    Chapters,
+    Hotkeys,
+    Advanced,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub options: Vec<Setting>,
+    pub shortcuts: Vec<Shortcut>,
+    pub chapters: Vec<Chapter>,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setting {
+    pub id: String,
+    pub page: Page,
+    pub group: String,
+    pub label: String,
+    pub description: String,
+    pub value: Value,
+    pub default: Value,
+    pub choices: Vec<String>,
+    pub unavailable: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Choice(usize),
+}
+
+impl Value {
+    fn parse(&self, input: &str) -> Result<Self, String> {
+        match self {
+            Self::Int(_) => input
+                .trim()
+                .parse()
+                .map(Self::Int)
+                .map_err(|_| "Enter a whole number.".into()),
+            Self::Float(_) => input
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(Self::Float)
+                .ok_or_else(|| "Enter a finite number.".into()),
+            Self::Text(_) => Ok(Self::Text(input.to_owned())),
+            _ => Err("Select a value from the control.".into()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shortcut {
+    pub id: String,
+    pub label: String,
+    pub key: String,
+    pub default: String,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chapter {
+    pub start_ms: u64,
+    pub title: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackKind {
+    Audio,
+    Subtitle,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    pub kind: TrackKind,
+    pub id: i32,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Set {
+        id: String,
+        value: Value,
+    },
+    Bind {
+        id: String,
+        key: String,
+        clear: Vec<String>,
+    },
+    Seek(u64),
+    SelectTrack {
+        kind: TrackKind,
+        id: i32,
+    },
+}
+
+impl Snapshot {
+    fn conflicts(&self, id: &str, key: &str) -> Vec<String> {
+        self.shortcuts
+            .iter()
+            .filter(|s| s.id != id && !key.is_empty() && s.key.eq_ignore_ascii_case(key))
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    fn accept(&mut self, change: Change) {
+        match change {
+            Change::Set { id, value } => {
+                if let Some(s) = self.options.iter_mut().find(|s| s.id == id) {
+                    s.value = value;
+                }
+            }
+            Change::Bind { id, key, clear } => {
+                for s in &mut self.shortcuts {
+                    if s.id == id {
+                        s.key.clone_from(&key);
+                    } else if clear.contains(&s.id) {
+                        s.key.clear();
+                    }
+                }
+            }
+            Change::SelectTrack { kind, id } => {
+                for t in &mut self.tracks {
+                    if t.kind == kind {
+                        t.selected = t.id == id;
+                    }
+                }
+            }
+            Change::Seek(_) => {}
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Preferences {
+    appearance: Appearance,
+    page: Page,
+}
+
+impl Preferences {
+    fn load(path: &Path) -> Self {
+        let mut prefs: Self = fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let a = &mut prefs.appearance;
+        if !THEMES.iter().any(|t| t.id == a.palette) {
+            a.palette = "canopy".into();
+        }
+        a.acrylic_opacity = (a.acrylic_opacity * 100.).round().clamp(60., 100.) / 100.;
+        prefs
+    }
+
+    fn save(&self, path: &Path) -> io::Result<()> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer_pretty(&mut file, self)?;
+        file.flush()?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+}
+
+type Handler = dyn FnMut(Change, &mut App) -> Result<(), String>;
+
+pub struct Store {
+    path: PathBuf,
+    prefs: Preferences,
+    snapshot: Snapshot,
+    handler: Box<Handler>,
+    window: Option<WindowHandle<window::Settings>>,
+    opening: bool,
+    save_task: Option<Task<()>>,
+    dirty: bool,
+    save_error: Option<String>,
+}
+
+impl Store {
+    pub fn new(
+        path: PathBuf,
+        snapshot: Snapshot,
+        handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static,
+    ) -> Self {
+        Self {
+            prefs: Preferences::load(&path),
+            path,
+            snapshot,
+            handler: Box::new(handler),
+            window: None,
+            opening: false,
+            save_task: None,
+            dirty: false,
+            save_error: None,
+        }
+    }
+
+    pub fn theme(&self) -> &Theme {
+        THEMES
+            .iter()
+            .find(|t| t.id == self.prefs.appearance.palette)
+            .unwrap_or(&THEMES[0])
+    }
+
+    pub fn appearance(&self) -> &Appearance {
+        &self.prefs.appearance
+    }
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    pub fn replace(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        if self.snapshot != snapshot {
+            self.snapshot = snapshot;
+            cx.notify();
+        }
+    }
+
+    fn apply(&mut self, change: Change, cx: &mut Context<Self>) -> Result<(), String> {
+        (self.handler)(change.clone(), cx)?;
+        self.snapshot.accept(change);
+        cx.notify();
+        Ok(())
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.dirty = true;
+        self.save_task = Some(cx.spawn(async move |store, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let _ = store.update(cx, |s, cx| {
+                let _ = s.flush();
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub fn flush(&mut self) -> io::Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let result = self.prefs.save(&self.path);
+        self.save_error = result.as_ref().err().map(ToString::to_string);
+        self.dirty = result.is_err();
+        result
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
+
+#[cfg(test)]
+mod appearance;
