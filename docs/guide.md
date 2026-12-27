@@ -6,7 +6,7 @@ MPC-REDUX is an English Windows x64 GPUI frontend for the supplied MPC-BE 1.9.3 
 
 Run `target/player/MPC-REDUX.exe` after building. Use Ctrl+Q for a file, Ctrl+O for **Open media** with optional audio and subtitle files, or drop a video, ZIP, RAR or torrent onto the player. Ctrl+V opens a copied HTTP link, magnet URI, Explorer file selection or quoted path list. Drop a subtitle onto an open video to switch tracks, or select a video and its subtitles together. Command-line media arguments also work.
 
-- Enter toggles fullscreen. Alt+Enter is disabled. Ctrl+Enter retains the original fullscreen command. Space toggles playback. H hides the overlays for baked-in captions unless H is already assigned. Move the pointer to restore them.
+- Enter toggles fullscreen. Alt+Enter is disabled. Ctrl+Enter retains the original fullscreen command. Space toggles playback. Escape dismisses the active panel or cancels a seek first. In fullscreen, an unassigned Escape returns to the window and pauses playback. An existing Escape binding, even with a modifier, disables that fallback. H hides the overlays for baked-in captions unless H is already assigned. Move the pointer to restore them.
 - Ctrl+G opens **Go to position**. Enter a time such as `01:23.500` or choose **Frame** and enter a frame number. A comma followed by a rate such as `240, 24` overrides the detected frame rate. Enter submits the field and Escape cancels.
 - Ctrl+6 opens **Subtitle resync**. Pick a cue to seek, adjust timing or edit text and style metadata. F1 and F2 release start and end anchors, F3 and F4 pin the original times, and F5 and F6 pin the current playback time. The editor applies timing to the live track. Choose **Save a copy** to write a file. This uses MPC-BE’s text and VobSub timing support.
 - Ctrl+7 opens the playlist. Select several local videos in the file picker, drop them together, or pass them on the command line. Use **Add files** to extend the current playlist. For archives and torrents this shortcut opens the video chooser.
@@ -79,11 +79,14 @@ python scripts/verify-icons.py
 python scripts/smoke.py
 python -B scripts/check-dialogs.py
 python -B scripts/check-startup.py
+python -B scripts/check-hotkeys.py
 ```
 
 Run `python scripts/compare-subtitles.py --reference PATH_TO_ORIGINAL_EXE` with an unmodified MPC-BE 1.9.3 executable to compare captured frames from both players. It generates a silent clip, embedded subtitles, an encoded sidecar and positioned ASS cues, then checks rendering, track selection, delay and visibility. The timing test edits two cues on a disposable sidecar, verifies interpolation and undo from captured pixels, and checks both time and frame entry. Run just that test with `--editor-only`. Use `--output NEW_DIRECTORY` to retain the comparison images.
 
 Use `python -B scripts/check-archives.py` for a two-video Deflate ZIP and forward and backward playback checks. Add `--rar PATH` for a local RAR file or a directory containing one first volume. The test checks the seekbar on synthetic footage, exercises a 1 MiB limit, and checks the temporary player profile for extracted video files. It repeats the optional RAR check with the default settings. `python -B scripts/check-picker.py` checks the native file picker and mixed file lists. `python -B scripts/check-torrent.py` first delays a private seed beyond the native receive timeout and verifies that a jump to 1:40 advances during download. It then checks two identically named movies and an on-demand subtitle.
+
+Run `python -B scripts/check-hotkeys.py --reference PATH_TO_ORIGINAL_EXE` to compare fullscreen Escape, media buttons, shared assignments and the IME process key against MPC-BE 1.9.3. The test uses temporary profiles and sends messages only to its own player windows.
 
 The startup check measures the rendered seekbar and transport controls at a specified window size, after zoom, after a restart and in fit-to-screen mode. Run `python -B scripts/check-corners.py` on an unlocked Windows desktop to check the four transparent corners against a white backdrop, resize hit testing, and edge-to-edge maximized and fullscreen playback. The test uses a temporary profile and a generated silent video.
 

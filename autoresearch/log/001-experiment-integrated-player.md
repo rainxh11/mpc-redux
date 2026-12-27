@@ -76,6 +76,10 @@ All 21 stream tests passed, including reselecting and shutting down without a pe
 
 The 0.1.1 portable executable, extracted from the release ZIP, jumped from 537 ms to 100,000 ms and advanced to 100,550 ms during the delayed-peer test. Both packages matched all five manifest files and passed SHA-256 verification. The workspace passed 96 tests, the native-feature run passed 32 overlapping tests and the installer passed 14 tests. Setup UI, startup sizing and 773 icon frames passed. The eight-area evaluation remained at 8.
 
+## Keyboard and media commands, 2026-12-27
+
+The stock 1.9.3 player left fullscreen and paused on unassigned Escape. The 0.1.1 executable failed that comparison. After the dispatch changes, both the stock and linked builds passed the same generated-video checks for Escape while playing and paused, Ctrl+Escape reservation, Space, a media toggle, two commands on one button, OEM filtering and explicit VK_PROCESSKEY assignment. The linked player also ignored held Enter. The smoke run matched all 192 default assignments, verified WinLIRC repeats, keypad persistence and the Alt+Enter exception. The analog tuner arrow-key route was inspected in source only.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Explorer drag-and-drop, system clipboard paste, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

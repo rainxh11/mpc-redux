@@ -10,6 +10,7 @@
 #include <vector>
 #include <algorithm>
 extern "C" void mpc_movie_size(int*, int*);
+extern "C" bool mpc_has_tv_tuner();
 static CRect startup, lastNormal;
 
 extern "C" int canopy_run();
@@ -483,21 +484,47 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
         uiClip = {};
         videoClip = {};
     }
-    if (!editing && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_APPCOMMAND)) {
-        const bool app = msg == WM_APPCOMMAND;
+    if (!editing && msg == WM_APPCOMMAND && GET_APPCOMMAND_LPARAM(l)) {
+        // The original handler filters duplicate OEM events and dispatches
+        // every matching assignment. The build overlay routes those commands
+        // back to the player queue rather than the hidden frame's controls.
+        if (auto frame = AfxGetMainFrame(); frame && IsWindow(frame->GetSafeHwnd())) {
+            return frame->SendMessageW(msg, w, l);
+        }
+    }
+    if (!editing && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)) {
+        // CMainFrame::PreTranslateMessage gives channel navigation priority
+        // over seeking while an analog TV tuner is attached.
+        if (msg == WM_KEYDOWN && (w == VK_LEFT || w == VK_RIGHT) && mpc_has_tv_tuner()) {
+            pending.push_back(w == VK_LEFT ? ID_NAVIGATE_SKIPBACK : ID_NAVIGATE_SKIPFORWARD);
+            return 0;
+        }
         const auto mods = ((GetKeyState(VK_CONTROL) < 0) ? FCONTROL : 0)
             | ((GetKeyState(VK_SHIFT) < 0) ? FSHIFT : 0)
             | ((GetKeyState(VK_MENU) < 0 || (msg == WM_SYSKEYDOWN && (l & (1LL<<29)))) ? FALT : 0);
-        if (!app && w == VK_RETURN && mods == FALT) return 0;
-        if (!app && w == VK_RETURN && !mods) {
-            if (!(l & (1LL<<30))) pending.push_back(ID_VIEW_FULLSCREEN);
+        if (w == VK_RETURN && mods == FALT) return 0;
+        if (w == VK_RETURN && !mods) {
+            if (!(l & (1LL<<30))) pending.push_back(ID_VIEW_FULLSCREEN_2);
             return 0;
         }
-        for (auto& c : AfxGetAppSettings().wmcmds) {
-            if (app ? c.appcmd && c.appcmd == GET_APPCOMMAND_LPARAM(l)
-                    : c.key && c.key == (w == VK_PROCESSKEY ? VK_SPACE : w) && (c.fVirt & (FALT | FSHIFT | FCONTROL)) == mods) {
+        // HandlerForCreateAcceleratorTable appends a single IME alias for
+        // the first Space entry, after all explicitly assigned virtual keys.
+        const auto& commands = AfxGetAppSettings().wmcmds;
+        const auto matches = [mods](const auto& c) {
+            return (c.fVirt & (FALT | FSHIFT | FCONTROL)) == mods;
+        };
+        for (const auto& c : commands) {
+            if (c.key && c.key == w && matches(c)) {
                 pending.push_back(c.cmd);
-                return app ? TRUE : 0;
+                return 0;
+            }
+        }
+        if (w == VK_PROCESSKEY) {
+            auto space = std::find_if(commands.begin(), commands.end(),
+                [](const auto& c) { return c.key == VK_SPACE; });
+            if (space != commands.end() && matches(*space)) {
+                pending.push_back(space->cmd);
+                return 0;
             }
         }
     }

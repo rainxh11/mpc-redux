@@ -18,6 +18,10 @@ struct CanopyBridge {
         CWnd* wnd = AfxGetMainWnd();
         return wnd && ::IsWindow(wnd->GetSafeHwnd()) ? DYNAMIC_DOWNCAST(CMainFrame, wnd) : nullptr;
     }
+    static bool has_tv_tuner() {
+        auto f = frame();
+        return f && f->m_pAMTuner;
+    }
     static CSize movie_size() {
         auto f = frame();
         return loaded(f) && !f->m_bAudioOnly ? f->GetVideoSize() : CSize(0,0);
@@ -488,6 +492,7 @@ struct CanopyBridge {
     }
     static void* video() { auto f = frame(); return f ? f->m_wndView.GetSafeHwnd() : nullptr; }
 };
+extern "C" bool mpc_has_tv_tuner() { return CanopyBridge::has_tv_tuner(); }
 extern "C" void mpc_movie_size(int* x, int* y) {
     auto size=CanopyBridge::movie_size();
     *x=size.cx; *y=size.cy;

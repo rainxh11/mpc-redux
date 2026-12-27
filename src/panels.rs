@@ -1,5 +1,27 @@
 use super::*;
 use mpc_typography::{Type, Typeset};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
+
+fn native_shortcut(stroke: &Keystroke, shortcuts: &[prefs::Shortcut]) -> bool {
+    if stroke.key == "escape" {
+        // MPC-BE's AssignedKeyToCmd checks the virtual key regardless of modifiers.
+        return shortcuts
+            .iter()
+            .any(|s| s.key.rsplit('-').next() == Some("escape"));
+    }
+    let mut stroke = stroke.clone();
+    if let [ch] = stroke.key.as_bytes() {
+        // GPUI reports the layout character and folds Shift into punctuation.
+        // The native table stores the virtual key and Shift separately.
+        let scan = unsafe { VkKeyScanW((*ch).into()) };
+        if scan != -1 {
+            stroke.key = crate::hotkeys::describe(i32::from(scan & 0xff));
+            stroke.modifiers.shift |= scan & 0x100 != 0;
+        }
+    }
+    let key = stroke.unparse(OperatingSystem::Windows);
+    shortcuts.iter().any(|s| s.key == key)
+}
 
 pub(super) fn icon(name: &str, color: u32, size: f32) -> impl IntoElement + use<> {
     svg()
@@ -1080,40 +1102,22 @@ impl Player {
         }
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        self.wake();
-        // Native accelerators take priority over the extra GPUI conveniences.
-        if !self.panel.editing() {
-            let key = e.keystroke.unparse(OperatingSystem::Windows);
-            if self
-                .services
-                .prefs
-                .read(cx)
-                .snapshot()
-                .shortcuts
-                .iter()
-                .any(|s| s.key == key)
-            {
-                return;
-            }
-        }
-        match e.keystroke.key.as_str() {
-            "h" if self.panel == Panel::None
-                && self.state.load == 2
-                && e.keystroke.modifiers == Modifiers::default() =>
-            {
-                self.force_hide = true;
-                self.hidden = true;
-                self.overlay.cancel();
-            }
-            "escape" if self.panel != Panel::None => self.show(Panel::None, w, cx),
-            "escape" if self.overlay.cancel() => {}
-            "escape" if w.is_fullscreen() => w.toggle_fullscreen(),
-            "enter" if self.panel.editing() => {
-                // GPUI processes accelerators before the Win32 subclass. Once
-                // submission closes the field, this key must not reach fullscreen.
+        let key = e.keystroke.key.as_str();
+        if e.is_held {
+            if key == "escape" || (key == "enter" && self.panel.editing()) {
                 cx.stop_propagation();
                 w.prevent_default();
-                if !e.is_held && !e.keystroke.modifiers.alt {
+            }
+            return;
+        }
+        self.wake();
+        cx.notify();
+        let shortcuts = &self.services.prefs.read(cx).snapshot().shortcuts;
+        match key {
+            "escape" if self.panel != Panel::None => self.show(Panel::None, w, cx),
+            "escape" if self.overlay.cancel() => {}
+            "enter" if self.panel.editing() => {
+                if !e.keystroke.modifiers.alt {
                     let cmd = if self.panel == Panel::Link {
                         Command::Link
                     } else {
@@ -1122,15 +1126,34 @@ impl Player {
                     self.dispatch(cmd, w, cx);
                 }
             }
-            "f1" if e.keystroke.modifiers == Modifiers::control() && !e.is_held => {
+            _ if self.panel.editing() || !matches!(key, "escape" | "h" | "f1" | ",") => return,
+            _ if native_shortcut(&e.keystroke, shortcuts) => return,
+            "escape" if w.is_fullscreen() && !e.keystroke.modifiers.alt => {
+                w.toggle_fullscreen();
+                if self.state.load == 2 {
+                    self.services.engine.command(888); // ID_PLAY_PAUSE, never toggle
+                }
+            }
+            "h" if self.panel == Panel::None
+                && self.state.load == 2
+                && e.keystroke.modifiers == Modifiers::default() =>
+            {
+                self.force_hide = true;
+                self.hidden = true;
+                self.overlay.cancel();
+            }
+            "f1" if e.keystroke.modifiers == Modifiers::control() => {
                 self.dispatch(Command::About, w, cx)
             }
-            "," if self.panel == Panel::None && e.keystroke.modifiers.control => {
+            "," if self.panel == Panel::None && e.keystroke.modifiers == Modifiers::control() => {
                 self.dispatch(Command::Ui(Action::Settings), w, cx)
             }
-            _ => {}
+            _ => return,
         }
-        cx.notify()
+        // GPUI runs before the Win32 subclass. A dismissed layer or submitted
+        // field must not let the same key trigger a second action there.
+        cx.stop_propagation();
+        w.prevent_default();
     }
 }
 impl Render for Player {
