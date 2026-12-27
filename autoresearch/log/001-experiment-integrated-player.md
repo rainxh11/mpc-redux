@@ -50,6 +50,14 @@ The [dialog inventory](../../docs/dialog-audit.md) maps commands to their GPUI i
 
 The original player left fullscreen during the first embedded-caption comparison. The repeat passed all 26 source and fullscreen comparisons and both timing-editor scenarios.
 
+## Global Settings search, 2026-12-27
+
+At `2ae3347`, 95 workspace tests and 32 overlapping native-feature tests passed. The same eight-area evaluation returned 8. In the linked x64 player, the mixed-case query `ZeRo HoUr` found the Advanced switch from Appearance. Clicking the label toggled the switch, Escape returned to the original page and the disposable INI contained `ShowZeroHours=1` after exit.
+
+The first Windows preview put 28 mouse mappings above the setting for `small jump`. After ranking direct matches ahead of dropdown choices, Windows UI Automation located the Small jump control at y=274 in the 825 × 850 window, up from y=3465 in the preview. The Volume controls also appeared on the first screen. Searches found HTTP range connections, H.265 video decoding, motion reduction and default subtitle text encoding. The compact GPUI tests also covered live tracks, chapters and a disabled device.
+
+The release smoke test checked 1,263 option descriptors and 192 default bindings, opened the 4K sample and Sintel, and matched both HTTP transfer modes byte for byte. Setup extraction and UI checks passed. The portable ZIP matched all five setup manifest entries. The player contained 740 license entries and 773 verified icon frames.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Explorer drag-and-drop, system clipboard paste, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

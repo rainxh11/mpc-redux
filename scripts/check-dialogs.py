@@ -161,7 +161,7 @@ def main():
                         "-metadata", "artist=MPC-REDUX", "-attach", str(attachment),
                         "-metadata:s:t:0", "mimetype=text/plain", str(media)], check=True)
         player.with_suffix(".ini").write_text(
-            '; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nSnapShotExt=.png\nOnTop=1\n'
+            '; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nShowZeroHours=0\nSnapShotExt=.png\nOnTop=1\n'
             'EnableSubtitles=1\nPrioritizeExternalSubtitles=1\n[Video]\nVideoRenderer=5\n'
             '[Commands2]\nCommandMod0=814 3 7c "" 5 0 0 0\n', encoding="utf-16")
         env = dict(os.environ, TEMP=temp, TMP=temp, LOCALAPPDATA=temp)
@@ -272,11 +272,30 @@ def main():
             time.sleep(.5)
             capture(tabs, "playlist-created")
             close(tabs)
+
+            # From Appearance, change an Advanced option through the global search.
+            settings = show(815, "Settings")
+            click(settings, 475, 24)
+            time.sleep(.2)
+            for ch in "ZeRo HoUr":
+                USER.PostMessageW(settings, 0x102, ord(ch), 1)
+            time.sleep(.8)
+            capture(settings, "global-search")
+            click(settings, 265, 214)
+            time.sleep(.4)
+            capture(settings, "global-toggle")
+            key(settings, 27)
+            time.sleep(.35)
+            assert USER.IsWindowVisible(settings), "Escape closed Settings instead of clearing search"
+            capture(settings, "global-cleared")
+            close(settings)
             close(ui)
             assert proc.wait(15) == 0
             saved = player.with_suffix(".ini").read_text(encoding="utf-8-sig")
             assert "TestCollection" in saved, "New playlist did not persist"
             print("Recursive folder playback and named playlist persistence passed")
+            assert "ShowZeroHours=1" in saved.splitlines(), "Global search did not change the Advanced option"
+            print("Global Settings search, Escape and editing an Advanced result passed")
         except Exception:
             print(windows(proc.pid))
             raise
