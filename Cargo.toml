@@ -11,10 +11,11 @@ crate-type = ["rlib", "staticlib"]
 native = []
 
 [workspace]
-members = ["crates/transport", "crates/stream", "crates/preferences"]
+members = ["crates/transport", "crates/stream", "crates/preferences", "crates/typography"]
 resolver = "3"
 
 [dependencies]
+mpc-typography = { path = "crates/typography" }
 mpc-stream = { path = "crates/stream" }
 mpc-transport = { path = "crates/transport" }
 mpc-preferences = { path = "crates/preferences" }

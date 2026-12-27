@@ -5,6 +5,7 @@ version = "0.1.0"
 publish = false
 
 [dependencies]
+mpc-typography = { path = "../typography" }
 gpui = { version = "=0.3.0", default-features = false }
 
 [dev-dependencies]

@@ -417,8 +417,7 @@ impl Settings {
                         .justify_start()
                         .child(
                             div()
-                                .font_family("JetBrainsMono Nerd Font Mono")
-                                .text_size(px(13.))
+                                .typeset(Type::ChapterTime)
                                 .text_color(rgb(t.accent))
                                 .child(time),
                         )
@@ -516,13 +515,12 @@ impl Settings {
 fn section(label: &str) -> Div {
     div()
         .flex_none()
-        .font_weight(FontWeight::SEMIBOLD)
+        .typeset(Type::GroupHeading)
         .child(label.to_owned())
 }
 fn support(label: &str, t: &Theme) -> Div {
     div()
-        .text_size(px(13.))
-        .line_height(px(18.))
+        .typeset(Type::Help)
         .text_color(rgb(t.muted))
         .child(label.to_owned())
 }
@@ -573,10 +571,5 @@ fn shortcut_label(key: &str) -> String {
     display + &rest.to_uppercase()
 }
 pub(crate) fn timestamp(ms: u64, hours: bool) -> String {
-    let s = ms / 1000;
-    if hours {
-        format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{:02}:{:02}", s / 60, s % 60)
-    }
+    mpc_typography::clock(ms, if hours { 3_600_000 } else { 0 })
 }

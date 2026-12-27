@@ -1,4 +1,5 @@
 use super::*;
+use mpc_typography::{Type, Typeset};
 
 fn icon(name: &str, color: u32, size: f32) -> impl IntoElement + use<> {
     svg()
@@ -33,8 +34,7 @@ fn button(
         .gap(px(9.))
         .rounded(px(9.))
         .cursor_pointer()
-        .text_size(px(14.))
-        .font_weight(FontWeight::MEDIUM)
+        .typeset(Type::Button)
         .bg(rgb(bg))
         .text_color(rgb(fg))
         .hover(move |s| s.bg(rgb(bg).blend(rgba(0xffffff16))))
@@ -60,7 +60,11 @@ impl Player {
             .gap(px(16.))
             .bg(rgb(t.base))
             .when(!short, |el| {
-                el.child(img("logo.png").size(px(100.)).object_fit(ObjectFit::Contain))
+                el.child(
+                    img("logo.png")
+                        .size(px(100.))
+                        .object_fit(ObjectFit::Contain),
+                )
             })
             .child(
                 div()
@@ -68,15 +72,10 @@ impl Player {
                     .flex_col()
                     .items_center()
                     .gap(px(6.))
+                    .child(div().typeset(Type::PageHeading).child("Open media"))
                     .child(
                         div()
-                            .text_size(px(if short { 20. } else { 26. }))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Open media"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.))
+                            .typeset(Type::Label)
                             .text_color(rgb(t.muted))
                             .child("Drop a video or torrent, or paste a link"),
                     ),
@@ -315,10 +314,10 @@ impl Player {
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .child(icon(img, t.accent, 18.))
-                    .child(div().flex_1().min_w_0().text_size(px(14.)).child(label))
+                    .child(div().flex_1().min_w_0().typeset(Type::Label).child(label))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .typeset(Type::Help)
                             .text_color(rgb(t.muted))
                             .child(info),
                     )
@@ -387,12 +386,7 @@ impl Player {
                             .items_center()
                             .justify_between()
                             .pl(px(10.))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(18.))
-                                    .child(title),
-                            )
+                            .child(div().typeset(Type::GroupHeading).child(title))
                             .child(
                                 div()
                                     .id("dismiss")
@@ -486,8 +480,7 @@ impl Render for Player {
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .font_family("Segoe UI Variable")
-            .text_size(px(14.))
+            .typeset(Type::Label)
             .text_color(rgb(t.text))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|p, e: &MouseMoveEvent, _, cx| {

@@ -2,7 +2,7 @@
  "unit":"dip",
  "space":[4,8,12,16,20,24,32,40,48],
  "radius":{"field":6,"tile":8,"window":12,"preview":12},
- "type":{"ui":"Segoe UI Variable","time":"JetBrainsMono Nerd Font Mono","timeSize":14,"timeLine":20,"body":14,"label":13,"heading":22},
+ "type":{"ui":"Geist","time":"JetBrainsMono Nerd Font Mono","timeSize":14,"timeLine":20,"body":14,"label":13,"heading":22},
  "player":{"inset":24,"header":48,"footer":120,"track":3,"tick":12,"thumb":12,"hit":36,"previewWidth":160,"previewHeight":90},
  "fx":{"blur":24,"noise":0.012,"rim":0.14},
  "ms":{"hover":90,"press":60,"show":140,"hide":180,"preview":100,"palette":200,"page":150}

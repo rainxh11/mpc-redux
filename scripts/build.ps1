@@ -20,7 +20,11 @@ try {
     New-Item -ItemType Directory -Force target/player | Out-Null
     Copy-Item "$out/mpc-be64.exe" target/player/Canopy.exe -Force
     Copy-Item MPC-BE-1.9.3/LICENSE.txt target/player/MPC-BE-LICENSE.txt
-    Copy-Item ui-design-system/fonts/*.txt target/player/
+    foreach ($family in 'Geist','JetBrainsMono') {
+        $licenses = "target/player/fonts/$family"
+        New-Item -ItemType Directory -Force $licenses | Out-Null
+        Copy-Item "ui-design-system/FontPlan/fonts/$family/*.txt" $licenses -Force
+    }
     if (Test-Path "$out/Shaders") { Copy-Item "$out/Shaders" target/player -Recurse -Force }
     if (Test-Path "$out/Shaders11") { Copy-Item "$out/Shaders11" target/player -Recurse -Force }
     Write-Host "Player at $((Resolve-Path target/player/Canopy.exe).Path)"

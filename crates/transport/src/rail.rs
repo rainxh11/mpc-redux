@@ -22,22 +22,9 @@ pub(super) struct Rail {
     pub max: u64,
 }
 
-pub(super) fn clock(ms: u64, duration: u64) -> String {
-    let t = ms / 1000;
-    if duration >= 3_600_000 {
-        let width = (duration / 3_600_000).to_string().len().max(2);
-        format!("{:0width$}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
-    } else {
-        format!("{:02}:{:02}", t / 60, t % 60)
-    }
-}
-
+pub(super) use mpc_typography::clock;
 pub(super) fn readout(m: &Model) -> String {
-    match m.duration_ms {
-        Some(d) if d > 0 => format!("{} / {}", clock(m.position_ms.min(d), d), clock(d, d)),
-        _ if m.live => "LIVE".into(),
-        _ => "--:--".into(),
-    }
+    mpc_typography::pair(m.position_ms, m.duration_ms, m.live)
 }
 
 pub(super) fn fraction(value: u64, max: u64) -> f64 {

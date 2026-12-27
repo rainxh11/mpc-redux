@@ -9,7 +9,6 @@ use mpc_stream::{Entry, EntryKind, Event, Request, StreamService};
 use mpc_transport::{Action, Model, Overlay};
 use service_builder::builder;
 use std::{
-    borrow::Cow,
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
@@ -644,11 +643,7 @@ pub extern "C" fn canopy_run() -> i32 {
     }));
     std::panic::catch_unwind(|| {
         gpui_platform::application().with_assets(Assets).run(|cx| {
-            let _ = cx
-                .text_system()
-                .add_fonts(vec![Cow::Borrowed(include_bytes!(
-                    "../ui-design-system/fonts/JetBrainsMonoNerdFontMono-Regular.ttf"
-                ))]);
+            mpc_typography::fonts::register(cx);
             let mut size0 = size(px(1120.), px(630.));
             if let Some(display) = cx.primary_display() {
                 let bounds = display.bounds().size;

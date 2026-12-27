@@ -1,0 +1,108 @@
+{
+  "unit": "dip",
+  "tracking": 0,
+  "families": {
+    "ui": {
+      "family": "Geist",
+      "file": "fonts/Geist/Geist.ttf",
+      "fallback": [
+        "system sans"
+      ]
+    },
+    "time": {
+      "family": "JetBrainsMono Nerd Font Mono",
+      "file": "fonts/JetBrainsMono/JetBrainsMonoNerdFontMono-Regular.ttf",
+      "fallback": [
+        "JetBrainsMono NFM",
+        "Consolas",
+        "system monospace"
+      ]
+    }
+  },
+  "roles": {
+    "pageHeading": {
+      "family": "ui",
+      "size": 22,
+      "lineHeight": 28,
+      "weight": 600
+    },
+    "windowTitle": {
+      "family": "ui",
+      "size": 16,
+      "lineHeight": 22,
+      "weight": 500
+    },
+    "groupHeading": {
+      "family": "ui",
+      "size": 15,
+      "lineHeight": 20,
+      "weight": 600
+    },
+    "navigation": {
+      "family": "ui",
+      "size": 14,
+      "lineHeight": 20,
+      "weight": 500
+    },
+    "button": {
+      "family": "ui",
+      "size": 14,
+      "lineHeight": 20,
+      "weight": 500
+    },
+    "label": {
+      "family": "ui",
+      "size": 14,
+      "lineHeight": 20,
+      "weight": 400
+    },
+    "paletteName": {
+      "family": "ui",
+      "size": 14,
+      "lineHeight": 20,
+      "weight": 400
+    },
+    "help": {
+      "family": "ui",
+      "size": 13,
+      "lineHeight": 18,
+      "weight": 400
+    },
+    "tooltip": {
+      "family": "ui",
+      "size": 12,
+      "lineHeight": 16,
+      "weight": 500
+    },
+    "elapsedTotal": {
+      "family": "time",
+      "size": 14,
+      "lineHeight": 20,
+      "weight": 400
+    },
+    "previewTime": {
+      "family": "time",
+      "size": 13,
+      "lineHeight": 18,
+      "weight": 400
+    },
+    "chapterTime": {
+      "family": "time",
+      "size": 13,
+      "lineHeight": 18,
+      "weight": 400
+    },
+    "speed": {
+      "family": "time",
+      "size": 13,
+      "lineHeight": 18,
+      "weight": 400
+    },
+    "percentage": {
+      "family": "time",
+      "size": 13,
+      "lineHeight": 18,
+      "weight": 400
+    }
+  }
+}

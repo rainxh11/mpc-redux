@@ -7,10 +7,10 @@ mod timeline;
 
 use controls::{button, hint, wheel};
 use gpui::{
-    AnyElement, App, Div, FocusHandle, Font, FontFallbacks, FontFeatures, FontWeight, Window,
-    WindowControlArea, div, font, linear_color_stop, linear_gradient, prelude::*, px, rgb,
-    solid_background,
+    AnyElement, App, Div, FocusHandle, Window, WindowControlArea, div, linear_color_stop,
+    linear_gradient, prelude::*, px, rgb, solid_background,
 };
+use mpc_typography::{Type, Typeset};
 use rail::{Rail, Track};
 use std::{
     cell::RefCell,
@@ -79,6 +79,27 @@ pub struct Overlay {
     focus: Option<FocusHandle>,
     focused: bool,
     reveal: Option<Fade>,
+    clock: ClockLabel,
+}
+
+#[derive(Default)]
+struct ClockLabel {
+    key: Option<(u64, Option<u64>, bool)>,
+    text: gpui::SharedString,
+    width: f32,
+}
+impl ClockLabel {
+    fn update(&mut self, model: &Model, window: &Window) {
+        let key = (model.position_ms / 1000, model.duration_ms, model.live);
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.text = format!("\u{2066}{}\u{2069}", rail::readout(model)).into();
+        }
+        // The GPUI line cache reuses a single shape across time changes and
+        // invalidates it on font changes. Reserve the full zero-filled pair.
+        let zeros = self.text.replace(|c: char| c.is_ascii_digit(), "0");
+        self.width = Type::ElapsedTotal.width(window, &zeros).ceil();
+    }
 }
 
 #[derive(Default)]
@@ -258,7 +279,16 @@ impl Overlay {
             .focus
             .get_or_insert_with(|| cx.focus_handle().tab_stop(false));
         self.focused = model.visible && focus.contains_focused(window, cx);
-        let preview = preview::render(&model, layout, &self.state, now, window, &dispatch);
+        self.clock.update(&model, window);
+        let preview = preview::render(
+            &model,
+            layout,
+            &self.state,
+            now,
+            window,
+            &dispatch,
+            self.clock.width,
+        );
         if opacity == 0. && !model.visible {
             return div().into_any_element();
         }
@@ -283,7 +313,7 @@ impl Overlay {
                     cx.stop_propagation();
                 }
             })
-            .font(ui_font())
+            .typeset(Type::Label)
             .text_color(rgb(0xffffff))
             .opacity(opacity);
         if !(scrubbing && layout.height < 260. && model.fullscreen) {
@@ -298,34 +328,11 @@ impl Overlay {
                     position,
                     &self.state,
                     &dispatch,
+                    &self.clock,
                 ))
                 .children(preview);
         }
         overlay.into_any_element()
-    }
-}
-
-fn ui_font() -> Font {
-    Font {
-        fallbacks: Some(FontFallbacks(
-            vec!["Segoe UI".into(), ".SystemUIFont".into()].into(),
-        )),
-        ..font("Segoe UI Variable")
-    }
-}
-
-fn time_font() -> Font {
-    Font {
-        features: FontFeatures::disable_ligatures(),
-        fallbacks: Some(FontFallbacks(
-            vec![
-                "JetBrainsMono NFM".into(),
-                "Consolas".into(),
-                "Courier New".into(),
-            ]
-            .into(),
-        )),
-        ..font("JetBrainsMono Nerd Font Mono")
     }
 }
 
@@ -375,9 +382,7 @@ fn header(m: &Model, l: Layout, offset: f32, scrubbing: bool, dispatch: &Dispatc
                 .min_w_0()
                 .truncate()
                 .text_ellipsis_middle()
-                .text_size(px(16.))
-                .line_height(px(22.))
-                .font_weight(FontWeight::MEDIUM)
+                .typeset(Type::WindowTitle)
                 .child(title.clone())
                 .when(m.visible, |d| hint(d, title, String::new(), m.scrim)),
         );
@@ -398,6 +403,7 @@ fn footer(
     position: u64,
     state: &Shared,
     dispatch: &Dispatch,
+    clock: &ClockLabel,
 ) -> Div {
     let tint = rgb(m.scrim);
     let height = if l.compact { 84. } else { 116. };
@@ -424,17 +430,15 @@ fn footer(
         .h(px(h))
         .bg(fill);
     let duration = m.duration_ms.unwrap_or_default();
-    let readout = rail::readout(m);
     footer = footer.child(
         div()
             .absolute()
             .left(px(l.inset))
             .bottom(px(l.track + 15.))
-            .font(time_font())
-            .text_size(px(14.))
-            .line_height(px(20.))
+            .typeset(Type::ElapsedTotal)
+            .w(px(clock.width))
             .whitespace_nowrap()
-            .child(readout),
+            .child(clock.text.clone()),
     );
     if !m.transfer.is_empty() {
         let narrow = l.width < 520.;
@@ -443,9 +447,9 @@ fn footer(
                 .absolute()
                 .right(px(l.inset))
                 .bottom(px(l.track + if narrow { 37. } else { 15. }))
-                .font(time_font())
-                .text_size(px(if narrow { 11. } else { 13. }))
-                .line_height(px(20.))
+                .typeset(Type::Speed)
+                .max_w(px(l.width - 2. * l.inset))
+                .truncate()
                 .whitespace_nowrap()
                 .child(m.transfer.clone()),
         );

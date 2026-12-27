@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Canopy · Type specimen</title>
+<style>
+@font-face{font-family:Geist;src:url("fonts/Geist/Geist.ttf");font-weight:100 900}
+@font-face{font-family:Clock;src:url("fonts/JetBrainsMono/JetBrainsMonoNerdFontMono-Regular.ttf")}
+*{box-sizing:border-box}body{background:#0b1710;color:#f5fcf7;font:400 14px/20px Geist,sans-serif;margin:0}main{max-width:900px;padding:32px 20px;margin:auto}article{display:grid;grid-template-columns:1fr 1fr;gap:16px}section{background:#14271b;padding:24px;border-radius:12px}h1{font:600 22px/28px Geist}h2{font:500 16px/22px Geist;margin:0 0 24px}h3{font:600 15px/20px Geist}strong{color:#91f5bd;font-weight:500}p,small{color:#c1d7c9;font:400 13px/18px Geist}code,output{font:400 13px/18px Clock,monospace;font-variant-ligatures:none}output{display:block;font-size:14px;line-height:20px}input{accent-color:#91f5bd;width:100%;margin:12px 0}div{display:flex;justify-content:space-between;align-items:center;border-top:1px solid #ffffff20;padding:14px 0}mark{background:#91f5bd;border-radius:8px;padding:3px 8px;color:#082415}img{width:100%;margin-top:20px;border-radius:12px}a{color:#91f5bd}@media(max-width:690px){article{grid-template-columns:1fr}}
+</style><main><strong>CANOPY / 01</strong><h1>Geist &amp; JetBrainsMono</h1><p id="status">Loading the local faces…</p>
+<article><section><h2>The Wild Forest · Red Fox</h2><p>Move the slider to check the timestamp spacing.</p><output id="clock">13:17 / 34:28</output><input type="range" aria-label="Playback position in seconds" min="0" max="2068" value="797" id="seek"><div>Chapter preview <mark><code>20:41</code></mark></div><div>Playback speed <code>1.25×</code></div><div><code>11:11 / 11:11</code><code>08:08 / 08:08</code></div></section>
+<section><h2>Settings</h2><h1>Appearance</h1><h3>Color palette</h3><div><strong>✓ Canopy</strong>Porcelain</div><div>Acrylic opacity <code>78%</code></div><div>Chapter markers <strong>On</strong></div><small>Show chapter boundaries on the timeline.</small></section></article>
+<img src="reference/Canopy-Geist.png" alt="Canopy player and settings mockup">
+<script>
+const s=document.getElementById('seek');s.oninput=()=>document.getElementById('clock').textContent=[Math.floor(s.value/60),s.value%60].map(x=>String(x).padStart(2,'0')).join(':')+' / 34:28';
+Promise.all([...document.fonts].map(f=>f.load())).then(()=>document.getElementById('status').textContent='Both local fonts loaded · Geist 400 / 500 / 600 · JetBrainsMono Nerd Font Mono 400').catch(()=>document.getElementById('status').textContent='Font unavailable. Extract the complete ZIP and reopen this page.')
+</script></main></html>

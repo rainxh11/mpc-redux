@@ -52,6 +52,7 @@ pub(super) fn render(
     now: Instant,
     window: &Window,
     dispatch: &Dispatch,
+    readout_width: f32,
 ) -> Option<Div> {
     let mut s = shared.borrow_mut();
     let dragging = s.dragging == Some(Track::Time);
@@ -90,15 +91,13 @@ pub(super) fn render(
         chapter(m, target, l.rail_width())
     };
     let label = clock(target, duration);
-    let chip_width = (label.len() as f32 * 8. + 16.).max(56.);
+    let chip_width = (Type::PreviewTime.width(window, &label).ceil() + 16.).max(56.);
     let accent = rgb(m.accent);
     let width = if frame.is_some() { 160. } else { chip_width };
     let x = l.inset + l.rail_width() * fraction(target, duration) as f32;
     let (left, caret) = anchor(l.width, x, width);
     let chip = div()
-        .font(time_font())
-        .text_size(px(13.))
-        .line_height(px(18.))
+        .typeset(Type::PreviewTime)
         .whitespace_nowrap()
         .px(px(8.))
         .py(px(3.))
@@ -130,8 +129,7 @@ pub(super) fn render(
                 .px(px(7.))
                 .py(px(3.))
                 .rounded(px(6.))
-                .text_size(px(13.))
-                .line_height(px(18.))
+                .typeset(Type::Help)
                 .bg(rgb(m.scrim))
                 .child(name.replace(['\n', '\r'], " ")),
         );
@@ -193,7 +191,7 @@ pub(super) fn render(
     .w(px(10.))
     .h(px(6.));
     // Keep the elapsed readout visible when previewing the first few seconds.
-    let label_right = l.inset + rail::readout(m).len() as f32 * 8.5;
+    let label_right = l.inset + readout_width;
     let gap = if left < label_right { 36. } else { 16. };
     let height = if frame.is_some() { 90. } else { 24. };
     Some(

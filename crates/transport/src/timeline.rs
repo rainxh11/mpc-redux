@@ -22,7 +22,7 @@ fn clock_floors_seconds_and_reserves_hours_for_the_entire_file() {
     assert_eq!(clock(360_000_000, 360_000_000), "100:00:00");
     assert_eq!(clock(0, 360_000_000), "000:00:00");
     let mut m = Model::default();
-    assert_eq!(readout(&m), "--:--");
+    assert_eq!(readout(&m), "00:00 / --:--");
     m.live = true;
     m.duration_ms = Some(0);
     assert_eq!(readout(&m), "LIVE");

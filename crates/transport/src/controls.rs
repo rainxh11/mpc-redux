@@ -111,15 +111,13 @@ impl Render for Hint {
             .border_color(white().opacity(0.14))
             .max_w((window.viewport_size().width - px(24.)).max(px(36.)))
             .shadow_md()
-            .font(ui_font())
+            .typeset(Type::Tooltip)
             .text_color(white())
-            .text_size(px(13.))
-            .line_height(px(18.))
             .child(self.label.clone())
             .when(!self.key.is_empty(), |el| {
                 el.child(
                     div()
-                        .font(time_font())
+                        .typeset(Type::Tooltip)
                         .text_color(white().opacity(0.78))
                         .child(self.key.clone()),
                 )

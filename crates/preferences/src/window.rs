@@ -3,6 +3,7 @@ use super::{
     gpuikit::{self, Input, Slider},
 };
 use gpui::{prelude::*, *};
+use mpc_typography::{Type, Typeset};
 use std::time::Instant;
 
 pub(super) mod editor;
@@ -345,12 +346,7 @@ impl Settings {
                     .gap(px(12.))
                     .window_control_area(WindowControlArea::Drag)
                     .child(icon("settings", 21., t.text))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(16.))
-                            .child("Settings"),
-                    ),
+                    .child(div().typeset(Type::WindowTitle).child("Settings")),
             )
             .child(
                 button_base("close", "Close Settings", t)
@@ -371,6 +367,7 @@ impl Settings {
             .children(PAGES.into_iter().enumerate().map(|(i, page)| {
                 let selected = self.page == page;
                 button(("page", i), page.name(), t)
+                    .typeset(Type::Navigation)
                     .aria_selected(selected)
                     .h(px(40.))
                     .flex_none()
@@ -396,7 +393,7 @@ impl Settings {
             .py(px(6.))
             .bg(rgb(t.raised))
             .child(icon("warning", 18., t.text))
-            .child(div().flex_1().text_size(px(13.)).child(text))
+            .child(div().flex_1().typeset(Type::Help).child(text))
             .child(
                 button(
                     if retry { "retry" } else { "dismiss" },
@@ -426,7 +423,14 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
         let compact = width < px(580.);
-        let single = width - if compact { px(48.) } else { px(216.) } < px(328.);
+        // Swatches (48), check (17), two gaps (16), padding (20), border (4).
+        let longest = THEMES
+            .iter()
+            .map(|theme| Type::PaletteName.width(window, &theme.name))
+            .fold(0_f32, f32::max)
+            .ceil();
+        let single =
+            width - if compact { px(50.) } else { px(218.) } < px(2. * (105. + longest) + 10.);
         let store = self.store.read(cx);
         let t = store.theme();
         let a = store.appearance();
@@ -473,9 +477,7 @@ impl Render for Settings {
             body = body.child(
                 div()
                     .flex_none()
-                    .text_size(px(22.))
-                    .line_height(px(28.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .typeset(Type::PageHeading)
                     .child(self.page.name()),
             );
             if self.page != Page::Appearance && self.mode == Mode::Browse {
@@ -515,9 +517,7 @@ impl Render for Settings {
             .overflow_hidden()
             .border_1()
             .border_color(rgba(0xffffff24))
-            .font_family("Segoe UI Variable")
-            .text_size(px(14.))
-            .line_height(px(20.))
+            .typeset(Type::Label)
             .text_color(rgb(t.text))
             .child(self.header(t, cx).bg(panel))
             .when_some(store.save_error.as_ref(), |d, error| {
@@ -579,6 +579,7 @@ fn button_base(
         .id(id)
         .debug_selector(|| label.to_string())
         .tab_index(0)
+        .typeset(Type::Button)
         .role(Role::Button)
         .aria_label(label)
         .justify_center()

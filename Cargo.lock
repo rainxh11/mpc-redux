@@ -815,6 +815,7 @@ dependencies = [
  "mpc-preferences",
  "mpc-stream",
  "mpc-transport",
+ "mpc-typography",
  "raw-window-handle",
  "roxmltree",
  "rust-embed",
@@ -4034,6 +4035,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui",
+ "mpc-typography",
  "serde",
  "serde_json",
  "tempfile",
@@ -4061,6 +4063,15 @@ name = "mpc-transport"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "mpc-typography",
+]
+
+[[package]]
+name = "mpc-typography"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "serde_json",
 ]
 
 [[package]]

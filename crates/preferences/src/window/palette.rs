@@ -89,12 +89,11 @@ impl Settings {
                             .px(px(10.))
                             .gap(px(8.))
                             .cursor_pointer()
-                            .border_1()
+                            .border_2()
                             .border_color(rgb(t.edge))
                             .bg(rgb(t.raised).opacity(0.52))
                             .when(checked, |d| {
-                                d.border_2()
-                                    .border_color(rgb(t.accent))
+                                d.border_color(rgb(t.accent))
                                     .bg(rgb(t.accent).opacity(0.10))
                             })
                             .hover(|s| s.bg(rgb(t.text).opacity(0.09)))
@@ -111,8 +110,20 @@ impl Settings {
                                     },
                                 ),
                             ))
-                            .child(div().flex_1().min_w_0().truncate().child(p.name.clone()))
-                            .when(checked, |d| d.child(icon("check", 17., t.accent)))
+                            .child(
+                                div()
+                                    .typeset(Type::PaletteName)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(p.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .size(px(17.))
+                                    .flex_none()
+                                    .when(checked, |d| d.child(icon("check", 17., t.accent))),
+                            )
                             .on_click(cx.listener(move |this, _, w, cx| this.choose(index, w, cx)))
                     }))
             }));
@@ -133,11 +144,7 @@ impl Settings {
             .child(
                 column()
                     .gap(px(10.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Color palette"),
-                    )
+                    .child(div().typeset(Type::GroupHeading).child("Color palette"))
                     .child(grid),
             )
             .child(
@@ -156,7 +163,13 @@ impl Settings {
                                     .w(relative(0.44))
                                     .child(self.slider.render(percent, t, cx)),
                             )
-                            .child(div().w(px(39.)).text_right().child(format!("{percent}%"))),
+                            .child(
+                                div()
+                                    .typeset(Type::Percentage)
+                                    .w(px(39.))
+                                    .text_right()
+                                    .child(format!("{percent}%")),
+                            ),
                     )
                     .children(
                         toggles
