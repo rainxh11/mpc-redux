@@ -15,3 +15,5 @@ tokio-util = { version = "0.7", features = ["io"] }
 async-stream = "0.3"
 futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["default-tls"] }
+unrar_sys = "0.5.8"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
