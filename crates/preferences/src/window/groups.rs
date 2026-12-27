@@ -179,10 +179,20 @@ impl Settings {
     }
 
     pub(super) fn page_heading(&self, t: &Theme, data: &Snapshot, cx: &Context<Self>) -> Div {
+        let title = match &self.mode {
+            Mode::Edit(s) | Mode::Choices(s) | Mode::Confirm(s) => s.page.name(),
+            Mode::Capture(_) | Mode::Conflict { .. } => Page::Hotkeys.name(),
+            Mode::FilterGroup { .. } => Page::Filters.name(),
+            _ if self.searching(cx) => "Search results",
+            _ => self.page.name(),
+        };
         let mut heading = row()
             .gap(px(10.))
             .flex_none()
-            .child(div().typeset(Type::PageHeading).child(self.page.name()));
+            .child(div().typeset(Type::PageHeading).child(title));
+        if self.searching(cx) {
+            return heading;
+        }
         if self.mode != Mode::Browse {
             heading = heading.justify_between().child(
                 button("back", "Back to settings", t)

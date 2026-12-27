@@ -1,4 +1,5 @@
 use super::*;
+use search::{Filter, Hit};
 
 impl Settings {
     pub(super) fn send(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
@@ -96,7 +97,7 @@ impl Settings {
         }
     }
 
-    fn field(
+    pub(super) fn field(
         &self,
         input: &Entity<Input>,
         label: &str,
@@ -105,7 +106,7 @@ impl Settings {
     ) -> Stateful<Div> {
         let focus = input.read(cx).focus.clone();
         row()
-            .id("input-frame")
+            .id(("input-frame", input.entity_id()))
             .flex_none()
             .h(px(34.))
             .px(px(10.))
@@ -397,6 +398,7 @@ impl Settings {
         &self,
         i: usize,
         s: &Setting,
+        matched_choice: Option<&str>,
         data: &Snapshot,
         t: &Theme,
         cx: &Context<Self>,
@@ -411,6 +413,9 @@ impl Settings {
             .child(s.label.clone())
             .when(!s.description.is_empty(), |d| {
                 d.child(support(&s.description, t))
+            })
+            .when_some(matched_choice, |d, choice| {
+                d.child(support(&format!("Choice · {choice}"), t))
             })
             .when_some(data.collision(&s.id, &s.value), |d, other| {
                 d.child(support(&format!("Also assigned to {other}"), t))
@@ -609,37 +614,113 @@ impl Settings {
         t: &Theme,
         data: &Snapshot,
         available: Size<Pixels>,
+        single: bool,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         if self.mode != Mode::Browse {
             return vec![self.detail(t, data, cx).into_any_element()];
         }
-        let query = self.query.read(cx).content.trim().to_lowercase();
-        let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
+        let global = self.searching(cx);
+        let input = if global { &self.global } else { &self.query };
+        let query = input.read(cx).content.trim().to_lowercase();
+        let mut results = Vec::new();
+        let mut choices = Vec::new();
+        let pages = if global {
+            search::pages(data, &query)
+        } else {
+            PAGES
+        };
+        for page in pages {
+            if !global && page != self.page {
+                continue;
+            }
+            let filter = Filter {
+                page,
+                query: &query,
+                global,
+            };
+            let mut rows = self.page_rows(t, data, available, filter, &mut choices, cx);
+            if page == Page::Appearance
+                && let Some(appearance) = self.appearance(t, single, filter, cx)
+            {
+                rows.insert(0, appearance.into_any_element());
+            }
+            if global && !rows.is_empty() {
+                results.push(
+                    row()
+                        .flex_none()
+                        .gap(px(8.))
+                        .when(!results.is_empty(), |d| d.mt(px(12.)))
+                        .typeset(Type::Navigation)
+                        .text_color(rgb(t.accent))
+                        .child(icon(page.icon(), 18., t.accent))
+                        .child(page.name())
+                        .into_any_element(),
+                );
+            }
+            results.extend(rows);
+        }
+        // A command can be an available choice on many mouse controls.
+        // Keep these secondary matches below all directly matched settings.
+        results.extend(choices);
+        if results.is_empty() {
+            let text = if !query.is_empty() {
+                "No matches. Try a different search."
+            } else if self.page == Page::Chapters {
+                "No chapters available for the current media."
+            } else {
+                "No settings available in this section."
+            };
+            results.push(
+                support(text, t)
+                    .debug_selector(|| text.into())
+                    .into_any_element(),
+            );
+        }
+        results
+    }
+
+    fn page_rows(
+        &mut self,
+        t: &Theme,
+        data: &Snapshot,
+        available: Size<Pixels>,
+        filter: Filter<'_>,
+        choices: &mut Vec<AnyElement>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Filter {
+            page,
+            query,
+            global,
+        } = filter;
+        let section = if global {
+            None
+        } else {
+            self.section.as_deref()
+        };
+        let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(query);
         let mut rows = Vec::new();
-        let style_section = self.page == Page::Subtitles
-            && self
-                .section
-                .as_deref()
-                .is_none_or(|name| name == "Subtitle style")
+        let style_section = page == Page::Subtitles
+            && section.is_none_or(|name| name == "Subtitle style")
             && data
                 .options
                 .iter()
                 .any(|s| groups::topic(s) == "Subtitle style");
         let show_reset = style_section && matches("Reset subtitle style");
-        let kind = match self.page {
+        let kind = match page {
             Page::Audio => Some(TrackKind::Audio),
             Page::Subtitles => Some(TrackKind::Subtitle),
             _ => None,
         };
         if let Some(kind) = kind
-            && self.section.is_none()
+            && section.is_none()
         {
             let mut tracks = data
                 .tracks
                 .iter()
                 .enumerate()
-                .filter(|(_, track)| track.kind == kind && matches(&track.label))
+                .filter(|(_, track)| track.kind == kind && filter.matches(&["Track", &track.label]))
                 .peekable();
             if tracks.peek().is_some() {
                 rows.push(group_heading("Track", t).into_any_element());
@@ -659,7 +740,7 @@ impl Settings {
                 );
             }
         }
-        if self.page == Page::Chapters {
+        if page == Page::Chapters {
             let hours = data.chapters.iter().any(|c| c.start_ms >= 3_600_000);
             for (i, chapter) in data.chapters.iter().enumerate() {
                 let ms = chapter.start_ms;
@@ -669,7 +750,7 @@ impl Settings {
                 } else {
                     chapter.title.clone()
                 };
-                if !matches(&name) && !matches(&time) {
+                if !filter.matches(&[&name, &time]) {
                     continue;
                 }
                 rows.push(
@@ -693,16 +774,25 @@ impl Settings {
                 );
             }
         }
-        if self.page == Page::Hotkeys && self.input_group == "WinLIRC" && query.is_empty() {
+        if page == Page::Hotkeys && self.input_group == "WinLIRC" && query.is_empty() {
             rows.push(support("Assign a remote command or use the player command ID. Set the repeat interval to 0 to act only on the first press.",t).into_any_element());
         }
-        if self.page == Page::Hotkeys && self.input_group == "Keyboard" {
+        if page == Page::Hotkeys && (global || self.input_group == "Keyboard") {
             for (i, s) in data.shortcuts.iter().enumerate() {
                 let name = shortcut_label(&s.key);
-                if !bulk::matches_shortcut(s, &query, &name) {
+                let matched = if global {
+                    filter.matches(&["Keyboard", &s.label, &s.id, &s.key, &name])
+                } else {
+                    bulk::matches_shortcut(s, query, &name)
+                };
+                if !matched {
                     continue;
                 }
-                if let Some(selected) = &self.selected_commands
+                if global && rows.is_empty() {
+                    rows.push(group_heading("Keyboard", t).into_any_element());
+                }
+                if !global
+                    && let Some(selected) = &self.selected_commands
                     && s.id != "831"
                 {
                     rows.push(
@@ -761,7 +851,7 @@ impl Settings {
             .iter()
             .filter(|s| {
                 !query.is_empty()
-                    && s.page == self.page
+                    && s.page == page
                     && s.group.starts_with("Formats › ")
                     && matches!(&s.value,Value::Text(value) if matches(value))
             })
@@ -770,40 +860,29 @@ impl Settings {
         let mut groups: Vec<(&str, Vec<AnyElement>)> = Vec::new();
         let mut style_start = None;
         for (i, s) in data.options.iter().enumerate().filter(|(_, s)| {
-            s.page == self.page
-                && (self.page != Page::Hotkeys || s.group == self.input_group)
-                && self
-                    .section
-                    .as_deref()
-                    .is_none_or(|name| name == groups::topic(s))
+            s.page == page
+                && (global || page != Page::Hotkeys || s.group == self.input_group)
+                && section.is_none_or(|name| name == groups::topic(s))
         }) {
-            let selected = match &s.value {
-                Value::Choice(i) => data.choices(s).get(*i).map_or("", String::as_str),
-                Value::Text(alias) => alias,
-                _ => "",
-            };
             let group_name = groups::section_for(s);
-            if !query.is_empty() && !matching_formats.contains(s.group.as_str()) {
-                // Match "ctrl wheel up" even when the control is labelled
-                // "Ctrl + Wheel up", and allow queries spanning group and value.
-                let fields = [
-                    group_name,
-                    groups::topic(s),
-                    selected,
-                    &s.group,
-                    &s.label,
-                    &s.description,
-                    &s.id,
-                ];
-                let text = fields.join(" ").to_lowercase();
-                if !query.split_whitespace().all(|term| text.contains(term)) {
-                    continue;
+            if !matching_formats.contains(s.group.as_str()) {
+                match filter.setting(s, data) {
+                    None => continue,
+                    Some(Hit::Choice(name)) => {
+                        choices.push(
+                            group_panel(&format!("{} · {group_name}", page.name()), t)
+                                .child(self.setting(i, s, Some(name), data, t, cx))
+                                .into_any_element(),
+                        );
+                        continue;
+                    }
+                    Some(Hit::Direct) => {}
                 }
             }
-            if self.page == Page::Subtitles && groups::topic(s) == "Subtitle style" {
+            if page == Page::Subtitles && groups::topic(s) == "Subtitle style" {
                 style_start.get_or_insert(rows.len() + groups.len());
             }
-            let element = self.setting(i, s, data, t, cx).into_any_element();
+            let element = self.setting(i, s, None, data, t, cx).into_any_element();
             if let Some((_, group)) = groups.iter_mut().find(|(name, _)| *name == group_name) {
                 group.push(element);
             } else {
@@ -820,23 +899,33 @@ impl Settings {
         {
             groups[first..=global].rotate_right(1);
         }
+        if page == Page::Filters && (query.is_empty() || global) {
+            for group in ["Source filters", "Video decoders", "Audio decoders"] {
+                if !filter.matches(&["Enable all", group])
+                    && !filter.matches(&["Disable all", group])
+                {
+                    continue;
+                }
+                let mut members = data
+                    .options
+                    .iter()
+                    .filter(|s| s.page == page && s.group == group)
+                    .peekable();
+                if members.peek().is_none() || members.any(|s| s.unavailable.is_some()) {
+                    continue;
+                }
+                let actions = self.filter_actions(group, t, cx).into_any_element();
+                if let Some((_, controls)) = groups.iter_mut().find(|(name, _)| *name == group) {
+                    controls.insert(0, actions);
+                } else if global {
+                    groups.push((group, vec![actions]));
+                }
+            }
+        }
         for (group, controls) in groups {
             rows.push(
                 group_panel(group, t)
                     .when(!rows.is_empty(), |d| d.mt(px(12.)))
-                    .when(
-                        self.page == Page::Filters
-                            && query.is_empty()
-                            && matches!(
-                                group,
-                                "Source filters" | "Video decoders" | "Audio decoders"
-                            )
-                            && !data
-                                .options
-                                .iter()
-                                .any(|s| s.group == group && s.unavailable.is_some()),
-                        |d| d.child(self.filter_actions(group, t, cx)),
-                    )
                     .children(controls)
                     .into_any_element(),
             );
@@ -853,16 +942,6 @@ impl Settings {
                     .child("Reset subtitle style")
                     .into_any_element(),
             );
-        }
-        if rows.is_empty() {
-            let text = if !query.is_empty() {
-                "No matches. Try a different search."
-            } else if self.page == Page::Chapters {
-                "No chapters available for the current media."
-            } else {
-                "No settings available in this section."
-            };
-            rows.push(support(text, t).into_any_element());
         }
         rows
     }

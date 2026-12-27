@@ -669,6 +669,221 @@ fn click(cx: &mut VisualTestContext, label: &'static str) {
 
 #[cfg(debug_assertions)]
 #[test]
+fn global_search_ranks_literal_labels_before_related_commands_and_retains_group_actions() {
+    let data = Snapshot {
+        options: vec![
+            Setting {
+                choices: vec!["None".into(), "Small jump".into()],
+                ..option(
+                    Page::Player,
+                    "Mouse › Buttons",
+                    "Wheel up",
+                    Value::Choice(0),
+                )
+            },
+            option(
+                Page::Hotkeys,
+                "WinLIRC",
+                "Jump Forward (small)",
+                Value::Text(String::new()),
+            ),
+            option(
+                Page::Advanced,
+                "Advanced",
+                "Small jump (ms)",
+                Value::Int(500),
+            ),
+            option(Page::Filters, "Audio decoders", "AAC", Value::Bool(true)),
+            option(
+                Page::Subtitles,
+                "Subtitle font",
+                "Italic",
+                Value::Bool(true),
+            ),
+        ],
+        ..Snapshot::default()
+    };
+    let (_dir, _store, mut cx) = show(data);
+    search_all(&mut cx, "small jump");
+    let first = cx.debug_bounds("Small jump (ms) · 500").unwrap();
+    let related = cx.debug_bounds("Jump Forward (small) · Empty").unwrap();
+    let choice = cx.debug_bounds("Wheel up · None").unwrap();
+    assert!(first.bottom() < related.top() && related.bottom() < choice.top());
+    search_all(&mut cx, "reset subtitle style");
+    assert!(cx.debug_bounds("Reset subtitle style").is_some());
+    search_all(&mut cx, "disable all audio decoders");
+    click(&mut cx, "Disable all audio decoders");
+    click(&mut cx, "Cancel");
+    assert!(cx.debug_bounds("Disable all audio decoders").is_some());
+}
+
+#[cfg(debug_assertions)]
+fn search_all(cx: &mut VisualTestContext, query: &str) {
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(query.into())));
+    cx.simulate_keystrokes("ctrl-f ctrl-v");
+    draw(cx);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn global_search_edits_other_pages_and_restores_the_section_and_local_filter() {
+    let data = Snapshot {
+        options: vec![
+            option(
+                Page::Advanced,
+                "Advanced",
+                "Show zero hours",
+                Value::Bool(false),
+            ),
+            option(
+                Page::Player,
+                "Mouse › Buttons",
+                "Hold delay",
+                Value::Int(500),
+            ),
+            option(
+                Page::Player,
+                "Mouse › Buttons",
+                "Other action",
+                Value::Bool(true),
+            ),
+            option(
+                Page::Player,
+                "Interface",
+                "Other interface",
+                Value::Bool(true),
+            ),
+            option(Page::Video, "Color correction", "Hue", Value::Int(0)),
+        ],
+        ..Snapshot::default()
+    };
+    let (_dir, store, mut cx) = show(data);
+    search_all(&mut cx, "  ZeRo HoUr  ");
+    assert!(cx.debug_bounds("Chapter markers").is_none());
+    click(&mut cx, "Show zero hours");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+        Value::Bool(true)
+    );
+    search_all(&mut cx, "hue");
+    click(&mut cx, "Hue · 0");
+    click(&mut cx, "Adjust Hue");
+    cx.simulate_keystrokes("home pageup");
+    click(&mut cx, "Save");
+    assert!(cx.debug_bounds("Hue · -175").is_some());
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).appearance().acrylic_opacity),
+        0.78
+    );
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Chapter markers").is_some());
+    click(&mut cx, "Player");
+    click(&mut cx, "Choose section");
+    click(&mut cx, "Mouse");
+    click(&mut cx, "Search mouse");
+    cx.simulate_keystrokes("d e l a y");
+    search_all(&mut cx, "other");
+    assert!(cx.debug_bounds("Other interface").is_some());
+    assert!(cx.debug_bounds("Other action").is_some());
+    search_all(&mut cx, "nowheretobefound");
+    assert!(
+        cx.debug_bounds("No matches. Try a different search.")
+            .is_some()
+    );
+    click(&mut cx, "Clear global search");
+    assert!(cx.debug_bounds("Search mouse").is_some());
+    assert!(cx.debug_bounds("Hold delay · 500").is_some());
+    assert!(cx.debug_bounds("Other action").is_none());
+    assert!(cx.debug_bounds("Other interface").is_none());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn global_search_includes_appearance_bindings_and_live_options_in_compact_windows() {
+    let mut data = Snapshot {
+        options: vec![
+            option(
+                Page::Hotkeys,
+                "WinLIRC",
+                "Play remotely",
+                Value::Text("Démarrer".into()),
+            ),
+            option(Page::Network, "Web server", "Index", Value::Choice(0)),
+        ],
+        shortcuts: vec![Shortcut {
+            id: "905".into(),
+            label: "Start".into(),
+            key: "ctrl-p".into(),
+            default: String::new(),
+        }],
+        tracks: vec![Track {
+            kind: TrackKind::Audio,
+            id: 1,
+            label: "Film commentary".into(),
+            selected: false,
+        }],
+        chapters: vec![Chapter {
+            start_ms: 1000,
+            title: "Prologue".into(),
+        }],
+        ..Snapshot::default()
+    };
+    data.options[1].choices = vec!["First".into(), "Alternate".into()];
+    data.options.push(Setting {
+        id: "media.905".into(),
+        ..option(Page::Hotkeys, "Media keys", "Start", Value::Choice(0))
+    });
+    data.media_keys = vec!["Launch".into()];
+    let (_dir, store, mut cx) = show(data);
+    click(&mut cx, "Video");
+    cx.simulate_resize(size(px(420.), px(420.)));
+    click(&mut cx, "Search all settings");
+    cx.simulate_keystrokes("m o t i o n");
+    click(&mut cx, "Reduce motion");
+    assert!(cx.update(|_, cx| store.read(cx).appearance().reduce_motion));
+    for (query, label) in [
+        ("appearance fjord", "Fjord"),
+        ("seek preview", "Seek previews"),
+        ("acrylic opacity", "opacity"),
+        ("gradient", "Control background · Always"),
+        ("ctrl+p", "Change Start · Ctrl+P"),
+        ("DÉMARR", "Play remotely · Démarrer"),
+        ("launch", "Start · Launch"),
+        ("commentary", "Film commentary"),
+        ("prologue", "Seek to Prologue at 00:01"),
+        ("alternate", "Index · First"),
+    ] {
+        search_all(&mut cx, query);
+        assert!(cx.debug_bounds(label).is_some(), "Missing {label}");
+    }
+    click(&mut cx, "Index · First");
+    click(&mut cx, "Alternate");
+    assert!(cx.debug_bounds("Index · Alternate").is_some());
+    cx.update(|_, cx| {
+        store.update(cx, |s, cx| {
+            let mut data = Snapshot::default();
+            let mut setting = option(
+                Page::Devices,
+                "Capture",
+                "Alternative device",
+                Value::Bool(false),
+            );
+            setting.unavailable = Some("Disconnected".into());
+            data.options.push(setting);
+            s.replace(data, cx);
+        })
+    });
+    search_all(&mut cx, "disconnected");
+    click(&mut cx, "Alternative device");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+        Value::Bool(false)
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn rendered_palette_and_key_navigation_update_shared_state_after_idle() {
     let (dir, store, mut cx) = show(Snapshot::default());
     let canopy = cx.debug_bounds("Canopy").unwrap();

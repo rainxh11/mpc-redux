@@ -20,7 +20,7 @@ impl Settings {
     }
 
     pub(crate) fn set_slider(&mut self, value: i32, cx: &mut Context<Self>) {
-        if self.page == Page::Appearance {
+        if self.mode == Mode::Browse {
             self.change_appearance(|a| a.acrylic_opacity = value as f32 / 100., cx);
         } else if matches!(self.mode, Mode::Edit(_)) {
             self.value
@@ -34,13 +34,7 @@ impl Settings {
         self.change_appearance(|a| a.palette.clone_from(&THEMES[index].id), cx);
     }
 
-    pub(super) fn appearance(
-        &self,
-        t: &Theme,
-        a: &Appearance,
-        single: bool,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn palettes(&self, t: &Theme, a: &Appearance, single: bool, cx: &Context<Self>) -> Div {
         let selected = THEMES.iter().position(|p| p.id == a.palette).unwrap_or(0);
         let columns = if single { 1 } else { 2 };
         let grid = column()
@@ -67,11 +61,13 @@ impl Settings {
                 this.choose(index, window, cx);
                 // The whole grid is one tab stop. Keep the active tile visible
                 // even when the window is shorter than the five rows.
-                let start = px(30. + 62. * (index / columns) as f32);
-                let top = -this.scroll.offset().y;
-                let height = this.scroll.bounds().size.height;
+                let heading = if this.searching(cx) { 62. } else { 30. };
+                let start = px(heading + 62. * (index / columns) as f32);
+                let scroll = this.active_scroll(cx);
+                let top = -scroll.offset().y;
+                let height = scroll.bounds().size.height;
                 let target = top.min(start).max(start + px(52.) - height);
-                this.scroll.set_offset(point(px(0.), -target));
+                scroll.set_offset(point(px(0.), -target));
                 cx.stop_propagation();
             }))
             .children(THEMES.chunks(columns).enumerate().map(|(r, palettes)| {
@@ -133,90 +129,186 @@ impl Settings {
                             .on_click(cx.listener(move |this, _, w, cx| this.choose(index, w, cx)))
                     }))
             }));
-        let percent = (a.acrylic_opacity * 100.).round() as i32;
-        let toggle = |key, label: &'static str, hint, on| {
-            gpuikit::switch_row(
-                label,
-                label.into(),
-                column().child(label).child(super::editor::support(hint, t)),
-                on,
-                false,
-                a.reduce_motion || cx.reduce_motion(),
-                t,
-            )
-            .aria_description(hint)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.change_appearance(
-                    |a| {
-                        let target = match key {
-                            Toggle::Markers => &mut a.chapter_markers,
-                            Toggle::Previews => &mut a.seek_previews,
-                            Toggle::Motion => &mut a.reduce_motion,
-                            Toggle::Transparency => &mut a.reduce_transparency,
-                        };
-                        *target = !*target;
-                    },
-                    cx,
-                );
-            }))
-        };
         column()
-            .gap(px(24.))
-            .flex_none()
-            .child(
-                column()
-                    .gap(px(10.))
-                    .child(group_heading("Color palette", t))
-                    .child(grid),
-            )
-            .child(group_panel("Timeline", t)
-                .child(toggle(Toggle::Markers, "Chapter markers", "Mark chapter starts on the seek bar.", a.chapter_markers))
-                .child(toggle(Toggle::Previews, "Seek previews", "Preview a frame when hovering over the seek bar.", a.seek_previews)))
-            .child(group_panel("Control background", t)
-                .child(column().p(px(12.)).gap(px(10.))
-                    .child(super::editor::support("Show a soft gradient behind playback controls. Choose Windowed only to hide it in fullscreen.", t))
-                    .child(row().gap(px(4.)).children([
-                        (OverlayMode::Windowed, "Windowed only"),
-                        (OverlayMode::Always, "Always"),
-                        (OverlayMode::Never, "Never"),
-                    ].into_iter().enumerate().map(|(i,(mode, label))| {
-                        let selected = a.overlay == mode;
-                        button(("gradient", i), format!("Control background · {label}"), t)
-                            .min_h(px(36.))
-                            .flex_grow(1.).px(px(6.)).gap(px(4.))
-                            .aria_selected(selected)
-                            .when(selected, |d| d.bg(rgb(t.accent).opacity(0.16))
-                                .text_color(rgb(t.accent)).child(icon("check", 14., t.accent)))
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.change_appearance(|a| a.overlay = mode, cx);
-                            }))
-                    })))))
-            .child(
-                group_panel("Window and motion", t)
+            .gap(px(10.))
+            .child(group_heading("Color palette", t))
+            .child(grid)
+    }
+
+    pub(super) fn appearance(
+        &self,
+        t: &Theme,
+        single: bool,
+        filter: search::Filter<'_>,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let a = self.store.read(cx).appearance();
+        let mut groups = Vec::new();
+        if THEMES
+            .iter()
+            .any(|p| filter.matches(&["Color palette", "Theme", &p.name]))
+        {
+            groups.push(self.palettes(t, a, single, cx).into_any_element());
+        }
+        let toggle = |group, key, label: &'static str, hint, on| {
+            filter
+                .matches(&[group, label, hint])
+                .then(|| {
+                    gpuikit::switch_row(
+                        label,
+                        label.into(),
+                        column().child(label).child(super::editor::support(hint, t)),
+                        on,
+                        false,
+                        a.reduce_motion || cx.reduce_motion(),
+                        t,
+                    )
+                    .aria_description(hint)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_appearance(
+                            |a| {
+                                let target = match key {
+                                    Toggle::Markers => &mut a.chapter_markers,
+                                    Toggle::Previews => &mut a.seek_previews,
+                                    Toggle::Motion => &mut a.reduce_motion,
+                                    Toggle::Transparency => &mut a.reduce_transparency,
+                                };
+                                *target = !*target;
+                            },
+                            cx,
+                        );
+                    }))
+                })
+                .map(IntoElement::into_any_element)
+        };
+        let timeline = "Timeline";
+        let markers = toggle(
+            timeline,
+            Toggle::Markers,
+            "Chapter markers",
+            "Mark chapter starts on the seek bar.",
+            a.chapter_markers,
+        );
+        let previews = toggle(
+            timeline,
+            Toggle::Previews,
+            "Seek previews",
+            "Preview a frame when hovering over the seek bar.",
+            a.seek_previews,
+        );
+        if markers.is_some() || previews.is_some() {
+            groups.push(
+                group_panel(timeline, t)
+                    .children(markers)
+                    .children(previews)
+                    .into_any_element(),
+            );
+        }
+        let background = "Control background";
+        let hint = "Show a soft gradient behind playback controls. Choose Windowed only to hide it in fullscreen.";
+        let modes = [
+            (OverlayMode::Windowed, "Windowed only"),
+            (OverlayMode::Always, "Always"),
+            (OverlayMode::Never, "Never"),
+        ];
+        if modes
+            .iter()
+            .any(|(_, label)| filter.matches(&[background, hint, label]))
+        {
+            groups.push(
+                group_panel(background, t)
                     .child(
-                        row()
-                            .min_h(px(54.))
-                            .px(px(12.))
+                        column()
+                            .p(px(12.))
                             .gap(px(10.))
-                            .child(div().flex_1().child("Acrylic opacity"))
+                            .child(super::editor::support(hint, t))
                             .child(
-                                div()
-                                    .w(relative(0.44))
-                                    .child(self.slider.render("Acrylic opacity", percent,(60,100), t, cx)),
-                            )
-                            .child(
-                                div()
-                                    .typeset(Type::Percentage)
-                                    .w(px(39.))
-                                    .text_right()
-                                    .child(format!("{percent}%")),
+                                row()
+                                    .gap(px(4.))
+                                    .children(modes.into_iter().enumerate().map(
+                                        |(i, (mode, label))| {
+                                            let selected = a.overlay == mode;
+                                            button(
+                                                ("gradient", i),
+                                                format!("Control background · {label}"),
+                                                t,
+                                            )
+                                            .min_h(px(36.))
+                                            .flex_grow(1.)
+                                            .px(px(6.))
+                                            .gap(px(4.))
+                                            .aria_selected(selected)
+                                            .when(selected, |d| {
+                                                d.bg(rgb(t.accent).opacity(0.16))
+                                                    .text_color(rgb(t.accent))
+                                                    .child(icon("check", 14., t.accent))
+                                            })
+                                            .child(label)
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.change_appearance(
+                                                        |a| a.overlay = mode,
+                                                        cx,
+                                                    );
+                                                }),
+                                            )
+                                        },
+                                    )),
                             ),
                     )
-                    .child(toggle(Toggle::Motion, "Reduce motion", "Skip transitions and switch animations.", a.reduce_motion))
-                    .child(toggle(Toggle::Transparency, "Reduce transparency", "Use solid surfaces instead of translucent panels.", a.reduce_transparency))
-            )
-            .child(
+                    .into_any_element(),
+            );
+        }
+        let window = "Window and motion";
+        let percent = (a.acrylic_opacity * 100.).round() as i32;
+        let acrylic = filter.matches(&[window, "Acrylic opacity", &format!("{percent}%")]);
+        let motion = toggle(
+            window,
+            Toggle::Motion,
+            "Reduce motion",
+            "Skip transitions and switch animations.",
+            a.reduce_motion,
+        );
+        let transparency = toggle(
+            window,
+            Toggle::Transparency,
+            "Reduce transparency",
+            "Use solid surfaces instead of translucent panels.",
+            a.reduce_transparency,
+        );
+        if acrylic || motion.is_some() || transparency.is_some() {
+            groups.push(
+                group_panel(window, t)
+                    .when(acrylic, |d| {
+                        d.child(
+                            row()
+                                .min_h(px(54.))
+                                .px(px(12.))
+                                .gap(px(10.))
+                                .child(div().flex_1().child("Acrylic opacity"))
+                                .child(div().w(relative(0.44)).child(self.slider.render(
+                                    "Acrylic opacity",
+                                    percent,
+                                    (60, 100),
+                                    t,
+                                    cx,
+                                )))
+                                .child(
+                                    div()
+                                        .typeset(Type::Percentage)
+                                        .w(px(39.))
+                                        .text_right()
+                                        .child(format!("{percent}%")),
+                                ),
+                        )
+                    })
+                    .children(motion)
+                    .children(transparency)
+                    .into_any_element(),
+            );
+        }
+        if filter.matches(&["Reset appearance"]) {
+            groups.push(
                 button("reset", "Reset appearance", t)
                     .h(px(36.))
                     .gap(px(8.))
@@ -226,7 +318,10 @@ impl Settings {
                     .child("Reset appearance")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.change_appearance(|a| *a = Appearance::default(), cx)
-                    })),
-            )
+                    }))
+                    .into_any_element(),
+            );
+        }
+        (!groups.is_empty()).then(|| column().gap(px(24.)).flex_none().children(groups))
     }
 }
