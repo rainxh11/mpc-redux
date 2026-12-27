@@ -1,0 +1,400 @@
+use super::*;
+use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, size};
+use rail::{clock, fraction, markers, readout, spans, target};
+
+#[test]
+fn artwork_and_clamped_rounding() {
+    assert!((1000. * fraction(797000, 2068000) - 385.4).abs() < 0.05);
+    assert!((1000. * fraction(1241000, 2068000) - 600.1).abs() < 0.05);
+    assert_eq!(target(624.1, 24., 1000., 2068000), 1241007);
+    assert_eq!(target(24.5, 24., 1., 3), 2);
+    assert_eq!(target(20., 24., 100., 700), 0);
+    assert_eq!(target(135., 24., 100., 700), 700);
+    assert_eq!(target(30., 24., 0., 100), 0);
+    assert_eq!(fraction(1, 0), 0.);
+}
+
+#[test]
+fn clock_floors_seconds_and_reserves_hours_for_the_entire_file() {
+    assert_eq!(clock(3_599_999, 3_599_999), "59:59");
+    assert_eq!(clock(1_999, 3_600_000), "00:00:01");
+    assert_eq!(clock(3_600_000, 3_600_000), "01:00:00");
+    assert_eq!(clock(360_000_000, 360_000_000), "100:00:00");
+    assert_eq!(clock(0, 360_000_000), "000:00:00");
+    let mut m = Model::default();
+    assert_eq!(readout(&m), "--:--");
+    m.live = true;
+    m.duration_ms = Some(0);
+    assert_eq!(readout(&m), "LIVE");
+}
+
+#[test]
+fn clustered_ticks_preserve_labels_and_do_not_snap_targets() {
+    let mut m = Model {
+        duration_ms: Some(1000),
+        chapter_markers: true,
+        chapters: [1000, 1001, 0, 501, 500, 900, 505, 101]
+            .into_iter()
+            .map(|t| (t, t.to_string()))
+            .collect(),
+        ..Default::default()
+    };
+    assert_eq!(markers(&m, 1000.), [101., 500., 900.]);
+    assert_eq!(preview::chapter(&m, 504, 1000.), Some("505"));
+    assert_eq!(preview::chapter(&m, 515, 1000.), None);
+    assert_eq!(target(504., 0., 1000., 1000), 504);
+    m.chapter_markers = false;
+    assert!(markers(&m, 1000.).is_empty());
+    assert_eq!(preview::chapter(&m, 501, 1000.), Some("501"));
+}
+
+#[test]
+fn verified_coverage_clips_and_merges_without_bridging_gaps() {
+    assert_eq!(
+        spans(
+            &[
+                (0.8, 1.1),
+                (-0.1, 0.1),
+                (0.5, 0.4),
+                (0.5, 0.6),
+                (0.1, 0.2),
+                (0.42, 0.55),
+                (f64::NAN, 0.3)
+            ],
+            100.
+        ),
+        vec![(0., 20.), (42., 60.), (80., 100.)]
+    );
+}
+
+#[test]
+fn hover_cancel_release_and_stale_progress() {
+    let now = Instant::now();
+    let rail = Rail {
+        track: Track::Time,
+        width: 1000.,
+        value: 100,
+        max: 1000,
+    };
+    let m = Model {
+        position_ms: 100,
+        ..Default::default()
+    };
+    let mut s = Interaction {
+        hover: Some((600, now)),
+        ..Default::default()
+    };
+    assert_eq!(s.position(&m, now), 100);
+    assert_eq!(rail.release(&mut s, 600, now, true), None);
+    s.dragging = Some(Track::Time);
+    s.target = 730;
+    assert_eq!(s.position(&m, now), 730);
+    assert!(s.cancel());
+    assert_eq!(rail.release(&mut s, 740, now, true), None);
+    assert_eq!(s.position(&m, now), 100);
+    s.dragging = Some(Track::Time);
+    assert_eq!(
+        rail.release(&mut s, 780, now, false),
+        Some(Action::Seek(780))
+    );
+    assert_eq!(rail.release(&mut s, 790, now, false), None);
+    assert_eq!(s.position(&m, now + Duration::from_millis(1499)), 780);
+    assert_eq!(s.position(&m, now + Duration::from_millis(1500)), 100);
+}
+
+#[test]
+fn thumb_and_preview_geometry_stay_inside_small_windows() {
+    for width in [360., 479., 480., 639., 640., 799., 800., 1120.] {
+        let l = Layout::new(width, 216.);
+        let center = (width - l.group_width()) / 2.;
+        let left = if width >= 800. { 148. } else { 36. };
+        let right = if width < 480. { 36. } else { 108. + 2. * l.gap };
+        assert!(center >= l.inset + left && center >= l.inset + right);
+        assert_eq!(l.track, 54.);
+        for x in [l.inset, width / 2., width - l.inset] {
+            let (edge, caret) = preview::anchor(width, x, 160.);
+            assert!(edge >= 12. && edge + 160. <= width - 12.);
+            assert!((edge + caret - x).abs() <= 1.);
+        }
+    }
+}
+
+#[test]
+fn interrupted_fade_continues_from_current_opacity() {
+    let start = Instant::now();
+    let enter = Fade {
+        start,
+        from: 0.,
+        visible: true,
+    };
+    let halfway = start + Duration::from_millis(70);
+    let from = enter.sample(halfway);
+    assert!(from > 0.5 && from < 1.);
+    let exit = Fade {
+        start: halfway,
+        from,
+        visible: false,
+    };
+    assert_eq!(exit.sample(halfway), from);
+    assert_eq!(exit.sample(halfway + Duration::from_millis(181)), 0.);
+}
+
+#[derive(Default)]
+struct Player {
+    overlay: Overlay,
+    model: Model,
+    commands: Rc<RefCell<Vec<Action>>>,
+    film: Rc<std::cell::Cell<usize>>,
+}
+
+impl Render for Player {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let film = self.film.clone();
+        let commands = self.commands.clone();
+        div()
+            .relative()
+            .size_full()
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .id("film")
+                    .on_click(move |_, _, _| film.set(film.get() + 1)),
+            )
+            .child(
+                self.overlay
+                    .render(self.model.clone(), window, cx, move |a, _, _| {
+                        commands.borrow_mut().push(a)
+                    }),
+            )
+    }
+}
+
+fn player() -> Player {
+    Player {
+        model: Model {
+            loaded: true,
+            visible: true,
+            seekable: true,
+            duration_ms: Some(1000),
+            position_ms: 250,
+            reduce_motion: true,
+            volume: 50,
+            title: "Original.mkv".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn pos(x: f32, y: f32) -> Point<Pixels> {
+    point(px(x), px(y))
+}
+
+#[test]
+fn actual_window_routes_only_control_clicks_to_the_overlay() {
+    let mut app = TestAppContext::single();
+    let player = player();
+    let actions = player.commands.clone();
+    let film = player.film.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    for (width, height) in [
+        (1120., 630.),
+        (800., 450.),
+        (640., 360.),
+        (480., 270.),
+        (360., 216.),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(cx);
+        let layout = Layout::new(width, height);
+        let click = |cx: &mut VisualTestContext, x: f32| {
+            cx.simulate_click(pos(x, height - layout.controls), Modifiers::default())
+        };
+        click(cx, width / 2.);
+        click(cx, layout.inset + 18.);
+        click(cx, width - layout.inset - 18.);
+        assert_eq!(
+            actions.take(),
+            [
+                Action::TogglePlay,
+                Action::ToggleMute,
+                if width < 480. {
+                    Action::More
+                } else {
+                    Action::Fullscreen
+                }
+            ],
+            "{width}"
+        );
+        assert_eq!(film.replace(0), 0);
+        cx.simulate_click(pos(width / 2., height / 2.), Modifiers::default());
+        assert_eq!(film.replace(0), 1);
+    }
+    view.update(cx, |root, cx| {
+        root.model.visible = false;
+        cx.notify();
+    });
+    draw(cx);
+    cx.simulate_click(pos(180., 194.), Modifiers::default());
+    assert_eq!(film.get(), 1);
+    assert!(actions.borrow().is_empty());
+}
+
+#[test]
+fn off_track_release_commits_once_and_capture_loss_does_not_seek() {
+    let mut app = TestAppContext::single();
+    let player = player();
+    let actions = player.commands.clone();
+    let state = player.overlay.state.clone();
+    let (_, cx) = app.add_window_view(move |_, _| player);
+    cx.simulate_resize(size(px(1048.), px(630.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    draw(cx);
+    assert!(cx.update(|window, _| window.is_window_active()));
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        cx.debug_bounds("transport-seek"),
+        Some(gpui::Bounds::new(pos(24., 540.), size(px(1000.), px(28.))))
+    );
+    let mods = Modifiers::default();
+    cx.simulate_mouse_move(pos(220., 554.), None, mods);
+    cx.simulate_mouse_down(pos(220., 554.), MouseButton::Left, mods);
+    assert_eq!(state.borrow().dragging, Some(Track::Time));
+    cx.simulate_mouse_move(pos(508., 300.), MouseButton::Left, mods);
+    assert_eq!(state.borrow().target, 484);
+    assert!(actions.borrow().is_empty());
+    cx.simulate_mouse_up(pos(924., 300.), MouseButton::Left, mods);
+    assert_eq!(actions.take(), [Action::Seek(900)]);
+    cx.simulate_mouse_down(pos(500., 554.), MouseButton::Left, mods);
+    cx.simulate_mouse_move(pos(280., 400.), None, mods);
+    cx.simulate_mouse_up(pos(650., 540.), MouseButton::Left, mods);
+    assert!(actions.borrow().is_empty());
+}
+
+#[test]
+fn volume_rail_wheel_and_flyout_do_not_seek() {
+    let mut app = TestAppContext::single();
+    let player = player();
+    let actions = player.commands.clone();
+    let state = player.overlay.state.clone();
+    let (_, cx) = app.add_window_view(move |_, _| player);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let mods = Modifiers::default();
+    cx.simulate_resize(size(px(1120.), px(630.)));
+    draw(cx);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: pos(120., 594.),
+        delta: gpui::ScrollDelta::Lines(point(0., 1.)),
+        ..Default::default()
+    });
+    cx.simulate_click(pos(94., 594.), mods);
+    assert_eq!(
+        actions.take(),
+        [Action::SetVolume(55), Action::SetVolume(25)]
+    );
+    cx.simulate_resize(size(px(640.), px(360.)));
+    draw(cx);
+    cx.simulate_mouse_move(pos(34., 324.), None, mods);
+    draw(cx);
+    assert!(state.borrow().flyout);
+    cx.simulate_mouse_move(pos(80., 287.), None, mods);
+    cx.simulate_click(pos(80., 287.), mods);
+    assert_eq!(actions.take(), [Action::SetVolume(50)]);
+    cx.simulate_mouse_move(pos(300., 120.), None, mods);
+    assert!(!state.borrow().flyout);
+}
+
+#[test]
+fn caption_clicks_and_fullscreen_header() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.reduce_motion = false;
+    let actions = player.commands.clone();
+    let film = player.film.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    cx.simulate_resize(size(px(800.), px(450.)));
+    draw(cx);
+    for x in [685., 731., 777.] {
+        cx.simulate_mouse_move(pos(x, 24.), None, Modifiers::default());
+        cx.simulate_click(pos(x, 24.), Modifiers::default());
+    }
+    assert_eq!(
+        actions.take(),
+        [Action::Minimize, Action::Maximize, Action::Close]
+    );
+    assert_eq!(film.get(), 0);
+    view.update(cx, |root, cx| {
+        root.model.fullscreen = true;
+        cx.notify();
+    });
+    draw(cx);
+    cx.simulate_click(pos(777., 24.), Modifiers::default());
+    assert!(actions.borrow().is_empty());
+    assert_eq!(film.get(), 1);
+}
+
+#[test]
+fn focused_button_is_keyboard_operable_and_pins_visibility() {
+    let mut app = TestAppContext::single();
+    let player = player();
+    let actions = player.commands.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    draw(cx);
+    let scope = view.update(cx, |root, _| root.overlay.focus.clone().unwrap());
+    cx.update(|window, cx| {
+        window.focus(&scope, cx);
+        window.focus_next(cx);
+    });
+    draw(cx);
+    assert!(view.update(cx, |root, _| root.overlay.busy()));
+    cx.simulate_keystrokes("space");
+    // simulate_keystrokes delivers only key-down. Buttons click on release.
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    assert_eq!(actions.take(), [Action::Minimize]);
+}
+
+#[test]
+fn hover_preview_never_seeks_and_media_change_cancels_a_drag() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.seek_previews = true;
+    player.model.chapters = vec![(500, "Chapter".into())];
+    let actions = player.commands.clone();
+    let state = player.overlay.state.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(1048.), px(630.)));
+    draw(cx);
+    let mods = Modifiers::default();
+    cx.simulate_mouse_move(pos(524., 554.), None, mods);
+    assert_eq!(state.borrow().hover.map(|(at, _)| at), Some(500));
+    state.borrow_mut().hover = Some((500, Instant::now() - Duration::from_millis(111)));
+    draw(cx);
+    assert_eq!(state.borrow().preview_sent.map(|(at, _)| at), Some(500));
+    cx.simulate_mouse_down(pos(524., 554.), MouseButton::Left, mods);
+    assert_eq!(state.borrow().dragging, Some(Track::Time));
+    view.update(cx, |root, cx| {
+        root.model.generation += 1;
+        cx.notify();
+    });
+    draw(cx);
+    cx.simulate_mouse_up(pos(700., 554.), MouseButton::Left, mods);
+    assert!(
+        actions
+            .borrow()
+            .iter()
+            .all(|a| matches!(a, Action::Preview(_)))
+    );
+    assert!(state.borrow().pending.is_none());
+    assert!(state.borrow().preview_sent.is_none());
+}

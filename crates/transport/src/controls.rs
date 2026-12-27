@@ -1,0 +1,339 @@
+//! Adapted from GPUiKit 0.9.0 src/elements/icon_button.rs under MIT.
+//! See ../LICENSE-GPUIKIT-MIT. The host owns selection and action state.
+use super::*;
+use gpui::{
+    Bounds, BoxShadow, MouseButton, MouseExitEvent, MouseMoveEvent, Role, ScrollEvent, Stateful,
+    StyleRefinement, black, canvas, point, size, svg, white,
+};
+
+struct Hint {
+    label: String,
+    key: String,
+    scrim: u32,
+}
+
+// A fill layer lets the glyph and the focus ring stay sharp during a transition.
+#[derive(IntoElement)]
+struct ButtonFill {
+    close: bool,
+    radius: f32,
+    instant: bool,
+}
+
+struct Tint {
+    from: f32,
+    to: f32,
+    start: Instant,
+    duration: f32,
+}
+
+impl Tint {
+    fn sample(&self) -> f32 {
+        let t = self.start.elapsed().as_secs_f32() * 1000. / self.duration;
+        if t >= 1. {
+            return self.to;
+        }
+        self.from + (self.to - self.from) * ease(t, self.to > self.from)
+    }
+}
+
+impl RenderOnce for ButtonFill {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hover = if self.close { 1. } else { 0.09 };
+        let press = if self.close { 0.88 } else { 0.15 };
+        let color = if self.close {
+            rgb(0xb42336).into()
+        } else {
+            white()
+        };
+        let layer = div()
+            .absolute()
+            .inset_0()
+            .rounded(px(self.radius))
+            .id("fill");
+        if self.instant {
+            return layer
+                .hover(|el| el.bg(color.opacity(hover)))
+                .active(|el| el.bg(color.opacity(press)));
+        }
+        let state = window.use_state(cx, |_, _| Tint {
+            from: 0.,
+            to: 0.,
+            start: Instant::now(),
+            duration: 90.,
+        });
+        let tint = state.read(cx);
+        let alpha = tint.sample();
+        if alpha != tint.to {
+            window.request_animation_frame();
+        }
+        let animate = |target: f32, duration: f32| {
+            let state = state.clone();
+            move |cx: &mut App| {
+                state.update(cx, |t, cx| {
+                    if t.to != target {
+                        *t = Tint {
+                            from: t.sample(),
+                            to: target,
+                            start: Instant::now(),
+                            duration,
+                        };
+                        cx.notify();
+                    }
+                })
+            }
+        };
+        let enter = animate(hover, 90.);
+        let leave = animate(0., 90.);
+        let down = animate(press, 60.);
+        let up = animate(hover, 60.);
+        let outside = animate(0., 60.);
+        layer
+            .bg(color.opacity(alpha))
+            .on_hover(move |inside, _, cx| if *inside { enter(cx) } else { leave(cx) })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| down(cx))
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| up(cx))
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| outside(cx))
+    }
+}
+
+impl Render for Hint {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(7.))
+            .px(px(10.))
+            .py(px(5.))
+            .bg(rgb(self.scrim))
+            .border_1()
+            .border_color(white().opacity(0.14))
+            .max_w((window.viewport_size().width - px(24.)).max(px(36.)))
+            .shadow_md()
+            .font(ui_font())
+            .text_color(white())
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .child(self.label.clone())
+            .when(!self.key.is_empty(), |el| {
+                el.child(
+                    div()
+                        .font(time_font())
+                        .text_color(white().opacity(0.78))
+                        .child(self.key.clone()),
+                )
+            })
+    }
+}
+
+pub(super) fn hint(el: Stateful<Div>, label: String, key: String, scrim: u32) -> Stateful<Div> {
+    el.tooltip_show_delay(Duration::from_millis(450))
+        .tooltip(move |_, cx| {
+            cx.new(|_| Hint {
+                label: label.clone(),
+                key: key.clone(),
+                scrim,
+            })
+            .into()
+        })
+}
+
+pub(super) fn ring(s: StyleRefinement, accent: u32) -> StyleRefinement {
+    let shadow = |radius, color| BoxShadow::new(px(0.), px(0.), color).spread_radius(px(radius));
+    s.shadow(vec![
+        shadow(5., black().opacity(0.8)),
+        shadow(4., rgb(accent).into()),
+        shadow(2., black().opacity(0.85)),
+    ])
+}
+
+pub(super) fn button(action: Action, m: &Model, dispatch: &Dispatch) -> Stateful<Div> {
+    use super::Action::*;
+    let playlist = m.chapters.is_empty();
+    let seek = m.seekable && m.duration_ms.unwrap_or_default() > 0;
+    let (id, label, key, disabled) = match action {
+        TogglePlay if m.ended => ("replay", "Replay", "Space", false),
+        TogglePlay if m.playing => ("pause", "Pause", "Space", false),
+        TogglePlay => ("play", "Play", "Space", false),
+        Back10 => (
+            "back-10",
+            "Back 10 seconds",
+            "←",
+            !seek || m.position_ms == 0,
+        ),
+        Forward10 => (
+            "forward-10",
+            "Forward 10 seconds",
+            "→",
+            !seek || m.duration_ms.is_some_and(|ms| ms <= m.position_ms),
+        ),
+        Previous => (
+            "previous",
+            if playlist {
+                "Previous playlist item"
+            } else {
+                "Previous chapter"
+            },
+            "",
+            !m.can_previous,
+        ),
+        Next => (
+            "next",
+            if playlist {
+                "Next playlist item"
+            } else {
+                "Next chapter"
+            },
+            "",
+            !m.can_next,
+        ),
+        ToggleMute if m.muted => ("mute", "Unmute", "M", false),
+        ToggleMute => ("volume", "Mute", "M", false),
+        Fullscreen if m.fullscreen => ("exit-fullscreen", "Exit fullscreen", "Enter", false),
+        Fullscreen => ("fullscreen", "Fullscreen", "Enter", false),
+        Subtitles => ("subtitles", "Subtitles", "", false),
+        Settings => ("settings", "Settings", "Ctrl+,", false),
+        More => ("more", "More controls", "", false),
+        Maximize if m.maximized => ("restore", "Restore", "", false),
+        Maximize => ("maximize", "Maximize", "", false),
+        Minimize => ("minimize", "Minimize", "", false),
+        Close => ("close", "Close", "Alt+F4", false),
+        _ => unreachable!("non-button command"),
+    };
+    let key = m
+        .shortcuts
+        .iter()
+        .find(|(a, _)| *a == action)
+        .map(|(_, key)| key.clone())
+        .unwrap_or_else(|| key.to_owned());
+    let caption = match action {
+        Minimize => Some(WindowControlArea::Min),
+        Maximize => Some(WindowControlArea::Max),
+        Close => Some(WindowControlArea::Close),
+        _ => None,
+    };
+    let (width, height, ink) = if caption.is_some() {
+        (46., 40., 16.)
+    } else if action == TogglePlay {
+        (44., 44., 28.)
+    } else {
+        (36., 36., 20.)
+    };
+    let icon = svg().path(format!("icons/{id}.svg"));
+    let radius = if caption.is_some() { 0. } else { 8. };
+    let stable_id = match action {
+        TogglePlay => "play",
+        Maximize => "maximize",
+        Fullscreen => "fullscreen",
+        ToggleMute => "mute",
+        _ => id,
+    };
+    let mut el = div()
+        .id(stable_id)
+        .w(px(width))
+        .h(px(height))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius))
+        .when(m.visible && !disabled, |el| {
+            el.child(ButtonFill {
+                close: action == Close,
+                radius,
+                instant: m.reduce_motion,
+            })
+        })
+        .child(
+            icon.size(px(ink))
+                .text_color(white().opacity(if disabled { 0.45 } else { 1. })),
+        );
+    if !m.visible {
+        return el;
+    }
+    let name = if disabled {
+        format!("{label} unavailable")
+    } else if action == ToggleMute {
+        format!("{label} · {}%", m.volume.min(100))
+    } else {
+        label.to_owned()
+    };
+    el = hint(el, name.clone(), key.clone(), m.scrim)
+        .role(Role::Button)
+        .accessibility_id(format!("transport-{id}"))
+        .aria_label(name)
+        .when(!key.is_empty(), |el| el.aria_keyshortcuts(key))
+        .when(action != ToggleMute, |el| el.occlude())
+        .when_some(caption, |el, area| el.window_control_area(area))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        });
+    if disabled {
+        return el.cursor_not_allowed();
+    }
+    let dispatch = dispatch.clone();
+    el.tab_index(0)
+        .focus_visible(|s| ring(s, m.accent))
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            dispatch(action, window, cx);
+        })
+}
+
+pub(super) fn wheel(
+    event: &ScrollEvent,
+    value: u8,
+    dispatch: &Dispatch,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let dy = event.delta.pixel_delta(px(20.)).y;
+    cx.stop_propagation();
+    if dy != px(0.) {
+        let value = if dy > px(0.) {
+            value.saturating_add(5).min(100)
+        } else {
+            value.saturating_sub(5)
+        };
+        dispatch(Action::SetVolume(value), window, cx);
+    }
+}
+
+pub(super) fn flyout_exit(state: Shared) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let area = Bounds::new(
+                bounds.origin - point(px(0.), px(34.)),
+                size(px(128.), px(78.)),
+            );
+            let on_move = state.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                if phase.capture() && !area.contains(&event.position) {
+                    close_flyout(&on_move, window);
+                }
+            });
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, window, _| {
+                if phase.capture() {
+                    close_flyout(&state, window);
+                }
+            });
+        },
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .size_full()
+}
+
+fn close_flyout(state: &Shared, window: &mut Window) {
+    let mut s = state.borrow_mut();
+    if s.flyout && s.dragging != Some(Track::Volume) {
+        s.flyout = false;
+        s.volume_hover = false;
+        window.refresh();
+    }
+}

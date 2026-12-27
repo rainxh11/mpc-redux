@@ -1,0 +1,530 @@
+//! Canopy's video controls. All playback commands go through the host's dispatcher.
+mod controls;
+mod preview;
+mod rail;
+#[cfg(test)]
+mod timeline;
+
+use controls::{button, hint, wheel};
+use gpui::{
+    AnyElement, App, Div, FocusHandle, Font, FontFallbacks, FontFeatures, FontWeight, Window,
+    WindowControlArea, div, font, linear_color_stop, linear_gradient, prelude::*, px, rgb,
+    solid_background,
+};
+use rail::{Rail, Track};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+type Dispatch = Rc<dyn Fn(Action, &mut Window, &mut App)>;
+type Shared = Rc<RefCell<Interaction>>;
+
+#[derive(Clone, Default)]
+pub struct Model {
+    pub title: String,
+    pub generation: u64,
+    pub visible: bool,
+    pub loaded: bool, // false renders header only
+    pub fullscreen: bool,
+    pub maximized: bool,
+    pub playing: bool,
+    pub ended: bool,
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub live: bool,
+    pub seekable: bool,
+    pub volume: u8, // 0..=100
+    pub muted: bool,
+    pub chapters: Vec<(u64, String)>, // milliseconds
+    pub can_previous: bool,
+    pub can_next: bool,
+    pub availability: Vec<(f64, f64)>, // normalized start and end, 0..=1
+    pub chapter_markers: bool,
+    pub seek_previews: bool,
+    pub reduce_motion: bool,
+    pub reduce_transparency: bool,
+    pub accent: u32, // 0xRRGGBB videoAccent
+    pub ink: u32,    // videoInk
+    pub scrim: u32,
+    pub shortcuts: Vec<(Action, String)>, // optional overrides, empty string hides shortcut
+    pub preview: Option<(u64, std::sync::Arc<gpui::RenderImage>)>, // exact target ms, optional
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    TogglePlay,
+    Previous,
+    Next,
+    Back10,
+    Forward10,
+    Seek(u64),
+    SetVolume(u8),
+    ToggleMute,
+    Subtitles,
+    Settings,
+    Fullscreen,
+    More,
+    Minimize,
+    Maximize,
+    Close,
+    Preview(Option<u64>),
+}
+
+#[derive(Default)]
+pub struct Overlay {
+    state: Shared,
+    focus: Option<FocusHandle>,
+    focused: bool,
+    reveal: Option<Fade>,
+}
+
+#[derive(Default)]
+struct Interaction {
+    generation: u64,
+    hover: Option<(u64, Instant)>,
+    dragging: Option<Track>,
+    target: u64,
+    pending: Option<(u64, Instant)>,
+    flyout: bool,
+    volume_hover: bool,
+    preview_sent: Option<(u64, Instant)>,
+}
+
+impl Interaction {
+    fn cancel(&mut self) -> bool {
+        let consumed = self.dragging.take().is_some() || self.flyout || self.hover.is_some();
+        self.hover = None;
+        self.flyout = false;
+        self.volume_hover = false;
+        consumed
+    }
+
+    fn position(&mut self, model: &Model, now: Instant) -> u64 {
+        if self.dragging == Some(Track::Time) {
+            return self.target;
+        }
+        if let Some((target, start)) = self.pending {
+            if now.duration_since(start) < Duration::from_millis(1500) {
+                return target;
+            }
+            self.pending = None;
+        }
+        model.position_ms
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    width: f32,
+    height: f32,
+    inset: f32,
+    gap: f32,
+    track: f32,
+    controls: f32,
+    compact: bool,
+}
+
+impl Layout {
+    fn new(width: f32, height: f32) -> Self {
+        let compact = height < 320.;
+        Self {
+            width,
+            height,
+            compact,
+            inset: if width < 800. { 16. } else { 24. },
+            gap: if width < 640. { 4. } else { 8. },
+            track: if compact { 54. } else { 76. },
+            controls: if compact { 22. } else { 36. },
+        }
+    }
+
+    fn rail_width(self) -> f32 {
+        (self.width - 2. * self.inset).max(0.)
+    }
+
+    fn group_width(self) -> f32 {
+        44. + (36. + self.gap) * if self.width < 640. { 2. } else { 4. }
+    }
+}
+
+struct Fade {
+    start: Instant,
+    from: f32,
+    visible: bool,
+}
+
+impl Fade {
+    fn sample(&self, now: Instant) -> f32 {
+        let duration = if self.visible { 140. } else { 180. };
+        let time = (now.duration_since(self.start).as_secs_f32() * 1000. / duration).min(1.);
+        let target = if self.visible { 1. } else { 0. };
+        self.from + (target - self.from) * ease(time, self.visible)
+    }
+}
+
+// Invert the time coordinate of the specified CSS cubic Bezier.
+fn ease(t: f32, enter: bool) -> f32 {
+    if t <= 0. || t >= 1. {
+        return t.clamp(0., 1.);
+    }
+    let (x1, x2) = if enter { (0.2, 0.) } else { (0.4, 1.) };
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..12 {
+        let u = (lo + hi) * 0.5;
+        let x = u * u * u + 3. * u * (1. - u) * ((1. - u) * x1 + u * x2);
+        if x < t {
+            lo = u;
+        } else {
+            hi = u;
+        }
+    }
+    hi * hi * (3. - 2. * hi)
+}
+
+impl Overlay {
+    pub fn cancel(&mut self) -> bool {
+        self.state.borrow_mut().cancel()
+    }
+
+    pub fn busy(&self) -> bool {
+        let state = self.state.borrow();
+        self.focused || state.dragging.is_some() || state.flyout
+    }
+
+    pub fn acknowledge_seek(&mut self) {
+        self.state.borrow_mut().pending = None;
+    }
+
+    pub fn render(
+        &mut self,
+        mut model: Model,
+        window: &mut Window,
+        cx: &mut App,
+        dispatch: impl Fn(Action, &mut Window, &mut App) + Clone + 'static,
+    ) -> AnyElement {
+        model.reduce_motion |= cx.reduce_motion();
+        let viewport = window.viewport_size();
+        let layout = Layout::new(viewport.width.into(), viewport.height.into());
+        let now = Instant::now();
+        let dispatch: Dispatch = Rc::new(dispatch);
+        let mut state = self.state.borrow_mut();
+        if state.generation != model.generation || !model.loaded {
+            *state = Interaction {
+                generation: model.generation,
+                ..Default::default()
+            };
+        }
+        if !model.visible || !window.is_window_active() {
+            state.cancel();
+        }
+        if !model.seekable || model.duration_ms.unwrap_or_default() == 0 {
+            state.hover = None;
+            state.pending = None;
+            if state.dragging == Some(Track::Time) {
+                state.dragging = None;
+            }
+        }
+        if layout.width >= 800. {
+            state.flyout = false;
+        }
+        let scrubbing = state.dragging == Some(Track::Time);
+        let position = state.position(&model, now);
+        drop(state);
+
+        let end = if model.visible { 1. } else { 0. };
+        let fade = self.reveal.get_or_insert(Fade {
+            start: now,
+            from: end,
+            visible: model.visible,
+        });
+        if model.reduce_motion {
+            fade.from = end;
+            fade.visible = model.visible;
+        } else if fade.visible != model.visible {
+            *fade = Fade {
+                start: now,
+                from: fade.sample(now),
+                visible: model.visible,
+            };
+        }
+        let opacity = fade.sample(now);
+        if opacity != end {
+            window.request_animation_frame();
+        }
+        let focus = self
+            .focus
+            .get_or_insert_with(|| cx.focus_handle().tab_stop(false));
+        self.focused = model.visible && focus.contains_focused(window, cx);
+        let preview = preview::render(&model, layout, &self.state, now, window, &dispatch);
+        if opacity == 0. && !model.visible {
+            return div().into_any_element();
+        }
+
+        // A zero-size focus scope avoids a focusable hitbox across the movie.
+        // The absolute children occupy the viewport without intercepting film clicks.
+        let offset = 4. * (1. - opacity);
+        let mut overlay = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(0.))
+            .id("transport")
+            .tab_group()
+            .track_focus(focus)
+            .on_key_down(|event, _, cx| {
+                // GPUI activates the focused button on key-up. Keep this same
+                // press from also triggering the player's global shortcut.
+                if !event.keystroke.modifiers.modified()
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    cx.stop_propagation();
+                }
+            })
+            .font(ui_font())
+            .text_color(rgb(0xffffff))
+            .opacity(opacity);
+        if !(scrubbing && layout.height < 260. && model.fullscreen) {
+            overlay = overlay.child(header(&model, layout, offset, scrubbing, &dispatch));
+        }
+        if model.loaded {
+            overlay = overlay
+                .child(footer(
+                    &model,
+                    layout,
+                    offset,
+                    position,
+                    &self.state,
+                    &dispatch,
+                ))
+                .children(preview);
+        }
+        overlay.into_any_element()
+    }
+}
+
+fn ui_font() -> Font {
+    Font {
+        fallbacks: Some(FontFallbacks(
+            vec!["Segoe UI".into(), ".SystemUIFont".into()].into(),
+        )),
+        ..font("Segoe UI Variable")
+    }
+}
+
+fn time_font() -> Font {
+    Font {
+        features: FontFeatures::disable_ligatures(),
+        fallbacks: Some(FontFallbacks(
+            vec![
+                "JetBrainsMono NFM".into(),
+                "Consolas".into(),
+                "Courier New".into(),
+            ]
+            .into(),
+        )),
+        ..font("JetBrainsMono Nerd Font Mono")
+    }
+}
+
+fn header(m: &Model, l: Layout, offset: f32, scrubbing: bool, dispatch: &Dispatch) -> Div {
+    let title = m.title.replace(['\r', '\n'], " ");
+    let tint = rgb(m.scrim);
+    let background = if m.reduce_transparency {
+        solid_background(tint)
+    } else {
+        linear_gradient(
+            180.,
+            linear_color_stop(tint.opacity(0.72), 0.),
+            linear_color_stop(tint.opacity(0.), 1.),
+        )
+    };
+    let mut row = div()
+        .absolute()
+        .top(px(-offset))
+        .left_0()
+        .w(px(l.width))
+        .h(px(48.))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(if m.reduce_transparency { 48. } else { 88. }))
+                .bg(background),
+        );
+    let mut name = div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .items_center()
+        .px(px(24.))
+        .when(m.visible && !m.fullscreen, |el| {
+            el.occlude().window_control_area(WindowControlArea::Drag)
+        });
+    if !scrubbing || l.height >= 260. {
+        name = name.child(
+            div()
+                .id("transport-title")
+                .min_w_0()
+                .truncate()
+                .text_ellipsis_middle()
+                .text_size(px(16.))
+                .line_height(px(22.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(title.clone())
+                .when(m.visible, |d| hint(d, title, String::new(), m.scrim)),
+        );
+    }
+    row = row.child(name);
+    if !m.fullscreen {
+        for action in [Action::Minimize, Action::Maximize, Action::Close] {
+            row = row.child(button(action, m, dispatch));
+        }
+    }
+    row
+}
+
+fn footer(
+    m: &Model,
+    l: Layout,
+    offset: f32,
+    position: u64,
+    state: &Shared,
+    dispatch: &Dispatch,
+) -> Div {
+    let tint = rgb(m.scrim);
+    let height = if l.compact { 84. } else { 116. };
+    let fade = if l.compact { 30. } else { 68. };
+    let fill = if m.reduce_transparency {
+        solid_background(tint)
+    } else {
+        linear_gradient(
+            180.,
+            linear_color_stop(tint.opacity(0.), 0.),
+            linear_color_stop(tint.opacity(0.84), fade / (height + fade)),
+        )
+    };
+    let h = if m.reduce_transparency {
+        height
+    } else {
+        height + fade
+    };
+    let mut footer = div()
+        .absolute()
+        .left_0()
+        .top(px(l.height - h + offset))
+        .w(px(l.width))
+        .h(px(h))
+        .bg(fill);
+    let duration = m.duration_ms.unwrap_or_default();
+    let readout = rail::readout(m);
+    footer = footer.child(
+        div()
+            .absolute()
+            .left(px(l.inset))
+            .bottom(px(l.track + 15.))
+            .font(time_font())
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .whitespace_nowrap()
+            .child(readout),
+    );
+    let timeline = Rail {
+        track: Track::Time,
+        width: l.rail_width(),
+        value: position.min(duration),
+        max: duration,
+    };
+    footer = footer.child(
+        div()
+            .absolute()
+            .left(px(l.inset))
+            .bottom(px(l.track - 14.))
+            .child(timeline.render(m, state, dispatch)),
+    );
+
+    let row = || {
+        div()
+            .absolute()
+            .bottom(px(l.controls - 22.))
+            .h(px(44.))
+            .flex()
+            .items_center()
+            .gap(px(l.gap))
+    };
+    let mut center = row().left(px((l.width - l.group_width()) / 2.));
+    for action in [
+        Action::Previous,
+        Action::Back10,
+        Action::TogglePlay,
+        Action::Forward10,
+        Action::Next,
+    ] {
+        if l.width >= 640. || !matches!(action, Action::Previous | Action::Next) {
+            center = center.child(button(action, m, dispatch));
+        }
+    }
+    let mut right = row().right(px(l.inset));
+    if l.width >= 640. {
+        right = right.child(button(Action::Subtitles, m, dispatch));
+    } else {
+        right = right.child(button(Action::More, m, dispatch));
+    }
+    if l.width >= 480. {
+        right = right
+            .child(button(Action::Settings, m, dispatch))
+            .child(button(Action::Fullscreen, m, dispatch));
+    }
+    let mut left = row().left(px(l.inset)).id("transport-audio");
+    let volume = Rail {
+        track: Track::Volume,
+        width: 104.,
+        value: u64::from(m.volume.min(100)),
+        max: 100,
+    };
+    if m.visible {
+        let dispatch = dispatch.clone();
+        let value = m.volume;
+        left = left
+            .occlude()
+            .on_scroll(move |event, window, cx| wheel(event, value, &dispatch, window, cx));
+    }
+    left = left.child(button(Action::ToggleMute, m, dispatch));
+    if l.width >= 800. {
+        left = left.child(volume.render(m, state, dispatch));
+    } else if m.visible {
+        let audio = state.clone();
+        left = left.on_mouse_move(move |_, window, _| {
+            let mut s = audio.borrow_mut();
+            if !s.flyout && s.dragging.is_none() {
+                s.flyout = true;
+                window.refresh();
+            }
+        });
+        if state.borrow().flyout {
+            // A bridge over the mute target keeps the flyout open during diagonal movement.
+            left = left
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .bottom(px(40.))
+                        .p(px(12.))
+                        .py(px(5.))
+                        .rounded(px(10.))
+                        .bg(tint)
+                        .shadow_md()
+                        .occlude()
+                        .child(volume.render(m, state, dispatch)),
+                )
+                .child(controls::flyout_exit(state.clone()));
+        }
+    }
+    footer.child(left).child(center).child(right)
+}
