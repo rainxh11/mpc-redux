@@ -1239,15 +1239,6 @@ impl Render for Player {
             ..Default::default()
         };
         let weak = cx.weak_entity();
-        let viewport = w.viewport_size();
-        let clearance = if model.visible && loaded {
-            model.footer_height(viewport.width.into(), viewport.height.into())
-        } else {
-            0.
-        };
-        self.services
-            .engine
-            .clearance((clearance * w.scale_factor()).round() as i32);
         let overlay = self.overlay.render(model, w, cx, move |action, w, cx| {
             let _ = weak.update(cx, |p, cx| p.dispatch(Command::Ui(action), w, cx));
         });

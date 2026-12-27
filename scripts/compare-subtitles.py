@@ -8,6 +8,7 @@ import argparse
 from hashlib import sha256
 import os
 from pathlib import Path
+import runpy
 import shutil
 import struct
 import subprocess
@@ -15,6 +16,24 @@ import tempfile
 import time
 
 from smoke import ROOT, USER, wait_for, windows, dimensions
+
+capture_client = runpy.run_path(str(Path(__file__).with_name("check-startup.py")))["capture"]
+
+
+def controls_visible(ui):
+    """Check the white play glyph in the paused GPUI layer, separate from the renderer."""
+    width, height = dimensions(ui)
+    scale = USER.GetDpiForWindow(ui) / 96
+    pixels = capture_client(ui, width, height)
+    center = width // 2, height - round((22 if height / scale < 320 else 36) * scale)
+    radius = round(16 * scale)
+    bright = 0
+    for y in range(center[1] - radius, center[1] + radius):
+        for x in range(center[0] - radius, center[0] + radius):
+            offset = (y * width + x) * 4
+            bright += min(pixels[offset:offset + 3]) > 190
+    return bright > 40 * scale ** 2
+
 
 STYLE = ("20;20;20;28;2;0;2.000000;2.000000;3.000000;3.000000;0x00ffff;0x00ffff;"
          "0x000000;0x000000;0x00;0x00;0x00;0x80;1;Arial;22.000000;100.000000;"
@@ -29,6 +48,38 @@ def fixture(directory):
                     "color=c=0x203040:size=960x540:rate=24:duration=60", "-i", str(sub),
                     "-c:v", "libx264", "-preset", "ultrafast", "-c:s", "srt", str(media)], check=True)
     return media
+
+
+def bitmap_fixture(media):
+    """A DVD subpicture with two cyan C glyphs in a single VobSub sector."""
+    palette = ["000000", "00ffff"] + ["000000"] * 14
+    media.with_suffix(".idx").write_text(
+        "# VobSub index file, v7 (do not modify this line!)\n"
+        "size: 960x540\norg: 0, 0\nscale: 100%, 100%\nalpha: 100%\n"
+        f"palette: {', '.join(palette)}\nlangidx: 0\nid: en, index: 0\n"
+        "timestamp: 00:00:00:000, filepos: 000000000\n", encoding="ascii")
+    # Each run here is 4 to 15 pixels, encoded as one byte (length, palette index).
+    # 30x40 glyphs, 12px apart. DVD stores even and odd scanlines separately.
+    def row(y):
+        glyph = [15*4+1, 15*4+1] if y < 6 or y >= 34 else [6*4+1, 12*4, 12*4]
+        return bytes(glyph + [12*4] + glyph)
+
+    fields = [b"".join(row(y) for y in range(parity, 40, 2)) for parity in (0, 1)]
+    data = b"".join(fields)
+    control = 4 + len(data)
+    # Display from 0 to 58 seconds with opaque index 1 at (444, 420).
+    commands = bytes.fromhex("01 03 3210 04 00f0 05")
+    commands += ((444 << 12) | 515).to_bytes(3, "big") + ((420 << 12) | 459).to_bytes(3, "big")
+    commands += struct.pack(">BHHB", 6, 4, 4 + len(fields[0]), 255)
+    end = control + 4 + len(commands)
+    spu = struct.pack(">HH", end + 6, control) + data
+    spu += struct.pack(">HH", 0, end) + commands + struct.pack(">HHBB", 58*90000//1024, end, 2, 255)
+    # MPEG-2 pack, private stream 1 (substream 0x20), then a padding packet.
+    pack = bytes.fromhex("000001ba 440004000401 0189c3 f8")
+    payload = bytes.fromhex("808005 2100010001 20") + spu
+    sector = pack + struct.pack(">IH", 0x1bd, len(payload)) + payload
+    padding = 2048 - len(sector) - 6
+    media.with_suffix(".sub").write_bytes(sector + struct.pack(">IH", 0x1be, padding) + b"\xff"*padding)
 
 
 def pixels(image):
@@ -132,14 +183,26 @@ def capture(folder, binary, media, redux, profile="", commands=None):
             assert proc.wait(12) == 0
             return
         if redux:
+            wait_for(lambda: controls_visible(ui), 3)
+            snapshot("window-controls", True)
+            key(ord("H"))
+            wait_for(lambda: not controls_visible(ui), 3)
+            time.sleep(.3)
+            snapshot("window-hidden", True)
+            assert pixels(folder / "window-controls.png") == pixels(folder / "window-hidden.png"), (
+                "Hiding the windowed transport moved the caption")
             key(13)
         else:
             command(830)
         wait_for(lambda: dimensions(ui) != before)
         time.sleep(.65)
         if redux:
-            key(ord("H"))  # hide controllable overlay for the reference comparison
-            time.sleep(.5)
+            wait_for(lambda: controls_visible(ui), 3)
+        snapshot("controls", True)
+        if redux:
+            key(ord("H"))
+            wait_for(lambda: not controls_visible(ui), 3)
+            time.sleep(.3)
         fullscreen = dimensions(ui)
         for name, action, vk in commands or [("active", 0, 0), ("off", 956, ord("W")), ("restored", 956, ord("W"))]:
             if action:
@@ -175,6 +238,8 @@ def compare(folder, reference, player, media, profile="", commands=None):
         actual = pixels(port / image.name)
         print(folder.name, image.stem, expected[:2], expected[2][:12], actual[:2], actual[2][:12], flush=True)
         assert expected == actual, f"{folder.name}/{image.name} differs"
+    assert pixels(port / "controls.png") == pixels(port / "active.png"), (
+        "Hiding the GPUI transport moved the caption")
     for suffix in ["", "-source"]:
         on = pixels(original / f"active{suffix}.png")
         off = pixels(original / f"off{suffix}.png")
@@ -217,7 +282,16 @@ def main():
         verify_editor(root, args.player, media)
         if args.editor_only:
             return
-        compare(root / "embedded", args.reference, args.player, media)
+        placement = [("active", 0, 0), ("up", 1100, 0), ("left", 1102, 0),
+                     ("reset", 1104, 0), ("larger", 1108, 0), ("smaller", 1107, 0),
+                     ("off", 956, ord("W")), ("restored", 956, ord("W"))]
+        compare(root / "embedded", args.reference, args.player, media, commands=placement)
+        source = root / "embedded/reference"
+        original = pixels(source / "active.png")
+        assert len({original, pixels(source / "up.png"), pixels(source / "left.png")}) == 3
+        assert pixels(source / "reset.png") == original
+        assert pixels(source / "larger.png") != original
+        assert pixels(source / "smaller.png") == original
         alternate = [("active", 0, 0), ("embedded", 954, ord("S")), ("sidecar", 954, ord("S")),
                      ("off", 956, ord("W")), ("restored", 956, ord("W")),
                      ("later", 24001, 0x71), ("earlier", 24000, 0x70)]
@@ -243,6 +317,10 @@ def main():
             "{\\pos(420,155)\\frz-7}Caption test\\N{\\i1}Café à Alger\n", encoding="utf-8-sig")
         compare(root / "authored", args.reference, args.player, media)
         assert pixels(root / "authored/reference/active.png") != pixels(root / "embedded/reference/active.png")
+        media.with_suffix(".ass").unlink()
+        bitmap_fixture(media)
+        compare(root / "bitmap", args.reference, args.player, media)
+        assert pixels(root / "bitmap/reference/active.png") != pixels(root / "embedded/reference/active.png")
         print("All source and fullscreen pixel comparisons passed.")
 
 

@@ -88,9 +88,15 @@ The GPUI transport reads the same DXVAState flag as the native MPC-BE toolbar. O
 
 The linked player at `c8e8eb0` received a Windows file drop for `試験 #1.TORRENT` and failed to contact the fixture tracker within 12 seconds. The player interpreted the hash as a URL fragment in a local filename. After restricting fragment removal to web links, the same drop opened automatically, jumped from 614 ms to 100,000 ms and advanced to 100,598 ms during the download. GPUI also read a quoted HTTPS link, a magnet URI and two Unicode paths from the Windows clipboard on a separate noninteractive window station.
 
+## Subtitle placement with the transport visible, 2026-12-27
+
+At `ae6be82` the two-line embedded SRT occupied rows 1025–1189 with the controls visible on a 2560 × 1440 display. Hiding them moved the caption to rows 1170–1334, where MPC-BE 1.9.3 rendered it in both cases. The original test hid the controls before comparison. The new check measures the GPUI play glyph to verify both visibility states and compares the native renderer output separately.
+
+Removed the temporary vertical adjustment in the GPUI render path. All 46 RGB frame comparisons matched MPC-BE at source size (960 × 540) or fullscreen (2560 × 1440) on the same renderer. The cases cover two-line embedded SRT, an Arabic CP1256 sidecar with manual placement, styled and rotated ASS, and a generated DVD VobSub bitmap. The bitmap affected source pixels at x=443–515 and y=419–459. Windowed renderer output also stayed identical across overlay changes in all four cases. Native position, reset, font size, delay and track selection commands passed, as did both timing editor scenarios. All 98 workspace tests and 32 overlapping native-feature tests passed. The evaluation returned 8.
+
 ## Remaining checks
 
-Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
+Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
 
 ## Reproduction
 

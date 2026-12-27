@@ -65,7 +65,6 @@ typedef struct mpc_cue {
 void mpc_cue_session(int32_t begin);
 uint64_t mpc_cues(void* context, void (*visitor)(void*, const mpc_cue*));
 int32_t mpc_cue_edit(uint64_t revision, size_t index, int32_t action, const wchar_t* value);
-void mpc_clearance(int32_t pixels);
 void *mpc_frame_hwnd(void);
 void *mpc_video_hwnd(void);
 #ifdef __cplusplus

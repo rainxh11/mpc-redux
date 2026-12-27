@@ -410,26 +410,6 @@ struct CanopyBridge {
         for (size_t i = 3; i < bytes; i += 4) pixels[i] = 255;
         return 1;
     }
-    static void avoid_controls(int pixels) {
-        static ISubStream* previous = nullptr;
-        static int last = -1;
-        auto f = frame();
-        if (!loaded(f) || !f->m_pCAP) { previous = nullptr; last = -1; return; }
-        auto stream = f->m_pCurrentSubStream.p;
-        if (!stream) { previous = nullptr; last = -1; return; }
-        auto& settings = AfxGetAppSettings();
-        // Authored ASS positioning, bitmap tracks and manual placement take priority.
-        auto text = dynamic_cast<CRenderedTextSubtitle*>(stream);
-        if (!text || text->m_subtitleType == Subtitle::ASS || text->m_subtitleType == Subtitle::SSA || settings.fOverridePlacement)
-            pixels = 0;
-        if (previous == stream && last == pixels) return;
-        previous = stream;
-        last = pixels;
-        auto subpic = settings.m_VRSettings.SubpicSets;
-        subpic.ShiftPos.y -= pixels;
-        f->m_pCAP->SetSubpicSettings(&subpic);
-        if (f->GetMediaState() != State_Running) f->m_pCAP->Paint(false);
-    }
     // Preview has its own paused graph. Never change position or media state
     // on the main graph, and never put the MFC thumbnail window on screen.
     static int request_preview(int64_t ms) {
@@ -519,7 +499,6 @@ extern "C" {
 void mpc_preview_enabled(int enabled) { AfxGetAppSettings().fSmartSeek = enabled != 0; }
 int mpc_preview_seek(int64_t ms) { return CanopyBridge::request_preview(ms); }
 int mpc_preview_frame(uint8_t* out, size_t size) { return CanopyBridge::preview_frame(out, size); }
-void mpc_clearance(int pixels) { CanopyBridge::avoid_controls(pixels); }
 int32_t mpc_open(const wchar_t* p) { return CanopyBridge::open(p); }
 int32_t mpc_files(const wchar_t* const* paths, size_t count, int32_t append) { return CanopyBridge::files(paths, count, append != 0); }
 void mpc_playlist(void* context, mpc_playlist_visitor visitor) { CanopyBridge::playlist(context, visitor); }

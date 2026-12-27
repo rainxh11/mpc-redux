@@ -84,7 +84,6 @@ unsafe extern "C" {
     fn mpc_preview_enabled(enabled: i32);
     fn mpc_preview_seek(ms: i64) -> i32;
     fn mpc_preview_frame(out: *mut u8, size: usize) -> i32;
-    fn mpc_clearance(pixels: i32);
     fn mpc_load_subtitle(path: *const u16) -> i32;
     fn mpc_subtitle_off() -> i32;
     fn mpc_select_subtitle_track(i: i32) -> i32;
@@ -184,10 +183,6 @@ impl Backend {
         }
         let frame = image::Frame::new(image::RgbaImage::from_raw(320, 180, pixels)?);
         Some(std::sync::Arc::new(gpui::RenderImage::new(vec![frame])))
-    }
-    pub fn clearance(&self, pixels: i32) {
-        // SAFETY: only called by the native graph's owner thread.
-        unsafe { mpc_clearance(pixels) }
     }
     pub fn new(window: &gpui::Window) -> anyhow::Result<Self> {
         let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window)
