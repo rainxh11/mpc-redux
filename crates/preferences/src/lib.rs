@@ -11,7 +11,7 @@ use std::{
 
 mod gpuikit;
 pub mod hotkeys;
-pub use gpuikit::Input;
+pub use gpuikit::{Input, switch_row};
 mod window;
 pub use window::{open, open_page};
 

@@ -13,7 +13,7 @@ mod input;
 pub use input::Input;
 
 /// Caption and track share one focus target, hit area and accessibility node.
-pub(crate) fn switch_row(
+pub fn switch_row(
     id: impl Into<ElementId>,
     label: String,
     caption: Div,
