@@ -58,10 +58,18 @@ The first Windows preview put 28 mouse mappings above the setting for `small jum
 
 The release smoke test checked 1,263 option descriptors and 192 default bindings, opened the 4K sample and Sintel, and matched both HTTP transfer modes byte for byte. Setup extraction and UI checks passed. The portable ZIP matched all five setup manifest entries. The player contained 740 license entries and 773 verified icon frames.
 
+## Startup sizing and Windows release, 2026-12-27
+
+At `377aed6`, the linked player passed the startup check at 120 DPI. The initial 1600 × 900 client placed the seekbar at y=805. Actual-size zoom and a saved-size restart both placed it at y=445 for 960 × 540. Fit to screen placed it at y=595 for 1226 × 690. The 4K film also opened at the requested size with the controls aligned before any manual resize.
+
+The workspace passed 95 tests, the native-feature run passed 32 overlapping tests and the installer passed 14 tests. The eight-area evaluation remained at 8. Both Windows 0.1.0 packages matched the same five-file manifest. The setup extraction check and UI checks passed. All 16 documentation captures are distinct 1600 × 900 frames across ten themes.
+
+Private local MP4 torrents of 83 MB and 3.08 GB (including a free box) both reached 100 seconds during download. Initial seek attempts on a live magnet sometimes left playback at the old position. On subsequent runs the same build reached 02:30, then 40:38 with advancing playback. A seekbar click reached 1:03:21.7 and the frame changed, but the clock was still stationary six seconds later. Early seek reliability remains open.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Explorer drag-and-drop, system clipboard paste, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
 
 ## Reproduction
 
-See [the repository guide](../../README.md) and the executable checks in [scripts](../../scripts). No media fixtures or fetched movie data are committed.
+See [the repository guide](../../docs/guide.md) and the executable checks in [scripts](../../scripts). Only the player screenshots are included. Video files and torrent metadata are excluded.

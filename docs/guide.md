@@ -1,0 +1,92 @@
+# MPC-REDUX player and build guide
+
+MPC-REDUX is an English Windows x64 GPUI frontend for the supplied MPC-BE 1.9.3 source tree. The build links a Rust static library into the existing player executable. MPC-BE owns DirectShow, the renderer, audio, subtitle timing, track selection and media commands. Windows and installed optional filters still provide their normal system components.
+
+## Launch
+
+Run `target/player/MPC-REDUX.exe` after building. Use Ctrl+Q for a file, Ctrl+O for **Open media** with optional audio and subtitle files, or drop a video, ZIP, RAR or torrent onto the player. Ctrl+V opens a copied HTTP link, magnet URI, Explorer file selection or quoted path list. Drop a subtitle onto an open video to switch tracks, or select a video and its subtitles together. Command-line media arguments also work.
+
+- Enter toggles fullscreen. Alt+Enter is disabled. Ctrl+Enter retains the original fullscreen command. Space toggles playback. H hides the overlays for baked-in captions unless H is already assigned. Move the pointer to restore them.
+- Ctrl+G opens **Go to position**. Enter a time such as `01:23.500` or choose **Frame** and enter a frame number. A comma followed by a rate such as `240, 24` overrides the detected frame rate. Enter submits the field and Escape cancels.
+- Ctrl+6 opens **Subtitle resync**. Pick a cue to seek, adjust timing or edit text and style metadata. F1 and F2 release start and end anchors, F3 and F4 pin the original times, and F5 and F6 pin the current playback time. The editor applies timing to the live track. Choose **Save a copy** to write a file. This uses MPC-BE’s text and VobSub timing support.
+- Ctrl+7 opens the playlist. Select several local videos in the file picker, drop them together, or pass them on the command line. Use **Add files** to extend the current playlist. For archives and torrents this shortcut opens the video chooser.
+- Ctrl+8 opens **Capture**. Opening a device and recording are separate actions. Ctrl+9 opens the **Shader editor**. Choose a DX9 or DX11 source, use Ctrl+Enter to compile and preview, and Ctrl+S to save. Closing the editor restores the configured shader chain.
+- Right-click for the player menu. Alt+S opens the subtitle chooser, Alt+A opens audio tracks, and Ctrl+L opens the Windows subtitle file picker. The chooser also lists sibling files and subtitles in the active torrent.
+- O opens **Settings**. Press Ctrl+F or click **Search all settings** in the title bar. Type part of a name, such as `zero hour`, to find **Show zero hours** in Advanced. Edit results directly. Escape clears the global search and returns to your page.
+- Use **All sections** to narrow a page to one group, or search within that page. Click anywhere on a switch row to toggle it. Changes apply immediately. Filters and renderer changes may take effect when media is reopened.
+- **Appearance → Control background** offers **Windowed only** (default), **Always**, and **Never**. This controls the gradients behind the title and playback controls independently of auto-hide.
+- **Player** includes always-on-top modes, mouse assignments, window sizing, history, OSD styling and file associations. **Playback** includes HTTP connection count and destination. **Subtitles → Subtitle style** includes typeface, size, weight, character set, colors, opacity, placement, outlines and shadows. Set default text encoding in the Subtitles group.
+- **Filters** includes built-in readers, splitters and decoders, external filter ordering and media type preferences. Third-party COM filters and renderers can provide their own property windows. The application options pages are rendered in GPUI.
+- Ctrl+F1 or **About MPC-REDUX** in the player menu opens version information and a searchable offline license collection. See the [catalog notes](../licenses/README.md) before redistribution.
+- The native hotkey table drives command dispatch. GPUI appearance and download options are stored under `%LOCALAPPDATA%\MPC-REDUX`. MPC-BE settings still use its profile and portable INI support.
+
+See [settings storage and TOML migration](config-toml.md) for the application-directory profile options and migration considerations.
+
+## Media and playback tools
+
+- Shift+F10 opens **File properties** for the current video. The tabs show file details, clip metadata, embedded resources when available, and a MediaInfo report for a file on disk. Select the document icon beside a playlist item to inspect it without starting playback. **Save as** exports attachment bytes or a UTF-16LE report.
+- Use the player menu for **Open folder**, **History**, **Favorites** and **Add favorite**. Only local playlist items and stable media addresses can be saved for later. The temporary addresses used by the streaming server expire with the session.
+- **Playback tools** includes **Select shaders**, **Shader editor**, **Active filters**, **Pan and scan**, **Subtitle styles**, **Subtitle timing**, capture and tuner controls. A shader draft previews on the active renderer. Cancel restores the previous chain. Subtitle styles edit the playing text track. Use Settings for global subtitle defaults.
+- **Save media** offers a copy of the media, a still image, a sheet of thumbnails, the current subtitle track, or a playlist. The destination picker belongs to Windows. Use **Tabs** in the playlist to create or rename playlists and Explorer tabs.
+- Run `MPC-REDUX.exe /help` to browse command-line switches without opening a video. The same reference is available under **Playback tools**.
+
+For implementation and coverage details see the [dialog inventory](dialog-audit.md).
+
+## ZIP and RAR playback
+
+Open a local ZIP or RAR to play from memory. For a split RAR, keep all volumes together and open the first file, usually `movie.rar` or `movie.part01.rar`. You can also open a continuation such as `movie.r00`. One video starts automatically. If there are several, select one by folder, filename and size. Embedded tracks, external files beside the archive and the subtitle picker remain available.
+
+**Settings → Playback → Archive playback** controls the buffer duration and RAM limit for the next archive. The defaults are 60 seconds and 512 MiB. The player starts with at most 4 MiB while reading the media headers. Once the duration is known, the target is the member’s uncompressed byte length multiplied by the requested seconds and divided by the duration in seconds. This includes every muxed stream. The target is bounded by the member size and the configured cap. The cap covers cached video data. The archive decoder, playback graph and network stack also use memory.
+
+The seekbar shows the current RAM window. Position on the timeline is approximate for variable-bitrate video. A forward seek beyond the window decompresses through the missing bytes. Seeking before it restarts decompression from the beginning. Reading metadata at the end of a large member can delay startup. Video data goes through a private loopback endpoint without extracting a media file. ZIP supports stored and Deflate entries. Encrypted archives are unsupported.
+
+## Streaming
+
+rqbit resolves magnets and local or remote torrent metadata. A single movie starts automatically. Multiple movies open a chooser with sizes. The transfer readout combines the current session rate with the selected movie's verified byte count. Colored intervals represent file-relative byte ranges. They approximate playback time for variable-bitrate media. Torrent data is temporary and shared with peers during the session.
+
+Direct HTTP files are saved under Downloads/MPC-REDUX by default. The downloader probes a single byte, validates Content-Range and opens up to eight simultaneous range requests by default. Choose 1–32 connections under Playback. An origin that sends a whole response gets one sequential transfer and an on-screen warning. Seeking beyond available data then waits for the intervening bytes. Some files need metadata near the end before playback can start. Existing files are preserved. Closing or replacing unfinished media cancels the transfer. Adaptive playlists and web pages use the native player.
+
+## Build
+
+Use PowerShell 7, Git, 7-Zip, rustup with the MSVC target, and Visual Studio 2022 Build Tools with MSVC 14.44.35207 and Windows SDK. Keep the supplied `MPC-BE-1.9.3` source directory beside Cargo.toml. Local samples are excluded from Git. Run from the repository root.
+
+```powershell
+./scripts/build.ps1 -Jobs 6
+```
+
+Rust 1.100.0 is pinned. The first build prepares pinned upstream submodules, MSYS and matching MFC/ATL packages under .cache/native. The overlay edits that build copy only. The release folder includes font and player licenses. GPUI uses the supplied Geist and JetBrains Mono fonts, custom GPUiKit controls and the monochrome SVG set. Windows extracts the main and file association icons directly from the player. Stable icon IDs are listed in [native/file-icons.txt](../native/file-icons.txt). Building does not register file associations.
+
+## Windows packages
+
+Run the following in PowerShell 7 after building the player. The packaging script needs Python 3.11 or later.
+
+```powershell
+./installer/Build-Setup.ps1 -CheckUI
+python -B scripts/portable.py
+```
+
+The [setup project](../installer/README.md) produces an unsigned per-user installer and verifies a temporary extraction. The packaging script checks the installer digest and every file in the ZIP against the same build. It writes the downloads, individual SHA-256 files, `SHA256SUMS.txt` and a copy of the release description with the hashes to `target/releases/v<version>/`.
+
+For a new release, use matching versions in the player and installer Cargo manifests and add `docs/releases/v<version>.md`. The Git tag is `v<version>`. No build step pushes tags or publishes binaries.
+
+## Checks
+
+```powershell
+cargo test --workspace --locked --lib --tests
+cargo test --locked -p canopy --features native --lib
+cargo check --locked -p canopy --features native
+python scripts/verify-icons.py
+python scripts/smoke.py
+python -B scripts/check-dialogs.py
+python -B scripts/check-startup.py
+```
+
+Run `python scripts/compare-subtitles.py --reference PATH_TO_ORIGINAL_EXE` with an unmodified MPC-BE 1.9.3 executable to compare captured frames from both players. It generates a silent clip, embedded subtitles, an encoded sidecar and positioned ASS cues, then checks rendering, track selection, delay and visibility. The timing test edits two cues on a disposable sidecar, verifies interpolation and undo from captured pixels, and checks both time and frame entry. Run just that test with `--editor-only`. Use `--output NEW_DIRECTORY` to retain the comparison images.
+
+Use `python -B scripts/check-archives.py` for a two-video Deflate ZIP and forward and backward playback checks. Add `--rar PATH` for a local RAR file or a directory containing one first volume. The test checks the seekbar on synthetic footage, exercises a 1 MiB limit, and checks the temporary player profile for extracted video files. It repeats the optional RAR check with the default settings. `python -B scripts/check-picker.py` checks the native file picker and mixed file lists. `python -B scripts/check-torrent.py` runs a private local torrent with two identically named movies and an on-demand subtitle.
+
+The startup check measures the rendered seekbar and transport controls at a specified window size, after zoom, after a restart and in fit-to-screen mode. Run `python -B scripts/check-corners.py` on an unlocked Windows desktop to check the four transparent corners against a white backdrop, resize hit testing, and edge-to-edge maximized and fullscreen playback. The test uses a temporary profile and a generated silent video.
+
+The smoke runner needs FFmpeg on PATH for silent test footage. It launches isolated player copies with temporary profiles, checks fullscreen, command bindings, dialog order and the live settings catalog, and compares completed downloads against a local fixture. Add `--sample PATH` to exercise a local file and `--torrent PATH_OR_MAGNET` to exercise a single-video torrent. These optional inputs may use the network. Set `CANOPY_FONT_REPORT` to a writable file path before launching to record the resolved GPUI faces and advances.
+
+The experiment record in [autoresearch](../autoresearch/MEMORY.md) separates automated results from Windows checks and remaining parity work.
