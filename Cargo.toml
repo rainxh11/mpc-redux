@@ -1,0 +1,41 @@
+[package]
+name = "canopy"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[features]
+native = []
+
+[workspace]
+members = ["crates/transport", "crates/stream", "crates/preferences"]
+resolver = "3"
+
+[dependencies]
+mpc-stream = { path = "crates/stream" }
+mpc-transport = { path = "crates/transport" }
+mpc-preferences = { path = "crates/preferences" }
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
+service-builder = "=0.3.0"
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Controls","Win32_Graphics_Gdi","Win32_UI_Controls_Dialogs","Win32_System_LibraryLoader","Win32_UI_Shell"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+rust-embed = "8"
+
+[dev-dependencies]
+tempfile = '3'
+roxmltree = "0.21"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = 2
+
+

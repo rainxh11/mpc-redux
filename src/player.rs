@@ -1,0 +1,571 @@
+use crate::{
+    assets::Assets,
+    backend::{Backend, State},
+    media,
+};
+use gpui::{prelude::*, *};
+use mpc_preferences::{self as prefs, Change, Input, Page, Store, Theme, TrackKind};
+use mpc_stream::{Entry, EntryKind, Event, Request, StreamService};
+use mpc_transport::{Action, Model, Overlay};
+use service_builder::builder;
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+#[path = "panels.rs"]
+mod panels;
+
+#[builder]
+struct Services {
+    engine: Rc<Backend>,
+    stream: StreamService,
+    prefs: Entity<Store>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    None,
+    More,
+    Link,
+    Files,
+    Captions,
+    Audio,
+}
+#[derive(Clone)]
+enum Command {
+    Ui(Action),
+    Show(Panel),
+    File(bool),
+    Link,
+    Video(usize),
+    TorrentSub(usize),
+    Sidecar(PathBuf),
+    Track(TrackKind, i32),
+    Page(Page),
+    NativeOptions,
+    Cancel,
+    Retry,
+    CloseFile,
+}
+struct Player {
+    services: Services,
+    overlay: Overlay,
+    focus: FocusHandle,
+    link: Entity<Input>,
+    panel: Panel,
+    state: State,
+    source: String,
+    title: String,
+    generation: u64,
+    chapters: Vec<(u64, String)>,
+    entries: Vec<Entry>,
+    selected: Option<(usize, u64)>,
+    subtitle_job: Option<usize>,
+    availability: Vec<(f64, f64)>,
+    local: Vec<PathBuf>,
+    tracks: Vec<prefs::Track>,
+    message: String,
+    error: String,
+    last_input: Instant,
+    last_mouse: Point<Pixels>,
+    pending_click: Option<Instant>,
+    awaiting: Option<Instant>,
+    hidden: bool,
+    was_active: bool,
+}
+
+impl Player {
+    fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let link = cx.new(Input::new);
+        let theme = services.prefs.read(cx).theme().clone();
+        link.update(cx, |i, cx| {
+            i.set_theme(&theme, cx);
+            i.set_placeholder("Paste a magnet link or media URL", cx)
+        });
+        cx.observe(&services.prefs, |this, store, cx| {
+            let theme = store.read(cx).theme().clone();
+            this.link.update(cx, |i, cx| i.set_theme(&theme, cx));
+            cx.notify();
+        })
+        .detach();
+        let mut player = Self {
+            services,
+            overlay: Overlay::default(),
+            focus,
+            link,
+            panel: Panel::None,
+            state: State::default(),
+            source: String::new(),
+            title: "MPC-BE".into(),
+            generation: 0,
+            chapters: vec![],
+            entries: vec![],
+            selected: None,
+            subtitle_job: None,
+            availability: vec![],
+            local: vec![],
+            tracks: vec![],
+            message: String::new(),
+            error: String::new(),
+            last_input: Instant::now(),
+            last_mouse: point(px(0.), px(0.)),
+            pending_click: None,
+            awaiting: None,
+            hidden: false,
+            was_active: true,
+        };
+        if let Some(source) = std::env::args()
+            .skip(1)
+            .find(|s| !s.starts_with(['/', '-']))
+        {
+            player.open(source);
+        }
+        cx.spawn_in(window, async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(30))
+                    .await;
+                if !matches!(
+                    cx.update(|w, cx| weak.update(cx, |p, cx| p.tick(w, cx))),
+                    Ok(Ok(()))
+                ) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        player
+    }
+    fn wake(&mut self) {
+        self.last_input = Instant::now();
+        self.hidden = false;
+    }
+    fn open(&mut self, source: String) {
+        let source = source.trim().trim_matches('"').to_owned();
+        if source.is_empty() {
+            return;
+        }
+        if self.selected.is_some() {
+            self.services.engine.command(804)
+        }
+        self.services.stream.send(Request::Cancel);
+        self.entries.clear();
+        self.selected = None;
+        self.availability.clear();
+        self.subtitle_job = None;
+        self.panel = Panel::None;
+        self.error.clear();
+        self.message.clear();
+        self.pending_click = None;
+        self.source = source.clone();
+        self.awaiting = None;
+        if media::is_torrent(&source) {
+            self.message = "Reading torrent metadata…".into();
+            self.services.stream.send(Request::Open { source });
+        } else {
+            let title = Path::new(&source)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            self.start(&source, title);
+        }
+    }
+    fn start(&mut self, path: &str, title: String) {
+        self.generation += 1;
+        self.chapters.clear();
+        self.tracks.clear();
+        self.local.clear();
+        self.title = title;
+        self.message.clear();
+        self.error.clear();
+        self.wake();
+        if self.services.engine.open(path) {
+            self.awaiting = Some(Instant::now())
+        } else {
+            self.error = "MPC-BE could not open this source.".into();
+        }
+    }
+    fn stream_event(&mut self, event: Event) {
+        match event {
+            Event::Opened { entries } => {
+                self.entries = entries;
+                let mut videos = self.entries.iter().filter(|e| e.kind == EntryKind::Video);
+                match (videos.next(), videos.next()) {
+                    (Some(entry), None) => self.choose(entry.id),
+                    (Some(_), Some(_)) => {
+                        self.message.clear();
+                        self.panel = Panel::Files;
+                    }
+                    _ => {
+                        self.message.clear();
+                        self.error = "No supported video files in this torrent.".into();
+                    }
+                }
+            }
+            Event::PlaybackReady { id, url, bytes } => {
+                if let Some(entry) = self.entries.iter().find(|e| e.id == id) {
+                    self.selected = Some((id, bytes));
+                    self.availability.clear();
+                    self.start(&url, entry.name.clone());
+                }
+            }
+            Event::VerifiedSpans { id, spans } => {
+                if let Some((current, size)) = self.selected
+                    && current == id
+                {
+                    self.availability = media::fractions(&spans, size);
+                }
+            }
+            Event::SubtitleReady { id, path } if self.subtitle_job == Some(id) => {
+                self.subtitle_job = None;
+                self.load_sub(path);
+            }
+            Event::Error { message } => {
+                self.message.clear();
+                self.error = message;
+            }
+            _ => {}
+        }
+    }
+    fn choose(&mut self, id: usize) {
+        self.message = "Connecting to the stream…".into();
+        self.panel = Panel::None;
+        self.services.stream.send(Request::SelectVideo { id });
+    }
+    fn load_sub(&mut self, path: PathBuf) {
+        self.message.clear();
+        if !self.services.engine.subtitle(&path.to_string_lossy()) {
+            self.error = "MPC-BE could not load this subtitle file.".into()
+        }
+    }
+    fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let active = w.is_window_active();
+        if self.was_active && !active {
+            self.pending_click = None;
+            self.overlay.cancel();
+        }
+        self.was_active = active;
+        let mut dirty = false;
+        while let Some(event) = self.services.stream.poll() {
+            self.stream_event(event);
+            dirty = true;
+        }
+        for _ in 0..32 {
+            let id = self.services.engine.next();
+            if id == 0 {
+                break;
+            }
+            self.native_command(id, w, cx);
+            dirty = true;
+        }
+        let next = self.services.engine.state();
+        let loaded = next.load == 2;
+        self.services.engine.sync(loaded, self.panel == Panel::Link);
+        if loaded && (self.state.load != 2 || self.awaiting.is_some()) {
+            self.awaiting = None;
+            self.message.clear();
+            self.chapters = self
+                .services
+                .engine
+                .chapters()
+                .into_iter()
+                .map(|c| (c.start_ms, c.title))
+                .collect();
+            self.refresh(cx);
+            w.set_window_title(&format!("{} · MPC-BE", self.title));
+            dirty = true;
+        } else if let Some(since) = self.awaiting {
+            if next.load == 0 && since.elapsed() > Duration::from_millis(800) {
+                self.awaiting = None;
+                self.message.clear();
+                self.error = self.services.engine.status();
+                if self.error.is_empty() {
+                    self.error = "Playback could not start.".into()
+                }
+                dirty = true;
+            } else if self.message.is_empty() && since.elapsed() > Duration::from_millis(300) {
+                self.message = "Opening media…".into();
+                dirty = true;
+            }
+        }
+        if !loaded && self.state.load == 2 {
+            self.refresh(cx);
+            dirty = true;
+        }
+        if self
+            .pending_click
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
+            self.pending_click = None;
+            self.services.engine.command(889);
+        }
+        let hide = next.play == 2
+            && self.panel == Panel::None
+            && self.error.is_empty()
+            && self.message.is_empty()
+            && !self.overlay.busy()
+            && self.last_input.elapsed() >= Duration::from_millis(2200);
+        if self.hidden != hide {
+            self.hidden = hide;
+            dirty = true;
+        }
+        if self.state != next && (!hide || self.state.load != next.load) {
+            dirty = true;
+        }
+        self.state = next;
+        if dirty {
+            cx.notify()
+        }
+    }
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.services.engine.settings();
+        self.services
+            .prefs
+            .update(cx, |s, cx| s.replace(snapshot, cx));
+    }
+    fn show(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        self.panel = panel;
+        self.services
+            .engine
+            .sync(self.state.load == 2, panel == Panel::Link);
+        if panel == Panel::Link {
+            self.link.update(cx, |i, cx| i.reset(String::new(), cx));
+            w.focus(&self.link.read(cx).focus.clone(), cx);
+        } else {
+            w.focus(&self.focus, cx);
+        }
+        if matches!(panel, Panel::Captions | Panel::Audio) {
+            self.tracks = self.services.engine.tracks();
+            self.local = if self.selected.is_none() && !self.source.contains("://") {
+                media::subtitles_for(Path::new(&self.source))
+            } else {
+                vec![]
+            };
+        }
+    }
+    fn pick(&mut self, sub: bool, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(
+                if sub {
+                    "Load subtitles"
+                } else {
+                    "Open video or torrent"
+                }
+                .into(),
+            ),
+        });
+        let generation = self.generation;
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = picker.await
+                && let Some(path) = paths.first()
+            {
+                let _ = weak.update(cx, |this, cx| {
+                    if sub {
+                        if this.generation == generation {
+                            this.load_sub(path.clone())
+                        }
+                    } else {
+                        this.open(path.to_string_lossy().into_owned())
+                    }
+                    cx.notify()
+                });
+            }
+        })
+        .detach();
+    }
+    fn native_command(&mut self, id: i32, w: &mut Window, cx: &mut Context<Self>) {
+        let cmd = match id {
+            830 | 831 => Command::Ui(Action::Fullscreen),
+            815 => Command::Ui(Action::Settings),
+            969 => Command::File(false),
+            800 => Command::Show(Panel::Link),
+            809 => Command::File(true),
+            1000 => Command::Show(Panel::Audio),
+            1001 => Command::Show(Panel::Captions),
+            1002 => Command::Page(Page::Chapters),
+            816 => Command::Ui(Action::Close),
+            949 | 950 => Command::Show(Panel::More),
+            804 => Command::CloseFile,
+            944 => {
+                if self.state.play == 2 {
+                    self.services.engine.command(889)
+                }
+                Command::Ui(Action::Minimize)
+            }
+            _ => {
+                self.wake();
+                self.services.engine.command(id as u32);
+                return;
+            }
+        };
+        self.dispatch(cmd, w, cx)
+    }
+    fn dispatch(&mut self, cmd: Command, w: &mut Window, cx: &mut Context<Self>) {
+        self.wake();
+        self.pending_click = None;
+        if self.panel != Panel::None && !matches!(cmd, Command::Show(_)) {
+            self.show(Panel::None, w, cx)
+        }
+        match cmd {
+            Command::Ui(action) => match action {
+                Action::TogglePlay => self.services.engine.command(889),
+                Action::Next => self.services.engine.command(922),
+                Action::Previous => self.services.engine.command(921),
+                Action::Seek(ms) => self.services.engine.seek(ms as i64),
+                Action::Back10 => self.services.engine.seek(self.state.pos - 10000),
+                Action::Forward10 => self
+                    .services
+                    .engine
+                    .seek((self.state.pos + 10000).min(self.state.duration)),
+                Action::SetVolume(v) => self.services.engine.volume(v),
+                Action::ToggleMute => self.services.engine.mute(self.state.muted == 0),
+                Action::Subtitles => self.show(Panel::Captions, w, cx),
+                Action::More => self.show(Panel::More, w, cx),
+                Action::Settings => {
+                    self.refresh(cx);
+                    if let Err(e) = prefs::open(self.services.prefs.clone(), cx) {
+                        self.error = e.to_string()
+                    }
+                }
+                Action::Minimize => w.minimize_window(),
+                Action::Maximize => w.zoom_window(),
+                Action::Fullscreen => w.toggle_fullscreen(),
+                Action::Close => w.remove_window(),
+                Action::Preview(_) => {}
+            },
+            Command::Page(page) => {
+                self.refresh(cx);
+                if let Err(e) = prefs::open_page(self.services.prefs.clone(), page, cx) {
+                    self.error = e.to_string()
+                }
+            }
+            Command::NativeOptions => self.services.engine.options(),
+            Command::Link => self.open(self.link.read(cx).content.clone()),
+            Command::Show(p) => self.show(p, w, cx),
+            Command::File(sub) => self.pick(sub, cx),
+            Command::Sidecar(path) => self.load_sub(path),
+            Command::Track(kind, id) => {
+                if let Err(e) = self
+                    .services
+                    .engine
+                    .change(Change::SelectTrack { kind, id })
+                {
+                    self.error = e
+                }
+            }
+            Command::Video(id) => self.choose(id),
+            Command::TorrentSub(id) => {
+                self.message = "Downloading subtitles…".into();
+                self.subtitle_job = Some(id);
+                self.services.stream.send(Request::DownloadSubtitle { id })
+            }
+            Command::Retry => self.open(self.source.clone()),
+            Command::CloseFile | Command::Cancel => {
+                self.services.engine.command(804);
+                self.services.stream.send(Request::Cancel);
+                self.selected = None;
+                self.entries.clear();
+                self.message.clear();
+                self.error.clear();
+                self.source.clear();
+                self.awaiting = None;
+                self.subtitle_job = None;
+                self.availability.clear();
+                self.title = "MPC-BE".into();
+                self.generation += 1;
+            }
+        }
+        cx.notify();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn canopy_run() -> i32 {
+    std::panic::set_hook(Box::new(|info| {
+        if let Ok(path) = std::env::current_exe() {
+            let _ = std::fs::write(path.with_extension("panic.log"), info.to_string());
+        }
+    }));
+    std::panic::catch_unwind(|| {
+        gpui_platform::application().with_assets(Assets).run(|cx| {
+            let _ = cx
+                .text_system()
+                .add_fonts(vec![Cow::Borrowed(include_bytes!(
+                    "../ui-design-system/fonts/JetBrainsMonoNerdFontMono-Regular.ttf"
+                ))]);
+            let mut size0 = size(px(1120.), px(630.));
+            if let Some(display) = cx.primary_display() {
+                let bounds = display.bounds().size;
+                let ratio = (f32::from(bounds.width) * 0.85 / 1120.)
+                    .min(f32::from(bounds.height) * 0.85 / 630.)
+                    .min(1.);
+                size0 = size(px(1120. * ratio), px(630. * ratio));
+            }
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size0, cx))),
+                window_min_size: Some(size(px(360.), px(216.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("MPC-BE".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            };
+            let player = cx.open_window(options, |w, cx| {
+                let engine = Rc::new(Backend::new(w).expect("attach player window"));
+                let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
+                    .join("Canopy")
+                    .join("appearance.json");
+                let native = engine.clone();
+                let store = cx.new(|_| {
+                    Store::new(path, engine.settings(), move |change, _| {
+                        native.change(change)
+                    })
+                });
+                let prefs = store.clone();
+                cx.on_app_quit({
+                    let prefs = prefs.clone();
+                    move |cx| {
+                        let _ = prefs.update(cx, |s, _| s.flush());
+                        async {}
+                    }
+                })
+                .detach();
+                w.on_window_should_close(cx, move |_, cx| {
+                    let _ = store.update(cx, |s, _| s.flush());
+                    true
+                });
+                let services = Services::builder()
+                    .engine(engine)
+                    .stream(StreamService::new())
+                    .prefs(prefs)
+                    .build()
+                    .expect("player dependencies");
+                cx.new(|cx| Player::new(services, w, cx))
+            });
+            cx.spawn(async move |cx| {
+                let player = player.await.expect("open player");
+                cx.update(|cx| {
+                    cx.on_window_closed(move |cx, id| {
+                        if id == player.window_id() {
+                            cx.quit()
+                        }
+                    })
+                    .detach();
+                    cx.activate(true);
+                });
+            })
+            .detach();
+        });
+    })
+    .map_or(1, |_| 0)
+}

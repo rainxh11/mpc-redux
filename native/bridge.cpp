@@ -1,0 +1,214 @@
+#include "stdafx.h"
+#include "MainFrm.h"
+#include "bridge.h"
+#include "DSUtil/DSUtil.h"
+#include <moreuuids.h>
+#include <clsids.h>
+#include <algorithm>
+#include <limits>
+#include <vector>
+
+// CMainFrame grants this adapter friendship in the build overlay.
+struct CanopyBridge {
+    struct Track { CString name; bool external; };
+    static CMainFrame* frame() {
+        CWnd* wnd = AfxGetMainWnd();
+        return wnd && ::IsWindow(wnd->GetSafeHwnd()) ? DYNAMIC_DOWNCAST(CMainFrame, wnd) : nullptr;
+    }
+    static bool loaded(CMainFrame* f) { return f && f->m_eMediaLoadState == MLS_LOADED; }
+    static int copy(const CString& s, wchar_t* out, size_t cap) {
+        if (!out || !cap) return 0;
+        size_t n = (std::min)(static_cast<size_t>(s.GetLength()), cap - 1);
+        wmemcpy(out, s.GetString(), n); out[n] = 0;
+        return n == static_cast<size_t>(s.GetLength());
+    }
+    static std::vector<Track> subtitles(CMainFrame* f) {
+        std::vector<Track> tracks;
+        if (!loaded(f) || f->GetPlaybackMode() != PM_FILE) return tracks;
+        int internal = 0;
+        if (f->m_pDVS) {
+            int count = 0; f->m_pDVS->get_LanguageCount(&count);
+            int internal_count = f->GetStreamCount(SUBTITLE_GROUP);
+            int external_count = internal_count && count > 1 ? count - 1 : count;
+            for (int i = 0; i < external_count; ++i) {
+                WCHAR* name = nullptr;
+                if (SUCCEEDED(f->m_pDVS->get_LanguageName(i, &name))) tracks.push_back({name ? name : L"", true});
+                CoTaskMemFree(name);
+            }
+            CComQIPtr<IAMStreamSelect> ss = f->m_pMainSourceFilter.p; DWORD n = 0;
+            if (internal_count && ss && SUCCEEDED(ss->Count(&n))) for (DWORD i = 0; i < n; ++i) {
+                DWORD group = 0; WCHAR* name = nullptr;
+                if (SUCCEEDED(ss->Info(i, nullptr, nullptr, nullptr, &group, &name, nullptr, nullptr)) && group == SUBTITLE_GROUP)
+                    tracks.push_back({name ? name : L"", false});
+                CoTaskMemFree(name);
+            }
+            return tracks;
+        }
+        if (!AfxGetAppSettings().fDisableInternalSubtitles) {
+            CComQIPtr<IAMStreamSelect> ss = f->m_pMainSourceFilter.p;
+            DWORD count = 0;
+            if (ss && SUCCEEDED(ss->Count(&count))) {
+                CLSID clsid = GetCLSID(f->m_pMainSourceFilter);
+                if (count && (clsid == CLSID_HaaliSplitter || clsid == CLSID_HaaliSplitterAR)) --count;
+                for (DWORD i = 0; i < count; ++i) {
+                    DWORD group = 0; WCHAR* name = nullptr;
+                    if (SUCCEEDED(ss->Info(i, nullptr, nullptr, nullptr, &group, &name, nullptr, nullptr)) && group == SUBTITLE_GROUP) {
+                        tracks.push_back({name ? name : L"", false}); ++internal;
+                    }
+                    CoTaskMemFree(name);
+                }
+            }
+        }
+        auto it = f->m_pSubStreams.cbegin();
+        if (internal && it != f->m_pSubStreams.cend()) ++it;
+        for (; it != f->m_pSubStreams.cend(); ++it) {
+            ISubStream* stream = *it;
+            if (!stream) continue;
+            const bool external = std::find(f->m_ExternalSubstreams.begin(), f->m_ExternalSubstreams.end(), stream) != f->m_ExternalSubstreams.end();
+            for (int i = 0; i < stream->GetStreamCount(); ++i) {
+                WCHAR* name = nullptr;
+                if (SUCCEEDED(stream->GetStreamInfo(i, &name, nullptr))) tracks.push_back({name ? name : L"", external});
+                CoTaskMemFree(name);
+            }
+        }
+        return tracks;
+    }
+    static int open(const wchar_t* path) {
+        auto f = frame(); if (!f || !path || !*path || f->m_eMediaLoadState == MLS_LOADING || f->m_eMediaLoadState == MLS_CLOSING) return 0;
+        f->m_wndPlaylistBar.Open(CString(path));
+        return !!f->OpenCurPlaylistItem();
+    }
+    static int transport(int op) {
+        auto f = frame(); if (!loaded(f)) return 0;
+        if (op == 0) f->OnPlayPlay(); else if (op == 1) f->OnPlayPause(); else f->OnPlayStop();
+        return 1;
+    }
+    static int seek(int64_t ms) {
+        auto f = frame(); if (!loaded(f) || !f->m_pMS || ms < 0 || ms > (std::numeric_limits<int64_t>::max)() / 10000) return 0;
+        f->SeekTo(ms * 10000, false); return 1;
+    }
+    static int volume(int v) {
+        auto f = frame(); if (!f || v < 0 || v > 100) return 0;
+        f->m_wndToolBar.SetVolume(v);
+        AfxGetAppSettings().nVolume = v;
+        if (loaded(f) && f->m_pBA) f->m_pBA->put_Volume(f->m_wndToolBar.GetVolume());
+        return 1;
+    }
+    static int mute(int v) {
+        auto f = frame(); if (!f) return 0;
+        if (AfxGetAppSettings().fMute != (v != 0)) f->SendMessageW(WM_COMMAND, ID_VOLUME_MUTE, 0);
+        if (loaded(f) && f->m_pBA) f->m_pBA->put_Volume(f->m_wndToolBar.GetVolume());
+        return 1;
+    }
+    static int command(uint32_t id) {
+        auto f = frame(); if (!f || id > 0xffff) return 0;
+        f->SendMessageW(WM_COMMAND, MAKEWPARAM(id, 0), 0); return 1;
+    }
+    static int snapshot(mpc_snapshot* s) {
+        auto f = frame(); if (!f || !s) return 0;
+        *s = {}; s->load_state = f->m_eMediaLoadState; s->play_state = -1;
+        s->volume = f->GetVolume(); s->muted = AfxGetAppSettings().fMute;
+        if (loaded(f)) {
+            auto state = f->GetMediaState();
+            s->play_state = state == State_Running ? 2 : state == State_Paused ? 1 : 0;
+            s->position_ms = f->GetPos() / 10000; s->duration_ms = f->GetDur() / 10000;
+            if (f->m_pCAP) s->subtitle_delay_ms = f->m_pCAP->GetSubtitleDelay();
+            else if (f->m_pDVS) { int delay = 0, mul = 0, div = 0; if (SUCCEEDED(f->m_pDVS->get_SubtitleTiming(&delay, &mul, &div))) s->subtitle_delay_ms = delay; }
+        }
+        return 1;
+    }
+    static int title(wchar_t* out, size_t cap) { auto f = frame(); if (!f) return 0; CString s; f->GetWindowTextW(s); return copy(s, out, cap); }
+    static int path(wchar_t* out, size_t cap) { auto f = frame(); if (!f) return 0; return copy(f->m_lastOMD ? f->m_lastOMD->title : CString(), out, cap); }
+    static int error(wchar_t* out, size_t cap) { auto f = frame(); if (!f) return 0; return copy(f->m_eMediaLoadState == MLS_CLOSED ? f->m_closingmsg : CString(), out, cap); }
+    static int chapters() { auto f = frame(); return loaded(f) && f->m_pCB ? static_cast<int>(f->m_pCB->ChapGetCount()) : 0; }
+    static int chapter(int index, int64_t* ms, wchar_t* name, size_t cap) {
+        auto f = frame(); if (!loaded(f) || !f->m_pCB || index < 0 || static_cast<ULONG>(index) >= f->m_pCB->ChapGetCount() || !ms) return 0;
+        REFERENCE_TIME rt = 0; CComBSTR n; if (FAILED(f->m_pCB->ChapGet(index, &rt, &n))) return 0;
+        *ms = rt / 10000; return copy(CString(n), name, cap);
+    }
+    static int audio_count() { auto f = frame(); if (!loaded(f)) return 0; CComQIPtr<IAMStreamSelect> ss = f->m_pSwitcherFilter.p; DWORD n = 0; return ss && SUCCEEDED(ss->Count(&n)) ? static_cast<int>(n) : 0; }
+    static int audio(int i, wchar_t* name, size_t cap, int32_t* selected) {
+        auto f = frame(); if (!loaded(f) || i < 0 || i >= audio_count()) return 0;
+        CComQIPtr<IAMStreamSelect> ss = f->m_pSwitcherFilter.p; WCHAR* n = nullptr; DWORD flags = 0;
+        HRESULT hr = ss->Info(i, nullptr, &flags, nullptr, nullptr, &n, nullptr, nullptr);
+        if (FAILED(hr)) { CoTaskMemFree(n); return 0; }
+        int ok = copy(CString(n ? n : L""), name, cap); CoTaskMemFree(n);
+        if (selected) *selected = !!(flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE)); return ok;
+    }
+    static int select_audio(int i) { auto f = frame(); if (!loaded(f) || i < 0 || i >= audio_count()) return 0; f->SetAudioTrackIdx(i); return 1; }
+    static int sub_count() { auto f = frame(); return f ? static_cast<int>(subtitles(f).size()) : 0; }
+    static int sub(int i, wchar_t* name, size_t cap, int32_t* selected, int32_t* external) {
+        auto f = frame(); if (!f || i < 0) return 0; auto tracks = subtitles(f); if (static_cast<size_t>(i) >= tracks.size()) return 0;
+        if (selected) {
+            if (f->m_pDVS) {
+                bool hidden = false; int lang = 0, langs = 0;
+                f->m_pDVS->get_HideSubtitles(&hidden);
+                f->m_pDVS->get_SelectedLanguage(&lang); f->m_pDVS->get_LanguageCount(&langs);
+                int internal = f->GetStreamCount(SUBTITLE_GROUP);
+                int external_count = internal && langs > 1 ? langs - 1 : langs;
+                int current = lang;
+                if (internal && lang == langs - 1) {
+                    current = -1; CComQIPtr<IAMStreamSelect> ss = f->m_pMainSourceFilter.p; DWORD n = 0;
+                    if (ss && SUCCEEDED(ss->Count(&n))) {
+                        int idx = external_count;
+                        for (DWORD j = 0; j < n; ++j) { DWORD flags = 0, group = 0;
+                            if (SUCCEEDED(ss->Info(j, nullptr, &flags, nullptr, &group, nullptr, nullptr, nullptr)) && group == SUBTITLE_GROUP) {
+                                if (flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE)) current = idx;
+                                ++idx;
+                            }
+                        }
+                    }
+                }
+                *selected = !hidden && current == i;
+            } else *selected = AfxGetAppSettings().fEnableSubtitles && f->GetSubtitleTrackIdx() == i;
+        }
+        if (external) *external = tracks[i].external; return copy(tracks[i].name, name, cap);
+    }
+    static int select_sub(int i) { auto f = frame(); if (!loaded(f) || i < 0 || i >= sub_count()) return 0; if (f->m_pDVS) f->m_pDVS->put_HideSubtitles(false); f->SetSubtitleTrackIdx(i); return 1; }
+    static int sub_off() {
+        auto f = frame(); if (!loaded(f)) return 0;
+        if (f->m_pDVS) return SUCCEEDED(f->m_pDVS->put_HideSubtitles(true));
+        if (AfxGetAppSettings().fEnableSubtitles) f->ToggleSubtitleOnOff(false);
+        return 1;
+    }
+    static int load_sub(const wchar_t* path) {
+        auto f = frame(); if (!loaded(f) || !path || !*path) return 0;
+        if (f->m_pDVS) { if (FAILED(f->m_pDVS->put_FileName(const_cast<LPWSTR>(path)))) return 0; f->m_pDVS->put_SelectedLanguage(0); f->m_pDVS->put_HideSubtitles(true); f->m_pDVS->put_HideSubtitles(false); }
+        else { ISubStream* stream = nullptr; if (!f->LoadSubtitle(CExtraFileItem(path), &stream, false)) return 0; f->SetSubtitle(stream); f->AddSubtitlePathsAddons(path); }
+        f->SetToolBarSubtitleButton(); return 1;
+    }
+    static int delay(int ms) {
+        auto f = frame(); if (!loaded(f) || (!f->m_pCAP && !f->m_pDVS)) return 0;
+        if (f->m_pDVS) { int old = 0, mul = 0, div = 0; if (FAILED(f->m_pDVS->get_SubtitleTiming(&old, &mul, &div)) || FAILED(f->m_pDVS->put_SubtitleTiming(ms, mul, div))) return 0; }
+        f->SetSubtitleDelay(ms); return 1;
+    }
+    static void* video() { auto f = frame(); return f ? f->m_wndView.GetSafeHwnd() : nullptr; }
+};
+extern "C" {
+int32_t mpc_open(const wchar_t* p) { return CanopyBridge::open(p); }
+int32_t mpc_play(void) { return CanopyBridge::transport(0); }
+int32_t mpc_pause(void) { return CanopyBridge::transport(1); }
+int32_t mpc_stop(void) { return CanopyBridge::transport(2); }
+int32_t mpc_seek(int64_t p) { return CanopyBridge::seek(p); }
+int32_t mpc_set_volume(int32_t v) { return CanopyBridge::volume(v); }
+int32_t mpc_set_mute(int32_t v) { return CanopyBridge::mute(v); }
+int32_t mpc_command(uint32_t id) { return CanopyBridge::command(id); }
+int32_t mpc_get_snapshot(mpc_snapshot* s) { return CanopyBridge::snapshot(s); }
+int32_t mpc_get_title(wchar_t* b, size_t n) { return CanopyBridge::title(b,n); }
+int32_t mpc_get_path(wchar_t* b, size_t n) { return CanopyBridge::path(b,n); }
+int32_t mpc_get_error(wchar_t* b, size_t n) { return CanopyBridge::error(b,n); }
+int32_t mpc_chapter_count(void) { return CanopyBridge::chapters(); }
+int32_t mpc_chapter(int32_t i, int64_t* p, wchar_t* b, size_t n) { return CanopyBridge::chapter(i,p,b,n); }
+int32_t mpc_audio_track_count(void) { return CanopyBridge::audio_count(); }
+int32_t mpc_audio_track(int32_t i, wchar_t* b, size_t n, int32_t* s) { return CanopyBridge::audio(i,b,n,s); }
+int32_t mpc_select_audio_track(int32_t i) { return CanopyBridge::select_audio(i); }
+int32_t mpc_subtitle_track_count(void) { return CanopyBridge::sub_count(); }
+int32_t mpc_subtitle_track(int32_t i, wchar_t* b, size_t n, int32_t* s, int32_t* e) { return CanopyBridge::sub(i,b,n,s,e); }
+int32_t mpc_select_subtitle_track(int32_t i) { return CanopyBridge::select_sub(i); }
+int32_t mpc_subtitle_off(void) { return CanopyBridge::sub_off(); }
+int32_t mpc_load_subtitle(const wchar_t* p) { return CanopyBridge::load_sub(p); }
+int32_t mpc_set_subtitle_delay(int32_t d) { return CanopyBridge::delay(d); }
+void* mpc_frame_hwnd(void) { auto f = CanopyBridge::frame(); return f ? f->GetSafeHwnd() : nullptr; }
+void* mpc_video_hwnd(void) { return CanopyBridge::video(); }
+}
+

@@ -1,0 +1,608 @@
+use super::*;
+
+fn icon(name: &str, color: u32, size: f32) -> impl IntoElement + use<> {
+    svg()
+        .path(format!("icons/{name}.svg"))
+        .size(px(size))
+        .flex_shrink_0()
+        .text_color(rgb(color))
+}
+
+fn button(
+    cx: &Context<Player>,
+    id: impl Into<ElementId>,
+    image: &str,
+    name: impl Into<SharedString>,
+    cmd: Command,
+    theme: &Theme,
+    primary: bool,
+) -> Stateful<Div> {
+    let (bg, fg) = if primary {
+        (theme.accent, theme.on_accent)
+    } else {
+        (theme.raised, theme.text)
+    };
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .h(px(40.))
+        .px(px(14.))
+        .gap(px(9.))
+        .rounded(px(9.))
+        .cursor_pointer()
+        .text_size(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .bg(rgb(bg))
+        .text_color(rgb(fg))
+        .hover(move |s| s.bg(rgb(bg).blend(rgba(0xffffff16))))
+        .child(icon(image, fg, 18.))
+        .child(name.into())
+        .on_click(cx.listener(move |this, _, w, cx| {
+            cx.stop_propagation();
+            this.dispatch(cmd.clone(), w, cx)
+        }))
+}
+
+impl Player {
+    fn empty(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> Div {
+        let narrow = w.viewport_size().width < px(490.);
+        let short = w.viewport_size().height < px(330.);
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(16.))
+            .bg(rgb(t.base))
+            .when(!short, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(76.))
+                        .rounded(px(24.))
+                        .bg(rgb(t.panel))
+                        .border_1()
+                        .border_color(rgb(t.edge).opacity(0.34))
+                        .child(icon("play", t.accent, 34.)),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(if short { 20. } else { 26. }))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Open media"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(rgb(t.muted))
+                            .child("Drop a video or torrent here"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(button(
+                        cx,
+                        "open-file",
+                        "folder",
+                        "Open file",
+                        Command::File(false),
+                        t,
+                        true,
+                    ))
+                    .child(button(
+                        cx,
+                        "open-link",
+                        "magnet",
+                        if narrow { "Link" } else { "Magnet or URL" },
+                        Command::Show(Panel::Link),
+                        t,
+                        false,
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(14.))
+                    .right(px(16.))
+                    .child(button(
+                        cx,
+                        "preferences",
+                        "settings",
+                        "Settings",
+                        Command::Ui(Action::Settings),
+                        t,
+                        false,
+                    )),
+            )
+    }
+    fn panel(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
+        let mut rows: Vec<(&str, String, String, Command)> = vec![];
+        let title = match self.panel {
+            Panel::None => return div().into_any_element(),
+            Panel::More => {
+                rows.push((
+                    "folder",
+                    "Open file".into(),
+                    "Ctrl+Q".into(),
+                    Command::File(false),
+                ));
+                rows.push((
+                    "magnet",
+                    "Magnet or URL".into(),
+                    "Ctrl+O".into(),
+                    Command::Show(Panel::Link),
+                ));
+                if !self.entries.is_empty() {
+                    rows.push((
+                        "download",
+                        "Torrent files".into(),
+                        String::new(),
+                        Command::Show(Panel::Files),
+                    ))
+                }
+                if self.state.load == 2 {
+                    rows.extend([
+                        (
+                            "subtitles",
+                            "Subtitles".into(),
+                            "Alt+S".into(),
+                            Command::Show(Panel::Captions),
+                        ),
+                        (
+                            "volume",
+                            "Audio tracks".into(),
+                            "Alt+A".into(),
+                            Command::Show(Panel::Audio),
+                        ),
+                        (
+                            "chapters",
+                            "Chapters".into(),
+                            "Alt+G".into(),
+                            Command::Page(Page::Chapters),
+                        ),
+                        (
+                            "previous",
+                            "Previous".into(),
+                            "PgUp".into(),
+                            Command::Ui(Action::Previous),
+                        ),
+                        (
+                            "next",
+                            "Next".into(),
+                            "PgDn".into(),
+                            Command::Ui(Action::Next),
+                        ),
+                        (
+                            "fullscreen",
+                            "Fullscreen".into(),
+                            "Enter".into(),
+                            Command::Ui(Action::Fullscreen),
+                        ),
+                        (
+                            "close",
+                            "Close media".into(),
+                            "Ctrl+C".into(),
+                            Command::CloseFile,
+                        ),
+                    ]);
+                }
+                rows.push((
+                    "settings",
+                    "Settings".into(),
+                    "O".into(),
+                    Command::Ui(Action::Settings),
+                ));
+                rows.push((
+                    "advanced",
+                    "All MPC-BE options".into(),
+                    String::new(),
+                    Command::NativeOptions,
+                ));
+                "Player"
+            }
+            Panel::Files => {
+                for e in self.entries.iter().filter(|e| e.kind == EntryKind::Video) {
+                    rows.push((
+                        if self.selected.is_some_and(|(id, _)| id == e.id) {
+                            "check"
+                        } else {
+                            "play"
+                        },
+                        e.name.clone(),
+                        media::size_label(e.bytes),
+                        Command::Video(e.id),
+                    ));
+                }
+                "Choose a video"
+            }
+            Panel::Captions | Panel::Audio => {
+                let subs = self.panel == Panel::Captions;
+                let kind = if subs {
+                    TrackKind::Subtitle
+                } else {
+                    TrackKind::Audio
+                };
+                for tr in self.tracks.iter().filter(|tr| tr.kind == kind) {
+                    let img = if tr.selected {
+                        "check"
+                    } else if subs {
+                        "subtitles"
+                    } else {
+                        "volume"
+                    };
+                    rows.push((
+                        img,
+                        tr.label.clone(),
+                        String::new(),
+                        Command::Track(kind, tr.id),
+                    ));
+                }
+                if subs {
+                    for e in self
+                        .entries
+                        .iter()
+                        .filter(|e| e.kind == EntryKind::Subtitle)
+                    {
+                        rows.push((
+                            "download",
+                            e.name.clone(),
+                            format!("Torrent · {}", media::size_label(e.bytes)),
+                            Command::TorrentSub(e.id),
+                        ));
+                    }
+                    for path in &self.local {
+                        rows.push((
+                            "folder",
+                            path.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                            "Local".into(),
+                            Command::Sidecar(path.clone()),
+                        ));
+                    }
+                    rows.push((
+                        "plus",
+                        "Load subtitle file…".into(),
+                        "Ctrl+L".into(),
+                        Command::File(true),
+                    ));
+                    rows.push((
+                        "settings",
+                        "Subtitle settings".into(),
+                        String::new(),
+                        Command::Page(Page::Subtitles),
+                    ));
+                    "Subtitles"
+                } else {
+                    rows.push((
+                        "settings",
+                        "Audio settings".into(),
+                        String::new(),
+                        Command::Page(Page::Audio),
+                    ));
+                    "Audio"
+                }
+            }
+            Panel::Link => "Open a link",
+        };
+        let mut content = div()
+            .id("choices")
+            .overflow_y_scroll()
+            .max_h((w.viewport_size().height - px(116.)).max(px(80.)))
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+        let hover = rgb(t.raised);
+        for (index, (img, label, info, cmd)) in rows.into_iter().enumerate() {
+            content = content.child(
+                div()
+                    .id(("choice", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .flex_shrink_0()
+                    .min_h(px(40.))
+                    .py(px(8.))
+                    .px(px(10.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(icon(img, t.accent, 18.))
+                    .child(div().flex_1().min_w_0().text_size(px(14.)).child(label))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(t.muted))
+                            .child(info),
+                    )
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.dispatch(cmd.clone(), w, cx)
+                    })),
+            );
+        }
+        if self.panel == Panel::Link {
+            content = content
+                .gap(px(12.))
+                .px(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .h(px(36.))
+                        .px(px(10.))
+                        .border_1()
+                        .border_color(rgb(t.accent))
+                        .rounded(px(7.))
+                        .bg(rgb(t.raised))
+                        .child(div().flex_1().min_w_0().h(px(20.)).child(self.link.clone())),
+                )
+                .child(button(
+                    cx,
+                    "link-go",
+                    "link",
+                    "Open",
+                    Command::Link,
+                    t,
+                    true,
+                ));
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000066))
+            .occlude()
+            .child(
+                div().absolute().inset_0().id("backdrop").on_click(
+                    cx.listener(|p, _, w, cx| p.dispatch(Command::Show(Panel::None), w, cx)),
+                ),
+            )
+            .child(
+                div()
+                    .occlude()
+                    .w((w.viewport_size().width - px(32.)).min(px(472.)))
+                    .p(px(12.))
+                    .rounded(px(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .bg(rgb(t.panel))
+                    .border_1()
+                    .border_color(rgb(t.edge).opacity(0.6))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pl(px(10.))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(18.))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .id("dismiss")
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(32.))
+                                    .rounded(px(7.))
+                                    .hover(move |s| s.bg(hover))
+                                    .child(icon("close", t.text, 16.))
+                                    .on_click(cx.listener(|p, _, w, cx| {
+                                        p.dispatch(Command::Show(Panel::None), w, cx)
+                                    })),
+                            ),
+                    )
+                    .child(content),
+            )
+            .into_any_element()
+    }
+    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.wake();
+        match e.keystroke.key.as_str() {
+            "escape" if self.panel != Panel::None => self.show(Panel::None, w, cx),
+            "escape" if self.overlay.cancel() => {}
+            "escape" if w.is_fullscreen() => w.toggle_fullscreen(),
+            "enter" if self.panel == Panel::Link => self.dispatch(Command::Link, w, cx),
+            "," if self.panel == Panel::None && e.keystroke.modifiers.control => {
+                self.dispatch(Command::Ui(Action::Settings), w, cx)
+            }
+            _ => {}
+        }
+        cx.notify()
+    }
+}
+impl Render for Player {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let store = self.services.prefs.read(cx);
+        let t = store.theme().clone();
+        let appearance = store.appearance();
+        let loaded = self.state.load == 2;
+        let fullscreen = w.is_fullscreen();
+        let maximized = w.is_maximized();
+        let model = Model {
+            title: self.title.clone(),
+            generation: self.generation,
+            visible: !self.hidden,
+            loaded,
+            fullscreen,
+            maximized,
+            playing: self.state.play == 2,
+            ended: self.state.play == 0
+                && self.state.duration > 0
+                && self.state.pos >= self.state.duration - 50,
+            position_ms: self.state.pos.max(0) as u64,
+            duration_ms: (self.state.duration > 0).then_some(self.state.duration as u64),
+            live: loaded && self.state.duration <= 0,
+            seekable: loaded && self.state.duration > 0,
+            volume: self.state.volume.clamp(0, 100) as u8,
+            muted: self.state.muted != 0,
+            chapters: self.chapters.clone(),
+            can_previous: loaded,
+            can_next: loaded,
+            availability: self.availability.clone(),
+            chapter_markers: appearance.chapter_markers,
+            seek_previews: appearance.seek_previews,
+            reduce_motion: appearance.reduce_motion,
+            reduce_transparency: appearance.reduce_transparency,
+            accent: t.video_accent,
+            ink: t.video_ink,
+            scrim: t.scrim,
+            ..Default::default()
+        };
+        let weak = cx.weak_entity();
+        let overlay = self.overlay.render(model, w, cx, move |action, w, cx| {
+            if !matches!(action, Action::Preview(_)) {
+                let _ = weak.update(cx, |p, cx| p.dispatch(Command::Ui(action), w, cx));
+            }
+        });
+        let mut root = div()
+            .id("player")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .font_family("Segoe UI Variable")
+            .text_size(px(14.))
+            .text_color(rgb(t.text))
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(|p, e: &MouseMoveEvent, _, cx| {
+                if (e.position.x - p.last_mouse.x).abs() + (e.position.y - p.last_mouse.y).abs()
+                    > px(3.)
+                {
+                    p.last_mouse = e.position;
+                    let hidden = p.hidden;
+                    p.wake();
+                    if hidden {
+                        cx.notify()
+                    }
+                }
+            }))
+            .on_drop(cx.listener(|p, paths: &ExternalPaths, w, cx| {
+                if let Some(path) = paths.0.first() {
+                    p.show(Panel::None, w, cx);
+                    p.open(path.to_string_lossy().into_owned());
+                    cx.notify()
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|p, _, w, cx| p.dispatch(Command::Show(Panel::More), w, cx)),
+            );
+        if !loaded {
+            root = root.child(self.empty(&t, w, cx))
+        } else {
+            root=root.child(div().absolute().inset_0().id("film")
+                .on_mouse_down(MouseButton::Left,cx.listener(|p,e:&MouseDownEvent,w,cx|{
+                    if e.click_count==2{p.dispatch(Command::Ui(Action::Fullscreen),w,cx)}
+                    else{p.pending_click=Some(Instant::now()+Duration::from_millis(unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()} as u64));}
+                }))
+                .on_scroll(cx.listener(|p,e:&ScrollEvent,_,_|{
+                    let y=e.delta.pixel_delta(px(16.)).y;
+                    if y!=px(0.){p.services.engine.volume((p.state.volume+if y>px(0.){5}else{-5}).clamp(0,100) as u8);p.wake()}
+                })));
+        }
+        root = root.child(overlay);
+        if !fullscreen && !maximized {
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgba(0xffffff24)),
+            );
+        }
+        if !self.error.is_empty() || !self.message.is_empty() {
+            let failed = !self.error.is_empty();
+            let message = if failed {
+                self.error.clone()
+            } else {
+                self.message.clone()
+            };
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(0x00000066))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.))
+                            .items_center()
+                            .p(px(20.))
+                            .rounded(px(14.))
+                            .bg(rgb(t.panel))
+                            .max_w(relative(0.9))
+                            .child(icon(
+                                if failed { "warning" } else { "download" },
+                                t.accent,
+                                24.,
+                            ))
+                            .child(div().max_h(px(70.)).overflow_hidden().child(message))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .when(failed, |r| {
+                                        r.child(button(
+                                            cx,
+                                            "retry",
+                                            "replay",
+                                            "Retry",
+                                            Command::Retry,
+                                            &t,
+                                            true,
+                                        ))
+                                    })
+                                    .child(button(
+                                        cx,
+                                        "cancel",
+                                        "close",
+                                        if failed { "Dismiss" } else { "Cancel" },
+                                        Command::Cancel,
+                                        &t,
+                                        false,
+                                    )),
+                            ),
+                    ),
+            );
+        }
+        if self.panel != Panel::None {
+            root = root.child(self.panel(&t, w, cx))
+        }
+        root
+    }
+}

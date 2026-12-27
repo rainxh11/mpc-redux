@@ -1,0 +1,47 @@
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <wchar.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* All calls must run on the frame's MFC GUI thread. Strings are UTF-16.
+   Functions return 1 on success, 0 on failure. Buffers are NUL terminated
+   when capacity is nonzero. Track and chapter indices are zero-based. */
+typedef struct mpc_snapshot {
+    int32_t load_state; /* 0 closed, 1 loading, 2 loaded, 3 closing */
+    int32_t play_state; /* 0 stopped, 1 paused, 2 playing, -1 unavailable */
+    int64_t position_ms;
+    int64_t duration_ms;
+    int32_t volume; /* 0..100 */
+    int32_t muted;
+    int32_t subtitle_delay_ms;
+} mpc_snapshot;
+int32_t mpc_open(const wchar_t *path_or_url);
+int32_t mpc_play(void);
+int32_t mpc_pause(void);
+int32_t mpc_stop(void);
+int32_t mpc_seek(int64_t position_ms);
+int32_t mpc_set_volume(int32_t volume);
+int32_t mpc_set_mute(int32_t muted);
+int32_t mpc_command(uint32_t command_id);
+int32_t mpc_get_snapshot(mpc_snapshot *snapshot);
+int32_t mpc_get_title(wchar_t *buffer, size_t capacity);
+int32_t mpc_get_path(wchar_t *buffer, size_t capacity);
+int32_t mpc_get_error(wchar_t *buffer, size_t capacity);
+int32_t mpc_chapter_count(void);
+int32_t mpc_chapter(int32_t index, int64_t *position_ms, wchar_t *name, size_t capacity);
+int32_t mpc_audio_track_count(void);
+int32_t mpc_audio_track(int32_t index, wchar_t *name, size_t capacity, int32_t *selected);
+int32_t mpc_select_audio_track(int32_t index);
+int32_t mpc_subtitle_track_count(void);
+int32_t mpc_subtitle_track(int32_t index, wchar_t *name, size_t capacity, int32_t *selected, int32_t *external);
+int32_t mpc_select_subtitle_track(int32_t index);
+int32_t mpc_subtitle_off(void);
+int32_t mpc_load_subtitle(const wchar_t *path);
+int32_t mpc_set_subtitle_delay(int32_t delay_ms);
+void *mpc_frame_hwnd(void);
+void *mpc_video_hwnd(void);
+#ifdef __cplusplus
+}
+#endif

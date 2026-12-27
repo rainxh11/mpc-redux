@@ -1,0 +1,36 @@
+param([Parameter(Mandatory)][string]$Source)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$original = Join-Path $root 'MPC-BE-1.9.3/src/apps/mplayerc'
+$app = Join-Path $Source 'src/apps/mplayerc'
+if ((Resolve-Path $app).Path -eq (Resolve-Path $original).Path) { throw 'Build in a copy of the upstream archive.' }
+function Write-OverlayFile($name, $value) {
+    $path = Join-Path $app $name
+    if (!(Test-Path $path) -or [IO.File]::ReadAllText($path) -cne $value) {
+        [IO.File]::WriteAllText($path, $value, [Text.UTF8Encoding]::new($false))
+    }
+}
+foreach ($name in 'host.cpp','bridge.h','bridge.cpp','options.h','options.cpp') {
+    Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
+}
+$header = [IO.File]::ReadAllText("$original/MainFrm.h")
+Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge;')
+$header = [IO.File]::ReadAllText("$original/mplayerc.h")
+Write-OverlayFile 'mplayerc.h' ($header.Replace('virtual BOOL InitInstance();','virtual BOOL InitInstance(); virtual int Run() override;'))
+$cpp = [IO.File]::ReadAllText("$original/mplayerc.cpp")
+$cpp = $cpp -replace '(?m)^\s*\{ID_LANGUAGE_(?!ENGLISH).+?,\s*$',''
+$cpp = $cpp -replace 'pFrame->ShowWindow\(.+?;','pFrame->ShowWindow(SW_HIDE);'
+$cpp = $cpp.Replace('pFrame->SetDefaultFullscreenState();','').Replace('SendCommandLine(m_pMainWnd->m_hWnd);','').Replace('pFrame->SetFocus();','')
+Write-OverlayFile 'mplayerc.cpp' $cpp
+$cpp = [IO.File]::ReadAllText("$original/AppSettings.cpp")
+$cpp = $cpp -replace '(addcmd\(ID_VIEW_FULLSCREEN_2,\s+IDS_AG_FULLSCREEN_2,\s+VK_RETURN, )FALT', '$1 0'
+Write-OverlayFile 'AppSettings.cpp' $cpp
+$project = [IO.File]::ReadAllText("$original/mpc-be.vcxproj")
+$project = $project.Replace('<ClCompile Include="AboutDlg.cpp" />','<ClCompile Include="host.cpp" /><ClCompile Include="bridge.cpp" /><ClCompile Include="options.cpp" /><ClCompile Include="AboutDlg.cpp" />')
+$lib = "$root/target/x86_64-pc-windows-msvc/release/canopy.lib"
+$libs = (Get-Content "$root/.cache/rust-libs.txt" -Raw).Trim()
+# The MFC application owns the manifest and statically links the CRT.
+$libs = ($libs.Split(';') | Where-Object { $_ -ne 'gpui.lib' -and $_ -notlike '/defaultlib:*' }) -join ';'
+$project = $project.Replace('<AdditionalDependencies>libgcc.a;',"<AdditionalDependencies>$lib;$libs;libgcc.a;")
+Write-OverlayFile 'mpc-be.vcxproj' $project
+

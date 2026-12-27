@@ -1,0 +1,361 @@
+//! All FFI is confined to the owning MFC apartment. The handle is !Send and !Sync.
+use crate::hotkeys;
+use mpc_preferences::{
+    Change, Chapter, Page, Setting, Shortcut, Snapshot, Track, TrackKind, Value,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{ffi::c_void, ptr};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct State {
+    pub load: i32,
+    pub play: i32,
+    pub pos: i64,
+    pub duration: i64,
+    pub volume: i32,
+    pub muted: i32,
+    pub delay: i32,
+}
+#[derive(Default)]
+#[repr(C)]
+struct OptionInfo {
+    id: *const u16,
+    group: *const u16,
+    name: *const u16,
+    kind: i32,
+    min: i32,
+    max: i32,
+    value: i32,
+    count: i32,
+    factory: i32,
+}
+unsafe extern "C" {
+    fn mpc_open(path: *const u16) -> i32;
+    fn mpc_command(id: u32) -> i32;
+    fn mpc_get_snapshot(s: *mut State) -> i32;
+    fn mpc_get_title(b: *mut u16, n: usize) -> i32;
+    fn mpc_get_error(b: *mut u16, n: usize) -> i32;
+    fn mpc_get_path(b: *mut u16, n: usize) -> i32;
+    fn mpc_seek(ms: i64) -> i32;
+    fn mpc_set_volume(v: i32) -> i32;
+    fn mpc_set_mute(v: i32) -> i32;
+    fn mpc_set_subtitle_delay(v: i32) -> i32;
+    fn mpc_load_subtitle(path: *const u16) -> i32;
+    fn mpc_subtitle_off() -> i32;
+    fn mpc_select_subtitle_track(i: i32) -> i32;
+    fn mpc_select_audio_track(i: i32) -> i32;
+    fn mpc_subtitle_track_count() -> i32;
+    fn mpc_audio_track_count() -> i32;
+    fn mpc_subtitle_track(i: i32, b: *mut u16, n: usize, on: *mut i32, external: *mut i32) -> i32;
+    fn mpc_audio_track(i: i32, b: *mut u16, n: usize, on: *mut i32) -> i32;
+    fn mpc_chapter_count() -> i32;
+    fn mpc_chapter(i: i32, ms: *mut i64, b: *mut u16, n: usize) -> i32;
+    fn mpc_attach(hwnd: *mut c_void) -> i32;
+    fn mpc_align(hwnd: *mut c_void, visible: i32);
+    fn mpc_editing(active: i32);
+    fn mpc_next_command() -> i32;
+    fn mpc_key(i: i32, key: *mut i32, original: *mut i32, name: *mut u16, n: usize) -> i32;
+    fn mpc_bind(id: i32, key: i32) -> i32;
+    fn mpc_option_count() -> i32;
+    fn mpc_option_get(i: i32, info: *mut OptionInfo) -> i32;
+    fn mpc_option_choice(i: i32, j: i32, value: *mut i32, label: *mut *const u16) -> i32;
+    fn mpc_option_set(i: i32, v: i32) -> i32;
+    fn mpc_options_open_original() -> i32;
+}
+
+pub struct Backend(*mut c_void);
+
+fn text(f: impl FnOnce(*mut u16, usize) -> i32) -> String {
+    let mut buffer = vec![0; 4096];
+    f(buffer.as_mut_ptr(), buffer.len());
+    String::from_utf16_lossy(&buffer[..buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len())])
+}
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+unsafe fn label(s: *const u16) -> String {
+    if s.is_null() {
+        return String::new();
+    }
+    // SAFETY: option descriptors point to static, NUL-terminated literals.
+    unsafe {
+        let mut n = 0;
+        while *s.add(n) != 0 {
+            n += 1
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(s, n))
+    }
+}
+fn checked(ok: i32) -> Result<(), String> {
+    (ok != 0)
+        .then_some(())
+        .ok_or_else(|| "MPC-BE could not apply this change.".to_string())
+}
+
+impl Backend {
+    pub fn new(window: &gpui::Window) -> anyhow::Result<Self> {
+        let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window)
+            .map_err(|e| anyhow::anyhow!("Window handle unavailable {e:?}"))?
+            .as_raw()
+        else {
+            anyhow::bail!("Windows player required")
+        };
+        let hwnd = h.hwnd.get() as *mut c_void;
+        // SAFETY: the GPUI window and native frame are live on this thread.
+        anyhow::ensure!(
+            unsafe { mpc_attach(hwnd) } != 0,
+            "Cannot attach keyboard input"
+        );
+        Ok(Self(hwnd))
+    }
+    pub fn sync(&self, visible: bool, editing: bool) {
+        // SAFETY: accessed only by Player on its owner thread, before window destruction.
+        unsafe {
+            mpc_editing(editing.into());
+            mpc_align(self.0, visible.into())
+        }
+    }
+    pub fn next(&self) -> i32 {
+        unsafe { mpc_next_command() }
+    }
+    pub fn command(&self, id: u32) {
+        unsafe {
+            mpc_command(id);
+        }
+    }
+    pub fn options(&self) {
+        unsafe {
+            mpc_options_open_original();
+        }
+    }
+    pub fn open(&self, path: &str) -> bool {
+        !path.contains('\0') && unsafe { mpc_open(wide(path).as_ptr()) != 0 }
+    }
+    pub fn subtitle(&self, path: &str) -> bool {
+        !path.contains('\0') && unsafe { mpc_load_subtitle(wide(path).as_ptr()) != 0 }
+    }
+    pub fn seek(&self, ms: i64) {
+        unsafe {
+            mpc_seek(ms.max(0));
+        }
+    }
+    pub fn volume(&self, v: u8) {
+        unsafe {
+            mpc_set_volume(v.min(100).into());
+        }
+    }
+    pub fn mute(&self, on: bool) {
+        unsafe {
+            mpc_set_mute(on.into());
+        }
+    }
+    pub fn title(&self) -> String {
+        text(|b, n| unsafe { mpc_get_title(b, n) })
+    }
+    pub fn path(&self) -> String {
+        text(|b, n| unsafe { mpc_get_path(b, n) })
+    }
+    pub fn status(&self) -> String {
+        text(|b, n| unsafe { mpc_get_error(b, n) })
+    }
+    pub fn state(&self) -> State {
+        let mut s = State::default();
+        unsafe {
+            mpc_get_snapshot(&mut s);
+        }
+        s
+    }
+    pub fn tracks(&self) -> Vec<Track> {
+        let mut tracks = vec![];
+        // SAFETY: out-pointers borrow live locals and sized UTF-16 buffers only during the call.
+        unsafe {
+            for i in 0..mpc_audio_track_count() {
+                let mut on = 0;
+                let name = text(|b, n| mpc_audio_track(i, b, n, &mut on));
+                tracks.push(Track {
+                    kind: TrackKind::Audio,
+                    id: i,
+                    label: if name.is_empty() {
+                        format!("Audio {}", i + 1)
+                    } else {
+                        name
+                    },
+                    selected: on != 0,
+                })
+            }
+            let mut off = true;
+            for i in 0..mpc_subtitle_track_count() {
+                let (mut on, mut ext) = (0, 0);
+                let name = text(|b, n| mpc_subtitle_track(i, b, n, &mut on, &mut ext));
+                let source = if ext != 0 { "External" } else { "Embedded" };
+                off &= on == 0;
+                tracks.push(Track {
+                    kind: TrackKind::Subtitle,
+                    id: i,
+                    label: format!("{source}  ·  {name}"),
+                    selected: on != 0,
+                })
+            }
+            tracks.push(Track {
+                kind: TrackKind::Subtitle,
+                id: -1,
+                label: "Off".into(),
+                selected: off,
+            });
+        }
+        tracks
+    }
+    pub fn chapters(&self) -> Vec<Chapter> {
+        let mut chapters = Vec::new();
+        unsafe {
+            for i in 0..mpc_chapter_count() {
+                let mut ms = -1;
+                let title = text(|b, n| mpc_chapter(i, &mut ms, b, n));
+                if ms >= 0 {
+                    chapters.push(Chapter {
+                        start_ms: ms as u64,
+                        title,
+                    })
+                }
+            }
+        }
+        chapters.sort_by_key(|c| c.start_ms);
+        chapters
+    }
+    pub fn settings(&self) -> Snapshot {
+        let mut s = Snapshot::default();
+        // SAFETY: all descriptors are static and native calls use caller-owned out parameters.
+        unsafe {
+            for i in 0..mpc_option_count() {
+                let mut opt = OptionInfo::default();
+                if mpc_option_get(i, &mut opt) == 0 {
+                    continue;
+                }
+                let group = label(opt.group);
+                let page = match group.as_str() {
+                    "Playback" | "Window size" => Page::Playback,
+                    "Audio" => Page::Audio,
+                    "Subtitles" => Page::Subtitles,
+                    "Video" | "Fullscreen" => Page::Video,
+                    _ => Page::Advanced,
+                };
+                let mut choices = vec![];
+                let mut selected = 0;
+                let mut default_choice = 0;
+                for j in 0..opt.count {
+                    let (mut value, mut name) = (0, ptr::null());
+                    if mpc_option_choice(i, j, &mut value, &mut name) != 0 {
+                        if value == opt.factory {
+                            default_choice = choices.len()
+                        }
+                        if value == opt.value {
+                            selected = choices.len()
+                        }
+                        choices.push(label(name));
+                    }
+                }
+                let value = match opt.kind {
+                    0 => Value::Bool(opt.value != 0),
+                    2 => Value::Choice(selected),
+                    _ => Value::Int(opt.value.into()),
+                };
+                let description = if opt.kind == 1 {
+                    format!("{} – {}", opt.min, opt.max)
+                } else {
+                    String::new()
+                };
+                s.options.push(Setting {
+                    id: i.to_string(),
+                    page,
+                    group,
+                    label: label(opt.name),
+                    description,
+                    default: match opt.kind {
+                        0 => Value::Bool(opt.factory != 0),
+                        2 => Value::Choice(default_choice),
+                        _ => Value::Int(opt.factory.into()),
+                    },
+                    value,
+                    choices,
+                    unavailable: None,
+                });
+            }
+            for i in 0.. {
+                let (mut key, mut original, mut id) = (0, 0, 0);
+                let name = text(|b, n| {
+                    id = mpc_key(i, &mut key, &mut original, b, n);
+                    id
+                });
+                if id == 0 {
+                    break;
+                }
+                s.shortcuts.push(Shortcut {
+                    id: id.to_string(),
+                    label: name,
+                    key: hotkeys::describe(key),
+                    default: hotkeys::describe(original),
+                });
+            }
+        }
+        if self.state().load == 2 {
+            s.tracks = self.tracks();
+            s.chapters = self.chapters();
+            s.options.push(Setting {
+                id: "delay".into(),
+                page: Page::Subtitles,
+                group: "Timing".into(),
+                label: "Subtitle delay (ms)".into(),
+                description: "Negative values show captions earlier.".into(),
+                value: Value::Int(self.state().delay.into()),
+                default: Value::Int(0),
+                choices: vec![],
+                unavailable: None,
+            });
+        }
+        s
+    }
+    pub fn change(&self, change: Change) -> Result<(), String> {
+        let index = |id: &str| id.parse::<i32>().map_err(|_| "Unknown setting".to_string());
+        // SAFETY: native setters validate indices and ranges. No pointer escapes this call.
+        unsafe {
+            match change {
+                Change::Bind { id, key, clear } => {
+                    let id = index(&id)?;
+                    if id == 831 || clear.iter().any(|k| k == "831") {
+                        return Err("Enter is reserved for fullscreen.".into());
+                    }
+                    let code = hotkeys::encode(&key)?;
+                    for c in clear {
+                        checked(mpc_bind(index(&c)?, 0))?
+                    }
+                    checked(mpc_bind(id, code))
+                }
+                Change::SelectTrack { kind, id } => checked(match kind {
+                    TrackKind::Audio => mpc_select_audio_track(id),
+                    TrackKind::Subtitle if id < 0 => mpc_subtitle_off(),
+                    TrackKind::Subtitle => mpc_select_subtitle_track(id),
+                }),
+                Change::Seek(ms) => checked(mpc_seek(ms as i64)),
+                Change::Set { id, value } => {
+                    let v = match value {
+                        Value::Bool(v) => v.into(),
+                        Value::Int(v) => i32::try_from(v).map_err(|_| "Outside supported range")?,
+                        Value::Choice(j) => {
+                            let mut v = 0;
+                            let mut p = ptr::null();
+                            checked(mpc_option_choice(index(&id)?, j as i32, &mut v, &mut p))?;
+                            v
+                        }
+                        _ => return Err("Unsupported option".into()),
+                    };
+                    if id == "delay" {
+                        checked(mpc_set_subtitle_delay(v))
+                    } else {
+                        checked(mpc_option_set(index(&id)?, v))
+                    }
+                }
+            }
+        }
+    }
+}
