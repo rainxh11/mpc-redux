@@ -14,6 +14,8 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+#[path = "about.rs"]
+mod about;
 #[path = "panels.rs"]
 mod panels;
 
@@ -44,6 +46,7 @@ enum Command {
     Sidecar(PathBuf),
     Track(TrackKind, i32),
     Page(Page),
+    About,
     NativeOptions,
     Cancel,
     Retry,
@@ -592,6 +595,7 @@ impl Player {
                     self.error = e.to_string()
                 }
             }
+            Command::About => about::open(self.services.prefs.clone(), cx),
             Command::NativeOptions => self.services.engine.options(),
             Command::Link => self.open(self.link.read(cx).content.clone()),
             Command::Show(p) => self.show(p, w, cx),

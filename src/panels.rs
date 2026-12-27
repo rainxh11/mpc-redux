@@ -1,7 +1,7 @@
 use super::*;
 use mpc_typography::{Type, Typeset};
 
-fn icon(name: &str, color: u32, size: f32) -> impl IntoElement + use<> {
+pub(super) fn icon(name: &str, color: u32, size: f32) -> impl IntoElement + use<> {
     svg()
         .path(format!("icons/{name}.svg"))
         .size(px(size))
@@ -202,6 +202,12 @@ impl Player {
                     "All player options".into(),
                     String::new(),
                     Command::NativeOptions,
+                ));
+                rows.push((
+                    "about",
+                    "About MPC-REDUX".into(),
+                    "Ctrl+F1".into(),
+                    Command::About,
                 ));
                 "Player"
             }
@@ -422,6 +428,9 @@ impl Player {
             "escape" if self.overlay.cancel() => {}
             "escape" if w.is_fullscreen() => w.toggle_fullscreen(),
             "enter" if self.panel == Panel::Link => self.dispatch(Command::Link, w, cx),
+            "f1" if e.keystroke.modifiers == Modifiers::control() && !e.is_held => {
+                self.dispatch(Command::About, w, cx)
+            }
             "," if self.panel == Panel::None && e.keystroke.modifiers.control => {
                 self.dispatch(Command::Ui(Action::Settings), w, cx)
             }
