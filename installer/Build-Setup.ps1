@@ -54,7 +54,9 @@ try {
     $check = Start-Process -FilePath $binary -ArgumentList @('--verify', ('"' + $env:SETUP_MANIFEST + '"')) -WindowStyle Hidden -Wait -PassThru
     if ($check.ExitCode -ne 0) { throw 'Embedded archive verification failed.' }
     New-Item -ItemType Directory -Force -Path $output | Out-Null
-    $name = if ($Fixture) { 'MPC-REDUX-Fixture.exe' } else { 'MPC-REDUX-Setup.exe' }
+    $version = (Get-Content -Raw -LiteralPath $env:SETUP_MANIFEST | ConvertFrom-Json).version
+    if ($version -notmatch '^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?$') { throw 'Invalid release version.' }
+    $name = if ($Fixture) { 'MPC-REDUX-Fixture.exe' } else { "MPC-REDUX-$version-setup.exe" }
     $setup = Join-Path $output $name
     Copy-Item -LiteralPath $binary -Destination $setup -Force
     Copy-Item -LiteralPath $env:SETUP_MANIFEST -Destination $output -Force

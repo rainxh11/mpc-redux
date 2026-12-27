@@ -1,8 +1,12 @@
-"""Package only the verified setup payload as a portable Windows player."""
+"""Bundle both Windows downloads and their checksums from one verified build."""
 from hashlib import sha256
 from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 import json
+import re
+import tomllib
 
 TARGET = Path(__file__).resolve().parents[1] / "target"
 PAYLOAD = {
@@ -14,28 +18,59 @@ PAYLOAD = {
 }
 
 
+def digest(path):
+    with path.open("rb") as stream:
+        result = sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(block)
+        return result.hexdigest()
+
+
 def package():
+    version = tomllib.loads((TARGET.parent / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     manifest = json.loads((TARGET / "setup/release-manifest.json").read_text(encoding="utf-8"))
+    if (manifest["product"] != "MPC-REDUX" or manifest["version"] != version
+            or not re.fullmatch(r"\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?", version)):
+        raise ValueError("Player and installer release versions must agree.")
     items = {entry["path"]: entry for entry in manifest["items"]}
     if set(items) != PAYLOAD or len(items) != len(manifest["items"]):
         raise ValueError("Unexpected setup payload. Check the manifest and portable file list.")
-    output = TARGET / "MPC-REDUX-Windows-x64.zip"
-    pending = output.with_suffix(".zip.tmp")
-    try:
-        with ZipFile(pending, "w", compression=ZIP_DEFLATED) as archive:
+    tag = f"v{version}"
+    prefix = f"MPC-REDUX-{version}"
+    output = TARGET / "releases" / tag
+    notes = TARGET.parent / "docs/releases" / f"{tag}.md"
+    description = notes.read_text(encoding="utf-8").rstrip()
+    setup = TARGET / "setup" / f"{prefix}-setup.exe"
+    expected = setup.with_suffix(".exe.sha256").read_text(encoding="ascii").split()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as work:
+        staging = Path(work)
+        installer = staging / setup.name
+        copyfile(setup, installer)
+        if expected != [digest(installer), installer.name]:
+            raise ValueError("Installer does not match its SHA-256 sidecar. Rebuild setup.")
+        portable = staging / f"{prefix}-portable.zip"
+        with ZipFile(portable, "w", compression=ZIP_DEFLATED) as archive:
             for name in sorted(items):
                 archive.write(TARGET / "player" / name, name)
-        with ZipFile(pending) as archive:
+        with ZipFile(portable) as archive:
             for name, item in items.items():
                 data = archive.read(name)
                 if len(data) != item["size"] or sha256(data).hexdigest() != item["sha256"]:
                     raise ValueError(f"Setup differs from {name}. Rebuild setup before packaging.")
-        pending.replace(output)
-    finally:
-        pending.unlink(missing_ok=True)
-    digest = sha256(output.read_bytes()).hexdigest()
-    output.with_suffix(".zip.sha256").write_text(f"{digest}  {output.name}\n", encoding="ascii")
-    print(f"Verified {len(items)} files in {output} against the setup manifest.")
+        checksums = ""
+        for asset in (portable, installer):
+            line = f"{digest(asset)}  {asset.name}\n"
+            (staging / (asset.name + ".sha256")).write_text(line, encoding="ascii", newline="\n")
+            checksums += line
+        (staging / "SHA256SUMS.txt").write_text(checksums, encoding="ascii", newline="\n")
+        (staging / "release.md").write_text(
+            f"{description}\n\n## SHA-256\n\n```text\n{checksums}```\n", encoding="utf-8", newline="\n")
+        output.mkdir(exist_ok=True)
+        for file in staging.iterdir():
+            file.replace(output / file.name)
+    print(f"Verified all {len(items)} payload files and prepared {tag} in {output}.")
+    print(checksums, end="")
 
 
 if __name__ == "__main__":

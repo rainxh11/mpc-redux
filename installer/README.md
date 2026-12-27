@@ -1,13 +1,15 @@
 # MPC-REDUX Setup
 
-On Windows x64, build the player first with the toolchain in the [project README](../README.md). Run these commands in PowerShell 7 from the repository root.
+On Windows x64, build the player first with the toolchain in the [build guide](../docs/guide.md#build). Run these commands in PowerShell 7 from the repository root.
 
 ```powershell
 ./scripts/build.ps1 -Jobs 4
 ./installer/Build-Setup.ps1 -Jobs 4
 ```
 
-Distribute **target/setup/MPC-REDUX-Setup.exe**. This unsigned, self-contained installer runs as the current user. The same directory contains an SHA-256 sidecar and a release manifest for verification. Setup needs neither of these files at runtime.
+The build writes `target/setup/MPC-REDUX-<version>-setup.exe`. This unsigned, self-contained installer runs as the current user. The same directory contains an SHA-256 sidecar and a release manifest for verification. Setup needs neither of these files at runtime.
+
+Run `python scripts/portable.py` from the repository root with Python 3.11 or later to prepare both downloads under `target/releases/v<version>/`. The script checks the player and setup versions against each other, verifies both packages, and adds SHA-256 sidecars, a combined checksum list and a release description based on `docs/releases/v<version>.md`.
 
 The installer uses its own Cargo workspace and lockfile. It uses the player’s generated Windows icon, supplied PNG logo, project SVG controls, Canopy palette from `ui-design-system/tokens/themes.json` and both embedded FontPlan faces. Its single-window interface is adapted from the ElDjawda installer. GPUI Kit provides the window and renderer. Setup and the player share the vendored [GPUiKit input](../crates/preferences/src/gpuikit/input.rs). The button, switch and progress controls in [gpuikit.rs](src/gpuikit.rs) are customized GPUiKit 0.9.0 excerpts under its [MIT license](../crates/preferences/src/gpuikit/LICENSE-MIT).
 
