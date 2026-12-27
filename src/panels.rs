@@ -9,6 +9,41 @@ pub(super) fn icon(name: &str, color: u32, size: f32) -> impl IntoElement + use<
         .text_color(rgb(color))
 }
 
+struct ChoiceHint {
+    text: SharedString,
+    scrim: u32,
+}
+
+impl Render for ChoiceHint {
+    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w((w.viewport_size().width - px(24.)).min(px(540.)))
+            .typeset(Type::Tooltip)
+            .whitespace_normal()
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(7.))
+            .bg(rgb(self.scrim))
+            .border_1()
+            .border_color(white().opacity(0.14))
+            .text_color(white())
+            .shadow_md()
+            .child(self.text.clone())
+    }
+}
+
+fn choice_hint(row: Stateful<Div>, text: String, scrim: u32) -> Stateful<Div> {
+    let text: SharedString = text.into();
+    row.tooltip_show_delay(Duration::from_millis(450))
+        .tooltip(move |_, cx| {
+            cx.new(|_| ChoiceHint {
+                text: text.clone(),
+                scrim,
+            })
+            .into()
+        })
+}
+
 fn button(
     cx: &Context<Player>,
     id: impl Into<ElementId>,
@@ -122,6 +157,10 @@ impl Player {
     }
     fn panel(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
         let mut rows: Vec<(&str, String, String, Command)> = vec![];
+        let captions = self.panel == Panel::Captions;
+        let chooser = captions || self.panel == Panel::Files;
+        let mut headings = Vec::new();
+        let mut selected_row = None;
         let keys = &self.services.prefs.read(cx).snapshot().shortcuts;
         let hint = |id: &str| {
             keys.iter()
@@ -292,82 +331,114 @@ impl Player {
                 }
                 "Choose a video"
             }
-            Panel::Captions | Panel::Audio => {
-                let subs = self.panel == Panel::Captions;
-                let kind = if subs {
-                    TrackKind::Subtitle
-                } else {
-                    TrackKind::Audio
-                };
-                for tr in self.tracks.iter().filter(|tr| tr.kind == kind) {
-                    let img = if tr.selected {
-                        "check"
-                    } else if subs {
-                        "subtitles"
+            Panel::Captions => {
+                // The backend owns track IDs and the active track, including Off.
+                // A local or torrent file becomes an external track once loaded.
+                let mut off = Vec::new();
+                let mut embedded = Vec::new();
+                let mut external = Vec::new();
+                for tr in self
+                    .tracks
+                    .iter()
+                    .filter(|tr| tr.kind == TrackKind::Subtitle)
+                {
+                    if tr.id == -1 {
+                        off.push((tr, "Off"));
+                    } else if let Some(name) = tr.label.strip_prefix("External  ·  ") {
+                        external.push((tr, name));
                     } else {
-                        "volume"
-                    };
+                        let name = tr.label.strip_prefix("Embedded  ·  ").unwrap_or(&tr.label);
+                        embedded.push((tr, name));
+                    }
+                }
+                for (heading, image, tracks) in [
+                    (None, "off", off),
+                    (Some("Embedded"), "subtitles", embedded),
+                    (Some("External tracks"), "tracks", external),
+                ] {
+                    if let Some(title) = heading
+                        && !tracks.is_empty()
+                    {
+                        headings.push((rows.len(), title));
+                    }
+                    for (tr, label) in tracks {
+                        if tr.selected {
+                            selected_row = Some(rows.len());
+                        }
+                        rows.push((
+                            if tr.selected { "check" } else { image },
+                            if label.trim().is_empty() {
+                                format!("Track {}", tr.id + 1)
+                            } else {
+                                label.to_owned()
+                            },
+                            String::new(),
+                            Command::Track(TrackKind::Subtitle, tr.id),
+                        ));
+                    }
+                }
+                let first = rows.len();
+                for e in self
+                    .entries
+                    .iter()
+                    .filter(|e| e.kind == EntryKind::Subtitle)
+                {
                     rows.push((
-                        img,
+                        "download",
+                        e.name.clone(),
+                        media::size_label(e.bytes),
+                        Command::TorrentSub(e.id),
+                    ));
+                }
+                if first < rows.len() {
+                    headings.push((first, "From this torrent"));
+                }
+                if !self.local.is_empty() {
+                    headings.push((rows.len(), "In the video folder"));
+                }
+                for path in &self.local {
+                    rows.push((
+                        "folder",
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                        String::new(),
+                        Command::Sidecar(path.clone()),
+                    ));
+                }
+                "Subtitles"
+            }
+            Panel::Audio => {
+                for tr in self.tracks.iter().filter(|tr| tr.kind == TrackKind::Audio) {
+                    rows.push((
+                        if tr.selected { "check" } else { "volume" },
                         tr.label.clone(),
                         String::new(),
-                        Command::Track(kind, tr.id),
+                        Command::Track(TrackKind::Audio, tr.id),
                     ));
                 }
-                if subs {
-                    for e in self
-                        .entries
-                        .iter()
-                        .filter(|e| e.kind == EntryKind::Subtitle)
-                    {
-                        rows.push((
-                            "download",
-                            e.name.clone(),
-                            format!("Torrent · {}", media::size_label(e.bytes)),
-                            Command::TorrentSub(e.id),
-                        ));
-                    }
-                    for path in &self.local {
-                        rows.push((
-                            "folder",
-                            path.file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned(),
-                            "Local".into(),
-                            Command::Sidecar(path.clone()),
-                        ));
-                    }
-                    rows.push((
-                        "plus",
-                        "Load subtitle file…".into(),
-                        hint("809"),
-                        Command::File(true),
-                    ));
-                    rows.push((
-                        "settings",
-                        "Subtitle settings".into(),
-                        String::new(),
-                        Command::Page(Page::Subtitles),
-                    ));
-                    "Subtitles"
-                } else {
-                    rows.push((
-                        "settings",
-                        "Audio settings".into(),
-                        String::new(),
-                        Command::Page(Page::Audio),
-                    ));
-                    "Audio"
-                }
+                rows.push((
+                    "settings",
+                    "Audio settings".into(),
+                    String::new(),
+                    Command::Page(Page::Audio),
+                ));
+                "Audio"
             }
             Panel::Link => "Open a link",
             Panel::GoTime | Panel::GoFrame => "Go to position",
         };
         let mut content = div()
-            .id("choices")
+            .id(if captions {
+                "caption-choices"
+            } else if chooser {
+                "video-choices"
+            } else {
+                "choices"
+            })
             .overflow_y_scroll()
-            .max_h((w.viewport_size().height - px(116.)).max(px(80.)))
+            .max_h((w.viewport_size().height - px(if captions { 164. } else { 116. })).max(px(68.)))
             .flex()
             .flex_col()
             .gap(px(2.));
@@ -384,15 +455,58 @@ impl Player {
         }
         let hover = rgb(t.raised);
         for (index, (img, label, info, cmd)) in rows.into_iter().enumerate() {
-            let current = matches!(&cmd,Command::PlayItem(id) if *id==self.state.playlist_id);
+            if let Some((_, heading)) = headings.iter().find(|(start, _)| *start == index) {
+                content = content.child(
+                    div()
+                        .flex_none()
+                        .pt(px(10.))
+                        .pb(px(3.))
+                        .px(px(10.))
+                        .typeset(Type::Help)
+                        .text_color(rgb(t.muted))
+                        .child(*heading),
+                );
+            }
+            let current = selected_row == Some(index)
+                || match &cmd {
+                    Command::PlayItem(id) => *id == self.state.playlist_id,
+                    Command::Video(id) => self.selected.is_some_and(|(active, _)| active == *id),
+                    _ => false,
+                };
+            // Keep the extension and the folder hierarchy independently legible.
+            let (name, folder) = if matches!(cmd, Command::Video(_) | Command::TorrentSub(_)) {
+                label
+                    .rsplit_once(['/', '\\'])
+                    .map(|(dir, file)| (file, Some(dir)))
+                    .unwrap_or((&label, None))
+            } else {
+                (label.as_str(), None)
+            };
             content = content.child(
                 div()
                     .id(("choice", index))
-                    .when(playlist, |row| {
-                        row.role(Role::Button)
-                            .aria_label(label.clone())
+                    .when(playlist || chooser, |row| {
+                        let full = match &cmd {
+                            Command::Sidecar(path) => path.to_string_lossy().into_owned(),
+                            _ => label.clone(),
+                        };
+                        let row = row
+                            .role(Role::Button)
+                            .aria_label(if info.is_empty() {
+                                full.clone()
+                            } else {
+                                format!("{full} · {info}")
+                            })
                             .aria_selected(current)
                             .tab_index(0)
+                            .when(chooser, |row| {
+                                row.focus_visible(|s| s.bg(rgb(t.accent).opacity(0.18)))
+                            });
+                        if chooser && !matches!(cmd, Command::Track(_, -1)) {
+                            choice_hint(row, full, t.scrim)
+                        } else {
+                            row
+                        }
                     })
                     .when(current, |row| {
                         row.bg(rgb(t.accent).opacity(0.13))
@@ -413,18 +527,36 @@ impl Player {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .typeset(Type::Label)
-                            .when(playlist, |label| label.truncate().text_ellipsis_middle())
-                            .child(label),
+                            .when(folder.is_some(), |el| el.flex().flex_col().gap(px(2.)))
+                            .child(
+                                div()
+                                    .typeset(Type::Label)
+                                    .when(playlist || chooser, |text| {
+                                        text.truncate().text_ellipsis_middle()
+                                    })
+                                    .child(name.to_owned()),
+                            )
+                            .when_some(folder, |el, dir| {
+                                el.child(
+                                    div()
+                                        .typeset(Type::Help)
+                                        .text_color(rgb(t.muted))
+                                        .truncate()
+                                        .text_ellipsis_middle()
+                                        .child(dir.to_owned()),
+                                )
+                            }),
                     )
                     .child(
                         div()
-                            .typeset(if playlist {
+                            .typeset(if playlist || chooser {
                                 Type::ChapterTime
                             } else {
                                 Type::Help
                             })
-                            .when(playlist, |time| time.flex_none().whitespace_nowrap())
+                            .when(playlist || chooser, |time| {
+                                time.flex_none().whitespace_nowrap()
+                            })
                             .text_color(rgb(t.muted))
                             .child(info),
                     )
@@ -521,11 +653,13 @@ impl Player {
             .child(
                 div()
                     .occlude()
-                    .w((w.viewport_size().width - px(32.)).min(px(if playlist {
-                        560.
-                    } else {
-                        472.
-                    })))
+                    .w(
+                        (w.viewport_size().width - px(32.)).min(px(if playlist || chooser {
+                            560.
+                        } else {
+                            472.
+                        })),
+                    )
                     .p(px(12.))
                     .rounded(px(14.))
                     .flex()
@@ -574,7 +708,65 @@ impl Player {
                                     })),
                             ),
                     )
-                    .child(content),
+                    .child(content)
+                    .when(captions, |panel| {
+                        let compact = w.viewport_size().width < px(450.);
+                        let actions = [
+                            (
+                                "subtitle-load",
+                                "folder",
+                                "Load file…",
+                                "Load subtitle file…",
+                                hint("809"),
+                                Command::File(true),
+                            ),
+                            (
+                                "subtitle-timing",
+                                "resync",
+                                "Timing",
+                                "Subtitle timing",
+                                hint("823"),
+                                Command::Resync,
+                            ),
+                            (
+                                "subtitle-settings",
+                                "settings",
+                                if compact { "" } else { "Settings" },
+                                "Subtitle settings",
+                                String::new(),
+                                Command::Page(Page::Subtitles),
+                            ),
+                        ];
+                        panel.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(8.))
+                                .border_t_1()
+                                .border_color(rgb(t.edge))
+                                .pt(px(10.))
+                                .children(actions.into_iter().map(
+                                    |(id, image, short, label, key, command)| {
+                                        let tip = if key.is_empty() {
+                                            label.to_owned()
+                                        } else {
+                                            format!("{label}   {key}")
+                                        };
+                                        let action =
+                                            button(cx, id, image, short, command, t, false)
+                                                .role(Role::Button)
+                                                .aria_label(label)
+                                                .tab_index(0)
+                                                .when(short.is_empty(), |s| {
+                                                    s.gap(px(0.)).w(px(40.)).px(px(0.))
+                                                })
+                                                .when(!short.is_empty(), |s| s.flex_1().px(px(8.)));
+                                        choice_hint(action, tip, t.scrim)
+                                    },
+                                )),
+                        )
+                    }),
             )
             .into_any_element()
     }
