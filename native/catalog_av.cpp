@@ -212,8 +212,9 @@ void catalog_av(Catalog& c) {
             CString deviceId,deviceName;renderer->GetDeviceId(deviceId,deviceName);
             if(devices.empty())devices.push_back({L"System default",L""});
             auto it=std::find_if(devices.begin(),devices.end(),[&](const auto& device){return device.deviceId==deviceId;});
-            if(it==devices.end()){devices.push_back({L"Unavailable: "+deviceName,deviceId});it=std::prev(devices.end());}
-            int current=int(it-devices.begin());Catalog::Labels labels;for(auto& device:devices)labels.push_back(device.deviceName);
+            bool unavailable=it==devices.end();
+            if(unavailable){devices.push_back({deviceName,deviceId});it=std::prev(devices.end());}
+            int current=int(it-devices.begin());Catalog::Labels labels;for(auto& device:devices)labels.push_back(device.deviceName);if(unavailable)labels.back()=L"Unavailable: "+deviceName;
             c.choice(L"av.mar_device",L"Sound device",current,0,labels,[renderer,apply,devices](int v){return apply(renderer->SetDeviceId(devices[v].deviceId,devices[v].deviceName));});
             c.choice(L"av.mar_mode",L"WASAPI mode",renderer->GetWasapiMode(),MODE_WASAPI_SHARED,{L"Shared",L"Exclusive"},[renderer,apply](int v){return apply(renderer->SetWasapiMode(v));});
             c.choice(L"av.mar_method",L"WASAPI method",renderer->GetWasapiMethod(),EVENT,{L"Event",L"Push"},[renderer,apply](int v){return apply(renderer->SetWasapiMethod(v));});
