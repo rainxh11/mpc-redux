@@ -84,9 +84,13 @@ The stock 1.9.3 player left fullscreen and paused on unassigned Escape. The 0.1.
 
 The GPUI transport reads the same DXVAState flag as the native MPC-BE toolbar. On an AMD Radeon RX 7900 GRE with the same renderer and H.264 clip, the GPUI capture had 0 mint chip pixels with hardware decoding disabled and 1,085 with hardware decoding enabled. Switching to FFV1, the supplied 4K HEVC sample, FFV1 again and the original H.264 clip produced 0, 1,085, 0 and 1,085 respectively. CC remained visible at 181 bright pixels throughout. The GPUI layout test checks alignment, spacing, subtitle clicks and the compact breakpoint. All 97 workspace tests and 32 overlapping native-feature tests passed. The eight-area evaluation remained at 8.
 
+## Windows media input, 2026-12-27
+
+The linked player at `c8e8eb0` received a Windows file drop for `試験 #1.TORRENT` and failed to contact the fixture tracker within 12 seconds. The player interpreted the hash as a URL fragment in a local filename. After restricting fragment removal to web links, the same drop opened automatically, jumped from 614 ms to 100,000 ms and advanced to 100,598 ms during the download. GPUI also read a quoted HTTPS link, a magnet URI and two Unicode paths from the Windows clipboard on a separate noninteractive window station.
+
 ## Remaining checks
 
-Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Explorer drag-and-drop, system clipboard paste, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
+Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
 
 ## Reproduction
 

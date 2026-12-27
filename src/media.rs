@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 pub fn http(source: &str) -> bool {
-    let lower = source.to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    source.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    })
 }
 
 pub fn direct_download(source: &str) -> bool {
@@ -33,12 +34,20 @@ pub fn is_archive(source: &str) -> bool {
 }
 
 pub fn is_torrent(source: &str) -> bool {
-    let path = source
-        .split(['?', '#'])
+    if source
+        .split('?')
         .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    path == "magnet:" || path.ends_with(".torrent")
+        .is_some_and(|s| s.eq_ignore_ascii_case("magnet:"))
+    {
+        return true;
+    }
+    // A '#' in a local file or folder name is literal, even before the extension.
+    let path = if http(source) {
+        source.split(['?', '#']).next().unwrap_or_default()
+    } else {
+        source
+    };
+    path.to_ascii_lowercase().ends_with(".torrent")
 }
 
 /// Explorer offers a file list. Copy as path produces one quoted path per line.
@@ -322,6 +331,11 @@ mod playback {
         assert!(!direct_download("https://media.local/film.torrent"));
         assert!(is_torrent("MAGNET:?xt=urn:btih:aa"));
         assert!(is_torrent("https://localhost/file.TORRENT?t=7"));
+        assert!(is_torrent("http://localhost/file.torrent#part"));
+        assert!(is_torrent(r"C:\試験 #1.TORRENT"));
+        assert!(is_torrent(r"\\server\share #2\movie.torrent"));
+        assert!(!is_torrent(r"C:\movie.torrent#1.mkv"));
+        assert!(!is_torrent("https://localhost/movie.mp4#file.torrent"));
         assert!(!is_torrent(
             "https://localhost/movie.mp4?file=other.torrent"
         ));

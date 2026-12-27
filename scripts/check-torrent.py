@@ -4,6 +4,8 @@ Requires Windows, ffmpeg, and the already-built target/player/MPC-REDUX.exe.
 The fixture, tracker, seed, profile and downloads are temporary. All desktop
 messages target windows owned by the child player; no global input is used.
 """
+import ctypes
+import ctypes.wintypes as wt
 import hashlib
 import math
 import os
@@ -146,6 +148,39 @@ def serve(root, data, info):
     return torrent, seed, tracker
 
 
+def drop_files(ui, proc, paths):
+    """Send the same Unicode DROPFILES payload as a Windows file drop."""
+    owner = wt.DWORD()
+    USER.GetWindowThreadProcessId(wt.HWND(ui), ctypes.byref(owner))
+    if owner.value != proc.pid or owner.value == os.getpid():
+        raise RuntimeError("Expected a window owned by the test player")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GlobalAlloc.argtypes = [wt.UINT, ctypes.c_size_t]
+    kernel.GlobalAlloc.restype = wt.HGLOBAL
+    kernel.GlobalLock.argtypes = [wt.HGLOBAL]
+    kernel.GlobalLock.restype = wt.LPVOID
+    kernel.GlobalUnlock.argtypes = [wt.HGLOBAL]
+    kernel.GlobalFree.argtypes = [wt.HGLOBAL]
+    payload = struct.pack("<IiiII", 20, 80, 80, 0, 1)
+    payload += ("\0".join(map(str, paths)) + "\0\0").encode("utf-16-le")
+    handle = kernel.GlobalAlloc(0x42, len(payload))
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        addr = kernel.GlobalLock(handle)
+        if not addr:
+            raise ctypes.WinError(ctypes.get_last_error())
+        ctypes.memmove(addr, payload, len(payload))
+        kernel.GlobalUnlock(handle)
+        post = ctypes.WinDLL("user32", use_last_error=True).PostMessageW
+        post.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        if not post(ui, 0x233, handle, 0):  # WM_DROPFILES
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        # Windows marshals a separate copy for the receiving process.
+        kernel.GlobalFree(handle)
+
+
 def check_delayed_seek(player):
     with tempfile.TemporaryDirectory(prefix="redux-slow-peer-") as temp:
         root = Path(temp)
@@ -177,7 +212,8 @@ def check_delayed_seek(player):
         proc = None
         try:
             env = dict(os.environ, TEMP=temp, TMP=temp, LOCALAPPDATA=temp)
-            proc = subprocess.Popen([str(exe), "/new", str(torrent)], cwd=temp, env=env)
+            torrent = torrent.rename(root / "\u8a66\u9a13 #1.TORRENT")
+            proc = subprocess.Popen([str(exe), "/new"], cwd=temp, env=env)
 
             def position():
                 assert proc.poll() is None, f"Player exited with {proc.returncode}"
@@ -192,6 +228,12 @@ def check_delayed_seek(player):
                 return next((h for h, c, _ in windows(proc.pid) if c == cls), None)
 
             ui = wait_for(lambda: window("Zed::Window"), 30)
+            time.sleep(.5)
+            drop_files(ui, proc, [torrent])
+            try:
+                wait_for(lambda: tracker.announces, 12)
+            except TimeoutError as e:
+                raise AssertionError("Dropped torrent never reached the local tracker") from e
             frame = wait_for(lambda: window("MPC-BE"), 60)
             start = wait_for(lambda: (p if (p := position()) > 500 else None), 30)
             assert start < 10000
