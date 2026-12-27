@@ -14,9 +14,20 @@
 
 ![Canopy theme with the playback controls over a forest scene in Princess Mononoke](docs/screenshots/canopy-play.jpg)
 
-Open a local movie, paste a link, or drop an archive onto the player. MPC-REDUX keeps MPC-BE’s native playback engine, decoders, filters and subtitle renderer in the same executable. The English interface includes ten themes, searchable settings and a timeline that shows which parts of a video are ready to play.
+## Install with Scoop
+
+With [Scoop](https://scoop.sh/) installed on Windows x64, run these commands in PowerShell to add the project bucket and install MPC-REDUX.
+
+```powershell
+scoop bucket add mpc-redux https://github.com/rainxh11/mpc-redux
+scoop install mpc-redux/mpc-redux
+```
+
+Launch **MPC-REDUX** from the Start menu or run `mpc-redux`. Update with `scoop update mpc-redux`.
 
 ## Get started
+
+Open a local movie, paste a link, or drop an archive onto the player. MPC-REDUX keeps MPC-BE’s native playback engine, decoders, filters and subtitle renderer in the same executable. The English interface includes ten themes, searchable settings and a timeline that shows which parts of a video are ready to play.
 
 Choose a Windows x64 package from [Releases](https://github.com/rainxh11/mpc-redux/releases).
 
@@ -33,17 +44,6 @@ Get-ChildItem MPC-REDUX-0.1.1-*.zip, MPC-REDUX-0.1.1-*.exe |
 ```
 
 Press **Ctrl+Q** to open a file, **Space** to pause, **Enter** to toggle fullscreen and **Ctrl+G** to jump to a time or frame. Right-click the video for playback tools. **Alt+Enter** is disabled.
-
-### Install with Scoop
-
-Add the project bucket once, then install MPC-REDUX on Windows x64.
-
-```powershell
-scoop bucket add mpc-redux https://github.com/rainxh11/mpc-redux
-scoop install mpc-redux/mpc-redux
-```
-
-The [Scoop manifest](bucket/mpc-redux.json) downloads the portable ZIP from GitHub Releases and verifies its SHA-256 checksum. Launch **MPC-REDUX** from the Start menu or run `mpc-redux "C:\Videos\movie.mkv"`. Use `scoop update mpc-redux` to upgrade and `scoop uninstall mpc-redux` to remove the player.
 
 ## Added features
 
