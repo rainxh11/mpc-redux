@@ -35,6 +35,12 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 
 See [settings storage and TOML migration](config-toml.md) for the application-directory profile options and migration considerations.
 
+### Open files from Explorer
+
+In **Settings → Player → Formats**, choose **Open settings as administrator** if prompted. Enable **Show in Open with** for the formats you want. BitTorrent, ZIP and RAR each have a separate switch and are excluded from bulk media registration. Choose **Open Windows default app settings** to make MPC-REDUX the default for a file type.
+
+After changing file icons or context menu actions, select **Apply shell integration settings**. **Remove all associations** also removes the three optional handlers. These actions affect machine-wide registration. The player leaves your Windows default app choices alone.
+
 ## Media and playback tools
 
 - Shift+F10 opens **File properties** for the current video. The tabs show file details, clip metadata, embedded resources when available, and a MediaInfo report for a file on disk. Select the document icon beside a playlist item to inspect it without starting playback. **Save as** exports attachment bytes or a UTF-16LE report.
@@ -103,7 +109,7 @@ python -B scripts/check-hotkeys.py
 python -B scripts/check-click-latency.py
 ```
 
-The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes actions under a temporary registry key, leaving Windows file associations unchanged.
+The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes every built-in extension under a temporary registry key, leaving Windows file associations unchanged. Set `$env:MPC_TEST_SECONDARY='1'` before running `smoke.py` to launch and verify the test windows on the secondary monitor.
 
 The click check times synchronous mouse-down handling and independently reads playback state through MPC-BE’s localhost status page before releasing the button. Use `--sample PATH` for a local video or `--baseline --player PATH` to measure an older build that waits for release.
 

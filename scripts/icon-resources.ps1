@@ -103,8 +103,9 @@ $source = [IO.File]::ReadAllText("$Original/PPageFormats.cpp")
 $source = $source.Replace('L"mpc-be64"', 'L"MPC-REDUX"').Replace('L"mpc-be"', 'L"MPC-REDUX"')
 $source = $source.Replace('L"MPC-BE"', 'L"MPC-REDUX"').Replace('\\Media\\MPC-BE\\', '\\Media\\MPC-REDUX\\')
 $source = $source.Replace('MPCBE.Autorun', 'MPC-REDUX.Autorun').Replace('MPCBEPlay', 'MPC-REDUXPlay')
-$first = $source.IndexOf('typedef int (*GetIconIndexFunc)')
-$last = $source.IndexOf('bool CPPageFormats::RegisterApp()', $first)
+$first = $source.IndexOf('bool CPPageFormats::IsRegistered(')
+$last = $source.IndexOf('static CStringW SystemPath()', $first)
+if ($first -lt 0 -or $last -le $first) { throw 'Missing format registration handlers' }
 $function = @"
 static int CanopyIconId(const CString& ext, filetype_t type)
 {
@@ -119,12 +120,27 @@ $($table -join [Environment]::NewLine)
     return $($byName.default_video);
 }
 
+static HKEY FileRegistrationRoot() { return HKEY_LOCAL_MACHINE; }
+#include "file_associations.inc"
+
+HRESULT CPPageFormats::RegisterUI()
+{
+    LPCWSTR uri = SysVersion::IsWin11orLater()
+        ? L"ms-settings:defaultapps?registeredAppMachine=MPC-REDUX"
+        : L"ms-settings:defaultapps";
+    return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL)) > 32
+        ? S_OK : E_FAIL;
+}
+
 "@
 $source = $source.Substring(0,$first) + $function + $source.Substring($last)
-$first = $source.IndexOf('// first look for the icon')
-$last = $source.IndexOf('if (ERROR_SUCCESS != key.Create(HKEY_CLASSES_ROOT, strProgID + L"\\DefaultIcon"))', $first)
-$replacement = 'AppIcon.Format(L"\"%s\",-%d", GetProgramPath().GetString(), CanopyIconId(ext, filetype));'
-$source = $source.Substring(0,$first) + $replacement + [Environment]::NewLine + "        " + $source.Substring($last)
+# Windows owns the default choice. The player only publishes available handlers.
+$first = $source.IndexOf('BOOL CPPageFormats::SetFileAssociation(')
+$last = $source.IndexOf('void GetUnRegisterExts(', $first)
+if ($first -lt 0 -or $last -le $first) { throw 'Missing legacy default association code' }
+$source = $source.Remove($first, $last - $first).Replace('#include "WindowsUserChoice.h"', '')
+$source = $source.Replace('static constexpr auto previousRegistration = L"PreviousRegistration";', '')
+Write-OverlayFile 'file_associations.inc' ([IO.File]::ReadAllText("$Root/native/file_associations.inc"))
 if ($source.Contains('mpciconlib')) { throw 'Unexpected external icon lookup' }
 # Keep the native format handler and the GPUI catalog on the same folder verbs.
 $first = $source.IndexOf('if (m_chContextDir.GetCheck() && !ShellExtExists())')

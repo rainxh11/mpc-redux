@@ -52,7 +52,9 @@ def main():
         assert resource(module, 210, c.c_wchar_p("FILE")) == (ROOT / "assets/logo.png").read_bytes()
         table = (app / "PPageFormats.cpp").read_text(encoding="utf8")
         assert "mpciconlib" not in table
-        assert "GetProgramPath().GetString(), CanopyIconId(ext, filetype)" in table
+        assert '#include "file_associations.inc"' in table
+        registration = (app / "file_associations.inc").read_text(encoding="utf8")
+        assert "GetProgramPath().GetString(), CanopyIconId(ext, filetype)" in registration
         mappings = {}
         for line in (ROOT / "native/file-icons.txt").read_text().splitlines():
             if line and not line.startswith("#"):

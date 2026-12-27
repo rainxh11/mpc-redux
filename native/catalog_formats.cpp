@@ -143,6 +143,18 @@ Filters::iterator findFilter(Filters& fs, const FilterOverride* f) {
  return std::find_if(fs.begin(), fs.end(), [f](const auto& p) { return p.get() == f; });
 }
 CString stale() { return L"The filter has changed; reopen this setting."; }
+// These inputs go through GPUI before the native graph can play them. Keep
+// them out of MPC's automatic directory scan and bulk media registration.
+struct StreamFormat { LPCWSTR ext, label; filetype_t type; };
+constexpr StreamFormat streamFormats[] = {
+ {L".torrent", L"BitTorrent files (.torrent)", TPlaylist},
+ {L".zip", L"ZIP archives (.zip)", TVideo},
+ {L".rar", L"RAR archives (.rar)", TVideo},
+};
+bool registerStreamFormat(StreamFormat fmt, const CAppSettings& s) {
+ return CPPageFormats::RegisterApp()
+     && CPPageFormats::RegisterExt(fmt.ext, fmt.label, fmt.type, false, s.bAssociatedWithIcons);
+}
 CString associate(CMediaFormatCategory& category, bool on, CAppSettings& s) {
  if (on && !CPPageFormats::RegisterApp()) return L"Could not register the application. Administrator privileges may be required.";
  CString exts = category.GetExtsWithPeriod(); int pos = 0; bool ok = true;
@@ -190,6 +202,12 @@ CString prop(FilterOverride* f, CWnd* owner) {
 }
 }
 
+bool canopy_unregister_stream_formats() {
+ bool ok = true;
+ for (const auto& fmt : streamFormats) ok = CPPageFormats::UnRegisterExt(fmt.ext) && ok;
+ return ok;
+}
+
 void catalog_formats(Catalog& c) {
  auto& s = c.s;
  c.group = L"Formats";
@@ -210,21 +228,47 @@ void catalog_formats(Catalog& c) {
   CString factory = i < c.defaults.m_Formats.size() ? c.defaults.m_Formats[i].GetExts() : fmt.GetBackupExts();
   c.text(id + L".extensions", L"Extensions", fmt.GetExts(), factory, [&s, i](CString v) { return changeExtensions(s.m_Formats[i],v,s); });
   c.action(id + L".reset", L"Restore default extensions", false, [&s, i]() { return changeExtensions(s.m_Formats[i],s.m_Formats[i].GetBackupExts(),s); });
-  c.toggle(id + L".association", L"Associate these extensions", associated(fmt), false, [&s, i](bool v) { return associate(s.m_Formats[i], v, s); });
+  c.toggle(id + L".association", L"Show in Open with", associated(fmt), false, [&s, i](bool v) { return associate(s.m_Formats[i], v, s); })
+    .help=L"Register MPC-REDUX for these extensions. Choose the default player in Windows Settings.";
  }
  c.group = L"Formats";
- c.action(L"formats.default_apps",L"Open Windows default app settings",false,[]() { HRESULT hr=CPPageFormats::RegisterUI(); return SUCCEEDED(hr) && hr!=S_FALSE ? CString() : CString(L"Register at least one format before opening Windows default app settings."); });
+ c.action(L"formats.default_apps",L"Open Windows default app settings",false,[]() { return SUCCEEDED(CPPageFormats::RegisterUI()) ? CString() : CString(L"Could not open Windows Settings."); });
+ for (const auto& fmt : streamFormats) {
+  c.toggle(CString(L"formats.open_with") + fmt.ext, fmt.label, CPPageFormats::IsRegistered(fmt.ext), false,
+   [fmt, &s](bool enabled) {
+    bool ok = enabled ? registerStreamFormat(fmt, s) : CPPageFormats::UnRegisterExt(fmt.ext);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    return ok ? CString() : CString(L"Unable to change Open with. Administrator privileges may be required.");
+   }).help = L"Show MPC-REDUX in Open with. This does not change the default app.";
+ }
  for (int mode = 0; mode < 4; ++mode) {
-  static const wchar_t* names[] = {L"Associate all formats",L"Associate video formats",L"Associate audio formats",L"Remove all associations"};
+  static const wchar_t* names[] = {L"Register all media formats",L"Register video formats",L"Register audio formats",L"Remove all associations"};
   CString id; id.Format(L"formats.bulk.%d", mode);
-  c.action(id, names[mode], true, [&s, mode]() { CString error; for (auto& f : s.m_Formats) if (mode == 0 || mode == 3 || (mode == 1 && f.GetFileType() == TVideo) || (mode == 2 && f.GetFileType() == TAudio)) { CString e = associate(f, mode != 3, s); if (!e.IsEmpty()) error = e; } return error; });
+  c.action(id, names[mode], true, [&s, mode]() {
+   CString error;
+   if (mode == 3 && !canopy_unregister_stream_formats()) error = L"Unable to remove some Open with entries.";
+   for (auto& f : s.m_Formats) if (mode == 0 || mode == 3 || (mode == 1 && f.GetFileType() == TVideo) || (mode == 2 && f.GetFileType() == TAudio)) {
+    CString e = associate(f, mode != 3, s);
+    if (!e.IsEmpty()) error = e;
+   }
+   return error;
+  });
  }
  c.toggle(L"formats.context.files",L"Show file context menu actions",s.bSetContextFiles,c.defaults.bSetContextFiles,[&s](bool v) { s.bSetContextFiles=v; return CString(); });
  c.toggle(L"formats.context.directories",L"Show folder context menu actions",s.bSetContextDir,c.defaults.bSetContextDir,[&s](bool v) { s.bSetContextDir=v; return CString(); });
  c.toggle(L"formats.icons",L"Use associated file icons",s.bAssociatedWithIcons,c.defaults.bAssociatedWithIcons,[&s](bool v) { s.bAssociatedWithIcons=v; return CString(); });
  c.action(L"formats.apply_shell",L"Apply shell integration settings",true,[&s]() {
   bool ok=true;
-  for (auto& fmt:s.m_Formats) if (associated(fmt) && !associate(fmt,true,s).IsEmpty()) ok=false;
+  for (const auto& fmt : streamFormats) {
+   if (CPPageFormats::IsRegistered(fmt.ext) && !registerStreamFormat(fmt,s)) ok=false;
+  }
+  for (auto& fmt:s.m_Formats) {
+   CString exts = fmt.GetExtsWithPeriod(); int pos = 0;
+   for (CString ext = exts.Tokenize(L" ", pos); !ext.IsEmpty(); ext = exts.Tokenize(L" ", pos)) {
+    if (CPPageFormats::IsRegistered(ext) && !CPPageFormats::RegisterExt(ext, fmt.GetDescription(),
+        fmt.GetFileType(), s.bSetContextFiles, s.bAssociatedWithIcons)) ok=false;
+   }
+  }
   CRegKey key;
   if (CPPageFormats::ShellExtExists()) {
    for (HKEY root : {HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE}) {

@@ -225,9 +225,17 @@ On the secondary monitor, the same player received a magnet at 12,017 ms, advanc
 
 The check sends the same WM_COPYDATA payload as the Windows client directly to its own test process. It does not exercise Explorer registration or discovery of another process. Fresh fullscreen startup, Space, Escape, media buttons, IME, custom bindings and 30 mouse-down transitions also passed. The workspace suite passed 112 tests and the overlapping native-feature suite passed 39. Formatting, native compilation and all eight evaluation areas passed.
 
+### Explorer file handlers
+
+The generated player now advertises its executable and embedded icons through Open with and Windows application capabilities. The settings catalog offers separate switches for torrent, ZIP and RAR files. Removing handlers checks the installed command path before deleting a class.
+
+The isolated registry test registered and removed 142 extensions from 55 native format groups and the three new switches. It preserved the existing default, a competing Open with entry and another installation's command. The resource check verified 773 icon frames in the linked player. No system associations were changed.
+
+On the secondary display the smoke check found 1,343 settings, including the new format controls, and matched 192 default command assignments. Tool windows, pinned dialogs, playlist selection, WinLIRC and both HTTP transfers passed. The workspace suite passed 112 tests and the overlapping native suite passed 39. Formatting, the native-feature check and all eight evaluation areas passed.
+
 ## Remaining checks
 
-Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
+Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
 
 ## Reproduction
 

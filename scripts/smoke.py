@@ -115,7 +115,7 @@ def check_dialog_order(folder, clip):
     profile = folder / "MPC-REDUX.ini"
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
     for pinned in [1, 0]:
-        profile.write_text(f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\nOnTop={pinned}\n", encoding="utf-16")
+        profile.write_text(f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}OnTop={pinned}\n", encoding="utf-16")
         proc = subprocess.Popen([str(folder / "MPC-REDUX.exe"), "/new", str(clip)], cwd=folder, env=env)
         try:
             def find(query):
@@ -125,11 +125,13 @@ def check_dialog_order(folder, clip):
             topmost = lambda h: bool(USER.GetWindowLongW(h, -20) & 8)
             time.sleep(.4)
             assert topmost(player) == bool(pinned), (pinned, windows(proc.pid))
+            check_display(player, frame)
             for cmd, name in [(815, "Settings"), (943, "About MPC-REDUX")]:
                 for repeat in range(2):
                     USER.PostMessageW(frame, 0x111, cmd, 0)
                     dialog = wait_for(lambda: find(lambda cls, title: cls == "Zed::Window" and title == name))
                     time.sleep(.5)
+                    check_display(dialog)
                     assert USER.GetWindow(dialog, 4) == player, f"{name} has the wrong owner"
                     assert topmost(dialog) == bool(pinned), f"{name} has the wrong z-order band"
                     ordered = [h for h, cls, title in windows(proc.pid)]
@@ -152,6 +154,7 @@ def check_dialog_order(folder, clip):
                 USER.PostMessageW(frame, 0x111, cmd, 0)
                 handle = wait_for(lambda: find(lambda cls, title: cls == "Zed::Window" and title == name))
                 assert dialogs.setdefault(name, handle) == handle
+                check_display(handle)
                 wait_for(lambda: windows(proc.pid)[0][0] == handle)
                 assert topmost(handle) == bool(pinned)
             for mode in [1 - pinned, pinned]:
@@ -169,6 +172,7 @@ def check_dialog_order(folder, clip):
                 wait_for(lambda: dimensions(player) != before)
                 time.sleep(.5)
                 monitor = lambda handle: USER.MonitorFromWindow(handle, 2)
+                check_display(player)
                 for cmd, name in [(815, "Settings"), (943, "About MPC-REDUX")]:
                     USER.PostMessageW(frame, 0x111, cmd, 0)
                     dialog = wait_for(lambda: find(lambda cls, title: cls == "Zed::Window" and title == name))
@@ -199,7 +203,7 @@ def check_tool_windows(folder, clip, initial):
     commands = [(823, "Subtitle resync"), (825, "Capture"), (826, "Shader editor")]
     bindings = "".join(f'CommandMod{i}={cmd} 3 {0x79+i:x} "" 5 0 0 0\n'
                        for i, (cmd, _) in enumerate(commands))
-    profile.write_text(initial + "[Settings]\nOnTop=1\n[Commands2]\n" + bindings, encoding="utf-16")
+    profile.write_text(initial + "OnTop=1\n[Commands2]\n" + bindings, encoding="utf-16")
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
     proc = subprocess.Popen([str(folder / "MPC-REDUX.exe"), "/new", str(clip)], cwd=folder, env=env)
     try:
@@ -213,6 +217,7 @@ def check_tool_windows(folder, clip, initial):
         for i, (cmd, name) in enumerate(commands):
             USER.PostMessageW(player, 0x100, 0x79 + i, 1)
             dialog = wait_for(lambda: find(name))
+            check_display(player, frame, dialog)
             wait_for(lambda: windows(proc.pid)[0][0] == dialog)
             assert USER.GetWindow(dialog, 4) == player, name
             assert USER.GetWindowLongW(dialog, -20) & 8, name
@@ -224,6 +229,7 @@ def check_tool_windows(folder, clip, initial):
                 for msg in (0x200, 0x201, 0x202):
                     USER.PostMessageW(dialog, msg, int(msg == 0x201), point)
                 settings = wait_for(lambda: find("Settings"))
+                check_display(settings)
                 wait_for(lambda: windows(proc.pid)[0][0] == settings)
                 assert USER.GetWindow(settings, 4) == player, "Settings was owned by Capture"
             USER.PostMessageW(frame, 0x111, cmd, 0)
@@ -259,6 +265,7 @@ def check_playlist(folder, clip, initial):
             return next((h for h, cls, title in windows(proc.pid)
                          if cls == "Zed::Window" and name in title and title.endswith("MPC-REDUX")), None)
         hwnd = wait_for(lambda: player(clip.name))
+        check_display(hwnd)
         time.sleep(.5)
         USER.PostMessageW(hwnd, 0x100, 0x7B, 1)
         time.sleep(.6)
@@ -325,6 +332,11 @@ def verify_settings(path):
     assert all(len(row) == 5 for row in rows)
     assert len({row[1] for row in rows}) == len(rows), "Duplicate setting IDs"
     assert all(row[1] != "catalog.retry" for row in rows)
+    entries = {row[1].removeprefix("catalog."): row[3] for row in rows if row[2] == "Formats"}
+    for extension in ("torrent", "zip", "rar"):
+        assert f".{extension}" in entries[f"formats.open_with.{extension}"]
+    assert "formats.default_apps" in entries and "formats.icons" in entries
+    assert any(key.endswith(".association") and value == "Show in Open with" for key, value in entries.items())
     pages = {
         "Player": ["Player", "Formats", "Mouse", "Logo", "Interface", "On-screen display", "Window size", "History"],
         "Playback": ["Playback", "DVD", "Downloads", "Archive playback"],
@@ -361,7 +373,7 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False, link_field=
     if link_field:
         profile = folder / "MPC-REDUX.ini"
         backup = profile.read_bytes()
-        profile.write_text('; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\n[Commands2]\nCommandMod0=800 3 7b "" 5 0 0 0\n',
+        profile.write_text(f'; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\n[Commands2]\nCommandMod0=800 3 7b "" 5 0 0 0\n',
                            encoding="utf-16")
     else:
         args.append(str(source))
@@ -377,6 +389,7 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False, link_field=
             dialog = wait_for(lambda: next((h for h, cls, title in windows(proc.pid)
                                             if cls == "Zed::Window" and title == "Open media"), None))
             assert USER.GetWindow(dialog, 4) == ui
+            check_display(ui, dialog)
             time.sleep(.4)
             for ch in source:
                 USER.PostMessageW(dialog, 0x102, ord(ch), 1)
@@ -390,6 +403,7 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False, link_field=
             if any(name == "MPC-BE" for _, name, _ in found):
                 return next((h for h, name, title in found if name == "Zed::Window" and title.endswith("MPC-REDUX") and title != "MPC-REDUX"), None)
         hwnd = wait_for(playing, timeout)
+        check_display(hwnd)
         if link_field:
             assert dimensions(hwnd) == before, "Submitting a link toggled fullscreen"
             print("HTTP link entered through the GPUI field started playback")
@@ -410,6 +424,7 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False, link_field=
                 wait_for(lambda: dimensions(hwnd) == original)
             USER.PostMessageW(hwnd, 0x319, hwnd, 27 << 16)  # WM_APPCOMMAND, Help
             options = wait_for(lambda: next((h for h, _, title in windows(proc.pid) if title == "Settings"), None))
+            check_display(options)
             USER.PostMessageW(options, 16, 0, 0)
             wait_for(lambda: not USER.IsWindow(options))
             USER.PostMessageW(hwnd, 0x104, 13, (1 << 29) | 1)  # Alt+Enter
@@ -419,6 +434,7 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False, link_field=
         time.sleep(0.4)
         USER.PostMessageW(hwnd, 0x100, 13, 1)
         wait_for(lambda: dimensions(hwnd)[0] > original[0])
+        check_display(hwnd)
         time.sleep(0.4)
         USER.PostMessageW(hwnd, 0x100, 13, 1)
         wait_for(lambda: dimensions(hwnd) == original)
@@ -432,6 +448,7 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False, link_field=
         else:
             USER.PostMessageW(hwnd, 0x100, 0x60 if remote else 79, 1)  # Keypad 0 or O
         settings = wait_for(lambda: next((h for h, _, title in windows(proc.pid) if title == "Settings"), None))
+        check_display(hwnd, settings)
         assert not any(title=="Options" for _,_,title in windows(proc.pid))
         verify_settings(report)
         USER.PostMessageW(settings, 16, 0, 0)
@@ -498,7 +515,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="canopy-check-") as temp:
         folder = Path(temp)
         shutil.copy2(ROOT / "target/player/MPC-REDUX.exe", folder)
-        (folder / "MPC-REDUX.ini").write_text("; MPC-BE\n[Audio]\nMute=1\n", encoding="utf-16")
+        (folder / "MPC-REDUX.ini").write_text(
+            f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}", encoding="utf-16")
         (folder / "MPC-REDUX").mkdir()
         (folder / "MPC-REDUX/downloads.json").write_text(json.dumps({"connections": 3, "folder": str(folder / "downloads")}))
         clip = folder / "clip.mkv"
@@ -515,7 +533,7 @@ def main():
             remote.bind(("127.0.0.1", 0))
             remote.listen()
             remote.settimeout(8)
-            profile.write_text(initial + "[Settings]\nUseWinLirc=1\n"
+            profile.write_text(initial + "UseWinLirc=1\n"
                 f"WinLircAddr=127.0.0.1:{remote.getsockname()[1]}\n"
                 '[Commands2]\nCommandMod0=830 b d "REDUX_FULLSCREEN" 2 3 0 3\n'
                 'CommandMod1=815 3 60 "" 5 0 27 0\n'
@@ -527,7 +545,7 @@ def main():
             run_player(folder, clip, remote=remote)
             print("WinLIRC, repeat, media key, keypad and accelerator profile restart passed")
         profile.write_text(initial, encoding="utf-16")
-        profile.write_text(initial + "[Settings]\nWindowModeStartup=2\nSpecifiedWindowSize=900;560\n"
+        profile.write_text(initial + "WindowModeStartup=2\nSpecifiedWindowSize=900;560\n"
                            "[Mouse]\nButtonMiddle=815;0;0;0\n", encoding="utf-16")
         run_player(folder, clip, mouse=True)
         saved = profile.read_text(encoding="utf-8-sig").splitlines()

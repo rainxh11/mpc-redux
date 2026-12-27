@@ -161,6 +161,11 @@ Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*
 $header = [IO.File]::ReadAllText("$original/mplayerc.h")
 Write-OverlayFile 'mplayerc.h' ($header.Replace('virtual BOOL InitInstance();','virtual BOOL InitInstance(); virtual int Run() override;'))
 $cpp = [IO.File]::ReadAllText("$original/mplayerc.cpp")
+$cpp = $cpp.Replace('if (m_s.nCLSwitches & CLSW_UNREGEXT) {', 'if (m_s.nCLSwitches & CLSW_UNREGEXT) {
+        if (IsUserAdmin()) {
+            extern bool canopy_unregister_stream_formats();
+            canopy_unregister_stream_formats();
+        }')
 $cpp = $cpp -replace '(?m)^\s*\{ID_LANGUAGE_(?!ENGLISH).+?,\s*$',''
 $cpp = $cpp -replace 'pFrame->ShowWindow\(.+?;','pFrame->ShowWindow(SW_HIDE);'
 $cpp = $cpp.Replace('pFrame->SetDefaultFullscreenState();','').Replace('SendCommandLine(m_pMainWnd->m_hWnd);','').Replace('pFrame->SetFocus();','')
@@ -428,6 +433,7 @@ $osd = $osd.Replace('//m_MemDC.BeginPath();','rectMessages.OffsetRect(0, ScaleY(
 $osd = $osd.Replace('m_MainWndRect.top + 10, rectMessages.Width()', 'm_MainWndRect.top + 10 + ScaleY(50), rectMessages.Width()')
 Write-OverlayFile 'OSD.cpp' $osd
 $project = [IO.File]::ReadAllText("$original/mpc-be.vcxproj")
+$project = $project.Replace('<ClCompile Include="WindowsUserChoice.cpp" />','')
 $project = $project.Replace('<ClCompile Include="AboutDlg.cpp" />','<ClCompile Include="host.cpp" /><ClCompile Include="bridge.cpp" /><ClCompile Include="options.cpp" /><ClCompile Include="AboutDlg.cpp" />')
 foreach ($dialog in 'PlaylistNameDlg','ShaderNewDlg','AboutDlg','GoToDlg','FavoriteOrganizeDlg','PPageSheet','PPageFileMediaInfo','MediaTypesDlg','TunerScanDlg','ShaderCombineDlg','PnSPresetsDlg','FavoriteAddDlg','HistoryDlg','PPageFileInfoSheet','CmdLineHelpDlg','SaveTaskDlg','SaveFFmpegDialog','ThumbsTaskDlg','SaveImageDialog','SaveTextFileDialog','OpenDlg') {
     $project = $project.Replace('<ClCompile Include="' + $dialog + '.cpp" />','')
