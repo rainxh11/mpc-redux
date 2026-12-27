@@ -10,6 +10,7 @@ use std::time::Instant;
 mod bulk;
 #[cfg(all(windows, not(test)))]
 mod capture;
+mod dialog;
 pub(super) mod editor;
 mod groups;
 mod palette;
@@ -75,11 +76,23 @@ pub fn open(store: Entity<Store>, cx: &mut App) -> anyhow::Result<()> {
 }
 
 pub fn open_page(store: Entity<Store>, page: Page, cx: &mut App) -> anyhow::Result<()> {
+    open_page_for(store, page, None, cx)
+}
+
+fn open_page_for(
+    store: Entity<Store>,
+    page: Page,
+    owner: Option<dialog::DialogOwner>,
+    cx: &mut App,
+) -> anyhow::Result<()> {
     if let Some(handle) = store.read(cx).window
         && handle
             .update(cx, |this, window, cx| {
                 if this.page != page {
                     this.navigate(page, window, cx);
+                }
+                if let Some(owner) = owner {
+                    owner.attach(window, cx);
                 }
                 window.activate_window();
             })
@@ -115,6 +128,9 @@ pub fn open_page(store: Entity<Store>, page: Page, cx: &mut App) -> anyhow::Resu
     }
     let root = store.clone();
     let task = cx.open_window(options, move |window, cx| {
+        if let Some(owner) = owner {
+            owner.attach(window, cx);
+        }
         let page = root.read(cx).prefs.page;
         cx.new(|cx| Settings::new(root, page, window, cx))
     });

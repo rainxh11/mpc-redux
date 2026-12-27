@@ -326,6 +326,9 @@ impl Player {
     }
     fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let active = w.is_window_active();
+        if !self.services.prefs.read(cx).is_open(cx) {
+            self.services.engine.release_settings();
+        }
         if self.was_active && !active {
             self.press = None;
             self.right_button = false;
@@ -632,7 +635,9 @@ impl Player {
                 Action::More => self.show(Panel::More, w, cx),
                 Action::Settings => {
                     self.refresh(true, cx);
-                    if let Err(e) = prefs::open(self.services.prefs.clone(), cx) {
+                    if let Err(e) =
+                        Store::dialog_owner(w).open_settings(self.services.prefs.clone(), None, cx)
+                    {
                         self.error = e.to_string()
                     }
                 }
@@ -651,11 +656,13 @@ impl Player {
             },
             Command::Page(page) => {
                 self.refresh(true, cx);
-                if let Err(e) = prefs::open_page(self.services.prefs.clone(), page, cx) {
+                if let Err(e) =
+                    Store::dialog_owner(w).open_settings(self.services.prefs.clone(), Some(page), cx)
+                {
                     self.error = e.to_string()
                 }
             }
-            Command::About => about::open(self.services.prefs.clone(), cx),
+            Command::About => about::open(self.services.prefs.clone(), w, cx),
             Command::Link => self.open(self.link.read(cx).content.clone()),
             Command::Show(p) => self.show(p, w, cx),
             Command::File(sub) => self.pick(sub, cx),

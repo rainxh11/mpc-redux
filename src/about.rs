@@ -37,10 +37,14 @@ impl Entry {
     }
 }
 
-pub(super) fn open(store: Entity<Store>, cx: &mut App) {
+pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) {
+    let owner = Store::dialog_owner(player);
     if let Some(handle) = cx.windows().iter().find_map(|w| w.downcast::<About>())
         && handle
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |_, window, cx| {
+                owner.attach(window, cx);
+                window.activate_window();
+            })
             .is_ok()
     {
         return;
@@ -64,8 +68,11 @@ pub(super) fn open(store: Entity<Store>, cx: &mut App) {
         }),
         ..Default::default()
     };
-    cx.open_window(options, move |w, cx| cx.new(|cx| About::new(store, w, cx)))
-        .detach_and_log_err(cx);
+    cx.open_window(options, move |w, cx| {
+        owner.attach(w, cx);
+        cx.new(|cx| About::new(store, w, cx))
+    })
+    .detach_and_log_err(cx);
 }
 
 struct About {
