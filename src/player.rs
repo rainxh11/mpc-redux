@@ -89,6 +89,27 @@ impl Panel {
     }
 }
 
+fn flybar_available(state: &State, fullscreen: bool) -> bool {
+    state.flybar_enabled != 0 && state.load == 2 && (fullscreen || state.caption_mode >= 2)
+}
+
+fn toggle_maximize(w: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync};
+
+    // GPUI's Windows zoom_window only requests SW_MAXIMIZE. Client buttons
+    // don't receive the native caption button's automatic restore behavior.
+    if w.is_maximized()
+        && let Ok(RawWindowHandle::Win32(handle)) =
+            HasWindowHandle::window_handle(w).map(|h| h.as_raw())
+    {
+        // SAFETY: the HWND belongs to this live GPUI window.
+        unsafe { ShowWindowAsync(handle.hwnd.get() as _, SW_RESTORE) };
+    } else {
+        w.zoom_window();
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Opening {
     #[default]
@@ -211,6 +232,8 @@ struct Player {
     error: String,
     last_input: Instant,
     last_mouse: Point<Pixels>,
+    flybar_hovered: bool,
+    pending_flybar_tab: Option<bool>,
     pending_click: Option<Instant>,
     diagnostics: Vec<(String, String)>,
     next_diagnostics: Option<Instant>,
@@ -273,6 +296,8 @@ impl Player {
             error: String::new(),
             last_input: Instant::now(),
             last_mouse: point(px(0.), px(0.)),
+            flybar_hovered: false,
+            pending_flybar_tab: None,
             pending_click: None,
             diagnostics: vec![],
             next_diagnostics: None,
@@ -313,6 +338,21 @@ impl Player {
         self.force_hide = false;
         self.last_input = Instant::now();
         self.hidden = false;
+    }
+    fn flybar_visible(&self, state: &State, w: &Window, cx: &App) -> bool {
+        flybar_available(state, w.is_fullscreen())
+            && !self.force_hide
+            && self.panel == Panel::None
+            && self.error.is_empty()
+            && self.message.is_empty()
+            && (state.flybar_pinned != 0
+                || self.flybar_hovered && w.is_window_hovered()
+                || w.last_input_was_keyboard()
+                    && (self.pending_flybar_tab.is_some()
+                        || self
+                            .overlay
+                            .flybar_focus_handle()
+                            .is_some_and(|f| f.contains_focused(w, cx))))
     }
     fn reset_opening(&mut self) {
         self.session.reset();
@@ -795,14 +835,30 @@ impl Player {
                 && self.message.is_empty()
                 && !self.overlay.busy()
                 && (w.is_fullscreen() && next.show_bars == 0 || idle);
-        if hide && (w.is_fullscreen() || next.hide_cursor != 0) && active {
+        // Windows reports mouse leave via the window hover flag, even when
+        // the last hitbox was an occluding button. Require fresh movement on open.
+        if opened || !w.is_window_hovered() || !flybar_available(&next, w.is_fullscreen()) {
+            dirty |= std::mem::take(&mut self.flybar_hovered);
+        }
+        let flybar = self.flybar_visible(&next, w, cx);
+        if hide
+            && (w.is_fullscreen() || next.hide_cursor != 0)
+            && active
+            && !(flybar && self.flybar_hovered)
+        {
             self.services.engine.hide_cursor();
         }
         if self.hidden != hide {
             self.hidden = hide;
             dirty = true;
         }
-        if self.state != next && (!hide || self.state.load != next.load) {
+        if self.state != next
+            && (!hide
+                || self.state.load != next.load
+                || self.state.flybar_enabled != next.flybar_enabled
+                || self.state.flybar_pinned != next.flybar_pinned
+                || self.state.caption_mode != next.caption_mode)
+        {
             dirty = true;
         }
         self.state = next;
@@ -1084,7 +1140,13 @@ impl Player {
                         w.minimize_window()
                     }
                 }
-                Action::Maximize => w.zoom_window(),
+                Action::Properties => return self.dispatch(Command::Properties(None), w, cx),
+                Action::ToggleFlybarPin => self.services.engine.toggle_flybar_pin(),
+                Action::Maximize if w.is_fullscreen() => {
+                    w.toggle_fullscreen();
+                    w.on_next_frame(|w, _| toggle_maximize(w));
+                }
+                Action::Maximize => toggle_maximize(w),
                 Action::Fullscreen => w.toggle_fullscreen(),
                 Action::Close => w.remove_window(),
                 Action::Preview(_) => unreachable!(),

@@ -166,11 +166,85 @@ pub(super) fn gpu_chip(m: &Model) -> impl IntoElement {
         .child("GPU")
 }
 
+const FLYBAR_TARGET: f32 = 36.;
+const FLYBAR_GAP: f32 = 8.;
+const FLYBAR_PAD: f32 = 4.;
+const FLYBAR_WIDTH: f32 = 7. * FLYBAR_TARGET + 2. * (FLYBAR_GAP + FLYBAR_PAD);
+pub(super) const FLYBAR_RIGHT_SPACE: f32 = FLYBAR_WIDTH + 12.;
+
+pub(super) fn flybar(
+    m: &Model,
+    layout: Layout,
+    focus: &FocusHandle,
+    dispatch: &Dispatch,
+) -> Stateful<Div> {
+    use super::Action::*;
+    let opacity = if m.reduce_transparency { 1. } else { 0.9 };
+    let mut row = div()
+        .id("flybar")
+        .debug_selector(|| "flybar".to_owned())
+        .role(Role::Toolbar)
+        .accessibility_id("flybar")
+        .aria_label("Flybar")
+        .tab_group()
+        .track_focus(focus)
+        .on_key_down(consume_activation)
+        .absolute()
+        .left(px(layout.width - FLYBAR_RIGHT_SPACE))
+        .top(px(4.))
+        .w(px(FLYBAR_WIDTH))
+        .h(px(FLYBAR_TARGET + 2. * FLYBAR_PAD))
+        .flex()
+        .items_center()
+        .p(px(FLYBAR_PAD - 1.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(white().opacity(0.14))
+        .bg(rgb(m.scrim).opacity(opacity))
+        .occlude()
+        .on_any_mouse_down(|_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        });
+    for action in [
+        ToggleFlybarPin,
+        Settings,
+        Properties,
+        Fullscreen,
+        Minimize,
+        Maximize,
+        Close,
+    ] {
+        if matches!(action, Settings | Fullscreen) {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .w(px(FLYBAR_GAP))
+                    .flex()
+                    .justify_center()
+                    .child(div().w(px(1.)).h(px(18.)).bg(white().opacity(0.14))),
+            );
+        }
+        row = row.child(icon_button(action, m, layout, dispatch, true));
+    }
+    row
+}
+
 pub(super) fn button(
     action: Action,
     m: &Model,
     layout: Layout,
     dispatch: &Dispatch,
+) -> Stateful<Div> {
+    icon_button(action, m, layout, dispatch, false)
+}
+
+fn icon_button(
+    action: Action,
+    m: &Model,
+    layout: Layout,
+    dispatch: &Dispatch,
+    flybar: bool,
 ) -> Stateful<Div> {
     use super::Action::*;
     let playlist = m.chapters.is_empty();
@@ -216,6 +290,9 @@ pub(super) fn button(
         Fullscreen if m.fullscreen => ("exit-fullscreen", "Exit fullscreen", "Enter", false),
         Fullscreen => ("fullscreen", "Fullscreen", "Enter", false),
         Subtitles => ("subtitles", "Subtitles", "", false),
+        ToggleFlybarPin if m.flybar_pinned => ("lock", "Unlock Flybar", "", false),
+        ToggleFlybarPin => ("unlock", "Lock Flybar", "", false),
+        Properties => ("properties", "Properties", "", !m.loaded),
         Settings => ("settings", "Settings", "Ctrl+,", false),
         More => ("more", "More controls", "", false),
         Maximize if m.maximized => ("restore", "Restore", "", false),
@@ -230,13 +307,23 @@ pub(super) fn button(
         .find(|(a, _)| *a == action)
         .map(|(_, key)| key.clone())
         .unwrap_or_else(|| key.to_owned());
+    // The Flybar must dispatch even window commands through the player.
+    // Native caption hit tests can redirect these clicks to Windows instead.
     let caption = match action {
+        _ if flybar => None,
         Minimize => Some(WindowControlArea::Min),
         Maximize => Some(WindowControlArea::Max),
         Close => Some(WindowControlArea::Close),
         _ => None,
     };
-    let (width, height, ink) = if caption.is_some() {
+    let (width, height, ink) = if flybar {
+        let ink = if matches!(action, Minimize | Maximize | Close) {
+            16.
+        } else {
+            20.
+        };
+        (FLYBAR_TARGET, FLYBAR_TARGET, ink)
+    } else if caption.is_some() {
         (46., 40., 16.)
     } else {
         let target = if action == TogglePlay {
@@ -250,14 +337,24 @@ pub(super) fn button(
     let radius = if caption.is_some() { 0. } else { 8. };
     let stable_id = match action {
         TogglePlay => "play",
+        ToggleFlybarPin => "lock",
         Maximize => "maximize",
         Fullscreen => "fullscreen",
         ToggleMute => "mute",
         _ => id,
     };
+    let scope = if flybar { "flybar" } else { "transport" };
+    let active = flybar || m.visible;
+    let color = if action == ToggleFlybarPin && m.flybar_pinned {
+        rgb(m.accent).into()
+    } else if disabled {
+        white().opacity(0.45)
+    } else {
+        white()
+    };
     let mut el = div()
         .id(stable_id)
-        .debug_selector(|| format!("transport-{stable_id}"))
+        .debug_selector(|| format!("{scope}-{stable_id}"))
         .w(px(width))
         .h(px(height))
         .flex()
@@ -265,18 +362,15 @@ pub(super) fn button(
         .items_center()
         .justify_center()
         .rounded(px(radius))
-        .when(m.visible && !disabled, |el| {
+        .when(active && !disabled, |el| {
             el.child(ButtonFill {
                 close: action == Close,
                 radius,
                 instant: m.reduce_motion,
             })
         })
-        .child(
-            icon.size(px(ink))
-                .text_color(white().opacity(if disabled { 0.45 } else { 1. })),
-        );
-    if !m.visible {
+        .child(icon.size(px(ink)).text_color(color));
+    if !active {
         return el;
     }
     let name = if disabled {
@@ -288,8 +382,12 @@ pub(super) fn button(
     };
     el = hint(el, name.clone(), key.clone(), m.scrim)
         .role(Role::Button)
-        .accessibility_id(format!("transport-{id}"))
+        .accessibility_id(format!("{scope}-{}", if flybar { stable_id } else { id }))
         .aria_label(name)
+        .when(action == ToggleFlybarPin, |el| {
+            el.aria_label("Lock Flybar")
+                .aria_toggled(m.flybar_pinned.into())
+        })
         .when(!key.is_empty(), |el| el.aria_keyshortcuts(key))
         .when(action != ToggleMute, |el| el.occlude())
         .when_some(caption, |el, area| el.window_control_area(area))

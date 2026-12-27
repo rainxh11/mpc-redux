@@ -1087,6 +1087,32 @@ impl Player {
             )
             .into_any_element()
     }
+    fn flybar_strip(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // Capture real motion even over occluding buttons. A one-pixel crossing
+        // must redraw a paused player independently of the normal wake threshold.
+        let hover = cx.listener(|p, &inside: &bool, _, cx| {
+            if p.flybar_hovered != inside || (inside && p.force_hide) {
+                p.flybar_hovered = inside;
+                p.wake();
+                cx.notify();
+            }
+        });
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                    if phase.capture() {
+                        hover(&bounds.contains(&e.position), w, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(88.))
+    }
     fn mouse_flags(&self, mods: Modifiers) -> i32 {
         (i32::from(mods.control) << 3)
             | (i32::from(mods.shift) << 2)
@@ -1134,8 +1160,22 @@ impl Player {
                     self.dispatch(cmd, w, cx);
                 }
             }
-            _ if self.panel.editing() || !matches!(key, "escape" | "h" | "f1" | ",") => return,
+            _ if self.panel.editing() || !matches!(key, "escape" | "h" | "f1" | "," | "tab") => {
+                return;
+            }
             _ if native_shortcut(&e.keystroke, shortcuts) => return,
+            "tab"
+                if self.panel == Panel::None
+                    && self.error.is_empty()
+                    && self.message.is_empty()
+                    && flybar_available(&self.state, w.is_fullscreen())
+                    && matches!(e.keystroke.modifiers, m if !m.modified() || m == Modifiers::shift()) =>
+            {
+                self.pending_flybar_tab = Some(e.keystroke.modifiers.shift);
+            }
+            "escape" if self.overlay.flybar_focused() && !e.keystroke.modifiers.modified() => {
+                w.focus(&self.focus, cx);
+            }
             "escape" if w.is_fullscreen() && !e.keystroke.modifiers.alt => {
                 w.toggle_fullscreen();
                 if self.state.load == 2 {
@@ -1178,6 +1218,8 @@ impl Render for Player {
             title: self.display_title.clone(),
             generation: self.session.generation,
             visible: !self.hidden,
+            flybar_visible: self.flybar_visible(&self.state, w, cx),
+            flybar_pinned: self.state.flybar_pinned != 0,
             loaded,
             fullscreen,
             maximized,
@@ -1198,6 +1240,7 @@ impl Render for Player {
                 (Action::ToggleMute, "909"),
                 (Action::Subtitles, "1001"),
                 (Action::Settings, "815"),
+                (Action::Properties, "814"),
                 (Action::Next, "922"),
                 (Action::Previous, "921"),
             ]
@@ -1251,6 +1294,26 @@ impl Render for Player {
         let overlay = self.overlay.render(model, w, cx, move |action, w, cx| {
             let _ = weak.update(cx, |p, cx| p.dispatch(Command::Ui(action), w, cx));
         });
+        // GPUI traverses the last painted frame's tab stops. Wait for the
+        // newly revealed group before directing the first Tab to its pin.
+        if let Some(reverse) = self.pending_flybar_tab.take()
+            && let Some(scope) = self.overlay.flybar_focus_handle().cloned()
+        {
+            let root = self.focus.clone();
+            w.on_next_frame(move |w, cx| {
+                if !scope.is_rendered(w) || !w.last_input_was_keyboard() {
+                    return;
+                }
+                if reverse {
+                    w.focus_prev(cx);
+                } else {
+                    if root.is_focused(w) || w.focused(cx).is_none() {
+                        w.focus(&scope, cx);
+                    }
+                    w.focus_next(cx);
+                }
+            });
+        }
         let mut root = div()
             .id("player")
             .relative()
@@ -1445,6 +1508,9 @@ impl Render for Player {
                 card = card.children(lines);
             }
             root = root.child(card);
+        }
+        if flybar_available(&self.state, fullscreen) {
+            root = root.child(Self::flybar_strip(cx));
         }
         root = root.child(overlay);
         if !fullscreen && !maximized {

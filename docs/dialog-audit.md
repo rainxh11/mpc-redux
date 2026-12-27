@@ -23,6 +23,7 @@ The backend and frontend share a UI thread. `native/host.cpp` queues commands. `
 | Command-line reference, 941, /help and invalid arguments | `command_help.rs` | Help also works at startup, before the playback frame exists. |
 | Confirmations, retry and warnings | `alerts.rs` | A separate invocation of the same executable receives a read-only question through an inherited Windows handle. The caller waits for the selected Win32 reply without recursively entering GPUI. |
 | Settings, About and Go to position | `crates/preferences`, `about.rs`, `jump.rs` and `panels.rs` | Options, licenses, keyboard bindings, time and frame input use GPUI. |
+| Flybar | `crates/transport`, `player.rs` and `panels.rs` | The original topmost popup and timer are disabled. GPUI reads the native profile and opens the same Settings and File properties windows as the corresponding keyboard commands. |
 
 ## Scope of the checks
 

@@ -108,6 +108,14 @@ The linked player now uses the bitmap selected by MPC-BE and the saved sizing va
 
 The 102 workspace tests and 35 overlapping native-feature tests passed. The evaluation returned 8. Startup, zoom, restart, auto-fit, icon extraction and hardware-to-software decoder transitions passed, including the local HEVC sample.
 
+## Flybar and compact playback, 2026-12-27
+
+At `e02bdf7`, moving to the compact player's top edge produced zero bright pixels in all six measured control regions. The Show flybar setting still created a topmost MFC popup. The build now disables that creation path. The GPUI toolbar uses the native visibility and lock preferences and shares the existing window and playback actions.
+
+`scripts/check-flybar.py` passed with the linked executable at 216 DPI. It exercised all seven buttons, visibility on hover and after idle, lock persistence across a restart, the disabled setting, compact and fullscreen layout, and restoration of ordinary window controls. Tab reached the lock and Enter pinned it without also toggling fullscreen. The same key bound to Settings took precedence over flybar navigation. H hid pinned controls until pointer movement.
+
+All 105 workspace tests and 35 overlapping native-feature tests passed. The eight-area evaluation returned 8. The stock-player hotkey comparison and all 46 source and fullscreen subtitle frame comparisons passed. The four windowed caption checks and timing editor checks passed too.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

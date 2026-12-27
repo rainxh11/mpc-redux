@@ -27,8 +27,10 @@ pub struct Model {
     pub transfer: String,
     pub generation: u64,
     pub visible: bool,
-    pub loaded: bool, // false renders header only
+    pub loaded: bool, // false omits the footer and disables Properties
     pub fullscreen: bool,
+    pub flybar_visible: bool, // host resolves fullscreen/compact eligibility and reveal
+    pub flybar_pinned: bool,
     pub maximized: bool,
     pub playing: bool,
     pub gpu_decoding: bool,
@@ -77,6 +79,8 @@ pub enum Action {
     SetVolume(u8),
     ToggleMute,
     Subtitles,
+    ToggleFlybarPin,
+    Properties,
     Settings,
     Fullscreen,
     More,
@@ -91,6 +95,8 @@ pub struct Overlay {
     state: Shared,
     focus: Option<FocusHandle>,
     focused: bool,
+    flybar_focus: Option<FocusHandle>,
+    flybar_focused: bool,
     reveal: Option<Fade>,
     clock: ClockLabel,
 }
@@ -311,6 +317,16 @@ impl Overlay {
         self.focused || state.dragging.is_some() || state.flyout
     }
 
+    /// Keep the Flybar available during keyboard navigation without pinning the footer.
+    pub fn flybar_focused(&self) -> bool {
+        self.flybar_focused
+    }
+
+    /// Focus scope for entering the Flybar after its first visible frame.
+    pub fn flybar_focus_handle(&self) -> Option<&FocusHandle> {
+        self.flybar_focus.as_ref()
+    }
+
     pub fn acknowledge_seek(&mut self) {
         self.state.borrow_mut().pending = None;
     }
@@ -396,12 +412,19 @@ impl Overlay {
             self.clock.width,
         );
         let show_footer = model.loaded && layout.footer_height(&model) > 0.;
-        if model.hide_caption && !show_footer {
+        // Keep Flybar focus and opacity independent of both fading rows.
+        self.flybar_focused = false;
+        let flybar = model.flybar_visible.then(|| {
+            let focus = self
+                .flybar_focus
+                .get_or_insert_with(|| cx.focus_handle().tab_stop(false));
+            self.flybar_focused = focus.contains_focused(window, cx);
+            controls::flybar(&model, layout, focus, &dispatch)
+        });
+        let root = div().absolute().top_0().left_0().size(px(0.));
+        if (model.hide_caption && !show_footer) || (opacity == 0. && !model.visible) {
             self.focused = false;
-            return div().into_any_element();
-        }
-        if opacity == 0. && !model.visible {
-            return div().into_any_element();
+            return root.children(flybar).into_any_element();
         }
 
         // A zero-size focus scope avoids a focusable hitbox across the movie.
@@ -415,15 +438,7 @@ impl Overlay {
             .id("transport")
             .tab_group()
             .track_focus(focus)
-            .on_key_down(|event, _, cx| {
-                // GPUI activates the focused button on key-up. Keep this same
-                // press from also triggering the player's global shortcut.
-                if !event.keystroke.modifiers.modified()
-                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                {
-                    cx.stop_propagation();
-                }
-            })
+            .on_key_down(consume_activation)
             .typeset(Type::Label)
             .text_color(rgb(0xffffff))
             .opacity(opacity);
@@ -443,7 +458,16 @@ impl Overlay {
                 ))
                 .children(preview);
         }
-        overlay.into_any_element()
+        root.child(overlay).children(flybar).into_any_element()
+    }
+}
+
+fn consume_activation(event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut App) {
+    // GPUI activates the focused button on key-up. Suppress the player shortcut.
+    if !event.keystroke.modifiers.modified()
+        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+    {
+        cx.stop_propagation();
     }
 }
 
@@ -484,7 +508,8 @@ fn header(m: &Model, l: Layout, offset: f32, scrubbing: bool, dispatch: &Dispatc
         .h_full()
         .flex()
         .items_center()
-        .px(px(24.))
+        .pl(px(24.))
+        .pr(px(if m.flybar_visible { 8. } else { 24. }))
         .when(m.visible && !m.fullscreen, |el| {
             el.occlude().window_control_area(WindowControlArea::Drag)
         });
@@ -492,6 +517,7 @@ fn header(m: &Model, l: Layout, offset: f32, scrubbing: bool, dispatch: &Dispatc
         name = name.child(
             div()
                 .id("transport-title")
+                .debug_selector(|| "transport-title".to_owned())
                 .min_w_0()
                 .truncate()
                 .text_ellipsis_middle()
@@ -501,7 +527,9 @@ fn header(m: &Model, l: Layout, offset: f32, scrubbing: bool, dispatch: &Dispatc
         );
     }
     row = row.child(name);
-    if !m.fullscreen {
+    if m.flybar_visible {
+        row = row.child(div().flex_none().w(px(controls::FLYBAR_RIGHT_SPACE)));
+    } else if !m.fullscreen {
         for action in [Action::Minimize, Action::Maximize, Action::Close] {
             row = row.child(button(action, m, l, dispatch));
         }

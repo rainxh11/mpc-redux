@@ -490,6 +490,129 @@ fn caption_clicks_and_fullscreen_header() {
 }
 
 #[test]
+fn flybar_routes_client_clicks_even_when_the_other_controls_are_hidden() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.visible = false;
+    player.model.hide_caption = true;
+    player.model.hide_seekbar = true;
+    player.model.hide_transport = true;
+    player.model.hide_status = true;
+    player.model.hide_backdrop = true;
+    player.model.flybar_visible = true;
+    player.model.flybar_pinned = true;
+    player.model.toolbar_size = 48;
+    let actions = player.commands.clone();
+    let film = player.film.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    cx.simulate_resize(size(px(360.), px(216.)));
+    draw(cx);
+    let click = |cx: &mut VisualTestContext, x| {
+        cx.simulate_click(pos(x, 26.), Modifiers::default());
+    };
+    for x in [94., 138., 174., 218., 254., 290., 326.] {
+        click(cx, x);
+    }
+    // Neither the dividers nor the outer padding belong to the movie.
+    for x in [74., 116., 196., 346.] {
+        click(cx, x);
+    }
+    assert_eq!(
+        actions.take(),
+        [
+            Action::ToggleFlybarPin,
+            Action::Settings,
+            Action::Properties,
+            Action::Fullscreen,
+            Action::Minimize,
+            Action::Maximize,
+            Action::Close,
+        ]
+    );
+    assert_eq!(film.get(), 0);
+    view.update(cx, |root, cx| {
+        root.model.loaded = false;
+        cx.notify();
+    });
+    draw(cx);
+    click(cx, 174.);
+    assert!(actions.take().is_empty());
+    assert_eq!(film.get(), 0);
+    view.update(cx, |root, cx| {
+        root.model.flybar_visible = false;
+        cx.notify();
+    });
+    draw(cx);
+    click(cx, 94.);
+    assert!(actions.take().is_empty());
+    assert_eq!(film.get(), 1);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn fullscreen_flybar_keeps_its_bounds_and_clears_the_title() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.title = "A very long title ".repeat(20);
+    player.model.fullscreen = true;
+    player.model.flybar_visible = true;
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    for width in [360., 640., 1120.] {
+        cx.simulate_resize(size(px(width), px(360.)));
+        draw(cx);
+        let bar = cx.debug_bounds("flybar").unwrap();
+        assert_eq!(bar.origin, pos(width - 288., 4.));
+        assert_eq!(bar.size, size(px(276.), px(44.)));
+        assert!(cx.debug_bounds("transport-title").unwrap().right() + px(8.) <= bar.left());
+        assert!(cx.debug_bounds("transport-close").is_none());
+        let fs = cx.debug_bounds("flybar-fullscreen").unwrap();
+        assert_eq!(fs.center(), pos(width - 142., 26.));
+        assert_eq!(fs.size, size(px(36.), px(36.)));
+    }
+    let bar = cx.debug_bounds("flybar").unwrap();
+    view.update(cx, |root, cx| {
+        root.model.visible = false;
+        cx.notify();
+    });
+    draw(cx);
+    assert_eq!(cx.debug_bounds("flybar"), Some(bar));
+    assert!(cx.debug_bounds("transport-title").is_none());
+    assert!(cx.debug_bounds("transport-play").is_none());
+}
+
+#[test]
+fn flybar_keyboard_focus_is_independent_of_transport_visibility() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.visible = false;
+    player.model.fullscreen = true;
+    player.model.flybar_visible = true;
+    let actions = player.commands.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    draw(cx);
+    let scope = view.update(cx, |root, _| root.overlay.flybar_focus.clone().unwrap());
+    cx.update(|window, cx| {
+        window.focus(&scope, cx);
+        window.focus_next(cx);
+    });
+    draw(cx);
+    assert!(view.update(cx, |root, _| root.overlay.flybar_focused()));
+    assert!(!view.update(cx, |root, _| root.overlay.busy()));
+    for key in ["space", "enter"] {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+        assert_eq!(actions.take(), [Action::ToggleFlybarPin]);
+        view.update(cx, |root, cx| {
+            root.model.flybar_pinned = !root.model.flybar_pinned;
+            cx.notify();
+        });
+        draw(cx);
+    }
+}
+
+#[test]
 fn focused_button_is_keyboard_operable_and_pins_visibility() {
     let mut app = TestAppContext::single();
     let player = player();

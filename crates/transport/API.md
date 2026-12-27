@@ -13,6 +13,9 @@ icons/forward-10.svg
 icons/volume.svg
 icons/mute.svg
 icons/subtitles.svg
+icons/lock.svg
+icons/unlock.svg
+icons/properties.svg
 icons/settings.svg
 icons/fullscreen.svg
 icons/exit-fullscreen.svg
@@ -38,8 +41,10 @@ pub struct Model {
     pub hide_status: bool, // omit time and transfer labels
     pub zero_hours: bool, // pad the current time on hour-long files
     pub remaining_time: bool, // countdown for known-duration media
-    pub loaded: bool, // false renders header only
+    pub loaded: bool, // false omits the footer and disables Properties
     pub fullscreen: bool,
+    pub flybar_visible: bool, // host resolves fullscreen/compact eligibility and reveal
+    pub flybar_pinned: bool, // current lock state
     pub maximized: bool,
     pub playing: bool,
     pub gpu_decoding: bool, // active hardware video decoder, shown beside Subtitles or More at widths >= 640
@@ -69,12 +74,13 @@ pub struct Model {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     TogglePlay, Previous, Next, Back10, Forward10,
-    Seek(u64), SetVolume(u8), ToggleMute, Subtitles, Settings,
+    Seek(u64), SetVolume(u8), ToggleMute, Subtitles, ToggleFlybarPin, Properties, Settings,
     Fullscreen, More, Minimize, Maximize, Close,
     Preview(Option<u64>),
 }
 
 impl Overlay {
+    pub fn flybar_focused(&self) -> bool;
     pub fn render(&mut self, model: Model, window: &mut gpui::Window, cx: &mut gpui::App,
         dispatch: impl Fn(Action, &mut gpui::Window, &mut gpui::App) + Clone + 'static) -> gpui::AnyElement;
 }
@@ -85,6 +91,24 @@ Handle TogglePlay as replay when ended. Previous/Next select chapter or playlist
 Toolbar size is clamped to 24–48 and rounded down to a multiple of four. Each step adds four logical pixels to playback glyphs and hit targets. Caption buttons stay fixed. At 24, Previous, Next and Subtitles move into More below 640 DIP, followed by Settings and Fullscreen below 480 DIP. Each larger step raises those thresholds by 56 and 48 DIP respectively. Volume uses a flyout below 800 DIP at every size. Use `model.footer_height(width, height)` to reserve space for the visible rows.
 
 Use the normal GPUI bubble phase for film clicks and dispatch Tab / Shift+Tab to `window.focus_next(cx)` / `window.focus_prev(cx)`. Focused buttons handle Space and Enter through GPUI. The keyboard binding for fullscreen is Enter. Do not treat captions or the draggable header as a film click.
+
+## Flybar
+
+The host sets `flybar_visible` only in eligible fullscreen or compact modes. Include the reveal region, keyboard navigation, `overlay.flybar_focused()` and the persisted pin in the visibility decision. Handle `ToggleFlybarPin` in the host and pass the updated state as `flybar_pinned`. The pin alone never creates hit targets. The Flybar has its own focus scope and stays interactive independently of `visible`, `hide_caption`, footer settings and fades. Its focus does not set `busy()`.
+
+For viewport width W in DIP, the panel starts at (W − 288, 4) and measures 276 × 44. The top-right reveal region can extend to the window edges from x = W − 288 through y = 48. All seven targets are 36 × 36, centered at y = 26, independent of toolbar size. The title ends at least 8 DIP before the panel. The two dividers and padding block movie clicks.
+
+| Center x | Command | Stable accessibility ID |
+|---|---|---|
+| W − 266 | Lock or unlock | `flybar-lock` |
+| W − 222 | Settings | `flybar-settings` |
+| W − 186 | Properties, disabled without media | `flybar-properties` |
+| W − 142 | Enter or exit fullscreen | `flybar-fullscreen` |
+| W − 106 | Minimize | `flybar-minimize` |
+| W − 70 | Maximize or restore | `flybar-maximize` |
+| W − 34 | Close | `flybar-close` |
+
+All seven buttons dispatch client actions. The host handles any fullscreen transition required before maximizing or restoring.
 
 ## GPUiKit provenance
 

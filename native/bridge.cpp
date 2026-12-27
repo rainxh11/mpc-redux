@@ -275,6 +275,8 @@ struct CanopyBridge {
         s->playlist_font_percent = settings.iPlsFontPercent;
         s->toolbar_size = settings.iToolbarSize;
         s->logo_revision = f->m_wndView.canopyLogoRevision;
+        s->flybar_enabled = settings.fFlybar && !f->m_bIsMadVRExclusiveMode && !f->m_bIsMPCVRExclusiveMode;
+        s->flybar_pinned = settings.fFlybarOnTop;
         s->caption_mode = settings.iCaptionMenuMode;
         s->zero_hours = settings.bShowZeroHours;
         s->remaining_time = settings.bRemainingTime;
@@ -536,6 +538,10 @@ int32_t mpc_logo(const wchar_t* path, uint8_t* bgra, size_t capacity, uint32_t* 
     catch (CException* e) { e->Delete(); }
     catch (...) {}
     return 0;
+}
+void mpc_toggle_flybar_pin() {
+    auto& settings = AfxGetAppSettings();
+    settings.fFlybarOnTop = !settings.fFlybarOnTop;
 }
 void mpc_preview_enabled(int enabled) { AfxGetAppSettings().fSmartSeek = enabled != 0; }
 int mpc_preview_seek(int64_t ms) { return CanopyBridge::request_preview(ms); }

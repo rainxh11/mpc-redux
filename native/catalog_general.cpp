@@ -14,12 +14,7 @@ struct CatalogGeneral {
     static void toolbar(CMainFrame* f) {
         if (!f) return;
         f->m_wndToolBar.ScaleToolbar(); f->RecalcLayout();
-        f->m_wndFlyBar.UpdateButtonImages(); f->m_OSD.UpdateButtonImages();
-    }
-    static void flybar(CMainFrame* f, bool v) {
-        if (!f) return;
-        if (v && !f->m_wndFlyBar) f->CreateFlyBar();
-        else if (!v && f->m_wndFlyBar) f->DestroyFlyBar();
+        f->m_OSD.UpdateButtonImages();
     }
     static void osdOpacity(CMainFrame* f, int v) { if (f && f->m_OSD) f->m_OSD.SetLayeredWindowAttributes(RGB(255, 0, 255), 255 - v, LWA_ALPHA | LWA_COLORKEY); }
     static CString location(CMainFrame* f, SettingsLocation dest) {
@@ -106,7 +101,7 @@ void catalog_general(Catalog& c)
     c.number(L"general.smartsize", L"Seek preview size (%)", s.iSmartSeekSize, d.iSmartSeekSize, 5, 30, [&s, f](int v) { s.iSmartSeekSize = v; CatalogGeneral::preview(f, v); return CString(); });
     c.choice(L"general.smartvr", L"Seek preview renderer", s.iSmartSeekVR, d.iSmartSeekVR, {L"EVR", L"EVR Custom Presenter"}, [&s](int v) { s.iSmartSeekVR = v; return CString(); });
 
-    c.toggle(L"general.flybar", L"Show flybar", s.fFlybar, d.fFlybar, [&s, f](bool v) { s.fFlybar = v; CatalogGeneral::flybar(f, v); return CString(); });
+    BOOL_ROW(L"flybar", "Show flybar", fFlybar).help = L"Move the pointer to the top of fullscreen or compact video for window controls, settings and file properties. Use the lock to keep them visible.";
     c.number(L"general.playlistfont", L"Playlist font size (%)", s.iPlsFontPercent, d.iPlsFontPercent, 100, 200, [&s, f](int v) { s.iPlsFontPercent = v; CatalogGeneral::font(f); return CString(); }).help = L"Scales playlist titles, durations and row height together.";
     c.choice(L"general.toolbarsize", L"Toolbar size", (s.iToolbarSize - 24) / 4, (d.iToolbarSize - 24) / 4, {L"24", L"28", L"32", L"36", L"40", L"44", L"48"}, [&s, f](int v) { s.iToolbarSize = 24 + v * 4; CatalogGeneral::toolbar(f); return CString(); });
     c.group = L"Logo";

@@ -24,7 +24,9 @@ typedef struct mpc_snapshot {
     int32_t gpu_decoding; /* active hardware video decoder, independent of the renderer */
     int32_t playlist_font_percent, toolbar_size;
     uint32_t logo_revision;
+    int32_t flybar_enabled, flybar_pinned;
 } mpc_snapshot;
+void mpc_toggle_flybar_pin(void);
 /* A null path reads the effective player logo. A path previews a file without applying it. */
 int32_t mpc_logo(const wchar_t* path, uint8_t* bgra, size_t capacity, uint32_t* width, uint32_t* height);
 void mpc_preview_enabled(int enabled);

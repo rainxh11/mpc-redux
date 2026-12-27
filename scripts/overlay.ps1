@@ -156,6 +156,10 @@ $cpp = $cpp.Replace('std::vector<ACCEL> Accel(wmcmds.size());', $reserve.Replace
 Write-OverlayFile 'AppSettings.cpp' $cpp
 # The GPUI surface owns fullscreen transitions, including launch preferences.
 $main = [IO.File]::ReadAllText("$original/MainFrm.cpp")
+# The GPUI flybar reads the same settings. Never create the topmost MFC
+# popup or its polling timer, even when a saved profile pins the bar.
+$main = $main -replace '(?s)void CMainFrame::CreateFlyBar\(\)\s*\{.*?\r?\n\}', 'void CMainFrame::CreateFlyBar() {}'
+if ($main.Contains('m_wndFlyBar.Create(') -or !$main.Contains('void CMainFrame::CreateFlyBar() {}')) { throw 'Unexpected native flybar creation path' }
 $main = $main.Replace('if (s.fUseSybresync) {', 'if (s.fUseSybresync || m_wndSubresyncBar.canopyEditors) {')
 $main = $main.Replace('if (AfxGetAppSettings().fUseSybresync) {', 'if (AfxGetAppSettings().fUseSybresync || m_wndSubresyncBar.canopyEditors) {')
 $main = $main -replace '(?m)if \(s\.fLaunchfullscreen && !([^\r\n]+)\) \{\s*ToggleFullscreen\(true, true\);\s*\}', ''

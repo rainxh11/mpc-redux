@@ -46,6 +46,8 @@ pub struct State {
     pub playlist_font_percent: i32,
     pub toolbar_size: i32,
     pub logo_revision: u32,
+    pub flybar_enabled: i32,
+    pub flybar_pinned: i32,
 }
 #[derive(Default)]
 #[repr(C)]
@@ -76,6 +78,7 @@ unsafe extern "C" {
     fn mpc_hold(start: i32, flags: i32) -> i32;
     fn mpc_command(id: u32) -> i32;
     fn mpc_get_snapshot(s: *mut State) -> i32;
+    fn mpc_toggle_flybar_pin();
     fn mpc_logo(
         path: *const u16,
         bgra: *mut u8,
@@ -170,6 +173,9 @@ fn checked(ok: i32) -> Result<(), String> {
 }
 
 impl Backend {
+    pub fn toggle_flybar_pin(&self) {
+        unsafe { mpc_toggle_flybar_pin() }
+    }
     pub fn player_logo(&self) -> Option<std::sync::Arc<gpui::RenderImage>> {
         Self::logo(None)
     }
