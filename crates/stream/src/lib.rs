@@ -221,6 +221,24 @@ fn error(events: &Events, e: impl std::fmt::Display) {
         message: e.to_string(),
     });
 }
+// Keep video formats aligned with MediaFormats.cpp. Script sources, disc
+// navigation files and playlists must never be executed from a torrent.
+fn media_kind(ext: &str) -> Option<EntryKind> {
+    match ext {
+        "avi" | "divx" | "mpg" | "mpeg" | "mpe" | "m1v" | "m2v" | "mpv2" | "mp2v" | "pva"
+        | "evo" | "m2p" | "sfd" | "ts" | "tp" | "trp" | "m2t" | "m2ts" | "mts" | "rec" | "ssif"
+        | "vob" | "mkv" | "mk3d" | "webm" | "mp4" | "m4v" | "mp4v" | "mpv4" | "hdmov" | "ismv"
+        | "mov" | "3gp" | "3gpp" | "3ga" | "3g2" | "3gp2" | "flv" | "f4v" | "ogm" | "ogv"
+        | "rm" | "rmm" | "rmvb" | "wmv" | "wmp" | "wm" | "asf" | "smk" | "bik" | "fli" | "flc"
+        | "flic" | "roq" | "dsm" | "dsv" | "dsa" | "dss" | "y4m" | "h264" | "264" | "vc1"
+        | "h265" | "265" | "hm10" | "hevc" | "obu" | "amv" | "wtv" | "dvr-ms" | "mxf" | "ivf"
+        | "nut" | "dav" => Some(EntryKind::Video),
+        "srt" | "ass" | "ssa" | "vtt" | "sub" | "smi" | "sami" | "sup" | "usf" | "ssf" | "psb"
+        | "xss" | "rt" | "s2k" | "mpl" | "mks" | "ttml" => Some(EntryKind::Subtitle),
+        _ => None,
+    }
+}
+
 async fn open(source: String) -> anyhow::Result<Active> {
     let dir = tempfile::Builder::new().prefix("mpc-stream-").tempdir()?;
     let session = Session::new_with_opts(
@@ -262,6 +280,7 @@ async fn open(source: String) -> anyhow::Result<Active> {
         .await?
         .into_handle()
         .ok_or_else(|| anyhow::anyhow!("torrent was not added"))?;
+    torrent.wait_until_initialized().await?;
     let entries = torrent.with_metadata(|m| {
         m.file_infos
             .iter()
@@ -283,11 +302,14 @@ async fn open(source: String) -> anyhow::Result<Active> {
                     })
                     .collect::<String>();
                 let ext = name.rsplit('.').next()?.to_ascii_lowercase();
-                let kind = match ext.as_str() {
-                    "mkv" | "mp4" | "avi" | "mov" | "webm" | "m4v" | "ts" | "mpg" | "mpeg"
-                    | "wmv" => EntryKind::Video,
-                    "srt" | "ass" | "ssa" | "vtt" | "sub" => EntryKind::Subtitle,
-                    _ => return None,
+                let kind = media_kind(&ext)?;
+                if f.len == 0 {
+                    return None;
+                }
+                let name = if kind == EntryKind::Video {
+                    f.relative_filename.to_string_lossy().replace('\\', "/")
+                } else {
+                    name
                 };
                 Some(Entry {
                     id,
@@ -314,6 +336,11 @@ impl Active {
             .iter()
             .find(|e| e.id == id && e.kind == EntryKind::Video)
             .ok_or_else(|| anyhow::anyhow!("Invalid video selection"))?;
+        // Keep downloading the selected movie beyond rqbit's bounded
+        // readahead even when the graph pauses. Active readers still get priority.
+        self.session
+            .update_only_files(&self.torrent, &[id].into())
+            .await?;
         let (url, server) = start_server(self.torrent.clone(), id, entry.bytes).await?;
         for task in self.playback_tasks.drain(..) {
             task.abort();
@@ -595,6 +622,19 @@ async fn serve_file(
 mod torrent {
     use super::*;
     #[test]
+    fn playable_formats_exclude_scripts_and_disc_launchers() {
+        for ext in ["mkv", "m2ts", "hevc", "webm", "mp4", "mov"] {
+            assert_eq!(media_kind(ext), Some(EntryKind::Video));
+        }
+        for ext in ["ass", "sup", "srt", "vtt"] {
+            assert_eq!(media_kind(ext), Some(EntryKind::Subtitle));
+        }
+        for ext in ["vpy", "avs", "exe", "ifo", "lnk", "m3u8"] {
+            assert_eq!(media_kind(ext), None);
+        }
+    }
+
+    #[test]
     fn selected_file_boundaries_and_holes() {
         assert_eq!(
             verified_spans([1, 2, 4, 5].into_iter(), 100, 140, 312),
@@ -696,17 +736,33 @@ mod torrent {
             .into_handle()
             .unwrap();
         torrent.wait_until_initialized().await?;
+        // Follow Active::select ordering. Waiting until the reader has disconnected
+        // can let an idle, trackerless session drop its only peer.
+        downloader.update_only_files(&torrent, &[0].into()).await?;
         let (url, task) = start_server(torrent.clone(), 0, data.len() as u64).await?;
         let addr_and_path = url.strip_prefix("http://").unwrap();
         let (addr, path) = addr_and_path.split_once('/').unwrap();
         let mut socket = tokio::net::TcpStream::connect(addr).await?;
         socket.write_all(format!("GET /{path} HTTP/1.1\r\nHost: {addr}\r\nRange: bytes=22222-33333\r\nConnection: close\r\n\r\n").as_bytes()).await?;
         let mut response = Vec::new();
-        tokio::time::timeout(Duration::from_secs(15), socket.read_to_end(&mut response)).await??;
+        tokio::time::timeout(Duration::from_secs(15), socket.read_to_end(&mut response))
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("local peer did not satisfy the requested HTTP range")
+            })??;
         let split = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
         assert!(String::from_utf8_lossy(&response[..split]).contains("206 Partial Content"));
         assert_eq!(&response[split..], &data[22222..=33333]);
         task.abort();
+        // No HTTP reader remains. The selected movie must still complete.
+        tokio::time::timeout(Duration::from_secs(15), torrent.wait_until_completed())
+            .await
+            .map_err(|_| anyhow::anyhow!("selected movie did not finish after disconnection"))??;
+        assert_eq!(torrent.stats().file_progress, vec![data.len() as u64]);
+        assert_eq!(
+            tokio::fs::read(download_dir.path().join("video.mkv")).await?,
+            data
+        );
         downloader.stop().await;
         session.stop().await;
         Ok(())

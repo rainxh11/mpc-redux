@@ -61,6 +61,15 @@ struct Cache {
     changed: watch::Sender<()>,
     mime: String,
 }
+// Aborting an Axum listener does not terminate established connections.
+// Wake any decoder blocked on a missing chunk when a transfer is replaced.
+struct TransferGuard(Arc<Cache>);
+impl Drop for TransferGuard {
+    fn drop(&mut self) {
+        self.0.map.lock().unwrap().complete = true;
+        self.0.changed.send_replace(());
+    }
+}
 impl Cache {
     fn commit(&self, start: u64, end: u64) {
         self.map.lock().unwrap().add(start, end);
@@ -388,6 +397,7 @@ pub(super) async fn run(
         total,
         mime,
     });
+    let _guard = TransferGuard(cache.clone());
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     let path = format!("/{:032x}", rand::random::<u128>());
     let endpoint = format!("http://{}{path}", listener.local_addr()?);
