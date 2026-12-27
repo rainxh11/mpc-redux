@@ -1,0 +1,471 @@
+//! Standalone alerts for native calls, including failures before player startup.
+//! The launcher runs one alert per process so no nested GPUI loop is needed.
+use crate::{APP_NAME, assets::Assets};
+use gpui::{prelude::*, *};
+use mpc_preferences::{THEMES, Theme};
+use mpc_typography::{Type, Typeset};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{cell::Cell, path::PathBuf, rc::Rc};
+use windows_sys::Win32::{
+    Foundation::HWND,
+    Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+    UI::WindowsAndMessaging::{
+        GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWLP_HWNDPARENT, GetAncestor, GetWindow, GetWindowLongPtrW,
+        HWND_TOP, HWND_TOPMOST, IDABORT, IDCANCEL, IDCONTINUE, IDIGNORE, IDNO, IDOK, IDRETRY,
+        IDTRYAGAIN, IDYES, IsWindow, MB_ABORTRETRYIGNORE, MB_CANCELTRYCONTINUE, MB_DEFMASK,
+        MB_ICONERROR, MB_ICONMASK, MB_ICONWARNING, MB_OKCANCEL, MB_RETRYCANCEL, MB_SYSTEMMODAL,
+        MB_TOPMOST, MB_TYPEMASK, MB_YESNO, MB_YESNOCANCEL, SWP_NOMOVE, SWP_NOOWNERZORDER,
+        SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_TOPMOST,
+    },
+};
+
+struct Choices {
+    ids: &'static [i32],
+    default: usize,
+    dismiss: i32,
+}
+
+impl Choices {
+    fn new(flags: u32) -> Self {
+        let (ids, dismiss): (&[i32], i32) = match flags & MB_TYPEMASK {
+            MB_OKCANCEL => (&[IDOK, IDCANCEL], IDCANCEL),
+            MB_YESNO => (&[IDYES, IDNO], IDNO),
+            MB_YESNOCANCEL => (&[IDYES, IDNO, IDCANCEL], IDCANCEL),
+            MB_RETRYCANCEL => (&[IDRETRY, IDCANCEL], IDCANCEL),
+            MB_ABORTRETRYIGNORE => (&[IDABORT, IDRETRY, IDIGNORE], IDABORT),
+            MB_CANCELTRYCONTINUE => (&[IDCANCEL, IDTRYAGAIN, IDCONTINUE], IDCANCEL),
+            _ => (&[IDOK], IDOK),
+        };
+        let index = ((flags & MB_DEFMASK) >> 8) as usize;
+        Self {
+            ids,
+            default: if index < ids.len() { index } else { 0 },
+            dismiss,
+        }
+    }
+}
+
+fn label(id: i32) -> &'static str {
+    match id {
+        IDYES => "Yes",
+        IDNO => "No",
+        IDCANCEL => "Cancel",
+        IDRETRY => "Retry",
+        IDABORT => "Abort",
+        IDIGNORE => "Ignore",
+        IDTRYAGAIN => "Try again",
+        IDCONTINUE => "Continue",
+        _ => "OK",
+    }
+}
+
+fn theme() -> &'static Theme {
+    // Read just the persisted palette. There may be no engine or profile yet.
+    let prefs = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .and_then(|dir| std::fs::read(dir.join(APP_NAME).join("appearance.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let id = prefs
+        .as_ref()
+        .and_then(|p| p["appearance"]["palette"].as_str());
+    THEMES
+        .iter()
+        .find(|t| Some(t.id.as_str()) == id)
+        .or_else(|| THEMES.iter().find(|t| t.id == "canopy"))
+        .unwrap_or(&THEMES[0])
+}
+
+fn root(owner: usize) -> HWND {
+    // A startup error may have no parent, or the original HWND may be gone.
+    unsafe { GetAncestor(owner as HWND, GA_ROOT) }
+}
+
+fn attach(w: &Window, owner: usize, flags: u32) {
+    let Ok(handle) = HasWindowHandle::window_handle(w) else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let dialog = handle.hwnd.get() as HWND;
+    let player = root(owner);
+    let mut pinned = flags & (MB_TOPMOST | MB_SYSTEMMODAL) != 0;
+    // The launcher manages modal input and pumps the owner's messages. Only
+    // establish the top-level ownership relation here, never WS_CHILD.
+    unsafe {
+        if !player.is_null() && player != dialog && IsWindow(player) != 0 {
+            let frame = GetWindow(player, GW_OWNER);
+            let topmost = |h| GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+            pinned |= topmost(player) || (!frame.is_null() && topmost(frame));
+            SetWindowLongPtrW(dialog, GWLP_HWNDPARENT, player as isize);
+        }
+        SetWindowPos(
+            dialog,
+            if pinned { HWND_TOPMOST } else { HWND_TOP },
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOOWNERZORDER,
+        );
+    }
+}
+
+fn options(owner: usize, title: &str, message: &str, cx: &App) -> WindowOptions {
+    let parent = root(owner);
+    let display = if parent.is_null() {
+        None
+    } else {
+        // The Windows GPUI backend uses HMONITOR for its display identifier.
+        let monitor = unsafe { MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST) };
+        cx.find_display(DisplayId::new(monitor as u64))
+    }
+    .or_else(|| cx.primary_display());
+    let id = display.as_ref().map(|d| d.id());
+    let lines = message
+        .lines()
+        .map(|line| line.chars().count().div_ceil(58).max(1))
+        .take(18)
+        .sum::<usize>()
+        .clamp(2, 18);
+    let minimum = size(px(380.), px(190.));
+    let mut initial = size(
+        px(if lines > 7 { 620. } else { 496. }),
+        px(158. + 20. * lines as f32),
+    );
+    if let Some(display) = display {
+        let available = display.visible_bounds().size;
+        initial.width = initial
+            .width
+            .min((available.width - px(24.)).max(minimum.width));
+        initial.height = initial
+            .height
+            .min((available.height - px(24.)).max(minimum.height));
+    }
+    WindowOptions {
+        display_id: id,
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(id, initial, cx))),
+        window_min_size: Some(minimum),
+        is_minimizable: false,
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.to_owned().into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+struct Alert {
+    title: SharedString,
+    message: SharedString,
+    theme: &'static Theme,
+    warning: bool,
+    choices: Choices,
+    focus: Vec<FocusHandle>,
+    scroll: ScrollHandle,
+    result: Rc<Cell<i32>>,
+}
+
+impl Alert {
+    fn answer(&self, id: i32, w: &mut Window) {
+        self.result.set(id);
+        w.remove_window();
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let mods = e.keystroke.modifiers;
+        let key = e.keystroke.key.as_str();
+        let selected = self
+            .focus
+            .iter()
+            .position(|h| h.is_focused(w))
+            .unwrap_or(self.choices.default);
+        let ids = self.choices.ids;
+        match key {
+            "c" if mods.control => {
+                cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                    "{}\r\n\r\n{}",
+                    self.title, self.message
+                )));
+            }
+            "home" | "end" | "up" | "down" | "pageup" | "pagedown" => {
+                let page = (self.scroll.bounds().size.height - px(20.)).max(px(20.));
+                let bottom = -self.scroll.max_offset().y;
+                let y = self.scroll.offset().y;
+                let next = match key {
+                    "home" => px(0.),
+                    "end" => bottom,
+                    "up" => y + px(20.),
+                    "down" => y - px(20.),
+                    "pageup" => y + page,
+                    _ => y - page,
+                };
+                self.scroll
+                    .set_offset(point(px(0.), next.clamp(bottom, px(0.))));
+            }
+            "tab" | "left" | "right" => {
+                let previous = key == "left" || (key == "tab" && mods.shift);
+                let delta = if previous { ids.len() - 1 } else { 1 };
+                w.focus(&self.focus[(selected + delta) % ids.len()], cx);
+            }
+            _ if mods.control || mods.platform || e.is_held => return,
+            "escape" => self.answer(self.choices.dismiss, w),
+            "enter" | "space" => self.answer(ids[selected], w),
+            _ => {
+                // Ctrl+C is handled above. Use an explicit mnemonic for
+                // Continue since Cancel also starts with C.
+                let Some(&id) = ids.iter().find(|&&id| {
+                    let mnemonic = if id == IDCONTINUE {
+                        "o"
+                    } else {
+                        &label(id)[..1]
+                    };
+                    key.eq_ignore_ascii_case(mnemonic)
+                }) else {
+                    return;
+                };
+                self.answer(id, w);
+            }
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
+
+fn icon(name: &'static str, color: u32, size: f32) -> impl IntoElement {
+    svg()
+        .path(format!("icons/{name}.svg"))
+        .size(px(size))
+        .flex_shrink_0()
+        .text_color(rgb(color))
+}
+
+impl Render for Alert {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let mut actions = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(12.))
+            .bg(rgb(t.base))
+            .border_t_1()
+            .border_color(rgb(t.edge));
+        for (i, &id) in self.choices.ids.iter().enumerate() {
+            let default = i == self.choices.default;
+            let button = div()
+                .id(("response", i))
+                .role(Role::Button)
+                .aria_label(label(id))
+                .track_focus(&self.focus[i])
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .h(px(36.))
+                .min_w(px(86.))
+                .px(px(12.))
+                .rounded(px(8.))
+                .border_2()
+                .border_color(transparent_black())
+                .typeset(Type::Button)
+                .child(label(id))
+                .when(default, |s| {
+                    s.bg(rgb(t.accent))
+                        .text_color(rgb(t.on_accent))
+                        .hover(|s| s.bg(rgb(t.accent).opacity(0.87)))
+                        .focus(|s| s.border_color(rgb(t.text)))
+                })
+                .when(!default, |s| {
+                    s.bg(rgb(t.raised))
+                        .hover(|s| s.bg(rgb(t.text).opacity(0.15)))
+                        .focus(|s| s.border_color(rgb(t.accent)))
+                })
+                .on_click(cx.listener(move |this, _, w, _| this.answer(id, w)));
+            actions = actions.child(button);
+        }
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            .pl(px(18.))
+            .pr(px(8.))
+            .h(px(50.))
+            .child(icon(
+                if self.warning { "warning" } else { "about" },
+                t.accent,
+                20.,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(
+                        div()
+                            .typeset(Type::WindowTitle)
+                            .truncate()
+                            .child(self.title.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("dismiss-alert")
+                    .role(Role::Button)
+                    .aria_label("Close")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(34.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xb42336)))
+                    .child(icon("close", t.text, 16.))
+                    .on_click(cx.listener(|this, _, w, _| this.answer(this.choices.dismiss, w))),
+            );
+        div()
+            .id("canopy-alert")
+            .role(Role::AlertDialog)
+            .aria_label(self.title.clone())
+            .aria_description(self.message.clone())
+            .capture_key_down(cx.listener(Self::key))
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .typeset(Type::Label)
+            .text_color(rgb(t.text))
+            .bg(rgb(t.panel))
+            .child(header)
+            .child(
+                div()
+                    .id("alert-message")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(px(20.))
+                    .pt(px(6.))
+                    .pb(px(16.))
+                    .child(self.message.clone()),
+            )
+            .child(actions)
+    }
+}
+
+fn show(owner: usize, title: String, message: String, flags: u32) -> i32 {
+    let choices = Choices::new(flags);
+    // A system close, owner teardown or failed window creation must never
+    // accidentally grant confirmation or retry an operation.
+    let answer = Rc::new(Cell::new(choices.dismiss));
+    let result = answer.clone();
+    gpui_platform::application()
+        .with_assets(Assets)
+        .run(move |cx| {
+            mpc_typography::fonts::register(cx);
+            let theme = theme();
+            let options = options(owner, &title, &message, cx);
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            let open = cx.open_window(options, move |w, cx| {
+                attach(w, owner, flags);
+                let focus = choices
+                    .ids
+                    .iter()
+                    .map(|_| cx.focus_handle().tab_stop(true))
+                    .collect::<Vec<_>>();
+                w.focus(&focus[choices.default], cx);
+                cx.new(|_| Alert {
+                    title: title.into(),
+                    message: message.into(),
+                    theme,
+                    warning: matches!(flags & MB_ICONMASK, MB_ICONERROR | MB_ICONWARNING),
+                    choices,
+                    focus,
+                    scroll: ScrollHandle::new(),
+                    result,
+                })
+            });
+            cx.spawn(async move |cx| {
+                let opened = open.await.is_ok();
+                cx.update(|cx| {
+                    if opened {
+                        cx.activate(true);
+                    } else {
+                        cx.quit();
+                    }
+                });
+            })
+            .detach();
+        });
+    answer.get()
+}
+
+unsafe fn copy_text(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0;
+    // SAFETY: The launcher's UTF-16 strings are terminated and valid for this call.
+    unsafe {
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+    }
+}
+
+/// Run a single alert on the main thread of the alert process.
+///
+/// # Safety
+/// Non-null pointers must address readable, NUL-terminated UTF-16 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn canopy_alert(
+    owner: usize,
+    title: *const u16,
+    message: *const u16,
+    flags: u32,
+) -> i32 {
+    std::panic::catch_unwind(|| {
+        let mut title = unsafe { copy_text(title) };
+        if title.trim().is_empty() {
+            title = APP_NAME.to_owned();
+        }
+        let message = unsafe { copy_text(message) }
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
+        show(owner, title, message, flags)
+    })
+    .unwrap_or_else(|_| Choices::new(flags).dismiss)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_DEFBUTTON3, MB_OK};
+
+    #[test]
+    fn respects_default_button_and_does_not_confirm_on_close() {
+        for (flags, expected, dismiss) in [
+            (MB_OK, IDOK, IDOK),
+            (MB_OKCANCEL, IDOK, IDCANCEL),
+            (MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING, IDNO, IDNO),
+            (MB_YESNOCANCEL | MB_DEFBUTTON3, IDCANCEL, IDCANCEL),
+            (MB_ABORTRETRYIGNORE | MB_DEFBUTTON2, IDRETRY, IDABORT),
+            (MB_RETRYCANCEL, IDRETRY, IDCANCEL),
+            (MB_CANCELTRYCONTINUE | MB_DEFBUTTON3, IDCONTINUE, IDCANCEL),
+        ] {
+            let options = Choices::new(flags);
+            assert_eq!(options.ids[options.default], expected);
+            assert_eq!(options.dismiss, dismiss);
+        }
+    }
+}
