@@ -483,7 +483,11 @@ impl Player {
                                     cx,
                                     "playlist-add",
                                     "plus",
-                                    "Add files",
+                                    if self.selected.is_some() {
+                                        "Open files"
+                                    } else {
+                                        "Add files"
+                                    },
                                     Command::AddFiles,
                                     t,
                                     false,

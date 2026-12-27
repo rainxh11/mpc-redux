@@ -19,12 +19,17 @@ typedef struct mpc_snapshot {
     int32_t volume_step, launch_fullscreen, exit_focus, exit_end;
     int32_t pause_minimized, prevent_minimize, show_bars;
     int32_t control_bars, caption_mode, zero_hours, remaining_time;
+    uint32_t playlist_id;
     int32_t timeout, title_style, seek_style, tooltip, tooltip_position, preview_size, online_preview, hide_cursor;
 } mpc_snapshot;
 void mpc_preview_enabled(int enabled);
 int mpc_preview_seek(int64_t ms);
 int mpc_preview_frame(uint8_t* out, size_t size);
 int32_t mpc_open(const wchar_t *path_or_url);
+int32_t mpc_files(const wchar_t* const* paths, size_t count, int32_t append);
+typedef void (*mpc_playlist_visitor)(void*, uint32_t, const wchar_t*, const wchar_t*);
+void mpc_playlist(void* context, mpc_playlist_visitor visitor);
+int32_t mpc_play_item(uint32_t id);
 int32_t mpc_play(void);
 int32_t mpc_pause(void);
 int32_t mpc_stop(void);

@@ -29,6 +29,7 @@ pub struct State {
     pub caption_mode: i32,
     pub zero_hours: i32,
     pub remaining_time: i32,
+    pub playlist_id: u32,
     pub timeout: i32,
     pub title_style: i32,
     pub seek_style: i32,
@@ -52,6 +53,13 @@ struct OptionInfo {
     factory: i32,
 }
 unsafe extern "C" {
+    fn mpc_files(paths: *const *const u16, count: usize, append: i32) -> i32;
+    fn mpc_playlist(
+        context: *mut c_void,
+        visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, *const u16),
+    );
+    fn mpc_play_item(id: u32) -> i32;
+    fn mpc_get_path(b: *mut u16, n: usize) -> i32;
     fn mpc_open(path: *const u16) -> i32;
     fn mpc_reset_bindings(ids: *const i32, count: usize) -> i32;
     fn mpc_mouse(action: i32, flags: i32) -> i32;
@@ -127,7 +135,7 @@ unsafe fn label(s: *const u16) -> String {
     if s.is_null() {
         return String::new();
     }
-    // SAFETY: option descriptors point to static, NUL-terminated literals.
+    // SAFETY: callers supply a valid NUL-terminated string for this call.
     unsafe {
         let mut n = 0;
         while *s.add(n) != 0 {
@@ -241,6 +249,37 @@ impl Backend {
         unsafe {
             mpc_command(id);
         }
+    }
+    pub fn files(&self, paths: &[std::path::PathBuf], append: bool) -> bool {
+        use std::os::windows::ffi::OsStrExt;
+        let names: Vec<Vec<u16>> = paths
+            .iter()
+            .map(|p| p.as_os_str().encode_wide().chain([0]).collect())
+            .collect();
+        let ptrs: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
+        // SAFETY: the native call copies path strings before returning.
+        unsafe { mpc_files(ptrs.as_ptr(), ptrs.len(), append.into()) != 0 }
+    }
+    pub fn playlist(&self) -> Vec<(u32, String, String)> {
+        type Rows = Vec<(u32, String, String)>;
+        unsafe extern "C" fn visit(
+            ctx: *mut c_void,
+            id: u32,
+            name: *const u16,
+            duration: *const u16,
+        ) {
+            // SAFETY: synchronous visitor receives two temporary UTF-16 strings.
+            unsafe { (*ctx.cast::<Rows>()).push((id, label(name), label(duration))) }
+        }
+        let mut rows = Rows::new();
+        unsafe { mpc_playlist(ptr::from_mut(&mut rows).cast(), visit) };
+        rows
+    }
+    pub fn play_item(&self, id: u32) -> bool {
+        unsafe { mpc_play_item(id) != 0 }
+    }
+    pub fn path(&self) -> String {
+        text(|b, n| unsafe { mpc_get_path(b, n) })
     }
     pub fn open(&self, path: &str) -> bool {
         !path.contains('\0') && unsafe { mpc_open(wide(path).as_ptr()) != 0 }

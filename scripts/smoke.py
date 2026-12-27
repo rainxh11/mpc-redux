@@ -135,6 +135,43 @@ def check_dialog_order(folder, clip):
     print("About and Settings open and reopen above pinned and unpinned playback")
 
 
+def check_playlist(folder, clip, initial):
+    """Drive a rebound Playlist command, choose a row, then skip back natively."""
+    profile = folder / "MPC-REDUX.ini"
+    profile.write_text(initial + '[Commands2]\nCommandMod0=824 3 7b "" 5 0 0 0\n', encoding="utf-16")
+    second = folder / "second video.mkv"
+    shutil.copyfile(clip, second)
+    env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
+    proc = subprocess.Popen([str(folder / "MPC-REDUX.exe"), "/new", str(clip), str(second)], cwd=folder, env=env)
+    try:
+        def player(name):
+            assert proc.poll() is None
+            return next((h for h, cls, title in windows(proc.pid)
+                         if cls == "Zed::Window" and name in title and title.endswith("MPC-REDUX")), None)
+        hwnd = wait_for(lambda: player(clip.name))
+        time.sleep(.5)
+        USER.PostMessageW(hwnd, 0x100, 0x7B, 1)
+        time.sleep(.6)
+        width, height = dimensions(hwnd)
+        # Second of two fixed-height rows beneath the panel header.
+        point = width // 2 + ((height // 2 + round(42 * USER.GetDpiForWindow(hwnd) / 96)) << 16)
+        for msg in (0x200, 0x201, 0x202):
+            USER.PostMessageW(hwnd, msg, int(msg == 0x201), point)
+            time.sleep(.1)
+        wait_for(lambda: player(second.name))
+        frame = next(h for h, cls, _ in windows(proc.pid) if cls == "MPC-BE")
+        USER.PostMessageW(frame, 0x111, 919, 0)
+        wait_for(lambda: player(clip.name))
+        USER.PostMessageW(hwnd, 16, 0, 0)
+        assert proc.wait(15) == 0
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait()
+        profile.write_text(initial, encoding="utf-16")
+    print("Multi-file playlist, GPUI row selection and native skip back passed")
+
+
 def verify_bindings(path):
     """Compare all linked default keys and media buttons to the shipped source table."""
     app = ROOT / "MPC-BE-1.9.3/src/apps/mplayerc"
@@ -355,6 +392,7 @@ def main():
         verify_bindings(folder / "bindings.tsv")
         print(f"Local video, Enter fullscreen and restore, mouse, {verify_settings(folder / 'settings.tsv')} settings and clean exit passed")
         profile.write_text(initial, encoding="utf-16")
+        check_playlist(folder, clip, initial)
         check_dialog_order(folder, clip)
         profile.write_text(initial, encoding='utf-16')
         for ranged in (True, False):

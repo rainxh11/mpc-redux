@@ -7,6 +7,7 @@ MPC-REDUX is an English Windows x64 GPUI frontend for the supplied MPC-BE 1.9.3 
 Run [MPC-REDUX.exe](target/player/MPC-REDUX.exe) after building. Use Ctrl+Q for a file, Ctrl+O for a link, or drop a video or torrent onto the player. Ctrl+V opens a copied HTTP link, magnet URI or file path. Command-line media arguments also work.
 
 - Enter toggles fullscreen. Alt+Enter is disabled. Ctrl+Enter retains the original fullscreen command. Space toggles playback. H hides the overlays for baked-in captions unless H is already assigned. Move the pointer to restore them.
+- Ctrl+7 opens the playlist. Select several local videos in the file picker, drop them together, or pass them on the command line. Use **Add files** to extend the current playlist. For torrents this shortcut opens the video chooser.
 - Right-click for the player menu. Alt+S opens the subtitle chooser, Alt+A opens audio tracks, and Ctrl+L opens the Windows subtitle file picker. The chooser also lists sibling files and subtitles in the active torrent.
 - O opens Settings. Use **All sections** to narrow a page to one group, or search within that page. Click anywhere on a switch row to toggle it. Changes apply immediately. Filters and renderer changes may take effect when media is reopened.
 - **Appearance → Control background** offers **Windowed only** (default), **Always**, and **Never**. This controls the gradients behind the title and playback controls independently of auto-hide.

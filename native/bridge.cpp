@@ -134,6 +134,47 @@ struct CanopyBridge {
         f->m_wndPlaylistBar.Open(CString(path));
         return !!f->OpenCurPlaylistItem(INVALID_TIME, wcsncmp(path, L"http://127.0.0.1:", 17) != 0);
     }
+    static int files(const wchar_t* const* paths, size_t count, bool append) {
+        auto f = frame();
+        if (!f || !paths || !count || f->m_eMediaLoadState == MLS_LOADING || f->m_eMediaLoadState == MLS_CLOSING) return 0;
+        std::list<CString> names;
+        for (size_t i = 0; i < count; ++i) {
+            if (!paths[i] || !*paths[i]) return 0;
+            names.emplace_back(paths[i]);
+        }
+        auto& bar = f->m_wndPlaylistBar;
+        if (append) {
+            int before = bar.GetCount();
+            bar.Append(names, true);
+            return bar.GetCount() > before;
+        }
+        bar.Open(names, true);
+        return !!f->OpenCurPlaylistItem();
+    }
+    static void playlist(void* context, mpc_playlist_visitor visitor) {
+        auto f = frame();
+        if (!f || !visitor || f->m_wndPlaylistBar.m_pls.empty()) return;
+        auto& list = f->m_wndPlaylistBar.GetCurPlayList();
+        for (POSITION pos = list.GetHeadPosition(); pos;) {
+            auto& item = list.GetNext(pos);
+            visitor(context, item.m_id, item.GetLabel(), item.GetLabel(1));
+        }
+    }
+    static int play_item(uint32_t id) {
+        auto f = frame();
+        if (!f || f->m_eMediaLoadState == MLS_LOADING || f->m_eMediaLoadState == MLS_CLOSING) return 0;
+        auto& bar = f->m_wndPlaylistBar;
+        if (bar.m_pls.empty()) return 0;
+        auto& list = bar.GetCurPlayList();
+        int index = 0;
+        for (POSITION pos = list.GetHeadPosition(); pos; ++index) {
+            if (list.GetNext(pos).m_id == id) {
+                bar.SetSelIdx(index, true);
+                return !!f->OpenCurPlaylistItem();
+            }
+        }
+        return 0;
+    }
     static int transport(int op) {
         auto f = frame(); if (!loaded(f)) return 0;
         if (op == 0) f->OnPlayPlay(); else if (op == 1) f->OnPlayPause(); else f->OnPlayStop();
@@ -164,6 +205,9 @@ struct CanopyBridge {
         auto f = frame(); if (!f || !s) return 0;
         *s = {}; s->load_state = f->m_eMediaLoadState; s->play_state = -1;
         const auto& settings = AfxGetAppSettings();
+        if (!f->m_wndPlaylistBar.m_pls.empty()) {
+            if (auto item = f->m_wndPlaylistBar.GetCur()) s->playlist_id = item->m_id;
+        }
         s->control_bars = settings.nCS;
         s->caption_mode = settings.iCaptionMenuMode;
         s->zero_hours = settings.bShowZeroHours;
@@ -194,7 +238,7 @@ struct CanopyBridge {
         return 1;
     }
     static int title(wchar_t* out, size_t cap) { auto f = frame(); if (!f) return 0; CString s; f->GetWindowTextW(s); return copy(s, out, cap); }
-    static int path(wchar_t* out, size_t cap) { auto f = frame(); if (!f) return 0; return copy(f->m_lastOMD ? f->m_lastOMD->title : CString(), out, cap); }
+    static int path(wchar_t* out, size_t cap) { auto f = frame(); if (!f) return 0; return copy(f->m_wndPlaylistBar.GetCurFileName(), out, cap); }
     static int error(wchar_t* out, size_t cap) { auto f = frame(); if (!f) return 0; return copy(f->m_eMediaLoadState == MLS_CLOSED ? f->m_closingmsg : CString(), out, cap); }
     static int chapters() { auto f = frame(); return loaded(f) && f->m_pCB ? static_cast<int>(f->m_pCB->ChapGetCount()) : 0; }
     static int chapter(int index, int64_t* ms, wchar_t* name, size_t cap) {
@@ -427,6 +471,9 @@ int mpc_preview_seek(int64_t ms) { return CanopyBridge::request_preview(ms); }
 int mpc_preview_frame(uint8_t* out, size_t size) { return CanopyBridge::preview_frame(out, size); }
 void mpc_clearance(int pixels) { CanopyBridge::avoid_controls(pixels); }
 int32_t mpc_open(const wchar_t* p) { return CanopyBridge::open(p); }
+int32_t mpc_files(const wchar_t* const* paths, size_t count, int32_t append) { return CanopyBridge::files(paths, count, append != 0); }
+void mpc_playlist(void* context, mpc_playlist_visitor visitor) { CanopyBridge::playlist(context, visitor); }
+int32_t mpc_play_item(uint32_t id) { return CanopyBridge::play_item(id); }
 int32_t mpc_play(void) { return CanopyBridge::transport(0); }
 int32_t mpc_pause(void) { return CanopyBridge::transport(1); }
 int32_t mpc_stop(void) { return CanopyBridge::transport(2); }

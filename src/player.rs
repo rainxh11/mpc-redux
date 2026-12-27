@@ -33,6 +33,7 @@ enum Panel {
     Short,
     Link,
     Files,
+    Playlist,
     Captions,
     Audio,
 }
@@ -41,6 +42,8 @@ enum Command {
     Ui(Action),
     Show(Panel),
     File(bool),
+    AddFiles,
+    PlayItem(u32),
     Link,
     Video(usize),
     TorrentSub(usize),
@@ -65,6 +68,7 @@ struct Player {
     generation: u64,
     chapters: Vec<(u64, String)>,
     entries: Vec<Entry>,
+    playlist: Vec<(u32, String, String)>,
     selected: Option<(usize, u64)>,
     subtitle_job: Option<usize>,
     availability: Vec<(f64, f64)>,
@@ -126,6 +130,7 @@ impl Player {
             generation: 0,
             chapters: vec![],
             entries: vec![],
+            playlist: vec![],
             selected: None,
             subtitle_job: None,
             availability: vec![],
@@ -151,12 +156,13 @@ impl Player {
             hidden: false,
             was_active: true,
         };
-        if !std::env::args().any(|a| a.eq_ignore_ascii_case("/adminoption"))
-            && let Some(source) = std::env::args()
+        if !std::env::args().any(|a| a.eq_ignore_ascii_case("/adminoption")) {
+            let sources: Vec<_> = std::env::args()
                 .skip(1)
-                .find(|s| !s.starts_with(['/', '-']))
-        {
-            player.open(source);
+                .filter(|s| !s.starts_with(['/', '-']))
+                .map(PathBuf::from)
+                .collect();
+            player.open_paths(&sources, false);
         }
         cx.spawn_in(window, async move |weak, cx| {
             loop {
@@ -179,11 +185,7 @@ impl Player {
         self.last_input = Instant::now();
         self.hidden = false;
     }
-    fn open(&mut self, source: String) {
-        let source = source.trim().trim_matches('"').to_owned();
-        if source.is_empty() {
-            return;
-        }
+    fn replace_source(&mut self, source: String) {
         if self.selected.is_some() {
             self.services.engine.command(804)
         }
@@ -199,8 +201,49 @@ impl Player {
         self.error.clear();
         self.message.clear();
         self.pending_click = None;
-        self.source = source.clone();
+        self.source = source;
         self.awaiting = None;
+    }
+    fn open_paths(&mut self, paths: &[PathBuf], append: bool) {
+        let Some(first) = paths.first() else { return };
+        let source = first.to_string_lossy().into_owned();
+        let append = append && self.state.load == 2 && self.selected.is_none();
+        if paths.len() == 1 && !append {
+            self.open(source);
+        } else if paths
+            .iter()
+            .any(|p| media::is_torrent(&p.to_string_lossy()) || media::http(&p.to_string_lossy()))
+        {
+            self.notice = Some((
+                "Open a torrent or URL separately from local files.".into(),
+                Instant::now() + Duration::from_secs(5),
+            ));
+        } else if append {
+            if self.services.engine.files(paths, true) {
+                self.playlist = self.services.engine.playlist();
+                self.panel = Panel::Playlist;
+            } else {
+                self.error = "Could not add these files to the playlist.".into();
+            }
+        } else {
+            self.replace_source(source);
+            let started = self.services.engine.files(paths, false);
+            self.started(
+                first
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                started,
+            );
+        }
+    }
+    fn open(&mut self, source: String) {
+        let source = source.trim().trim_matches('"').to_owned();
+        if source.is_empty() {
+            return;
+        }
+        self.replace_source(source.clone());
         if media::is_torrent(&source) {
             self.message = "Reading torrent metadata…".into();
             self.services.stream.send(Request::Open { source });
@@ -222,6 +265,10 @@ impl Player {
         }
     }
     fn start(&mut self, path: &str, title: String) {
+        let started = self.services.engine.open(path);
+        self.started(title, started);
+    }
+    fn started(&mut self, title: String, started: bool) {
         self.generation += 1;
         self.chapters.clear();
         self.tracks.clear();
@@ -231,7 +278,7 @@ impl Player {
         self.message.clear();
         self.error.clear();
         self.wake();
-        if self.services.engine.open(path) {
+        if started {
             self.awaiting = Some(Instant::now())
         } else {
             self.error = "MPC-REDUX could not open this source.".into();
@@ -408,7 +455,24 @@ impl Player {
         self.services
             .engine
             .sync(loaded, self.panel == Panel::Link, w.is_fullscreen());
-        let opened = loaded && (self.state.load != 2 || self.awaiting.is_some());
+        let changed = next.playlist_id != self.state.playlist_id;
+        let opened = loaded && (self.state.load != 2 || self.awaiting.is_some() || changed);
+        if opened
+            && self.selected.is_none()
+            && !media::http(&self.source)
+            && !media::is_torrent(&self.source)
+        {
+            let path = self.services.engine.path();
+            if !path.is_empty() && path != self.source {
+                self.source = path;
+                self.generation += 1;
+                self.local.clear();
+                self.tracks.clear();
+            }
+            if self.panel == Panel::Playlist {
+                self.playlist = self.services.engine.playlist();
+            }
+        }
         if opened
             || loaded
                 && (next.title_style != self.state.title_style
@@ -513,6 +577,18 @@ impl Player {
             .update(cx, |s, cx| s.replace(snapshot, cx));
     }
     fn show(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        let panel = if panel == Panel::Playlist && !self.entries.is_empty() {
+            Panel::Files
+        } else {
+            panel
+        };
+        if panel == Panel::Playlist {
+            self.playlist = if self.selected.is_some() {
+                vec![(self.state.playlist_id, self.title.clone(), String::new())]
+            } else {
+                self.services.engine.playlist()
+            };
+        }
         self.panel = panel;
         self.services.engine.sync(
             self.state.load == 2,
@@ -536,14 +612,16 @@ impl Player {
             };
         }
     }
-    fn pick(&mut self, sub: bool, cx: &mut Context<Self>) {
+    fn pick(&mut self, sub: bool, append: bool, cx: &mut Context<Self>) {
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: !sub,
             prompt: Some(
                 if sub {
                     "Load subtitles"
+                } else if append {
+                    "Add to playlist"
                 } else {
                     "Open video or torrent"
                 }
@@ -561,7 +639,7 @@ impl Player {
                             this.load_sub(path.clone())
                         }
                     } else {
-                        this.open(path.to_string_lossy().into_owned())
+                        this.open_paths(&paths, append)
                     }
                     cx.notify()
                 });
@@ -598,6 +676,11 @@ impl Player {
                 return;
             }
             830 | 831 => Command::Ui(Action::Fullscreen),
+            824 => Command::Show(if matches!(self.panel, Panel::Playlist | Panel::Files) {
+                Panel::None
+            } else {
+                Panel::Playlist
+            }),
             815 => Command::Ui(Action::Settings),
             0xe140 => Command::About,
             1160 => Command::Page(Page::Audio),
@@ -691,7 +774,18 @@ impl Player {
             Command::About => about::open(self.services.prefs.clone(), w, cx),
             Command::Link => self.open(self.link.read(cx).content.clone()),
             Command::Show(p) => self.show(p, w, cx),
-            Command::File(sub) => self.pick(sub, cx),
+            Command::File(sub) => self.pick(sub, false, cx),
+            Command::AddFiles => self.pick(false, self.selected.is_none(), cx),
+            Command::PlayItem(id) => {
+                if self.selected.is_some() {
+                    self.services.engine.seek(0);
+                    self.services.engine.command(887);
+                } else if self.services.engine.play_item(id) {
+                    self.started(self.title.clone(), true);
+                } else {
+                    self.error = "Could not play this playlist item.".into();
+                }
+            }
             Command::Sidecar(path) => self.load_sub(path),
             Command::Track(kind, id) => {
                 if let Err(e) = self
