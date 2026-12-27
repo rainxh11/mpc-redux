@@ -172,6 +172,26 @@ static LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
 
 static bool wasPlaying = false, wasFullscreen = false;
 static CSize movie;
+static double fit_scale(const CAppSettings& s, CSize video, const CRect& area) {
+    double factor = s.nAutoFitFactor==33 ? 1./3 : s.nAutoFitFactor==67 ? 2./3 : s.nAutoFitFactor/100.;
+    double scale = factor * std::min(double(area.Width())/video.cx,double(area.Height())/video.cy);
+    return s.nPlaybackWindowMode == PLAYBACKWND_FITSCREENLARGER ? std::min(1.,scale) : scale;
+}
+
+// GPUI retains a DPI-dependent non-client border. Zoom measures client pixels.
+static CSize video_window_size(HWND ui, const CRect& outer, CSize video, double scale) {
+    CRect client;
+    GetClientRect(ui, &client);
+    return CSize(int(video.cx * scale), int(video.cy * scale)) + (outer.Size() - client.Size());
+}
+
+static void resize_player(HWND ui, CSize size, const CRect& area, CPoint center) {
+    size.cx = std::clamp<LONG>(size.cx,1,area.Width());
+    size.cy = std::clamp<LONG>(size.cy,1,area.Height());
+    SetWindowPos(ui,nullptr,std::clamp<LONG>(center.x-size.cx/2,area.left,area.right-size.cx),
+        std::clamp<LONG>(center.y-size.cy/2,area.top,area.bottom-size.cy),size.cx,size.cy,SWP_NOACTIVATE|SWP_NOZORDER);
+}
+
 static void position_player(HWND ui, bool playing, bool fullscreen) {
     auto& s = AfxGetAppSettings();
     CRect rect;
@@ -229,23 +249,46 @@ static void position_player(HWND ui, bool playing, bool fullscreen) {
             if (playing) {
                 double scale = s.nAutoScaleFactor / 100.;
                 if (s.nPlaybackWindowMode == PLAYBACKWND_FITSCREEN || s.nPlaybackWindowMode == PLAYBACKWND_FITSCREENLARGER) {
-                    double factor = s.nAutoFitFactor==33 ? 1./3 : s.nAutoFitFactor==67 ? 2./3 : s.nAutoFitFactor/100.;
-                    scale = factor * std::min(double(area.Width())/movie.cx,double(area.Height())/movie.cy);
-                    if (s.nPlaybackWindowMode == PLAYBACKWND_FITSCREENLARGER) scale=std::min(1.,scale);
+                    scale = fit_scale(s,movie,area);
                 }
-                size = CSize(int(movie.cx*scale),int(movie.cy*scale));
+                size = video_window_size(ui, rect, movie, scale);
             }
-            size.cx = std::clamp<LONG>(size.cx,1L,area.Width());
-            size.cy = std::clamp<LONG>(size.cy,1L,area.Height());
-            auto center = rect.CenterPoint();
-            SetWindowPos(ui,nullptr,std::clamp<LONG>(center.x-size.cx/2,area.left,area.right-size.cx),
-                std::clamp<LONG>(center.y-size.cy/2,area.top,area.bottom-size.cy),size.cx,size.cy,SWP_NOACTIVATE|SWP_NOZORDER);
+            resize_player(ui,size,area,rect.CenterPoint());
             GetWindowRect(ui,&rect);
         }
         if (!wasFullscreen) lastNormal=rect;
     }
     wasFullscreen=fullscreen;
     wasPlaying=playing;
+}
+
+// Commands that refer to the top-level playback window target GPUI, not
+// the clipped MFC video owner. Dimensions are physical pixels on this monitor.
+extern "C" void mpc_zoom_window(HWND ui, int command) {
+    if (!IsWindow(ui) || IsIconic(ui)) return;
+    if (IsZoomed(ui)) ShowWindow(ui, SW_RESTORE);
+    CRect rect;
+    GetWindowRect(ui, &rect);
+    bool primary = command == ID_WINDOW_TO_PRIMARYSCREEN;
+    HMONITOR monitor = primary ? MonitorFromPoint({0,0}, MONITOR_DEFAULTTOPRIMARY)
+                               : MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info = {sizeof(info)};
+    if (!GetMonitorInfoW(monitor,&info)) return;
+    CRect area(info.rcWork);
+    CSize size = rect.Size();
+    if (!primary) {
+        int x=0,y=0;
+        mpc_movie_size(&x,&y);
+        if (x<=0 || y<=0) return;
+        double scale = 1;
+        if (command == ID_VIEW_ZOOM_50) scale = 0.5;
+        if (command == ID_VIEW_ZOOM_200) scale = 2;
+        if (command == ID_VIEW_ZOOM_AUTOFIT) {
+            scale = fit_scale(AfxGetAppSettings(),CSize(x,y),area);
+        }
+        size = video_window_size(ui, rect, CSize(x,y), scale);
+    }
+    resize_player(ui,size,area,primary ? area.CenterPoint() : rect.CenterPoint());
 }
 
 static bool adjust_drag(HWND hwnd, UINT msg, WPARAM edge, LPARAM param) {

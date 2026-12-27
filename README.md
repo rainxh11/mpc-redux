@@ -46,6 +46,8 @@ python scripts/verify-icons.py
 python scripts/smoke.py
 ```
 
+Run `python scripts/compare-subtitles.py --reference PATH_TO_ORIGINAL_EXE` with an unmodified MPC-BE 1.9.3 executable to compare captured frames from both players. It generates a silent clip, embedded subtitles, an encoded sidecar and positioned ASS cues, then checks rendering, track selection, delay and visibility. Use `--output NEW_DIRECTORY` to retain the comparison images.
+
 The smoke runner needs FFmpeg on PATH for silent test footage. It launches isolated player copies with temporary profiles, checks fullscreen, command bindings, dialog order and the live settings catalog, and compares completed downloads against a local fixture. Add `--sample PATH` to exercise a local file and `--torrent PATH_OR_MAGNET` to exercise a single-video torrent. These optional inputs may use the network. Set `CANOPY_FONT_REPORT` to a writable file path before launching to record the resolved GPUI faces and advances.
 
 The experiment record in [autoresearch](autoresearch/MEMORY.md) separates automated results from Windows checks and remaining parity work.

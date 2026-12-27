@@ -240,6 +240,11 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False):
         verify_settings(report)
         USER.PostMessageW(settings, 16, 0, 0)
         wait_for(lambda: not USER.IsWindow(settings))
+        if mouse:
+            USER.PostMessageW(hwnd, 0x104, ord("2"), (1 << 29) | 1)  # Alt+2, actual size
+            wait_for(lambda: dimensions(hwnd) == (640, 360))
+            USER.PostMessageW(hwnd, 0x100, ord("2"), 1)  # Compact view
+            time.sleep(0.4)
         USER.PostMessageW(hwnd, 16, 0, 0)
         assert proc.wait(15) == 0
         assert not list(folder.glob("mpc-stream-*")), "Leftover torrent session"
@@ -323,6 +328,9 @@ def main():
         profile.write_text(initial + "[Settings]\nWindowModeStartup=2\nSpecifiedWindowSize=900;560\n"
                            "[Mouse]\nButtonMiddle=815;0;0;0\n", encoding="utf-16")
         run_player(folder, clip, mouse=True)
+        saved = profile.read_text(encoding="utf-8-sig").splitlines()
+        assert "ControlState=3" in saved and "HideCaptionMenu=2" in saved
+        print("Actual-size zoom and compact view passed")
         verify_bindings(folder / "bindings.tsv")
         print(f"Local video, Enter fullscreen and restore, mouse, {verify_settings(folder / 'settings.tsv')} settings and clean exit passed")
         profile.write_text(initial, encoding="utf-16")

@@ -25,6 +25,10 @@ pub struct State {
     pub pause_minimized: i32,
     pub prevent_minimize: i32,
     pub show_bars: i32,
+    pub control_bars: i32,
+    pub caption_mode: i32,
+    pub zero_hours: i32,
+    pub remaining_time: i32,
     pub timeout: i32,
     pub title_style: i32,
     pub seek_style: i32,
@@ -74,6 +78,8 @@ unsafe extern "C" {
     fn mpc_audio_track(i: i32, b: *mut u16, n: usize, on: *mut i32) -> i32;
     fn mpc_chapter_count() -> i32;
     fn mpc_chapter(i: i32, ms: *mut i64, b: *mut u16, n: usize) -> i32;
+    fn mpc_information(stats: i32, i: i32, out: *mut u16, size: usize) -> i32;
+    fn mpc_zoom_window(hwnd: *mut c_void, id: i32);
     fn mpc_hide_cursor(hwnd: *mut c_void);
     fn canopy_release_catalog();
     fn mpc_attach(hwnd: *mut c_void) -> i32;
@@ -188,6 +194,26 @@ impl Backend {
     }
     pub fn downloads(&self) -> crate::settings::Downloads {
         self.1.borrow().clone()
+    }
+    pub fn zoom(&self, id: i32) {
+        unsafe { mpc_zoom_window(self.0, id) }
+    }
+    pub fn information(&self, stats: bool) -> Vec<(String, String)> {
+        let mut lines = vec![];
+        for i in 0.. {
+            let mut present = 0;
+            let line = text(|b, n| {
+                present = unsafe { mpc_information(stats.into(), i, b, n) };
+                present
+            });
+            if present == 0 {
+                break;
+            }
+            if let Some((label, value)) = line.split_once('\t') {
+                lines.push((label.to_owned(), value.to_owned()));
+            }
+        }
+        lines
     }
     pub fn hide_cursor(&self) {
         unsafe { mpc_hide_cursor(self.0) }

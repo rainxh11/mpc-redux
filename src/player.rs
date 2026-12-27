@@ -78,6 +78,8 @@ struct Player {
     last_input: Instant,
     last_mouse: Point<Pixels>,
     pending_click: Option<Instant>,
+    diagnostics: Vec<(String, String)>,
+    next_diagnostics: Option<Instant>,
     press: Option<Point<Pixels>>,
     right_button: bool,
     right_menu: bool,
@@ -137,6 +139,8 @@ impl Player {
             last_input: Instant::now(),
             last_mouse: point(px(0.), px(0.)),
             pending_click: None,
+            diagnostics: vec![],
+            next_diagnostics: None,
             press: None,
             right_button: false,
             right_menu: false,
@@ -372,6 +376,25 @@ impl Player {
         }
         let next = self.services.engine.state();
         let loaded = next.load == 2;
+        // MPC-BE's Info and Statistics bars are clipped with the owner. Reuse
+        // their formatted metadata and renderer counters in the GPUI surface.
+        if !loaded || next.control_bars & 12 == 0 {
+            self.diagnostics.clear();
+            self.next_diagnostics = None;
+        } else if self.state.control_bars != next.control_bars
+            || self.next_diagnostics.is_none_or(|t| Instant::now() >= t)
+        {
+            let mut lines = vec![];
+            if next.control_bars & 4 != 0 {
+                lines.extend(self.services.engine.information(false));
+            }
+            if next.control_bars & 8 != 0 {
+                lines.extend(self.services.engine.information(true));
+            }
+            dirty |= lines != self.diagnostics;
+            self.diagnostics = lines;
+            self.next_diagnostics = Some(Instant::now() + Duration::from_millis(500));
+        }
         if w.is_fullscreen()
             && ((next.exit_focus != 0 && !active)
                 || (next.exit_end != 0
@@ -468,16 +491,6 @@ impl Player {
         if hide && (w.is_fullscreen() || next.hide_cursor != 0) && active {
             self.services.engine.hide_cursor();
         }
-        let clearance = if hide || !loaded {
-            0.
-        } else if w.viewport_size().height < px(320.) {
-            84.
-        } else {
-            116.
-        };
-        self.services
-            .engine
-            .clearance((clearance * w.scale_factor()).round() as i32);
         if self.hidden != hide {
             self.hidden = hide;
             dirty = true;
@@ -571,6 +584,17 @@ impl Player {
                     }
                 }
                 self.services.engine.command(1210);
+                return;
+            }
+            832..=834 | 968 | 1038 => {
+                if w.is_fullscreen() {
+                    w.toggle_fullscreen();
+                    let engine = self.services.engine.clone();
+                    w.on_next_frame(move |_, _| engine.zoom(id));
+                } else {
+                    self.services.engine.zoom(id);
+                }
+                self.wake();
                 return;
             }
             830 | 831 => Command::Ui(Action::Fullscreen),

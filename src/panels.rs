@@ -506,6 +506,7 @@ impl Render for Player {
         let store = self.services.prefs.read(cx);
         let t = store.theme().clone();
         let appearance = store.appearance();
+        let opaque = appearance.reduce_transparency;
         let loaded = self.state.load == 2;
         let fullscreen = w.is_fullscreen();
         let maximized = w.is_maximized();
@@ -560,6 +561,12 @@ impl Render for Player {
             seek_previews: appearance.seek_previews
                 && (self.state.online_preview != 0
                     || !(media::http(&self.source) || media::is_torrent(&self.source))),
+            hide_caption: loaded && self.state.caption_mode >= 2,
+            hide_seekbar: self.state.control_bars & 1 == 0,
+            hide_transport: self.state.control_bars & 2 == 0,
+            hide_status: self.state.control_bars & 16 == 0,
+            zero_hours: self.state.zero_hours != 0,
+            remaining_time: self.state.remaining_time != 0,
             hide_tooltip: self.state.tooltip == 0,
             tooltip_below: self.state.tooltip_position != 0,
             preview_percent: self.state.preview_size,
@@ -573,6 +580,15 @@ impl Render for Player {
             ..Default::default()
         };
         let weak = cx.weak_entity();
+        let viewport = w.viewport_size();
+        let clearance = if model.visible && loaded {
+            model.footer_height(viewport.width.into(), viewport.height.into())
+        } else {
+            0.
+        };
+        self.services
+            .engine
+            .clearance((clearance * w.scale_factor()).round() as i32);
         let overlay = self.overlay.render(model, w, cx, move |action, w, cx| {
             let _ = weak.update(cx, |p, cx| p.dispatch(Command::Ui(action), w, cx));
         });
@@ -695,6 +711,81 @@ impl Render for Player {
                         }
                     })),
             );
+        }
+        if loaded && self.state.control_bars & 12 != 0 && self.panel == Panel::None {
+            let top = if self.state.caption_mode >= 2 || self.hidden {
+                16.
+            } else {
+                56.
+            };
+            let stats = self.state.control_bars & 8 != 0;
+            let lines = self
+                .diagnostics
+                .iter()
+                .enumerate()
+                .map(|(i, (label, value))| {
+                    div()
+                        .id(("metric", i))
+                        .flex()
+                        .gap(px(10.))
+                        .min_w_0()
+                        .flex_none()
+                        .child(
+                            div()
+                                .w(px(116.))
+                                .truncate()
+                                .typeset(Type::Help)
+                                .text_color(rgb(t.muted))
+                                .child(label.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .typeset(Type::Speed)
+                                .child(value.clone()),
+                        )
+                });
+            let mut card = div()
+                .id("playback-information")
+                .absolute()
+                .top(px(top))
+                .left(px(16.))
+                .w((w.viewport_size().width - px(32.)).min(px(528.)))
+                .max_h(
+                    (w.viewport_size().height - px(top + if self.hidden { 18. } else { 128. }))
+                        .max(px(72.)),
+                )
+                .overflow_y_scroll()
+                .bg(rgb(t.panel).opacity(if opaque { 1. } else { 0.94 }))
+                .border_1()
+                .border_color(rgb(t.edge))
+                .rounded(px(10.))
+                .px(px(14.))
+                .py(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(div().typeset(Type::GroupHeading).child(
+                    match self.state.control_bars & 12 {
+                        12 => "Media information and statistics",
+                        8 => "Playback statistics",
+                        _ => "Media information",
+                    },
+                ));
+            if self.diagnostics.is_empty() {
+                card = card.child(div().typeset(Type::Help).text_color(rgb(t.muted)).child(
+                    if stats {
+                        "Waiting for renderer statistics"
+                    } else {
+                        "No file metadata available"
+                    },
+                ));
+            } else {
+                card = card.children(lines);
+            }
+            root = root.child(card);
         }
         root = root.child(overlay);
         if !fullscreen && !maximized {

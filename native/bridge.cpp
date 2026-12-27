@@ -22,6 +22,24 @@ struct CanopyBridge {
         auto f = frame();
         return loaded(f) && !f->m_bAudioOnly ? f->GetVideoSize() : CSize(0,0);
     }
+    static int information(bool stats, int i, wchar_t* out, size_t cap) {
+        static const UINT fields[] = {IDS_INFOBAR_TITLE, IDS_INFOBAR_AUTHOR, IDS_INFOBAR_COPYRIGHT,
+            IDS_INFOBAR_RATING, IDS_INFOBAR_DESCRIPTION, IDS_INFOBAR_LOCATION, IDS_INFOBAR_VIDEO,
+            IDS_INFOBAR_AUDIO, IDS_INFOBAR_SUBTITLES, IDS_INFOBAR_DOMAIN};
+        static const UINT metrics[] = {IDS_AG_FRAMERATE, IDS_STATSBAR_SYNC_OFFSET, IDS_AG_FRAMES,
+            IDS_STATSBAR_JITTER, IDS_AG_BUFFERS, IDS_STATSBAR_BITRATE};
+        auto f = frame();
+        if (!loaded(f) || i<0 || size_t(i)>=(stats ? std::size(metrics) : std::size(fields))) return 0;
+        CString label = ResStr(stats ? metrics[i] : fields[i]);
+        CString value;
+        (stats ? f->m_wndStatsBar : f->m_wndInfoBar).GetLine(label, value);
+        if (value.IsEmpty()) return 1;
+        value.Replace(L'\n', L' ');
+        value.Remove(L'\r');
+        label.TrimRight(L": ");
+        copy(label + L"\t" + value, out, cap);
+        return 1;
+    }
     static int bar(bool seek, wchar_t* out, size_t cap) {
         auto f=frame();
         auto& s=AfxGetAppSettings();
@@ -146,6 +164,10 @@ struct CanopyBridge {
         auto f = frame(); if (!f || !s) return 0;
         *s = {}; s->load_state = f->m_eMediaLoadState; s->play_state = -1;
         const auto& settings = AfxGetAppSettings();
+        s->control_bars = settings.nCS;
+        s->caption_mode = settings.iCaptionMenuMode;
+        s->zero_hours = settings.bShowZeroHours;
+        s->remaining_time = settings.bRemainingTime;
         s->timeout = settings.nShowBarsWhenFullScreenTimeOut;
         s->title_style = settings.iTitleBarTextStyle;
         s->seek_style = settings.iSeekBarTextStyle;
@@ -384,6 +406,9 @@ struct CanopyBridge {
 extern "C" void mpc_movie_size(int* x, int* y) {
     auto size=CanopyBridge::movie_size();
     *x=size.cx; *y=size.cy;
+}
+extern "C" int mpc_information(int stats, int i, wchar_t* out, size_t cap) {
+    return CanopyBridge::information(stats!=0,i,out,cap);
 }
 extern "C" int mpc_bar(int seek, wchar_t* out, size_t cap) {return CanopyBridge::bar(seek != 0,out,cap);}
 extern "C" int mpc_subtitle_sample(uint8_t* out, size_t size) {
