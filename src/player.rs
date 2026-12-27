@@ -217,6 +217,7 @@ struct Player {
     source: String,
     title: String,
     display_title: String,
+    media_title: String,
     session: SourceSession,
     chapters: Vec<(u64, String)>,
     entries: Vec<Entry>,
@@ -281,6 +282,7 @@ impl Player {
             source: String::new(),
             title: APP_NAME.into(),
             display_title: APP_NAME.into(),
+            media_title: String::new(),
             session: SourceSession::default(),
             chapters: vec![],
             entries: vec![],
@@ -471,6 +473,7 @@ impl Player {
         self.tracks.clear();
         self.local.clear();
         self.display_title.clone_from(&title);
+        self.media_title.clear();
         self.title = title;
         self.message.clear();
         self.error.clear();
@@ -760,20 +763,19 @@ impl Player {
                     || next.seek_style != self.state.seek_style)
         {
             // Keep the selected name for loopback streams. The native graph only sees a private endpoint.
-            let bar = |style, seek| {
-                if style == 0 {
-                    String::new()
-                } else if self.selected.is_some()
-                    || media::http(&self.source)
-                    || media::is_torrent(&self.source)
-                {
-                    self.title.clone()
-                } else {
-                    self.services.engine.bar(seek)
-                }
+            let selected = (self.selected.is_some()
+                || media::http(&self.source)
+                || media::is_torrent(&self.source))
+            .then_some(self.title.as_str());
+            let title = match (next.title_style, selected) {
+                (0, _) => String::new(),
+                (_, Some(name)) => name.to_owned(),
+                (style, None) => self.services.engine.bar(style),
             };
-            let title = bar(next.title_style, false);
-            self.display_title = bar(next.seek_style, true);
+            (self.display_title, self.media_title) =
+                media::playback_header(next.seek_style, selected, |style| {
+                    self.services.engine.bar(style)
+                });
             if title.is_empty() {
                 w.set_window_title(APP_NAME)
             } else {
@@ -1348,6 +1350,7 @@ impl Player {
                 self.replace_source(String::new());
                 self.title = APP_NAME.into();
                 self.display_title = APP_NAME.into();
+                self.media_title.clear();
                 w.set_window_title(APP_NAME);
             }
         }

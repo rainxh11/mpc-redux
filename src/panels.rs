@@ -1216,6 +1216,7 @@ impl Render for Player {
         let archive = media::is_archive(&self.source);
         let model = Model {
             title: self.display_title.clone(),
+            media_title: self.media_title.clone(),
             generation: self.session.generation,
             visible: !self.hidden,
             flybar_visible: self.flybar_visible(&self.state, w, cx),

@@ -550,10 +550,44 @@ fn flybar_routes_client_clicks_even_when_the_other_controls_are_hidden() {
 
 #[test]
 #[cfg(debug_assertions)]
+fn playback_header_stacks_metadata_without_moving_the_window_buttons() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.title = format!("S02E02 {}.mkv", "An episode ".repeat(20));
+    player.model.media_title = "The second season ".repeat(20);
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    for width in [360., 640., 1120.] {
+        cx.simulate_resize(size(px(width), px(360.)));
+        draw(cx);
+        let primary = cx.debug_bounds("transport-title").unwrap();
+        let detail = cx.debug_bounds("transport-media-title").unwrap();
+        let minimize = cx.debug_bounds("transport-minimize").unwrap();
+        assert_eq!(primary.left(), detail.left());
+        assert!(primary.bottom() <= detail.top());
+        assert!(primary.size.height > detail.size.height);
+        assert!(primary.top() >= px(0.) && detail.bottom() <= px(48.));
+        assert!(primary.right() <= minimize.left() && detail.right() <= minimize.left());
+        assert!(primary.size.width > px(100.));
+    }
+    view.update(cx, |root, cx| {
+        root.model.media_title.clear();
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("transport-media-title").is_none());
+    assert_eq!(
+        cx.debug_bounds("transport-title").unwrap().center().y,
+        px(24.)
+    );
+}
+
+#[test]
+#[cfg(debug_assertions)]
 fn fullscreen_flybar_keeps_its_bounds_and_clears_the_title() {
     let mut app = TestAppContext::single();
     let mut player = player();
     player.model.title = "A very long title ".repeat(20);
+    player.model.media_title = "A long season name ".repeat(20);
     player.model.fullscreen = true;
     player.model.flybar_visible = true;
     let (view, cx) = app.add_window_view(move |_, _| player);
@@ -564,6 +598,7 @@ fn fullscreen_flybar_keeps_its_bounds_and_clears_the_title() {
         assert_eq!(bar.origin, pos(width - 288., 4.));
         assert_eq!(bar.size, size(px(276.), px(44.)));
         assert!(cx.debug_bounds("transport-title").unwrap().right() + px(8.) <= bar.left());
+        assert!(cx.debug_bounds("transport-media-title").unwrap().right() + px(8.) <= bar.left());
         assert!(cx.debug_bounds("transport-close").is_none());
         let fs = cx.debug_bounds("flybar-fullscreen").unwrap();
         assert_eq!(fs.center(), pos(width - 142., 26.));

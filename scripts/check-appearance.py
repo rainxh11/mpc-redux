@@ -13,7 +13,7 @@ from smoke import ROOT, USER, dimensions, wait_for, windows
 capture = runpy.run_path(str(Path(__file__).with_name("check-startup.py")))["capture"]
 
 
-def check(exe, settings, clips=()):
+def check(exe, settings, clips=(), *, header=False):
     app = exe.parent
     exe.with_suffix(".ini").write_text(
         "; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nShowOSD=0\n"
@@ -47,7 +47,17 @@ def check(exe, settings, clips=()):
                     i = 4 * (y * width + x)
                     yield x, y, pixels[i:i+3]
 
-        if not clips:
+        if header:
+            # The tagged fixture has a long filename and a short season title.
+            # Read the two text bands on black, clear of the window buttons.
+            def band(top, bottom):
+                samples = [(x, y, min(p)) for x, y, p in
+                           region(-width / (2 * scale) + 20, top, 0, bottom, 0) if min(p) > 90]
+                assert samples, (top, bottom)
+                xs, ys, intensity = zip(*samples)
+                return (round((max(xs) - min(xs)) / scale), max(intensity), min(ys), max(ys))
+            result = band(3, 25), band(26, 46)
+        elif not clips:
             # Stay above the heading even when the logo is disabled.
             logo = list(region(-60, -120, 60, -50, height // 2))
             result = (sum(max(p) > 80 for _, _, p in logo),
@@ -97,6 +107,14 @@ def main():
                         "color=black:size=1280x720:rate=24:duration=30", "-an",
                         "-c:v", "libx264", "-preset", "ultrafast", str(clips[0])], check=True)
         shutil.copyfile(*clips)
+        episode = app / "Series S02E02 - Second episode (1080p).mkv"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(clips[0]), "-c", "copy",
+                        "-metadata", "title=Season two", str(episode)], check=True)
+        primary, detail = check(exe, "", [episode], header=True)
+        print("Playback header (width, brightness, top, bottom)", primary, detail)
+        assert primary[0] > 240 and 45 < detail[0] < 100
+        assert primary[1] > 230 and 140 < detail[1] < 220
+        assert primary[3] < detail[2]
         base = check(exe, "ToolbarSize=24\nPlaylistFontPercent=100", clips)
         large = check(exe, "ToolbarSize=48\nPlaylistFontPercent=200", clips)
         print("Play glyph width and playlist text height in pixels", base, large)

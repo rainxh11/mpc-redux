@@ -47,8 +47,9 @@ void catalog_general(Catalog& c)
         });
     c.choice(L"general.title", L"Title bar text", s.iTitleBarTextStyle, d.iTitleBarTextStyle,
         {L"None", L"File name", L"Title", L"Full path"}, [&s, f](int v) { s.iTitleBarTextStyle = v; CatalogGeneral::title(f); return CString(); });
-    c.choice(L"general.seektext", L"Seek bar text", s.iSeekBarTextStyle, d.iSeekBarTextStyle,
-        {L"None", L"File name", L"Title", L"Full path"}, [&s](int v) { s.iSeekBarTextStyle = v; return CString(); });
+    c.choice(L"general.seektext", L"Playback header", s.iSeekBarTextStyle, d.iSeekBarTextStyle,
+        {L"None", L"File name", L"File name and title", L"Full path"}, [&s](int v) { s.iSeekBarTextStyle = v; return CString(); })
+        .help = L"Choose the text above the video. The title appears below the file name when available.";
     c.toggle(L"general.tray", L"Show tray icon", s.bTrayIcon, d.bTrayIcon, [&s,f](bool v) { s.bTrayIcon = v; if(f) f->ShowTrayIcon(v); return CString(); });
     c.toggle(L"general.priority", L"Above normal process priority", s.dwPriority != NORMAL_PRIORITY_CLASS, d.dwPriority != NORMAL_PRIORITY_CLASS, [&s](bool v) {
         DWORD priority = v ? ABOVE_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS;

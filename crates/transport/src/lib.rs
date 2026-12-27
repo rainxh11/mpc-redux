@@ -24,6 +24,7 @@ type Shared = Rc<RefCell<Interaction>>;
 #[derive(Clone, Default)]
 pub struct Model {
     pub title: String,
+    pub media_title: String,
     pub transfer: String,
     pub generation: u64,
     pub visible: bool,
@@ -472,7 +473,6 @@ fn consume_activation(event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut App) 
 }
 
 fn header(m: &Model, l: Layout, offset: f32, scrubbing: bool, dispatch: &Dispatch) -> Div {
-    let title = m.title.replace(['\r', '\n'], " ");
     let tint = rgb(m.scrim);
     let background = if m.reduce_transparency {
         solid_background(tint)
@@ -514,16 +514,31 @@ fn header(m: &Model, l: Layout, offset: f32, scrubbing: bool, dispatch: &Dispatc
             el.occlude().window_control_area(WindowControlArea::Drag)
         });
     if !scrubbing || l.height >= 260. {
-        name = name.child(
+        let line = |id: &'static str, text: &str, role| {
+            let label = text.replace(['\r', '\n'], " ");
             div()
-                .id("transport-title")
-                .debug_selector(|| "transport-title".to_owned())
-                .min_w_0()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .w_full()
                 .truncate()
                 .text_ellipsis_middle()
-                .typeset(Type::WindowTitle)
-                .child(title.clone())
-                .when(m.visible, |d| hint(d, title, String::new(), m.scrim)),
+                .typeset(role)
+                .child(label.clone())
+                .when(m.visible, |d| hint(d, label, String::new(), m.scrim))
+        };
+        name = name.child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .max_w_full()
+                .child(line("transport-title", &m.title, Type::WindowTitle))
+                .when(!m.media_title.is_empty(), |column| {
+                    column.child(
+                        line("transport-media-title", &m.media_title, Type::Help)
+                            .text_color(gpui::white().opacity(0.74)),
+                    )
+                }),
         );
     }
     row = row.child(name);

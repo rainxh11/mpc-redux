@@ -1,5 +1,41 @@
 use std::path::{Path, PathBuf};
 
+/// MPC-BE's TEXTBAR_TITLE mode supplies both lines of the playback header.
+/// The graph may only know the private URL of a selected stream.
+pub fn playback_header(
+    style: i32,
+    selected: Option<&str>,
+    bar: impl Fn(i32) -> String,
+) -> (String, String) {
+    const FILENAME: i32 = 1;
+    const TITLE: i32 = 2;
+    const FULL_PATH: i32 = 3;
+    if style == 0 {
+        return Default::default();
+    }
+    if style != TITLE {
+        return (
+            selected.map_or_else(|| bar(style), str::to_owned),
+            String::new(),
+        );
+    }
+    let graph_name = bar(FILENAME);
+    let name = selected
+        .and_then(|path| path.rsplit(['/', '\\']).next())
+        .unwrap_or(&graph_name)
+        .trim();
+    let title = bar(TITLE);
+    let title = title.trim();
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let redundant = [name, stem, graph_name.trim()]
+        .iter()
+        .any(|candidate| title.eq_ignore_ascii_case(candidate));
+    let private = selected.is_some()
+        && (title.contains("://") || title.starts_with("magnet:") || title == bar(FULL_PATH));
+    let detail = if redundant || private { "" } else { title };
+    (name.to_owned(), detail.to_owned())
+}
+
 pub fn http(source: &str) -> bool {
     source.split_once("://").is_some_and(|(scheme, _)| {
         scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
@@ -300,6 +336,56 @@ mod subtitles {
 #[cfg(test)]
 mod playback {
     use super::*;
+    #[test]
+    fn playback_header_uses_the_current_episode_and_optional_metadata() {
+        let filename = "Episode S02E02.mkv";
+        let header = |style, title: &str| {
+            playback_header(style, None, |mode| match mode {
+                1 => filename.to_owned(),
+                2 => title.to_owned(),
+                3 => format!(r"C:\shows\{filename}"),
+                _ => unreachable!(),
+            })
+        };
+        assert_eq!(
+            header(2, "  Season two  "),
+            (filename.to_owned(), "Season two".to_owned())
+        );
+        for title in ["", "\r\n", "Episode S02E02", "episode s02e02.MKV"] {
+            assert_eq!(header(2, title), (filename.to_owned(), String::new()));
+        }
+        assert_eq!(header(0, "Season two"), Default::default());
+        assert_eq!(
+            header(1, "Season two"),
+            (filename.to_owned(), String::new())
+        );
+        assert_eq!(
+            header(3, "Season two"),
+            (format!(r"C:\shows\{filename}"), String::new())
+        );
+    }
+
+    #[test]
+    fn stream_header_never_substitutes_a_private_graph_name_for_metadata() {
+        let url = "http://127.0.0.1:9999/token";
+        for path in ["season/第2話.mkv", r"season\第2話.mkv", "第2話.mkv"] {
+            for (title, expected) in [
+                ("Series", "Series"),
+                ("token", ""),
+                (url, ""),
+                ("第2話.mkv", ""),
+            ] {
+                let lines = playback_header(2, Some(path), |mode| match mode {
+                    1 => "token".into(),
+                    2 => title.to_owned(),
+                    3 => url.to_owned(),
+                    _ => unreachable!(),
+                });
+                assert_eq!(lines, ("第2話.mkv".to_owned(), expected.to_owned()));
+            }
+        }
+    }
+
     #[test]
     fn only_local_archive_members_route_to_the_ram_buffer() {
         for s in ["movie.ZIp", "clip.rar", "clip.R10", "clip.part12.rar"] {

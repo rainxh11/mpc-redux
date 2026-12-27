@@ -113,7 +113,7 @@ unsafe extern "C" {
     fn canopy_release_catalog();
     fn mpc_attach(hwnd: *mut c_void) -> i32;
     fn mpc_align(hwnd: *mut c_void, visible: i32, fullscreen: i32);
-    fn mpc_bar(seek: i32, out: *mut u16, size: usize) -> i32;
+    fn mpc_bar(style: i32, out: *mut u16, size: usize) -> i32;
     fn mpc_editing(active: i32);
     fn mpc_take_drop(ctx: *mut c_void, visit: unsafe extern "C" fn(*mut c_void, *const u16, usize));
     fn mpc_next_command() -> i32;
@@ -283,8 +283,8 @@ impl Backend {
     pub fn hide_cursor(&self) {
         unsafe { mpc_hide_cursor(self.0) }
     }
-    pub fn bar(&self, seek: bool) -> String {
-        unsafe { text(|b, n| mpc_bar(seek.into(), b, n)) }
+    pub fn bar(&self, style: i32) -> String {
+        unsafe { text(|b, n| mpc_bar(style, b, n)) }
     }
     pub fn sync(&self, visible: bool, editing: bool, window: &mut Window, cx: &mut App) {
         // SAFETY: accessed only by Player on its owner thread, before window destruction.

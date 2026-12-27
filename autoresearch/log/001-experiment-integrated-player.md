@@ -124,6 +124,10 @@ The linked test requested both metadata blocks via a tracker magnet entered thro
 
 The Windows clipboard test reads links and Explorer file lists on a separate, noninteractive station. GPUI refuses windowed startup there, so the linked magnet checks exercise the Open media field and command line. They do not establish a full Ctrl+V playback sequence.
 
+### Filename and media title
+
+The previous default displayed only the media title, so episodes with a shared season title looked identical. The default playback header now leads with the filename. GPUI tests at 360, 640 and 1120 logical pixels checked both lines against the window buttons and flybar. The linked player rendered a tagged MKV with a 345 DIP filename above a 69 DIP season title. On black their peak intensities were 255 and 190 respectively. The appearance check passed, along with 111 workspace tests and 37 overlapping native-feature tests. The evaluation returned 8.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

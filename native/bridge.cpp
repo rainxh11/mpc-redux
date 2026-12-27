@@ -46,10 +46,9 @@ struct CanopyBridge {
         copy(label + L"\t" + value, out, cap);
         return 1;
     }
-    static int bar(bool seek, wchar_t* out, size_t cap) {
+    static int bar(int style, wchar_t* out, size_t cap) {
         auto f=frame();
-        auto& s=AfxGetAppSettings();
-        return loaded(f) && copy(f->GetTextForBar(seek ? s.iSeekBarTextStyle : s.iTitleBarTextStyle),out,cap);
+        return loaded(f) && copy(f->GetTextForBar(style),out,cap);
     }
     static int hold(bool start, int flags) {
         auto f = frame();
@@ -521,7 +520,7 @@ extern "C" void mpc_movie_size(int* x, int* y) {
 extern "C" int mpc_information(int stats, int i, wchar_t* out, size_t cap) {
     return CanopyBridge::information(stats!=0,i,out,cap);
 }
-extern "C" int mpc_bar(int seek, wchar_t* out, size_t cap) {return CanopyBridge::bar(seek != 0,out,cap);}
+extern "C" int mpc_bar(int style, wchar_t* out, size_t cap) {return CanopyBridge::bar(style,out,cap);}
 extern "C" int mpc_subtitle_sample(uint8_t* out, size_t size) {
     try { return CanopyBridge::subtitle_sample(out,size); }
     catch (CException* e) { e->Delete(); }

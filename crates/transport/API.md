@@ -32,6 +32,7 @@ Keep one `Overlay::default()` per player. Mount the returned element inside a re
 #[derive(Clone, Default)]
 pub struct Model {
     pub title: String,
+    pub media_title: String, // optional muted line below the filename
     pub generation: u64,
     pub visible: bool,
     pub hide_caption: bool, // omit title, buttons, drag region and backdrop
