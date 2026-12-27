@@ -321,6 +321,10 @@ fn section_filter_and_choice_search_preserve_dynamic_option_indices() {
     click(&mut cx, "Formats");
     assert!(cx.debug_bounds("Dark dialogs").is_none());
     click(&mut cx, "File handler · Handler 0");
+    let field = cx.debug_bounds("Filter choices").unwrap();
+    cx.simulate_keystrokes("pagedown pagedown");
+    draw(&mut cx);
+    assert_eq!(field, cx.debug_bounds("Filter choices").unwrap());
     cx.simulate_keystrokes("2 9 7");
     draw(&mut cx);
     assert!(cx.debug_bounds("Handler 0").is_none());
@@ -332,6 +336,141 @@ fn section_filter_and_choice_search_preserve_dynamic_option_indices() {
     click(&mut cx, "Choose section");
     click(&mut cx, "All sections");
     assert!(cx.debug_bounds("Dark dialogs").is_some());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn scrollbar_reaches_last_format_and_extension_search_keeps_its_actions() {
+    use gpui::{MouseButton, point};
+    let mut data = Snapshot::default();
+    for i in 0..90 {
+        let group = format!("Formats › File type {i}");
+        let suffix = if i == 89 {
+            "mkv".to_owned()
+        } else {
+            format!("file{i}")
+        };
+        data.options.push(option(
+            Page::Player,
+            &group,
+            &format!("Extensions {i}"),
+            Value::Text(suffix),
+        ));
+        data.options.push(option(
+            Page::Player,
+            &group,
+            &format!("Associate {i}"),
+            Value::Bool(false),
+        ));
+    }
+    let (_dir, store, mut cx) = show(data);
+    click(&mut cx, "Player");
+    let bar = cx.debug_bounds("Scroll settings").unwrap();
+    assert!(bar.size.height > px(350.));
+    assert!(bar.right() < px(660.));
+    let start = point(bar.center().x, bar.top() + px(8.));
+    let finish = point(bar.center().x, bar.bottom() - px(1.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(finish, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(finish, MouseButton::Left, Modifiers::default());
+    draw(&mut cx);
+    let last = cx.debug_bounds("Associate 89").unwrap();
+    assert!(last.bottom() <= bar.bottom(), "{last:?} vs {bar:?}");
+    click(&mut cx, "Associate 89");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[179].value.clone()),
+        Value::Bool(true)
+    );
+    click(&mut cx, "Search player");
+    cx.simulate_keystrokes("m k v");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Associate 89").is_some());
+    assert!(cx.debug_bounds("Associate 88").is_none());
+    assert!(cx.debug_bounds("Extensions 89 · mkv").is_some());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn compact_mouse_editor_finds_and_updates_only_the_requested_modifier_and_direction() {
+    let mut data = Snapshot::default();
+    data.options.push(option(
+        Page::Player,
+        "Player",
+        "Tray icon",
+        Value::Bool(true),
+    ));
+    let mut commands: Vec<_> = (0..255).map(|i| format!("Command {i}")).collect();
+    commands[0] = "None".into();
+    commands[193] = "Seek forward".into();
+    for (id, name) in [
+        ("middle", "Middle click"),
+        ("x1", "Back button"),
+        ("x2", "Forward button"),
+        ("up", "Wheel up"),
+        ("down", "Wheel down"),
+        ("leftward", "Wheel left"),
+        ("rightward", "Wheel right"),
+    ] {
+        for (modifier, prefix) in [
+            ("normal", ""),
+            ("ctrl", "Ctrl + "),
+            ("shift", "Shift + "),
+            ("right", "Right button + "),
+        ] {
+            let mut mapping = option(
+                Page::Player,
+                &format!("Mouse › {name}"),
+                &format!("{prefix}{name}"),
+                Value::Choice(0),
+            );
+            mapping.id = format!("catalog.mouse.{id}.{modifier}");
+            mapping.choices = commands.clone();
+            data.options.push(mapping);
+        }
+    }
+    let (_dir, store, mut cx) = show(data);
+    cx.simulate_resize(size(px(420.), px(420.)));
+    click(&mut cx, "Settings page");
+    click(&mut cx, "Player");
+    click(&mut cx, "Choose section");
+    click(&mut cx, "Mouse");
+    click(&mut cx, "Search mouse");
+    cx.simulate_keystrokes("c t r l space w h e e l space r i g h t");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Shift + Wheel right · None").is_none());
+    click(&mut cx, "Ctrl + Wheel right · None");
+    cx.simulate_keystrokes("s e e k enter");
+    draw(&mut cx);
+    let changes = cx.update(|_, cx| {
+        store
+            .read(cx)
+            .snapshot
+            .options
+            .iter()
+            .filter(|s| s.value != s.default)
+            .map(|s| (s.id.clone(), s.value.clone()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        changes,
+        [(
+            "catalog.mouse.rightward.ctrl".to_owned(),
+            Value::Choice(193)
+        )]
+    );
+    assert!(
+        cx.debug_bounds("Ctrl + Wheel right · Seek forward")
+            .is_some()
+    );
+    click(&mut cx, "Reset Ctrl + Wheel right");
+    assert!(cx.update(|_, cx| {
+        store
+            .read(cx)
+            .snapshot
+            .options
+            .iter()
+            .all(|s| s.value == s.default)
+    }));
 }
 
 #[cfg(debug_assertions)]

@@ -4,6 +4,10 @@ use super::*;
 /// original identifier and search terms for each backend setting.
 pub(super) fn section_for(s: &Setting) -> &str {
     match (s.group.as_str(), s.label.as_str()) {
+        (
+            "Mouse › Buttons",
+            "Speed up while holding the left button" | "Hold speed multiplier" | "Hold delay",
+        ) => "Mouse › Press and hold",
         ("Interface", label)
             if label.starts_with("Theme ")
                 || label.starts_with("Dark ")
@@ -257,6 +261,7 @@ impl Settings {
 
 fn symbol(name: &str) -> &'static str {
     match name.split(" › ").next().unwrap_or_default() {
+        "Mouse" => "mouse",
         "Interface colors" | "Color correction" | "Color management" | "Message appearance" => {
             "appearance"
         }
@@ -305,6 +310,11 @@ pub(super) fn group_heading(name: &str, t: &Theme) -> Div {
 
 pub(super) fn group_panel(name: &str, t: &Theme) -> Div {
     let hint = match name {
+        "Mouse › Press and hold" => {
+            Some("Hold the left button during playback to temporarily increase speed.")
+        }
+        "Mouse › Back button" => Some("The first side button is also called X1."),
+        "Mouse › Forward button" => Some("The second side button is also called X2."),
         "Video decoders" | "Audio decoders" => {
             Some("Choose which formats use the built-in decoder.")
         }

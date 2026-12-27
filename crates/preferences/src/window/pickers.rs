@@ -6,6 +6,7 @@ impl Setting {
             return None;
         }
         match (self.group.as_str(), self.label.as_str()) {
+            ("Mouse › Buttons", "Hold speed multiplier") => Some((2, 8)),
             ("Color correction", "Brightness" | "Contrast" | "Saturation")
             | ("Audio", "Balance") => Some((-100, 100)),
             ("Color correction", "Hue") => Some((-180, 180)),

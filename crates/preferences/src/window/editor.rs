@@ -34,6 +34,32 @@ impl Settings {
     }
 
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Mode::Choices(s) = &self.mode {
+            let filter = self.value.read(cx).content.trim().to_lowercase();
+            if !filter.is_empty() {
+                let mut matches = self
+                    .store
+                    .read(cx)
+                    .snapshot()
+                    .choices(s)
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, name)| name.to_lowercase().contains(&filter));
+                if let Some((index, _)) = matches.next()
+                    && matches.next().is_none()
+                {
+                    self.send(
+                        Change::Set {
+                            id: s.id.clone(),
+                            value: Value::Choice(index),
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
+            return;
+        }
         let Mode::Edit(setting) = &self.mode else {
             return;
         };
@@ -125,6 +151,33 @@ impl Settings {
             })
     }
 
+    pub(super) fn choice_search(&self, data: &Snapshot) -> bool {
+        matches!(&self.mode,Mode::Choices(s) if data.choices(s).len() > 10)
+    }
+
+    pub(super) fn choice_field(&self, t: &Theme, cx: &Context<Self>) -> Stateful<Div> {
+        self.field(&self.value, "Filter choices", t, cx)
+            .child(icon("search", 16., t.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(20.))
+                    .child(self.value.clone()),
+            )
+            .when(!self.value.read(cx).content.is_empty(), |d| {
+                d.child(
+                    button("clear-filter", "Clear filter", t)
+                        .size(px(26.))
+                        .child(icon("close", 14., t.muted))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.value.update(cx, |v, cx| v.reset(String::new(), cx));
+                            w.focus(&this.value.read(cx).focus.clone(), cx);
+                        })),
+                )
+            })
+    }
+
     fn detail(&self, t: &Theme, data: &Snapshot, cx: &Context<Self>) -> Div {
         let mut detail = column().gap(px(12.)).flex_none();
         match &self.mode {
@@ -178,19 +231,6 @@ impl Settings {
                 } else {
                     let choices = data.choices(s);
                     let filter = self.value.read(cx).content.trim().to_lowercase();
-                    if choices.len() > 10 {
-                        detail = detail.child(
-                            self.field(&self.value, "Filter choices", t, cx)
-                                .child(icon("search", 16., t.muted))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h(px(20.))
-                                        .child(self.value.clone()),
-                                ),
-                        );
-                    }
                     let mut visible = choices
                         .iter()
                         .enumerate()
@@ -659,6 +699,19 @@ impl Settings {
                 );
             }
         }
+        // Keep each format's association and restore controls next to its
+        // extensions, including when the user searches for a suffix like mkv.
+        let matching_formats: std::collections::HashSet<_> = data
+            .options
+            .iter()
+            .filter(|s| {
+                !query.is_empty()
+                    && s.page == self.page
+                    && s.group.starts_with("Formats › ")
+                    && matches!(&s.value,Value::Text(value) if matches(value))
+            })
+            .map(|s| s.group.as_str())
+            .collect();
         let mut groups: Vec<(&str, Vec<AnyElement>)> = Vec::new();
         for (i, s) in data.options.iter().enumerate().filter(|(_, s)| {
             s.page == self.page
@@ -674,14 +727,22 @@ impl Settings {
                 _ => "",
             };
             let group_name = groups::section_for(s);
-            if !matches(group_name)
-                && !matches(groups::topic(s))
-                && !matches(selected)
-                && ![&s.group, &s.label, &s.description, &s.id]
-                    .into_iter()
-                    .any(|v| matches(v))
-            {
-                continue;
+            if !query.is_empty() && !matching_formats.contains(s.group.as_str()) {
+                // Match "ctrl wheel up" even when the control is labelled
+                // "Ctrl + Wheel up", and allow queries spanning group and value.
+                let fields = [
+                    group_name,
+                    groups::topic(s),
+                    selected,
+                    &s.group,
+                    &s.label,
+                    &s.description,
+                    &s.id,
+                ];
+                let text = fields.join(" ").to_lowercase();
+                if !query.split_whitespace().all(|term| text.contains(term)) {
+                    continue;
+                }
             }
             let element = self.setting(i, s, data, t, cx).into_any_element();
             if let Some((_, group)) = groups.iter_mut().find(|(name, _)| *name == group_name) {
@@ -689,6 +750,16 @@ impl Settings {
             } else {
                 groups.push((group_name, vec![element]));
             }
+        }
+        // The native catalog enumerates all per-format rows before the global
+        // association commands. Keep those commands ahead of the long list.
+        if let Some(global) = groups.iter().position(|(name, _)| *name == "Formats")
+            && let Some(first) = groups
+                .iter()
+                .position(|(name, _)| name.starts_with("Formats › "))
+            && first < global
+        {
+            groups[first..=global].rotate_right(1);
         }
         if show_reset {
             let before = groups

@@ -13,6 +13,7 @@ pub(super) mod editor;
 mod groups;
 mod palette;
 mod pickers;
+mod scrollbar;
 use groups::{group_heading, group_panel};
 
 const PAGES: [Page; 12] = [
@@ -164,6 +165,7 @@ pub(super) struct Settings {
     detail_scroll: ScrollHandle,
     slider: Slider,
     scroll: ScrollHandle,
+    scrollbar: scrollbar::Scrollbar,
     surface: Option<Surface>,
     page_changed: Option<Instant>,
     error: Option<String>,
@@ -261,6 +263,7 @@ impl Settings {
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.slider.stop();
+                this.scrollbar.stop();
                 if matches!(this.mode, Mode::Capture(_)) {
                     this.mode = Mode::Browse;
                     cx.notify();
@@ -291,6 +294,7 @@ impl Settings {
             detail_scroll: ScrollHandle::new(),
             slider: Slider::new(cx),
             scroll: ScrollHandle::new(),
+            scrollbar: scrollbar::Scrollbar::default(),
             surface: None,
             page_changed: None,
             error: None,
@@ -305,6 +309,7 @@ impl Settings {
         self.mode = Mode::Browse;
         self.error = None;
         self.slider.stop();
+        self.scrollbar.stop();
         self.query.update(cx, |q, cx| q.reset(String::new(), cx));
         self.scroll = ScrollHandle::new();
         self.store.update(cx, |s, cx| {
@@ -319,6 +324,7 @@ impl Settings {
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.slider.stop();
+        self.scrollbar.stop();
         self.mode = Mode::Browse;
         self.detail_scroll = ScrollHandle::new();
         self.menu = false;
@@ -430,6 +436,12 @@ impl Settings {
                 cx.notify();
             }
             "enter" if self.value.read(cx).focus.is_focused(window) => self.submit(window, cx),
+            "f" if stroke.modifiers.control
+                && self.choice_search(&self.store.read(cx).snapshot)
+                && !self.menu =>
+            {
+                window.focus(&self.value.read(cx).focus.clone(), cx);
+            }
             "f" if stroke.modifiers.control
                 && self.page != Page::Appearance
                 && self.mode == Mode::Browse
@@ -622,6 +634,8 @@ impl Render for Settings {
                     );
                 }
                 body = body.child(self.search(t, cx));
+            } else if self.choice_search(&store.snapshot) {
+                body = body.child(self.choice_field(t, cx));
             }
             let content = column()
                 .id("content")
@@ -646,7 +660,16 @@ impl Render for Settings {
                     self.page_changed = None;
                 }
             }
-            body = body.child(content.mt(px(4. * travel)).opacity(1. - travel));
+            body = body.child(
+                column()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .mt(px(4. * travel))
+                    .opacity(1. - travel)
+                    .child(content)
+                    .child(self.scrollbar.render(self.active_scroll(), t)),
+            );
         }
         column()
             .id("settings")
