@@ -903,7 +903,7 @@ impl Editor {
             .rounded(px(8.))
             .cursor_text()
             .overflow_scroll()
-            .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+            .on_scroll(cx.listener(|this, _, _, cx| {
                 if this.completion.take().is_some() {
                     cx.notify();
                 }
