@@ -4,6 +4,8 @@
 #include "options.h"
 #include "mplayerc.h"
 #include "DSUtil/HTTPAsync.h"
+#include <cmath>
+#include <cwctype>
 void canopy_apply_audio();
 
 namespace {
@@ -25,6 +27,16 @@ struct Option {
 #define INT_OPT(group, name, member, lo, hi) { L## #member, L##group, L##name, 1, lo, hi, READ(member), WRITE(member), nullptr, 0, nullptr }
 #define CHOICE_OPT(group, name, member, list) { L## #member, L##group, L##name, 2, 0, 0, READ(member), WRITE(member), list, static_cast<int>(std::size(list)), nullptr }
 #define TEXT_OPT(group, name, member) { L## #member, L##group, L##name, 3, 0, 0, nullptr, nullptr, nullptr, 0, &CAppSettings::member }
+#define STYLE_BOOL(group, name, member) { L"substyle." L## #member, L##group, L##name, 0, 0, 1, [](const CAppSettings& s)->int { return !!s.subdefstyle.member; }, [](CAppSettings& s,int v) { s.subdefstyle.member = !!v; }, nullptr, 0, nullptr }
+#define STYLE_INT(group, name, member, lo, hi) { L"substyle." L## #member, L##group, L##name, 1, lo, hi, [](const CAppSettings& s)->int { return s.subdefstyle.member; }, [](CAppSettings& s,int v) { s.subdefstyle.member = v; }, nullptr, 0, nullptr }
+#define STYLE_CHOICE(group, name, member, list) { L"substyle." L## #member, L##group, L##name, 2, 0, 0, [](const CAppSettings& s)->int { return s.subdefstyle.member; }, [](CAppSettings& s,int v) { s.subdefstyle.member = static_cast<decltype(s.subdefstyle.member)>(v); }, list, static_cast<int>(std::size(list)), nullptr }
+#define STYLE_ALPHA(name, i) { L"substyle.alpha" L## #i, L"Subtitle colors", L##name, 1, 0, 255, [](const CAppSettings& s)->int { return 255 - s.subdefstyle.alpha[i]; }, [](CAppSettings& s,int v) { s.subdefstyle.alpha[i] = static_cast<BYTE>(255 - v); }, nullptr, 0, nullptr }
+#define STYLE_TEXT(group, name, id) { L"substyle." L##id, L##group, L##name, 3, 0, 0, nullptr, nullptr, nullptr, 0, nullptr }
+static const Choice codepages[] = {{0,L"System default"},{1250,L"Central European (1250)"},{1251,L"Cyrillic (1251)"},{1253,L"Greek (1253)"},{1252,L"Western European (1252)"},{1254,L"Turkish (1254)"},{1255,L"Hebrew (1255)"},{1256,L"Arabic (1256)"},{1257,L"Baltic (1257)"},{1258,L"Vietnamese (1258)"},{1361,L"Korean Johab (1361)"},{874,L"Thai (874)"},{932,L"Japanese (932)"},{936,L"Simplified Chinese (936)"},{949,L"Korean (949)"},{950,L"Traditional Chinese (950)"},{54936,L"GB18030 (54936)"}};
+static const Choice charsets[] = {{ANSI_CHARSET,L"ANSI"},{DEFAULT_CHARSET,L"Default"},{SHIFTJIS_CHARSET,L"Shift JIS"},{HANGUL_CHARSET,L"Hangul"},{GB2312_CHARSET,L"GB2312"},{CHINESEBIG5_CHARSET,L"Big5"},{JOHAB_CHARSET,L"Johab"},{HEBREW_CHARSET,L"Hebrew"},{ARABIC_CHARSET,L"Arabic"},{GREEK_CHARSET,L"Greek"},{TURKISH_CHARSET,L"Turkish"},{VIETNAMESE_CHARSET,L"Vietnamese"},{THAI_CHARSET,L"Thai"},{EASTEUROPE_CHARSET,L"East European"},{RUSSIAN_CHARSET,L"Russian"},{BALTIC_CHARSET,L"Baltic"}};
+static const Choice borderStyles[] = {{0,L"Outline"},{1,L"Opaque box"}};
+static const Choice relativePositions[] = {{STSStyle::WINDOW,L"Window"},{STSStyle::VIDEO,L"Video"},{STSStyle::AUTO,L"Automatic"}};
+static const Choice alignment[] = {{1,L"Bottom left"},{2,L"Bottom center"},{3,L"Bottom right"},{4,L"Middle left"},{5,L"Middle center"},{6,L"Middle right"},{7,L"Top left"},{8,L"Top center"},{9,L"Top right"}};
 static const Choice videoRenderer[] = {
     {VIDRNDT_EVR,L"Enhanced Video Renderer"}, {VIDRNDT_EVR_CP,L"EVR Custom Presenter"},
     {VIDRNDT_SYNC,L"Sync Renderer"}, {VIDRNDT_MPCVR,L"MPC Video Renderer"},
@@ -94,6 +106,35 @@ static const Option options[] = {
     BOOL_OPT("Subtitles", "Prioritize external subtitles", fPrioritizeExternalSubtitles),
     BOOL_OPT("Subtitles", "Disable internal subtitles", fDisableInternalSubtitles),
     BOOL_OPT("Subtitles", "Auto-detect subtitle encoding", bSubtitleAutoDetectCodePage),
+    CHOICE_OPT("Subtitles", "Default text encoding", iSubtitleDefaultCodePage, codepages),
+    STYLE_TEXT("Subtitle font", "Font family", "fontName"),
+    STYLE_TEXT("Subtitle font", "Font size", "fontSize"),
+    STYLE_INT("Subtitle font", "Font weight", fontWeight, 0, 1000),
+    STYLE_CHOICE("Subtitle font", "Font character set", charSet, charsets),
+    STYLE_BOOL("Subtitle font", "Italic", fItalic),
+    STYLE_BOOL("Subtitle font", "Underline", fUnderline),
+    STYLE_BOOL("Subtitle font", "Strikeout", fStrikeOut),
+    STYLE_TEXT("Subtitle font", "Character spacing", "fontSpacing"),
+    STYLE_INT("Subtitle font", "Rotation (degrees)", fontAngleZ, 0, 359),
+    STYLE_INT("Subtitle font", "Horizontal scale (%)", fontScaleX, -10000, 10000),
+    STYLE_INT("Subtitle font", "Vertical scale (%)", fontScaleY, -10000, 10000),
+    STYLE_CHOICE("Subtitle outline", "Border style", borderStyle, borderStyles),
+    STYLE_TEXT("Subtitle outline", "Outline width", "outlineWidth"),
+    STYLE_TEXT("Subtitle outline", "Shadow depth", "shadowDepth"),
+    STYLE_CHOICE("Subtitle position", "Alignment", scrAlignment, alignment),
+    STYLE_CHOICE("Subtitle position", "Relative to", relativeTo, relativePositions),
+    STYLE_INT("Subtitle position", "Left margin", marginRect.left, -10000, 10000),
+    STYLE_INT("Subtitle position", "Right margin", marginRect.right, -10000, 10000),
+    STYLE_INT("Subtitle position", "Top margin", marginRect.top, -10000, 10000),
+    STYLE_INT("Subtitle position", "Bottom margin", marginRect.bottom, -10000, 10000),
+    STYLE_TEXT("Subtitle colors", "Primary color", "color0"),
+    STYLE_TEXT("Subtitle colors", "Secondary color", "color1"),
+    STYLE_TEXT("Subtitle colors", "Outline color", "color2"),
+    STYLE_TEXT("Subtitle colors", "Shadow color", "color3"),
+    STYLE_ALPHA("Primary opacity (0-255)", 0),
+    STYLE_ALPHA("Secondary opacity (0-255)", 1),
+    STYLE_ALPHA("Outline opacity (0-255)", 2),
+    STYLE_ALPHA("Shadow opacity (0-255)", 3),
     CHOICE_OPT("Video", "Video renderer", m_VRSettings.iVideoRenderer, videoRenderer),
     BOOL_OPT("Video", "Keep aspect ratio", fKeepAspectRatio),
     BOOL_OPT("Video", "Avoid small upscales", bNoSmallUpscale),
@@ -208,7 +249,9 @@ extern "C" int32_t mpc_option_set(int32_t index, int32_t value) {
         else settings.WinLircClient.DisConnect();
     }
     auto frame = AfxGetMainFrame();
-    if (!wcscmp(option->group, L"Network")) {
+    if (!wcsncmp(option->id, L"substyle.", 9)) {
+        frame->UpdateSubDefaultStyle();
+    } else if (!wcscmp(option->group, L"Network")) {
         http::connectTimeout = settings.iNetworkTimeout * 1000;
         http::readTimeout = settings.iNetworkReceiveTimeout * 1000;
     } else if (!wcscmp(option->id, L"nBalance")) {
@@ -232,16 +275,54 @@ extern "C" int32_t mpc_options_open_original(void) {
 
 extern "C" int32_t mpc_option_text(int32_t index, int32_t factory, wchar_t* buffer, size_t n) {
     const auto* option = get_option(index);
-    if (!option || !option->text || !buffer || !n) return 0;
+    if (!option || !buffer || !n) return 0;
     const auto& settings = factory ? factory_settings() : AfxGetAppSettings();
-    return wcsncpy_s(buffer, n, (settings.*option->text).GetString(), _TRUNCATE) == 0;
+    if (option->text) return wcsncpy_s(buffer, n, (settings.*option->text).GetString(), _TRUNCATE) == 0;
+    const auto& style = settings.subdefstyle;
+    const wchar_t* id = option->id;
+    if (!wcscmp(id, L"substyle.fontName")) return wcsncpy_s(buffer, n, style.fontName.GetString(), _TRUNCATE) == 0;
+    if (!wcsncmp(id, L"substyle.color", 14) && id[14] >= L'0' && id[14] <= L'3' && !id[15]) {
+        const COLORREF c = style.colors[id[14] - L'0'];
+        return swprintf_s(buffer, n, L"#%02X%02X%02X", GetRValue(c), GetGValue(c), GetBValue(c)) >= 0;
+    }
+    double value;
+    if (!wcscmp(id, L"substyle.fontSize")) value = style.fontSize;
+    else if (!wcscmp(id, L"substyle.fontSpacing")) value = style.fontSpacing;
+    else if (!wcscmp(id, L"substyle.outlineWidth")) value = std::min(style.outlineWidthX, style.outlineWidthY);
+    else if (!wcscmp(id, L"substyle.shadowDepth")) value = std::min(style.shadowDepthX, style.shadowDepthY);
+    else return 0;
+    return swprintf_s(buffer, n, L"%.10g", value) >= 0;
 }
 extern "C" int32_t mpc_option_set_text(int32_t index, const wchar_t* value) {
     const auto* option = get_option(index);
-    if (!option || !option->text || !value || wcslen(value) >= 4096) return 0;
+    if (!option || !value || wcslen(value) >= 4096) return 0;
     auto& settings = AfxGetAppSettings();
-    settings.*option->text = value;
-    if (option->text == &CAppSettings::strWinLircAddr && settings.bWinLirc)
-        settings.WinLircClient.Connect(settings.strWinLircAddr);
+    if (option->text) {
+        settings.*option->text = value;
+        if (option->text == &CAppSettings::strWinLircAddr && settings.bWinLirc)
+            settings.WinLircClient.Connect(settings.strWinLircAddr);
+        return 1;
+    }
+    auto& style = settings.subdefstyle;
+    const wchar_t* id = option->id;
+    if (!wcscmp(id, L"substyle.fontName")) {
+        if (!*value || wcslen(value) >= LF_FACESIZE) return 0;
+        style.fontName = value;
+    } else if (!wcsncmp(id, L"substyle.color", 14) && id[14] >= L'0' && id[14] <= L'3' && !id[15]) {
+        if (wcslen(value) != 7 || value[0] != L'#') return 0;
+        for (int i = 1; i < 7; ++i) if (!iswxdigit(value[i])) return 0;
+        const unsigned long rgb = wcstoul(value + 1, nullptr, 16);
+        style.colors[id[14] - L'0'] = RGB((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+    } else {
+        wchar_t* end = nullptr;
+        const double number = wcstod(value, &end);
+        if (end == value || *end || !std::isfinite(number)) return 0;
+        if (!wcscmp(id, L"substyle.fontSize") && number > 0 && number <= 10000) style.fontSize = number;
+        else if (!wcscmp(id, L"substyle.fontSpacing") && number >= -100 && number <= 100) style.fontSpacing = number;
+        else if (!wcscmp(id, L"substyle.outlineWidth") && number >= 0 && number <= 100) style.outlineWidthX = style.outlineWidthY = number;
+        else if (!wcscmp(id, L"substyle.shadowDepth") && number >= 0 && number <= 100) style.shadowDepthX = style.shadowDepthY = number;
+        else return 0;
+    }
+    AfxGetMainFrame()->UpdateSubDefaultStyle();
     return 1;
 }
