@@ -11,7 +11,8 @@ function Write-OverlayFile($name, $value) {
     }
 }
 & "$PSScriptRoot/identity.ps1" -Root $root -App $app -Original $original
-foreach ($name in 'host.cpp','bridge.h','bridge.cpp','options.h','options.cpp') {
+$catalog = @(Get-ChildItem "$root/native/catalog*.cpp" -File | ForEach-Object { $_.Name })
+foreach ($name in @('host.cpp','bridge.h','bridge.cpp','options.h','options.cpp','catalog.h') + $catalog) {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
 }
 # Use the exact labels and enum indices compiled by the upstream filter page.
@@ -29,7 +30,7 @@ $rows = foreach ($line in [IO.File]::ReadLines("$original/PPageInternalFilters.c
 if (!$rows) { throw 'Missing native filter descriptors' }
 Write-OverlayFile 'filters.inc' ($rows -join [Environment]::NewLine)
 $header = [IO.File]::ReadAllText("$original/MainFrm.h")
-Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge;')
+Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge; friend struct CatalogGeneral; friend void catalog_general(struct Catalog&); friend struct CatalogAV; friend void catalog_av(struct Catalog&); friend void catalog_network(struct Catalog&);')
 $header = [IO.File]::ReadAllText("$original/mplayerc.h")
 Write-OverlayFile 'mplayerc.h' ($header.Replace('virtual BOOL InitInstance();','virtual BOOL InitInstance(); virtual int Run() override;'))
 $cpp = [IO.File]::ReadAllText("$original/mplayerc.cpp")
@@ -39,7 +40,19 @@ $cpp = $cpp.Replace('pFrame->SetDefaultFullscreenState();','').Replace('SendComm
 $cpp = $cpp.Replace('m_pWnd->SendMessageW(WM_COMMAND, wc.cmd);','canopy_queue(wc.cmd);')
 $cpp = $cpp.Replace('void CRemoteCtrlClient::ExecuteCommand(', "BOOL canopy_queue(UINT);`nvoid CRemoteCtrlClient::ExecuteCommand(")
 $cpp = $cpp.Replace('ShutDown(2);', "m_nStatus = DISCONNECTED;`n    ShutDown(2);")
+# The elevated formats command also uses the GPUI settings window.
+$cpp = $cpp -replace '(?s)if \(m_s.nCLSwitches & CLSW_ADMINOPTION\) \{.*?\r?\n\t\}', @'
+if (m_s.nCLSwitches & CLSW_ADMINOPTION) {
+        m_bRunAdmin = true;
+        m_s.nCLSwitches |= CLSW_NEW;
+        extern BOOL canopy_queue(UINT);
+        canopy_queue(0x10000);
+    }
+'@
+if ($cpp.Contains('CPPageSheet options(')) { throw 'Unexpected legacy options entry point' }
 Write-OverlayFile 'mplayerc.cpp' $cpp
+$video = [IO.File]::ReadAllText("$original/PPageVideo.cpp")
+Write-OverlayFile 'PPageVideo.cpp' ($video + "`nHRESULT canopy_renderer(int type) { return IsRendererAvailable(type); }`n")
 # Use the actual Windows and Media Center choices from the linked page.
 $accel = [IO.File]::ReadAllText("$original/PPageAccelTbl.cpp")
 $accel += @'
@@ -75,6 +88,15 @@ $main = [IO.File]::ReadAllText("$original/MainFrm.cpp")
 $main = $main -replace '(?m)if \(s\.fLaunchfullscreen && !([^\r\n]+)\) \{\s*ToggleFullscreen\(true, true\);\s*\}', ''
 $main = $main.Replace('SendMessageW(WM_COMMAND, wc.cmd)', 'canopy_queue(wc.cmd)')
 $main = $main.Replace('LRESULT CMainFrame::OnAppCommand(', "BOOL canopy_queue(UINT);`nLRESULT CMainFrame::OnAppCommand(")
+$main = $main -replace '(?s)void CMainFrame::ShowOptions\(int idPage\).*?\r?\n\}', @'
+void CMainFrame::ShowOptions(int idPage)
+{
+    extern BOOL canopy_queue(UINT);
+    canopy_queue(idPage == CPPageAudio::IDD ? ID_AUDIO_OPTIONS :
+                 idPage == CPPageSubtitles::IDD ? ID_SUBTITLES_OPTIONS : ID_VIEW_OPTIONS);
+}
+'@
+if ($main.Contains('CPPageSheet options(')) { throw 'Unexpected legacy options entry point' }
 Write-OverlayFile 'MainFrm.cpp' $main
 # Keep the original status messages below the GPUI title.
 $osd = [IO.File]::ReadAllText("$original/OSD.cpp")
@@ -83,6 +105,8 @@ $osd = $osd.Replace('m_MainWndRect.top + 10, rectMessages.Width()', 'm_MainWndRe
 Write-OverlayFile 'OSD.cpp' $osd
 $project = [IO.File]::ReadAllText("$original/mpc-be.vcxproj")
 $project = $project.Replace('<ClCompile Include="AboutDlg.cpp" />','<ClCompile Include="host.cpp" /><ClCompile Include="bridge.cpp" /><ClCompile Include="options.cpp" /><ClCompile Include="AboutDlg.cpp" />')
+$entries = ($catalog | ForEach-Object { '<ClCompile Include="' + $_ + '" />' }) -join ''
+$project = $project.Replace('<ClCompile Include="host.cpp" />', $entries + '<ClCompile Include="host.cpp" />')
 $lib = "$root/target/x86_64-pc-windows-msvc/release/canopy.lib"
 $libs = (Get-Content "$root/.cache/rust-libs.txt" -Raw).Trim()
 # The MFC application owns the manifest and statically links the CRT.

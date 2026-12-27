@@ -193,6 +193,11 @@ impl Settings {
                     .child("Back")
                     .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
             );
+        } else if self.page == Page::Hotkeys
+            && self.input_group == "Keyboard"
+            && !data.shortcuts.is_empty()
+        {
+            heading = heading.justify_between().child(self.select_bindings(t, cx));
         } else if self.section.is_some() || self.topics(data).len() > 1 {
             let name = self.section.as_deref().unwrap_or("All sections");
             heading = heading.justify_between().child(

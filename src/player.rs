@@ -30,6 +30,7 @@ struct Services {
 enum Panel {
     None,
     More,
+    Short,
     Link,
     Files,
     Captions,
@@ -47,7 +48,6 @@ enum Command {
     Track(TrackKind, i32),
     Page(Page),
     About,
-    NativeOptions,
     Cancel,
     Retry,
     CloseFile,
@@ -77,6 +77,9 @@ struct Player {
     last_input: Instant,
     last_mouse: Point<Pixels>,
     pending_click: Option<Instant>,
+    press: Option<Point<Pixels>>,
+    right_button: bool,
+    right_menu: bool,
     awaiting: Option<Instant>,
     preview: Option<(u64, std::sync::Arc<RenderImage>)>,
     preview_request: Option<(u64, u64, Instant)>,
@@ -132,6 +135,9 @@ impl Player {
             last_input: Instant::now(),
             last_mouse: point(px(0.), px(0.)),
             pending_click: None,
+            press: None,
+            right_button: false,
+            right_menu: false,
             awaiting: None,
             preview: None,
             preview_request: None,
@@ -317,6 +323,10 @@ impl Player {
     fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let active = w.is_window_active();
         if self.was_active && !active {
+            self.press = None;
+            self.right_button = false;
+            self.right_menu = false;
+            self.services.engine.hold(false, 0);
             self.pending_click = None;
             self.overlay.cancel();
         }
@@ -379,7 +389,7 @@ impl Player {
                 .into_iter()
                 .map(|c| (c.start_ms, c.title))
                 .collect();
-            self.refresh(cx);
+            self.refresh(false, cx);
             w.set_window_title(&format!("{} · {APP_NAME}", self.title));
             dirty = true;
         } else if let Some(since) = self.awaiting {
@@ -397,7 +407,7 @@ impl Player {
             }
         }
         if !loaded && self.state.load == 2 {
-            self.refresh(cx);
+            self.refresh(false, cx);
             dirty = true;
         }
         if self
@@ -405,7 +415,7 @@ impl Player {
             .is_some_and(|deadline| deadline <= Instant::now())
         {
             self.pending_click = None;
-            self.services.engine.command(889);
+            self.mouse_command(1, Modifiers::default(), w, cx);
         }
         let hide = self.force_hide
             || next.play == 2
@@ -437,8 +447,11 @@ impl Player {
             cx.notify()
         }
     }
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        let snapshot = self.services.engine.settings();
+    fn refresh(&mut self, opening: bool, cx: &mut Context<Self>) {
+        let snapshot = self
+            .services
+            .engine
+            .settings(opening || self.services.prefs.read(cx).is_open(cx));
         self.services
             .prefs
             .update(cx, |s, cx| s.replace(snapshot, cx));
@@ -517,6 +530,9 @@ impl Player {
             }
             830 | 831 => Command::Ui(Action::Fullscreen),
             815 => Command::Ui(Action::Settings),
+            1160 => Command::Page(Page::Audio),
+            1170 => Command::Page(Page::Subtitles),
+            0x10000 => Command::Page(Page::Player),
             969 => Command::File(false),
             800 => Command::Show(Panel::Link),
             809 => Command::File(true),
@@ -524,7 +540,8 @@ impl Player {
             1001 => Command::Show(Panel::Captions),
             1002 => Command::Page(Page::Chapters),
             816 => Command::Ui(Action::Close),
-            949 | 950 => Command::Show(Panel::More),
+            949 => Command::Show(Panel::More),
+            950 => Command::Show(Panel::Short),
             804 => Command::CloseFile,
             944 => {
                 if self.state.play == 2 {
@@ -571,7 +588,7 @@ impl Player {
                 Action::Subtitles => self.show(Panel::Captions, w, cx),
                 Action::More => self.show(Panel::More, w, cx),
                 Action::Settings => {
-                    self.refresh(cx);
+                    self.refresh(true, cx);
                     if let Err(e) = prefs::open(self.services.prefs.clone(), cx) {
                         self.error = e.to_string()
                     }
@@ -590,13 +607,12 @@ impl Player {
                 Action::Preview(_) => unreachable!(),
             },
             Command::Page(page) => {
-                self.refresh(cx);
+                self.refresh(true, cx);
                 if let Err(e) = prefs::open_page(self.services.prefs.clone(), page, cx) {
                     self.error = e.to_string()
                 }
             }
             Command::About => about::open(self.services.prefs.clone(), cx),
-            Command::NativeOptions => self.services.engine.options(),
             Command::Link => self.open(self.link.read(cx).content.clone()),
             Command::Show(p) => self.show(p, w, cx),
             Command::File(sub) => self.pick(sub, cx),
@@ -676,9 +692,11 @@ pub extern "C" fn canopy_run() -> i32 {
                     .join("appearance.json");
                 let native = engine.clone();
                 let store = cx.new(|_| {
-                    Store::new(path, engine.settings(), move |change, _| {
+                    let reload = engine.clone();
+                    Store::new(path, engine.settings(false), move |change, _| {
                         native.change(change)
                     })
+                    .with_reload(move || reload.settings(true))
                 });
                 let prefs = store.clone();
                 cx.on_app_quit({

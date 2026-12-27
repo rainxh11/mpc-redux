@@ -1,4 +1,6 @@
 //! All FFI is confined to the owning MFC apartment. The handle is !Send and !Sync.
+#[path = "catalog.rs"]
+mod catalog;
 use crate::hotkeys;
 use mpc_preferences::{
     Change, Chapter, Page, Setting, Shortcut, Snapshot, Track, TrackKind, Value,
@@ -39,6 +41,9 @@ struct OptionInfo {
 }
 unsafe extern "C" {
     fn mpc_open(path: *const u16) -> i32;
+    fn mpc_reset_bindings(ids: *const i32, count: usize) -> i32;
+    fn mpc_mouse(action: i32, flags: i32) -> i32;
+    fn mpc_hold(start: i32, flags: i32) -> i32;
     fn mpc_command(id: u32) -> i32;
     fn mpc_get_snapshot(s: *mut State) -> i32;
     fn mpc_get_error(b: *mut u16, n: usize) -> i32;
@@ -84,7 +89,6 @@ unsafe extern "C" {
     fn mpc_option_text(i: i32, factory: i32, b: *mut u16, n: usize) -> i32;
     fn mpc_option_set_text(i: i32, value: *const u16) -> i32;
     fn mpc_option_set(i: i32, v: i32) -> i32;
-    fn mpc_options_open_original() -> i32;
 }
 
 pub struct Backend(
@@ -174,14 +178,15 @@ impl Backend {
     pub fn next(&self) -> i32 {
         unsafe { mpc_next_command() }
     }
+    pub fn mouse(&self, action: i32, flags: i32) -> i32 {
+        unsafe { mpc_mouse(action, flags) }
+    }
+    pub fn hold(&self, start: bool, flags: i32) -> bool {
+        unsafe { mpc_hold(start.into(), flags) != 0 }
+    }
     pub fn command(&self, id: u32) {
         unsafe {
             mpc_command(id);
-        }
-    }
-    pub fn options(&self) {
-        unsafe {
-            mpc_options_open_original();
         }
     }
     pub fn open(&self, path: &str) -> bool {
@@ -272,7 +277,7 @@ impl Backend {
         chapters.sort_by_key(|c| c.start_ms);
         chapters
     }
-    pub fn settings(&self) -> Snapshot {
+    pub fn settings(&self, expanded: bool) -> Snapshot {
         let mut s = Snapshot::default();
         s.options.extend(self.1.borrow().options());
         // SAFETY: all descriptors are static and native calls use caller-owned out parameters.
@@ -283,15 +288,7 @@ impl Backend {
                     continue;
                 }
                 let group = label(opt.group);
-                let page = match group.as_str() {
-                    "Playback" | "Window size" | "History" | "DVD" => Page::Playback,
-                    "WinLIRC" | "Media keys" => Page::Hotkeys,
-                    "Audio" | "Audio decoders" | "Processing" => Page::Audio,
-                    "Subtitles" | "Rendering" => Page::Subtitles,
-                    name if name.starts_with("Subtitle ") => Page::Subtitles,
-                    "Video" | "Fullscreen" | "Video decoders" => Page::Video,
-                    _ => Page::Advanced,
-                };
+                let page = catalog::page(&group);
                 let mut choices = vec![];
                 let mut selected = 0;
                 let mut default_choice = 0;
@@ -437,6 +434,26 @@ impl Backend {
                 unavailable: None,
             });
         }
+        if expanded {
+            catalog::append(&mut s);
+            if let Some(report) = std::env::var_os("MPC_REDUX_SETTINGS_REPORT") {
+                let rows = s
+                    .options
+                    .iter()
+                    .map(|item| {
+                        format!(
+                            "{:?}\t{}\t{}\t{}\t{}",
+                            item.page,
+                            item.id,
+                            item.group.split(" › ").next().unwrap_or(""),
+                            item.label,
+                            item.choices.len()
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let _ = std::fs::write(report, rows.join("\n"));
+            }
+        }
         s
     }
     pub fn change(&self, change: Change) -> Result<(), String> {
@@ -444,9 +461,30 @@ impl Backend {
         // SAFETY: native setters validate indices and ranges. No pointer escapes this call.
         unsafe {
             match change {
+                Change::ResetBindings(ids) => {
+                    let ids = ids
+                        .iter()
+                        .map(|s| index(s))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    checked(mpc_reset_bindings(ids.as_ptr(), ids.len()))
+                }
+                Change::FilterGroup { group, enabled } => {
+                    if !matches!(
+                        group.as_str(),
+                        "Source filters" | "Video decoders" | "Audio decoders"
+                    ) {
+                        return Err("Unknown filter group".into());
+                    }
+                    for i in 0..mpc_option_count() {
+                        let mut info = OptionInfo::default();
+                        if mpc_option_get(i, &mut info) != 0 && label(info.group) == group {
+                            checked(mpc_option_set(i, enabled.into()))?;
+                        }
+                    }
+                    Ok(())
+                }
                 Change::ResetSubtitleStyle => checked(mpc_reset_subtitle_style()),
                 Change::SetSubtitleOpacity(n) => checked(mpc_set_subtitle_opacity(n)),
-                Change::OriginalOptions => checked(mpc_options_open_original()),
                 Change::Bind { id, key, clear } => {
                     let id = index(&id)?;
                     if id == 831 || clear.iter().any(|k| k == "831") {
@@ -466,6 +504,9 @@ impl Backend {
                 }),
                 Change::Seek(ms) => checked(mpc_seek(ms as i64)),
                 Change::Set { id, value } => {
+                    if let Some(key) = id.strip_prefix("catalog.") {
+                        return catalog::set(key, value);
+                    }
                     if id.starts_with("http.") {
                         return self.1.borrow_mut().change(&self.2, &id, value);
                     }

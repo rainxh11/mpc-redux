@@ -25,4 +25,5 @@ $rc = $rc -replace '(?m)^(?!.*(?:https://|MPC-BE Team|MPC-BE Compiler))(.*)MPC-B
 $rc = $rc -replace 'IDS_APP_DESCRIPTION\s+"[^"]+"', 'IDS_APP_DESCRIPTION     "MPC-REDUX media player for Windows, based on MPC-BE 1.9.3."'
 Write-OverlayFile 'mplayerc.rc' $rc
 $formats = [IO.File]::ReadAllText("$Original/PPageFormats.h")
-Write-OverlayFile 'PPageFormats.h' ($formats.Replace('MPC-BE.ShellExt', 'MPC-REDUX.ShellExt'))
+$formats = $formats.Replace('enum autoplay_t {','public: enum autoplay_t {').Replace('void AddAutoPlayToRegistry(', 'static void AddAutoPlayToRegistry(').Replace('bool IsAutoPlayRegistered(', 'static bool IsAutoPlayRegistered(')
+Write-OverlayFile 'PPageFormats.h'  ($formats.Replace('MPC-BE.ShellExt', 'MPC-REDUX.ShellExt'))

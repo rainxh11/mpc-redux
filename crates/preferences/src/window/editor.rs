@@ -1,10 +1,15 @@
 use super::*;
 
 impl Settings {
-    fn send(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn send(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         let result = self.store.update(cx, |s, cx| s.apply(change, cx));
         match result {
-            Ok(()) if self.mode != Mode::Browse => self.cancel(window, cx),
+            Ok(()) if self.mode != Mode::Browse => {
+                if matches!(self.mode, Mode::ResetBindings(_)) {
+                    self.selected_commands = None;
+                }
+                self.cancel(window, cx)
+            }
             Ok(()) => self.error = None,
             Err(message) => self.error = Some(message),
         }
@@ -261,6 +266,40 @@ impl Settings {
                         ))
                     }));
                 }
+            }
+            Mode::ResetBindings(ids) => {
+                let names = data
+                    .shortcuts
+                    .iter()
+                    .filter(|s| ids.contains(&s.id))
+                    .map(|s| s.label.as_str())
+                    .collect::<Vec<_>>();
+                let change = Change::ResetBindings(ids.clone());
+                let target = match names.as_slice() {
+                    [only] => only.to_string(),
+                    _ => format!("{} commands", names.len()),
+                };
+                let help = "Restore the default keyboard, media key and WinLIRC bindings for the selected commands.";
+                detail = detail
+                    .child(section(&format!("Reset bindings for {target}?")))
+                    .child(support(help, t))
+                    .child(primary("Reset bindings", t).on_click(
+                        cx.listener(move |this, _, w, cx| this.send(change.clone(), w, cx)),
+                    ))
+                    .when(names.len() > 1, |d| d.child(support(&names.join(", "), t)));
+            }
+            Mode::FilterGroup { group, enabled } => {
+                let change = Change::FilterGroup {
+                    group: group.clone(),
+                    enabled: *enabled,
+                };
+                let action = if *enabled { "Enable" } else { "Disable" };
+                detail = detail
+                    .child(section(&format!("{action} all {}?", group.to_lowercase())))
+                    .child(support("This changes every switch in the group.", t))
+                    .child(primary("Confirm", t).on_click(
+                        cx.listener(move |this, _, w, cx| this.send(change.clone(), w, cx)),
+                    ));
             }
             Mode::Confirm(s) => {
                 let id = s.id.clone();
@@ -653,7 +692,16 @@ impl Settings {
         if self.page == Page::Hotkeys && self.input_group == "Keyboard" {
             for (i, s) in data.shortcuts.iter().enumerate() {
                 let name = shortcut_label(&s.key);
-                if !matches(&s.id) && !matches(&s.label) && !matches(&s.key) && !matches(&name) {
+                if !bulk::matches_shortcut(s, &query, &name) {
+                    continue;
+                }
+                if let Some(selected) = &self.selected_commands
+                    && s.id != "831"
+                {
+                    rows.push(
+                        self.select_command(i, s, selected.contains(&s.id), name, t, cx)
+                            .into_any_element(),
+                    );
                     continue;
                 }
                 let id = s.id.clone();
@@ -688,7 +736,7 @@ impl Settings {
                                     })),
                             )
                         })
-                        .when(s.key != s.default, |d| {
+                        .when(s.id != "831" && s.key != s.default, |d| {
                             d.child(reset(i, &s.label, t).on_click(cx.listener(
                                 move |this, _, w, cx| {
                                     this.bind(target.clone(), default.clone(), w, cx)
@@ -789,6 +837,19 @@ impl Settings {
             rows.push(
                 group_panel(group, t)
                     .when(!rows.is_empty(), |d| d.mt(px(12.)))
+                    .when(
+                        self.page == Page::Filters
+                            && query.is_empty()
+                            && matches!(
+                                group,
+                                "Source filters" | "Video decoders" | "Audio decoders"
+                            )
+                            && !data
+                                .options
+                                .iter()
+                                .any(|s| s.group == group && s.unavailable.is_some()),
+                        |d| d.child(self.filter_actions(group, t, cx)),
+                    )
                     .children(controls)
                     .into_any_element(),
             );
@@ -845,7 +906,7 @@ fn selection(id: impl Into<ElementId>, label: &str, selected: bool, t: &Theme) -
         .child(div().flex_1().child(label.to_owned()))
         .when(selected, |d| d.child(icon("check", 16., t.accent)))
 }
-fn shortcut_label(key: &str) -> String {
+pub(super) fn shortcut_label(key: &str) -> String {
     if key.is_empty() {
         return "Unbound".into();
     }

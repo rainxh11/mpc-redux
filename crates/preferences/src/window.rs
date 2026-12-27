@@ -7,6 +7,7 @@ use gpui::{prelude::*, *};
 use mpc_typography::{Type, Typeset};
 use std::time::Instant;
 
+mod bulk;
 #[cfg(all(windows, not(test)))]
 mod capture;
 pub(super) mod editor;
@@ -136,6 +137,11 @@ pub fn open_page(store: Entity<Store>, page: Page, cx: &mut App) -> anyhow::Resu
 enum Mode {
     Browse,
     Sections,
+    ResetBindings(Vec<String>),
+    FilterGroup {
+        group: String,
+        enabled: bool,
+    },
     Edit(Box<Setting>),
     Confirm(Box<Setting>),
     Choices(Box<Setting>),
@@ -151,6 +157,7 @@ pub(super) struct Settings {
     store: Entity<Store>,
     page: Page,
     input_group: &'static str,
+    selected_commands: Option<std::collections::HashSet<String>>,
     section: Option<String>,
     menu: bool,
     mode: Mode,
@@ -222,6 +229,9 @@ impl Settings {
         let value = cx.new(Input::new);
         cx.observe(&store, |this, store, cx| {
             let data = store.read(cx).snapshot();
+            if let Some(selected) = &mut this.selected_commands {
+                selected.retain(|id| data.shortcuts.iter().any(|s| &s.id == id));
+            }
             let stale = match &this.mode {
                 // Dynamic rules and filters reuse numeric slots. Never let a
                 // pending edit or confirmation move to a replacement row.
@@ -231,6 +241,11 @@ impl Settings {
                 Mode::Capture(id) | Mode::Conflict { id, .. } => {
                     !data.shortcuts.iter().any(|s| s.id == *id)
                 }
+                Mode::ResetBindings(ids) => this
+                    .selected_commands
+                    .as_ref()
+                    .is_none_or(|selected| selected.len() != ids.len()),
+                Mode::FilterGroup { group, .. } => !data.options.iter().any(|s| &s.group == group),
                 _ => false,
             };
             if stale {
@@ -280,6 +295,7 @@ impl Settings {
             store,
             page,
             input_group: "Keyboard",
+            selected_commands: None,
             section: None,
             menu: false,
             mode: Mode::Browse,
@@ -304,6 +320,7 @@ impl Settings {
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = false;
         self.page = page;
+        self.selected_commands = None;
         self.section = None;
         self.page_changed = Some(Instant::now());
         self.mode = Mode::Browse;
@@ -413,6 +430,8 @@ impl Settings {
                     self.cancel(window, cx);
                 } else if !self.query.read(cx).content.is_empty() {
                     self.query.update(cx, |q, cx| q.reset(String::new(), cx));
+                } else if self.selected_commands.take().is_some() {
+                    cx.notify();
                 } else if self.section.take().is_some() {
                     self.scroll = ScrollHandle::new();
                     cx.notify();
@@ -608,7 +627,9 @@ impl Render for Settings {
         } else {
             body = body.child(self.page_heading(t, &store.snapshot, cx));
             if self.page != Page::Appearance && self.mode == Mode::Browse {
-                if self.page == Page::Hotkeys {
+                if self.selected_commands.is_some() {
+                    body = body.child(self.selection_bar(t, &store.snapshot, cx));
+                } else if self.page == Page::Hotkeys {
                     body = body.child(
                         row().flex_none().gap(px(4.)).children(
                             ["Keyboard", "Media keys", "WinLIRC"]

@@ -65,9 +65,20 @@ void catalog_general(Catalog& c)
     c.number(L"general.historylimit", L"Maximum history entries", static_cast<int>(s.nHistoryEntriesMax), static_cast<int>(d.nHistoryEntriesMax), 100, 900, [&s](int v) {
         if (v % 100) return CString(L"Enter a multiple of 100.");
         auto& h = AfxGetMyApp()->m_HistoryFile;
-        if (static_cast<unsigned>(v) < h.GetSessionsCount()) return CString(L"The current history exceeds this limit. Clear history first.");
+        if (static_cast<unsigned>(v) < h.GetSessionsCount()) return CString(L"Use the matching Reduce history action to confirm removal of older entries.");
         s.nHistoryEntriesMax = v; h.SetMaxCount(v); return CString();
     });
+    const auto count = AfxGetMyApp()->m_HistoryFile.GetSessionsCount();
+    for (unsigned limit = 100; limit < count && limit <= 900; limit += 100) {
+        CString id, label;
+        id.Format(L"general.trim%u", limit);
+        label.Format(L"Reduce history to %u entries", limit);
+        c.action(id, label, true, [&s,limit]() {
+            s.nHistoryEntriesMax = limit;
+            AfxGetMyApp()->m_HistoryFile.TrunkFile(limit);
+            return CString();
+        }).help = L"Keeps the newest entries and discards older history.";
+    }
     c.action(L"general.clearhistory", L"Clear history", true, []() { return AfxGetMyApp()->m_HistoryFile.Clear() ? CString() : CString(L"Could not clear history."); });
     c.group = L"Interface";
     BOOL_ROW(L"dark", "Use dark theme", bUseDarkTheme);
@@ -83,11 +94,11 @@ void catalog_general(Catalog& c)
     BOOL_ROW(L"taskbar", "Taskbar thumbnail controls", fUseWin7TaskBar);
     BOOL_ROW(L"tooltip", "Show time tooltip", fUseTimeTooltip);
     c.choice(L"general.tooltipposition", L"Time tooltip position", s.nTimeTooltipPosition, d.nTimeTooltipPosition, {L"Above", L"Below"}, [&s](int v) { s.nTimeTooltipPosition = v; return CString(); });
-    BOOL_ROW(L"smartseek", "Seek preview", fSmartSeek);
+
     BOOL_ROW(L"smartonline", "Seek preview for online media", bSmartSeekOnline);
     c.number(L"general.smartsize", L"Seek preview size (%)", s.iSmartSeekSize, d.iSmartSeekSize, 5, 30, [&s, f](int v) { s.iSmartSeekSize = v; CatalogGeneral::preview(f, v); return CString(); });
     c.choice(L"general.smartvr", L"Seek preview renderer", s.iSmartSeekVR, d.iSmartSeekVR, {L"EVR", L"EVR Custom Presenter"}, [&s](int v) { s.iSmartSeekVR = v; return CString(); });
-    BOOL_ROW(L"chapters", "Show chapter markers", fChapterMarker);
+
     c.toggle(L"general.flybar", L"Show flybar", s.fFlybar, d.fFlybar, [&s, f](bool v) { s.fFlybar = v; CatalogGeneral::flybar(f, v); return CString(); });
     c.number(L"general.playlistfont", L"Playlist font size (%)", s.iPlsFontPercent, d.iPlsFontPercent, 100, 200, [&s, f](int v) { s.iPlsFontPercent = v; CatalogGeneral::font(f); return CString(); }).help = L"Restart the player to update playlist row height.";
     c.choice(L"general.toolbarsize", L"Toolbar size", (s.iToolbarSize - 24) / 4, (d.iToolbarSize - 24) / 4, {L"24", L"28", L"32", L"36", L"40", L"44", L"48"}, [&s, f](int v) { s.iToolbarSize = 24 + v * 4; CatalogGeneral::toolbar(f); return CString(); });

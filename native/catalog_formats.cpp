@@ -209,6 +209,17 @@ CString prop(FilterOverride* f, CWnd* owner) {
 void catalog_formats(Catalog& c) {
  auto& s = c.s;
  c.group = L"Formats";
+ if (!IsUserAnAdmin()) {
+  c.action(L"formats.admin", L"Open settings as administrator", true, []() -> CString {
+   CString args;
+   args.Format(L"/new /adminoption %d", IDD_PPAGEFORMATS);
+   wchar_t exe[MAX_PATH]{};
+   if (GetModuleFileNameW(nullptr, exe, MAX_PATH) >= MAX_PATH ||
+       reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"runas", exe, args, nullptr, SW_SHOWNORMAL)) <= 32)
+    return L"Could not open administrator settings.";
+   return {};
+  }).help=L"Opens a second player with permission to change system file associations.";
+ }
  for (size_t i = 0; i < s.m_Formats.size(); ++i) {
   auto& fmt = s.m_Formats[i]; CString id; id.Format(L"formats.category.%zu", i);
   c.group = L"Formats › " + fmt.GetDescription();

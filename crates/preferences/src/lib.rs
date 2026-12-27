@@ -138,6 +138,10 @@ impl Default for Appearance {
 pub enum Page {
     #[default]
     Appearance,
+    Player,
+    Filters,
+    Network,
+    Devices,
     Playback,
     Video,
     Audio,
@@ -171,6 +175,7 @@ pub struct Setting {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    Action { confirm: bool },
     Bool(bool),
     Int(i64),
     Float(f64),
@@ -226,7 +231,11 @@ pub struct Track {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
-    OriginalOptions,
+    ResetBindings(Vec<String>),
+    FilterGroup {
+        group: String,
+        enabled: bool,
+    },
     ResetSubtitleStyle,
     SetSubtitleOpacity(u8),
     Set {
@@ -323,6 +332,20 @@ impl Snapshot {
                     s.value = value;
                 }
             }
+            Change::ResetBindings(ids) => {
+                for s in &mut self.shortcuts {
+                    if ids.contains(&s.id) {
+                        s.key.clone_from(&s.default);
+                    }
+                }
+            }
+            Change::FilterGroup { group, enabled } => {
+                for s in &mut self.options {
+                    if s.group == group && matches!(s.value, Value::Bool(_)) {
+                        s.value = Value::Bool(enabled);
+                    }
+                }
+            }
             Change::Bind { id, key, clear } => {
                 for s in &mut self.shortcuts {
                     if s.id == id {
@@ -357,7 +380,7 @@ impl Snapshot {
                     s.value = Value::Int(n.into())
                 }
             }
-            Change::Seek(_) | Change::OriginalOptions => {}
+            Change::Seek(_) => {}
         }
     }
 }
@@ -405,6 +428,7 @@ pub struct Store {
     prefs: Preferences,
     snapshot: Snapshot,
     handler: Box<Handler>,
+    reload: Option<Box<dyn Fn() -> Snapshot>>,
     window: Option<WindowHandle<window::Settings>>,
     opening: bool,
     save_task: Option<Task<()>>,
@@ -423,12 +447,22 @@ impl Store {
             path,
             snapshot,
             handler: Box::new(handler),
+            reload: None,
             window: None,
             opening: false,
             save_task: None,
             dirty: false,
             save_error: None,
         }
+    }
+
+    pub fn with_reload(mut self, read: impl Fn() -> Snapshot + 'static) -> Self {
+        self.reload = Some(Box::new(read));
+        self
+    }
+
+    pub fn is_open(&self, cx: &App) -> bool {
+        self.opening || self.window.is_some_and(|handle| handle.read(cx).is_ok())
     }
 
     pub fn theme(&self) -> &Theme {
@@ -478,7 +512,17 @@ impl Store {
         } else if !matches!(&change,Change::Set{id,..} if id=="subtitle.link") {
             (self.handler)(change.clone(), cx)?;
         }
-        self.snapshot.accept(change);
+        if (matches!(&change,Change::Set{id,..} if id.starts_with("catalog."))
+            || matches!(
+                &change,
+                Change::ResetBindings(_) | Change::FilterGroup { .. }
+            ))
+            && let Some(reload) = &self.reload
+        {
+            self.snapshot = reload();
+        } else {
+            self.snapshot.accept(change);
+        }
         cx.notify();
         Ok(())
     }

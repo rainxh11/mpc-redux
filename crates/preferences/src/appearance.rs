@@ -894,8 +894,10 @@ fn reusable_input_accepts_unicode_paste_and_tracks_grapheme_deletion() {
 #[cfg(debug_assertions)]
 #[test]
 fn hotkeys_media_and_winlirc_bindings_use_separate_controls() {
-    let mut data = Snapshot::default();
-    data.media_keys = vec!["Unbound".into(), "Play".into(), "Pause".into()];
+    let mut data = Snapshot {
+        media_keys: vec!["Unbound".into(), "Play".into(), "Pause".into()],
+        ..Snapshot::default()
+    };
     for (id, group, label, value) in [
         ("media.889", "Media keys", "Toggle", Value::Choice(0)),
         ("media.890", "Media keys", "Stop", Value::Choice(2)),
@@ -945,4 +947,116 @@ fn hotkeys_media_and_winlirc_bindings_use_separate_controls() {
         cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
         Value::Choice(0)
     );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn selected_shortcut_resets_respect_filter_cancellation_and_reserved_commands() {
+    use std::{cell::RefCell, rc::Rc};
+    let mut data = Snapshot::default();
+    for (id, label) in [
+        ("889", "Play"),
+        ("890", "Play next"),
+        ("891", "Stop"),
+        ("831", "Fullscreen"),
+    ] {
+        data.shortcuts.push(Shortcut {
+            id: id.into(),
+            label: label.into(),
+            key: "a".into(),
+            default: "b".into(),
+        });
+    }
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let log = changes.clone();
+    let (_dir, store, mut cx) = show_with(data, move |change, _| {
+        log.borrow_mut().push(change);
+        Ok(())
+    });
+    click(&mut cx, "Hotkeys");
+    click(&mut cx, "Select commands");
+    assert!(cx.debug_bounds("Select Fullscreen").is_none());
+    click(&mut cx, "Select all");
+    click(&mut cx, "Select Stop");
+    click(&mut cx, "Reset selected");
+    click(&mut cx, "Cancel");
+    assert!(changes.borrow().is_empty());
+    click(&mut cx, "Search hotkeys");
+    cx.simulate_keystrokes("p l a y");
+    click(&mut cx, "Deselect matches");
+    click(&mut cx, "Reset selected");
+    assert!(cx.debug_bounds("Reset bindings").is_none());
+    click(&mut cx, "Select matches");
+    click(&mut cx, "Reset selected");
+    click(&mut cx, "Reset bindings");
+    assert_eq!(
+        changes.take(),
+        [Change::ResetBindings(vec!["889".into(), "890".into()])]
+    );
+    let keys = cx.update(|_, cx| {
+        store
+            .read(cx)
+            .snapshot
+            .shortcuts
+            .iter()
+            .map(|s| s.key.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(keys, ["b", "b", "a", "a"]);
+    assert!(cx.debug_bounds("Media keys").is_some());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn filter_group_actions_are_confirmed_and_confined_to_the_requested_group() {
+    let data = Snapshot {
+        options: vec![
+            option(Page::Filters, "Audio decoders", "AC3", Value::Bool(true)),
+            option(Page::Filters, "Audio decoders", "AAC", Value::Bool(true)),
+            option(Page::Filters, "Video decoders", "AV1", Value::Bool(true)),
+        ],
+        ..Snapshot::default()
+    };
+    let (_dir, store, mut cx) = show(data);
+    click(&mut cx, "Filters");
+    click(&mut cx, "Search filters");
+    cx.simulate_keystrokes("a a c");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Disable all audio decoders").is_none());
+    click(&mut cx, "Clear search");
+    click(&mut cx, "Disable all audio decoders");
+    click(&mut cx, "Cancel");
+    assert!(cx.update(|_, cx| {
+        store
+            .read(cx)
+            .snapshot
+            .options
+            .iter()
+            .all(|s| s.value == Value::Bool(true))
+    }));
+    click(&mut cx, "Disable all audio decoders");
+    click(&mut cx, "Confirm");
+    let values = cx.update(|_, cx| {
+        store
+            .read(cx)
+            .snapshot
+            .options
+            .iter()
+            .map(|s| s.value.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        values,
+        [Value::Bool(false), Value::Bool(false), Value::Bool(true)]
+    );
+    click(&mut cx, "Enable all audio decoders");
+    click(&mut cx, "Confirm");
+    assert!(cx.update(|_, cx| {
+        store
+            .read(cx)
+            .snapshot
+            .options
+            .iter()
+            .all(|s| s.value == Value::Bool(true))
+    }));
 }

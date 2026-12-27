@@ -17,6 +17,32 @@ struct CanopyBridge {
         CWnd* wnd = AfxGetMainWnd();
         return wnd && ::IsWindow(wnd->GetSafeHwnd()) ? DYNAMIC_DOWNCAST(CMainFrame, wnd) : nullptr;
     }
+    static int hold(bool start, int flags) {
+        auto f = frame();
+        if (!f) return 0;
+        if (!start) return f->CancelLeftLongPressSpeed(true);
+        f->BeginLeftLongPressSpeed(flags, CPoint(0,0));
+        return 0;
+    }
+    static void apply(CString id) {
+        auto f = frame();
+        if (!f) return;
+        auto& s = AfxGetAppSettings();
+        if (id == L"bClosedCaptions") f->SetClosedCaptions(s.bClosedCaptions);
+        if (id == L"nVolumeStep") f->m_wndToolBar.m_volctrl.SetPageSize(s.nVolumeStep);
+        if (id == L"ShowOSD.Enable") {
+            if (s.ShowOSD.Enable) {
+                f->m_OSD.Start(f->m_pOSDWnd);
+                f->OSDBarSetPos();
+                f->m_OSD.ClearMessage(false);
+            } else f->m_OSD.Stop();
+        }
+        if (id == L"bKeepHistory" && !s.bKeepHistory) {
+            CComPtr<IApplicationDestinations> dest;
+            if (SUCCEEDED(dest.CoCreateInstance(CLSID_ApplicationDestinations, nullptr, CLSCTX_INPROC_SERVER)))
+                dest->RemoveAllDestinations();
+        }
+    }
     static bool loaded(CMainFrame* f) { return f && f->m_eMediaLoadState == MLS_LOADED; }
     static int copy(const CString& s, wchar_t* out, size_t cap) {
         if (!out || !cap) return 0;
@@ -290,6 +316,8 @@ struct CanopyBridge {
     }
     static void* video() { auto f = frame(); return f ? f->m_wndView.GetSafeHwnd() : nullptr; }
 };
+extern "C" int mpc_hold(int start, int flags) { return CanopyBridge::hold(start != 0, flags); }
+void canopy_apply_option(const wchar_t* id) { CanopyBridge::apply(id); }
 void canopy_watch_subtitles(bool enabled) { CanopyBridge::watch_subtitles(enabled); }
 void canopy_apply_audio() { CanopyBridge::apply_audio(); }
 extern "C" {

@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cwctype>
 void canopy_apply_audio();
+void canopy_apply_option(const wchar_t* id);
+HRESULT canopy_renderer(int);
 void canopy_watch_subtitles(bool enabled);
 
 namespace {
@@ -164,7 +166,6 @@ static const Option options[] = {
     BOOL_OPT("Online video", "Load playlists", bYdlLoadPlaylist),
     BOOL_OPT("Online video", "Use built-in YouTube playlist parser", bYoutubePlaylistParser),
     TEXT_OPT("Online video", "yt-dlp executable", strYdlExePath),
-    TEXT_OPT("Online video", "Preferred audio language", strYdlAudioLang),
     INT_OPT("Network", "Connect timeout (s)", iNetworkTimeout, APP_NETTIMEOUT_MIN, APP_NETTIMEOUT_MAX),
     INT_OPT("Network", "Receive timeout (s)", iNetworkReceiveTimeout, APP_NETRECEIVETIMEOUT_MIN, APP_NETRECEIVETIMEOUT_MAX),
     INT_OPT("Network", "Buffer duration (ms)", iBufferDuration, APP_BUFDURATION_MIN, APP_BUFDURATION_MAX),
@@ -214,6 +215,7 @@ const Option* get_option(int index) {
     return index >= 0 && index < static_cast<int>(sizeof(options)/sizeof(options[0])) ? &options[index] : nullptr;
 }
 }
+const CAppSettings& canopy_defaults() { return factory_settings(); }
 extern "C" int32_t mpc_option_count(void) { return static_cast<int32_t>(sizeof(options)/sizeof(options[0])); }
 extern "C" int32_t mpc_option_get(int32_t index, mpc_option_info* info) {
     const auto* option = get_option(index);
@@ -230,6 +232,17 @@ extern "C" int32_t mpc_option_choice(int32_t index, int32_t choice_index, int32_
     const auto* option = get_option(index);
     if (!option || !value || !label || choice_index < 0 || choice_index >= option->choice_count) return 0;
     *value = option->choices[choice_index].value; *label = option->choices[choice_index].label;
+    if (option->choices == videoRenderer) {
+        static CString labels[std::size(videoRenderer)];
+        auto& name = labels[choice_index];
+        if (name.IsEmpty()) {
+            name = *label;
+            auto hr = canopy_renderer(*value);
+            if (hr == S_FALSE) name += L" (unavailable)";
+            else if (FAILED(hr)) name += L" (not installed)";
+        }
+        *label = name;
+    }
     return 1;
 }
 extern "C" int32_t mpc_option_set(int32_t index, int32_t value) {
@@ -244,6 +257,7 @@ extern "C" int32_t mpc_option_set(int32_t index, int32_t value) {
     const bool global = !wcscmp(option->id, L"bGlobalMedia");
     if (global) AfxGetMyApp()->UnregisterHotkeys();
     option->write(settings, value);
+    canopy_apply_option(option->id);
     if (global) AfxGetMyApp()->RegisterHotkeys();
     if (!wcscmp(option->id, L"bWinLirc")) {
         if (settings.bWinLirc) settings.WinLircClient.Connect(settings.strWinLircAddr);
@@ -269,13 +283,6 @@ extern "C" int32_t mpc_option_set(int32_t index, int32_t value) {
     }
     return 1;
 }
-extern "C" int32_t mpc_options_open_original(void) {
-    auto* window = AfxGetMainWnd();
-    if (!window || !::IsWindow(window->GetSafeHwnd())) return 0;
-    return window->PostMessageW(WM_COMMAND, ID_VIEW_OPTIONS) ? 1 : 0;
-}
-
-
 extern "C" int32_t mpc_option_text(int32_t index, int32_t factory, wchar_t* buffer, size_t n) {
     const auto* option = get_option(index);
     if (!option || !buffer || !n) return 0;

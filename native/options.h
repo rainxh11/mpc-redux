@@ -28,8 +28,6 @@ int32_t mpc_option_get(int32_t index, mpc_option_info *info);
 int32_t mpc_option_choice(int32_t index, int32_t choice_index, int32_t *value, const wchar_t **label);
 /* Validates and applies one value. Returns 0 for invalid/unsupported values. */
 int32_t mpc_option_set(int32_t index, int32_t value);
-/* Posts a request to open the original dialog; success means queued, not shown. */
-int32_t mpc_options_open_original(void);
 #ifdef __cplusplus
 }
 #endif

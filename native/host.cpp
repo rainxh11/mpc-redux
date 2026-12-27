@@ -78,6 +78,32 @@ extern "C" int mpc_bind(int id, int packed, const int* clear, size_t count) {
     return 1;
 }
 
+extern "C" int mpc_reset_bindings(const int* ids, size_t count) {
+    auto& settings = AfxGetAppSettings();
+    auto commands = settings.wmcmds;
+    if (!ids || !count || count > commands.size()) return 0;
+    for (auto& cmd : commands) {
+        if (std::find(ids,ids+count,cmd.cmd) == ids+count) continue;
+        cmd.Restore();
+        if (cmd.cmd == ID_VIEW_FULLSCREEN_2) {
+            cmd.key = VK_RETURN;
+            cmd.fVirt = FVIRTKEY | FNOINVERT;
+        } else if (cmd.key == VK_RETURN && !(cmd.fVirt & (FCONTROL | FSHIFT))) {
+            cmd.key = 0;
+        }
+    }
+    std::vector<ACCEL> table(commands.begin(), commands.end());
+    HACCEL next = HandlerForCreateAcceleratorTable(table);
+    if (!next) return 0;
+    AfxGetMyApp()->UnregisterHotkeys();
+    settings.wmcmds.swap(commands);
+    HACCEL old = settings.hAccel;
+    AfxGetMainFrame()->m_hAccelTable = settings.hAccel = next;
+    if (old) DestroyAcceleratorTable(old);
+    AfxGetMyApp()->RegisterHotkeys();
+    return 1;
+}
+
 extern "C" int mpc_remote(int index, int* media, int* original, int* repeat,
                            wchar_t* alias, size_t size) {
     const auto& commands = AfxGetAppSettings().wmcmds;

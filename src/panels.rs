@@ -122,19 +122,39 @@ impl Player {
     }
     fn panel(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
         let mut rows: Vec<(&str, String, String, Command)> = vec![];
+        let keys = &self.services.prefs.read(cx).snapshot().shortcuts;
+        let hint = |id: &str| {
+            keys.iter()
+                .find(|s| s.id == id)
+                .map(|s| {
+                    s.key
+                        .split('-')
+                        .map(|part| match part {
+                            "ctrl" => "Ctrl".to_owned(),
+                            "alt" => "Alt".to_owned(),
+                            "shift" => "Shift".to_owned(),
+                            "pageup" => "PgUp".to_owned(),
+                            "pagedown" => "PgDn".to_owned(),
+                            _ => part.to_uppercase(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("+")
+                })
+                .unwrap_or_default()
+        };
         let title = match self.panel {
             Panel::None => return div().into_any_element(),
-            Panel::More => {
+            Panel::More | Panel::Short => {
                 rows.push((
                     "folder",
                     "Open file".into(),
-                    "Ctrl+Q".into(),
+                    hint("969"),
                     Command::File(false),
                 ));
                 rows.push((
                     "magnet",
                     "Magnet or URL".into(),
-                    "Ctrl+O".into(),
+                    hint("800"),
                     Command::Show(Panel::Link),
                 ));
                 if !self.entries.is_empty() {
@@ -150,31 +170,31 @@ impl Player {
                         (
                             "subtitles",
                             "Subtitles".into(),
-                            "Alt+S".into(),
+                            hint("1001"),
                             Command::Show(Panel::Captions),
                         ),
                         (
                             "volume",
                             "Audio tracks".into(),
-                            "Alt+A".into(),
+                            hint("1000"),
                             Command::Show(Panel::Audio),
                         ),
                         (
                             "chapters",
                             "Chapters".into(),
-                            "Alt+G".into(),
+                            hint("1002"),
                             Command::Page(Page::Chapters),
                         ),
                         (
                             "previous",
                             "Previous".into(),
-                            "PgUp".into(),
+                            hint("921"),
                             Command::Ui(Action::Previous),
                         ),
                         (
                             "next",
                             "Next".into(),
-                            "PgDn".into(),
+                            hint("922"),
                             Command::Ui(Action::Next),
                         ),
                         (
@@ -186,7 +206,7 @@ impl Player {
                         (
                             "close",
                             "Close media".into(),
-                            "Ctrl+C".into(),
+                            hint("804"),
                             Command::CloseFile,
                         ),
                     ]);
@@ -194,14 +214,8 @@ impl Player {
                 rows.push((
                     "settings",
                     "Settings".into(),
-                    "O".into(),
+                    hint("815"),
                     Command::Ui(Action::Settings),
-                ));
-                rows.push((
-                    "advanced",
-                    "All player options".into(),
-                    String::new(),
-                    Command::NativeOptions,
                 ));
                 rows.push((
                     "about",
@@ -209,6 +223,17 @@ impl Player {
                     "Ctrl+F1".into(),
                     Command::About,
                 ));
+                if self.panel == Panel::Short {
+                    rows.retain(|(_, _, _, cmd)| {
+                        !matches!(
+                            cmd,
+                            Command::About
+                                | Command::Page(_)
+                                | Command::Show(Panel::Link)
+                                | Command::Ui(Action::Previous | Action::Next)
+                        )
+                    });
+                }
                 "Player"
             }
             Panel::Files => {
@@ -275,7 +300,7 @@ impl Player {
                     rows.push((
                         "plus",
                         "Load subtitle file…".into(),
-                        "Ctrl+L".into(),
+                        hint("809"),
                         Command::File(true),
                     ));
                     rows.push((
@@ -413,8 +438,45 @@ impl Player {
             )
             .into_any_element()
     }
+    fn mouse_flags(&self, mods: Modifiers) -> i32 {
+        (i32::from(mods.control) << 3)
+            | (i32::from(mods.shift) << 2)
+            | (i32::from(self.right_button) << 1)
+    }
+    pub(super) fn mouse_command(
+        &mut self,
+        action: i32,
+        mods: Modifiers,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut flags = self.mouse_flags(mods);
+        if self.state.load != 2 {
+            flags |= 0x10000;
+        }
+        let command = self.services.engine.mouse(action, flags);
+        if command != 0 {
+            self.right_menu = false;
+            self.native_command(command, w, cx);
+        }
+    }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.wake();
+        // Native accelerators take priority over the extra GPUI conveniences.
+        if self.panel != Panel::Link {
+            let key = e.keystroke.unparse(OperatingSystem::Windows);
+            if self
+                .services
+                .prefs
+                .read(cx)
+                .snapshot()
+                .shortcuts
+                .iter()
+                .any(|s| s.key == key)
+            {
+                return;
+            }
+        }
         match e.keystroke.key.as_str() {
             "h" if self.panel == Panel::None
                 && self.state.load == 2
@@ -518,7 +580,20 @@ impl Render for Player {
             .typeset(Type::Label)
             .text_color(rgb(t.text))
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_move(cx.listener(|p, e: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|p, e: &MouseMoveEvent, w, cx| {
+                if let Some(start) = p.press
+                    && ((e.position.x - start.x).abs() > px(5.)
+                        || (e.position.y - start.y).abs() > px(5.))
+                {
+                    p.press = None;
+                    p.services.engine.hold(false, 0);
+                    if !w.is_fullscreen()
+                        && p.services.engine.mouse(0, 0) != 0
+                        && e.pressed_button == Some(MouseButton::Left)
+                    {
+                        w.start_window_move();
+                    }
+                }
                 if (e.position.x - p.last_mouse.x).abs() + (e.position.y - p.last_mouse.y).abs()
                     > px(3.)
                 {
@@ -539,29 +614,82 @@ impl Render for Player {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|p, _, w, cx| p.dispatch(Command::Show(Panel::More), w, cx)),
+                cx.listener(|p, _, _, _| {
+                    p.right_button = true;
+                    p.right_menu = true;
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|p, e: &MouseUpEvent, w, cx| {
+                    p.right_button = false;
+                    if p.right_menu {
+                        p.mouse_command(4, e.modifiers, w, cx)
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|p, _, _, _| {
+                    if p.press.take().is_some() && !p.services.engine.hold(false, 0) {
+                        let delay = unsafe {
+                            windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()
+                        };
+                        p.pending_click =
+                            Some(Instant::now() + Duration::from_millis(delay.into()));
+                    }
+                }),
             );
+        for (button, action) in [
+            (MouseButton::Middle, 3),
+            (MouseButton::Navigate(NavigationDirection::Back), 5),
+            (MouseButton::Navigate(NavigationDirection::Forward), 6),
+        ] {
+            root = root.on_mouse_down(
+                button,
+                cx.listener(move |p, e: &MouseDownEvent, w, cx| {
+                    if p.panel == Panel::None {
+                        p.mouse_command(action, e.modifiers, w, cx)
+                    }
+                }),
+            );
+        }
         if !loaded {
-            root = root.child(self.empty(&t, w, cx))
+            root = root.child(self.empty(&t, w, cx).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|p, e: &MouseDownEvent, w, cx| {
+                    if p.panel == Panel::None {
+                        p.mouse_command(1, e.modifiers, w, cx)
+                    }
+                }),
+            ))
         } else {
-            root = root.child(div().absolute().inset_0().id("film")
-                .on_mouse_down(MouseButton::Left,cx.listener(|p,e:&MouseDownEvent,w,cx|{
-                    if e.click_count == 2 {
-                        p.dispatch(Command::Ui(Action::Fullscreen), w, cx)
-                    } else {
-                        // Respect the user's Windows double-click delay.
-                        let delay = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
-                        p.pending_click = Some(Instant::now()+Duration::from_millis(delay.into()));
-                    }
-                }))
-                .on_scroll(cx.listener(|p,e:&ScrollEvent,_,_|{
-                    let y=e.delta.pixel_delta(px(16.)).y;
-                    if y!=px(0.) {
-                        let step = if y>px(0.) {p.state.volume_step} else {-p.state.volume_step};
-                        p.services.engine.volume((p.state.volume+step).clamp(0,100) as u8);
-                        p.wake()
-                    }
-                })));
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .id("film")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|p, e: &MouseDownEvent, w, cx| {
+                            p.pending_click = None;
+                            if e.click_count == 2 {
+                                p.mouse_command(2, e.modifiers, w, cx)
+                            } else {
+                                p.press = Some(e.position);
+                                p.services.engine.hold(true, p.mouse_flags(e.modifiers));
+                            }
+                        }),
+                    )
+                    .on_scroll(cx.listener(|p, e: &ScrollEvent, w, cx| {
+                        let d = e.delta.pixel_delta(px(16.));
+                        if d.x.abs() > d.y.abs() {
+                            p.mouse_command(if d.x > px(0.) { 9 } else { 10 }, e.modifiers, w, cx)
+                        } else if d.y != px(0.) {
+                            p.mouse_command(if d.y > px(0.) { 7 } else { 8 }, e.modifiers, w, cx)
+                        }
+                    })),
+            );
         }
         root = root.child(overlay);
         if !fullscreen && !maximized {
