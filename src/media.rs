@@ -86,6 +86,10 @@ pub fn is_torrent(source: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".torrent")
 }
 
+pub fn read_clipboard(cx: &gpui::App) -> Option<Vec<PathBuf>> {
+    cx.read_from_clipboard().as_ref().and_then(clipboard_paths)
+}
+
 /// Explorer offers a file list. Copy as path produces one quoted path per line.
 pub fn clipboard_paths(item: &gpui::ClipboardItem) -> Option<Vec<PathBuf>> {
     for entry in &item.entries {

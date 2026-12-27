@@ -1,7 +1,7 @@
 //! Use a separate executable because the window station is process-wide.
 #![cfg(windows)]
 
-use canopy::media::clipboard_paths;
+use canopy::media::read_clipboard;
 use gpui::ClipboardItem;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -99,15 +99,18 @@ fn copy_files(files: &[&str]) {
 fn gpui_reads_windows_links_and_explorer_selections() {
     let _clipboard = isolate_clipboard();
     let platform = gpui_platform::current_platform(true);
-    let read = || clipboard_paths(&platform.read_from_clipboard().unwrap()).unwrap();
-    for link in [
-        "https://example.invalid/clip.mp4?token=%2F&n=2#start",
-        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Demo%20clip",
-    ] {
-        platform.write_to_clipboard(ClipboardItem::new_string(format!(" \"{link}\"\r\n")));
-        assert_eq!(read(), [PathBuf::from(link)]);
-    }
-    let files = [r"C:\試験 #1.TORRENT", r"C:\Subtitles\Français.srt"];
-    copy_files(&files);
-    assert_eq!(read(), files.map(PathBuf::from));
+    gpui::Application::with_platform(platform).run(|cx| {
+        assert!(read_clipboard(cx).is_none());
+        for link in [
+            "https://example.invalid/clip.mp4?token=%2F&n=2#start",
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Demo%20clip",
+        ] {
+            cx.write_to_clipboard(ClipboardItem::new_string(format!(" \"{link}\"\r\n")));
+            assert_eq!(read_clipboard(cx).unwrap(), [PathBuf::from(link)]);
+        }
+        let files = [r"C:\試験 #1.TORRENT", r"C:\Subtitles\Français.srt"];
+        copy_files(&files);
+        assert_eq!(read_clipboard(cx).unwrap(), files.map(PathBuf::from));
+        cx.quit();
+    });
 }

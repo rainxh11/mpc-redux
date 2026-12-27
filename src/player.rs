@@ -323,14 +323,8 @@ impl Player {
             hidden: false,
             was_active: true,
         };
-        if !std::env::args().any(|a| a.eq_ignore_ascii_case("/adminoption")) {
-            let sources: Vec<_> = std::env::args()
-                .skip(1)
-                .filter(|s| !s.starts_with(['/', '-']))
-                .map(PathBuf::from)
-                .collect();
-            player.open_paths(&sources, false);
-        }
+        let (sources, tracks) = open_media::startup(cx);
+        player.open_selection(&sources, false, tracks);
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 cx.background_executor()
@@ -389,6 +383,14 @@ impl Player {
         self.source = source;
     }
     fn open_paths(&mut self, paths: &[PathBuf], append: bool) {
+        self.open_selection(paths, append, None);
+    }
+    fn open_selection(
+        &mut self,
+        paths: &[PathBuf],
+        append: bool,
+        tracks: Option<open_media::Tracks>,
+    ) {
         let (videos, subtitles) = media::split_selection(paths);
         let paths = videos.as_slice();
         let Some(first) = paths.first() else {
@@ -400,7 +402,7 @@ impl Player {
         let source = first.to_string_lossy().into_owned();
         let append = append && self.state.load == 2 && self.selected.is_none();
         if paths.len() == 1 && !append {
-            self.open(source);
+            self.open_with_tracks(source, tracks);
             if self.error.is_empty() {
                 self.session.pending_subtitles = subtitles;
             }
@@ -414,7 +416,7 @@ impl Player {
                 Instant::now() + Duration::from_secs(5),
             ));
         } else if append {
-            if self.services.engine.files(paths, true) {
+            if self.services.engine.files(paths, true, -1) {
                 self.playlist = self.services.engine.playlist();
                 self.panel = Panel::Playlist;
             } else {
@@ -422,7 +424,8 @@ impl Player {
             }
         } else {
             self.replace_source(source);
-            let started = self.services.engine.files(paths, false);
+            let start = tracks.map_or(-1, |t| t.start);
+            let started = self.services.engine.files(paths, false, start);
             self.started(
                 first
                     .file_name()
@@ -1041,11 +1044,7 @@ impl Player {
                 return;
             }
             1210 => {
-                if let Some(paths) = cx
-                    .read_from_clipboard()
-                    .as_ref()
-                    .and_then(media::clipboard_paths)
-                {
+                if let Some(paths) = media::read_clipboard(cx) {
                     self.show(Panel::None, w, cx);
                     self.open_paths(&paths, false);
                     return;

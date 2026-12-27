@@ -3,10 +3,31 @@
 #include "stdafx.h"
 #include "MainFrm.h"
 #include "mplayerc.h"
+#include "bridge.h"
 #include "DSUtil/FileHandle.h"
 #include <ShObjIdl.h>
 #include <list>
 #include <vector>
+
+// InitInstance has already parsed the command line. Keep switch operands
+// separate from media and let GPUI resolve streams before opening the graph.
+extern "C" int mpc_startup(void* context, void (*visit)(void*, int, LPCWSTR, size_t), LONGLONG* start) {
+    auto& settings = AfxGetAppSettings();
+    const auto flags = settings.nCLSwitches;
+    if (flags & CLSW_ADMINOPTION) return 0;
+    if (flags & CLSW_VOLUME) {
+        mpc_set_volume(settings.nCmdVolume);
+    }
+    if (flags & CLSW_STARTVALID) *start = settings.rtStart;
+    settings.nCLSwitches &= ~(CLSW_VOLUME | CLSW_STARTVALID | CLSW_CLIPBOARD);
+    settings.rtStart = 0;
+    if (!(flags & CLSW_CLIPBOARD)) {
+        for (const auto& path : settings.slFiles) visit(context, 0, path, path.GetLength());
+    }
+    for (const auto& path : settings.slDubs) visit(context, 1, path, path.GetLength());
+    for (const auto& sub : settings.slSubs) visit(context, 2, sub.GetPath(), sub.GetPath().GetLength());
+    return (flags & CLSW_CLIPBOARD) != 0;
+}
 
 extern "C" int mpc_open_options(void* context, void (*visit)(void*, int, LPCWSTR, size_t)) {
     const auto& settings = AfxGetAppSettings();
@@ -54,7 +75,7 @@ struct CanopyOpenMedia {
         return 1;
     }
 
-    static bool submit(LPCWSTR source, LPCWSTR const* tracks, size_t audio, size_t subtitles, bool append) {
+    static bool submit(LPCWSTR source, LPCWSTR const* tracks, size_t audio, size_t subtitles, bool append, LONGLONG start) {
         auto* frame = DYNAMIC_DOWNCAST(CMainFrame, AfxGetMainWnd());
         if (!frame || !IsWindow(frame->GetSafeHwnd()) || !source || !*source ||
             frame->m_eMediaLoadState == MLS_LOADING || frame->m_eMediaLoadState == MLS_CLOSING) {
@@ -79,12 +100,12 @@ struct CanopyOpenMedia {
             return playlist.GetCount() > before;
         }
         playlist.Open(files, multiple, subs.empty() ? nullptr : &subs);
-        return !!frame->OpenCurPlaylistItem(INVALID_TIME, !localStream);
+        return !!frame->OpenCurPlaylistItem(start < 0 ? INVALID_TIME : start, !localStream);
     }
 };
 
-extern "C" int mpc_open_group(LPCWSTR source, LPCWSTR const* tracks, size_t audio, size_t subtitles, int append) {
-    return CanopyOpenMedia::submit(source, tracks, audio, subtitles, append != 0);
+extern "C" int mpc_open_group(LPCWSTR source, LPCWSTR const* tracks, size_t audio, size_t subtitles, int append, LONGLONG start) {
+    return CanopyOpenMedia::submit(source, tracks, audio, subtitles, append != 0, start);
 }
 
 extern "C" int mpc_open_folder(LPCWSTR source, int recursive) {

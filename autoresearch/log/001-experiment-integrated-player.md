@@ -193,6 +193,12 @@ On the secondary monitor, all 18 direct shortcut transitions passed with a media
 
 All 36 mouse presses on the 4K HDR sample changed playback before release, including fullscreen and the play button. Median handling times were 2.62–3.22 ms and the maximum was 8.02 ms. All 112 workspace and 38 overlapping native-feature tests passed. The native-feature check and formatting passed and the evaluation returned 8.
 
+### Startup sources and clipboard playback
+
+MPC-REDUX used to interpret every command-line switch operand as media. The player now takes MPC-BE's parsed files, audio, subtitles, volume and initial timestamp. It carries the timestamp through asynchronous source selection. The /clipboard switch and the player paste command share the GPUI clipboard reader.
+
+On the secondary monitor the /startpos and /volume test reported 17,526 ms at volume 37 in MPC-BE and 17,475 ms at 37 in MPC-REDUX. Both paused with Space. A local magnet with /start 12000 started at 12,000 ms and advanced to 12,837 ms. Tracker selection, a delayed peer, seeking during download and caption reuse and cancellation passed. A GPUI application on a private Windows window station read empty data, a URL, a magnet and a Unicode Explorer selection. The interactive clipboard was untouched. The physical Ctrl+V shortcut was not exercised end to end.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

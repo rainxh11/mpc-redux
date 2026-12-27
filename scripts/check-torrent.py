@@ -271,7 +271,10 @@ def check_magnet(player, direct):
         env = dict(os.environ, TEMP=temp, TMP=temp, LOCALAPPDATA=temp)
         proc = None
         try:
-            proc = subprocess.Popen([exe, "/new"] + ([magnet] if direct else []), cwd=temp, env=env)
+            # The start offset belongs to the selected stream. Its numeric
+            # argument must never be classified as a second input video.
+            args = [magnet, "/start", "12000"] if direct else []
+            proc = subprocess.Popen([exe, "/new", *args], cwd=temp, env=env)
 
             def gpui(name):
                 assert proc.poll() is None, proc.returncode
@@ -318,6 +321,8 @@ def check_magnet(player, direct):
             ui = wait_for(lambda: gpui("Magnet video.mp4"), 20)
             check_display(ui)
             first = wait_for(lambda: position() or None)
+            if direct:
+                assert 12000 <= first < 18000, first
             last = wait_for(lambda: (p if (p := position()) >= first + 750 else None))
             USER.PostMessageW(ui, 16, 0, 0)
             assert proc.wait(15) == 0 and not list(root.glob("mpc-stream-*"))

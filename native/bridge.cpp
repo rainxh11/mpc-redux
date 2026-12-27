@@ -143,7 +143,7 @@ struct CanopyBridge {
         f->m_wndPlaylistBar.Open(CString(path));
         return !!f->OpenCurPlaylistItem(INVALID_TIME, wcsncmp(path, L"http://127.0.0.1:", 17) != 0);
     }
-    static int files(const wchar_t* const* paths, size_t count, bool append) {
+    static int files(const wchar_t* const* paths, size_t count, bool append, int64_t start) {
         auto f = frame();
         if (!f || !paths || !count || f->m_eMediaLoadState == MLS_LOADING || f->m_eMediaLoadState == MLS_CLOSING) return 0;
         std::list<CString> names;
@@ -158,7 +158,7 @@ struct CanopyBridge {
             return bar.GetCount() > before;
         }
         bar.Open(names, true);
-        return !!f->OpenCurPlaylistItem();
+        return !!f->OpenCurPlaylistItem(start < 0 ? INVALID_TIME : start);
     }
     static void playlist(void* context, mpc_playlist_visitor visitor) {
         auto f = frame();
@@ -566,7 +566,7 @@ void mpc_preview_enabled(int enabled) { AfxGetAppSettings().fSmartSeek = enabled
 int mpc_preview_seek(int64_t ms) { return CanopyBridge::request_preview(ms); }
 int mpc_preview_frame(uint8_t* out, size_t size) { return CanopyBridge::preview_frame(out, size); }
 int32_t mpc_open(const wchar_t* p) { return CanopyBridge::open(p); }
-int32_t mpc_files(const wchar_t* const* paths, size_t count, int32_t append) { return CanopyBridge::files(paths, count, append != 0); }
+int32_t mpc_files(const wchar_t* const* paths, size_t count, int32_t append, int64_t start) { return CanopyBridge::files(paths, count, append != 0, start); }
 void mpc_playlist(void* context, mpc_playlist_visitor visitor) { CanopyBridge::playlist(context, visitor); }
 int32_t mpc_play_item(uint32_t id) { return CanopyBridge::play_item(id); }
 int32_t mpc_toggle_playback(void) { return CanopyBridge::toggle_playback(); }

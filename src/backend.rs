@@ -65,7 +65,7 @@ struct OptionInfo {
 }
 unsafe extern "C" {
     fn mpc_frame_hwnd() -> *mut c_void;
-    fn mpc_files(paths: *const *const u16, count: usize, append: i32) -> i32;
+    fn mpc_files(paths: *const *const u16, count: usize, append: i32, start: i64) -> i32;
     fn mpc_playlist(
         context: *mut c_void,
         visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, *const u16, i32),
@@ -343,7 +343,7 @@ impl Backend {
             mpc_command(id);
         }
     }
-    pub fn files(&self, paths: &[std::path::PathBuf], append: bool) -> bool {
+    pub fn files(&self, paths: &[std::path::PathBuf], append: bool, start: i64) -> bool {
         use std::os::windows::ffi::OsStrExt;
         let names: Vec<Vec<u16>> = paths
             .iter()
@@ -351,7 +351,7 @@ impl Backend {
             .collect();
         let ptrs: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
         // SAFETY: the native call copies path strings before returning.
-        unsafe { mpc_files(ptrs.as_ptr(), ptrs.len(), append.into()) != 0 }
+        unsafe { mpc_files(ptrs.as_ptr(), ptrs.len(), append.into(), start) != 0 }
     }
     pub fn playlist(&self) -> Vec<(u32, String, String, bool)> {
         type Rows = Vec<(u32, String, String, bool)>;

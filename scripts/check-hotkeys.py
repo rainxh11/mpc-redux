@@ -56,7 +56,10 @@ def check(folder, binary, clip, redux, case):
         f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
         "[Video]\nVideoRenderer=5\n" + commands, encoding="utf-16")
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
-    proc = subprocess.Popen([str(exe), "/new", str(clip)], cwd=folder, env=env)
+    args = [str(exe), "/new", str(clip)]
+    if case == "startup":
+        args = [str(exe), "/new", "/volume", "37", str(clip), "/startpos", "00:00:17"]
+    proc = subprocess.Popen(args, cwd=folder, env=env)
     try:
         def find(cls):
             assert proc.poll() is None, f"{exe.name} exited with {proc.returncode}"
@@ -266,6 +269,12 @@ def check(folder, binary, clip, redux, case):
             if redux:
                 immediate_playback()
             print(exe.name, "Escape exits and pauses, paused exit, Space and media toggle passed")
+        elif case == "startup":
+            observed = state(b"position", b"volumelevel")
+            assert 17000 <= observed[0] < 23000 and observed[1] == 37, observed
+            key(32)
+            wait_for(lambda: state() == (1, 1))
+            print(exe.name, "startup position and volume", observed, "Space paused")
         elif case not in (*FINISH, *MANUAL, *FOCUS):
             def minimize():
                 USER.PostMessageW(ui, 0x112, 0xf020, 0)  # SC_MINIMIZE
@@ -309,7 +318,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, help="Also run against a stock MPC-BE 1.9.3 executable")
     parser.add_argument("--player", type=Path, default=ROOT / "target/player/MPC-REDUX.exe")
-    cases = ["default", "custom", "minimize", "continue", "tray", *FINISH, *MANUAL, *FOCUS]
+    cases = ["default", "custom", "startup", "minimize", "continue", "tray", *FINISH, *MANUAL, *FOCUS]
     parser.add_argument("--case", choices=cases, action="append")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="redux-hotkeys-") as temp:

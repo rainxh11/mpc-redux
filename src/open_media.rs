@@ -25,6 +25,11 @@ const HINTS: [&str; 3] = [
 type FolderVisitor = extern "C" fn(*mut c_void, *const u16, usize);
 
 unsafe extern "C" {
+    fn mpc_startup(
+        context: *mut c_void,
+        visit: extern "C" fn(*mut c_void, i32, *const u16, usize),
+        start: *mut i64,
+    ) -> i32;
     fn mpc_last_folder(context: *mut c_void, visit: FolderVisitor);
     fn mpc_pick_folder(
         owner: isize,
@@ -45,6 +50,7 @@ unsafe extern "C" {
         audio: usize,
         subtitles: usize,
         append: i32,
+        start: i64,
     ) -> i32;
 }
 
@@ -108,6 +114,38 @@ fn wide(text: &str) -> Vec<u16> {
 pub(super) struct Tracks {
     audio: Vec<PathBuf>,
     subtitles: Vec<PathBuf>,
+    /// DirectShow reference time in 100 ns units, or -1 for normal resume.
+    pub(super) start: i64,
+}
+
+pub(super) fn startup(cx: &App) -> (Vec<PathBuf>, Option<Tracks>) {
+    type Paths = [Vec<PathBuf>; 3];
+    extern "C" fn visit(ctx: *mut c_void, field: i32, value: *const u16, len: usize) {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+        // SAFETY: MPC borrows the paths and supplies a live UTF-16 string
+        // for the duration of this synchronous callback.
+        let paths = unsafe { &mut *ctx.cast::<Paths>() };
+        if let Some(list) = paths.get_mut(field as usize) {
+            let path = OsString::from_wide(unsafe { std::slice::from_raw_parts(value, len) });
+            list.push(path.into());
+        }
+    }
+    let mut paths = Paths::default();
+    let mut start = -1;
+    let paste = unsafe { mpc_startup(std::ptr::from_mut(&mut paths).cast(), visit, &mut start) };
+    let [mut sources, audio, subtitles] = paths;
+    if paste != 0 {
+        sources = media::read_clipboard(cx).unwrap_or_default();
+    }
+    let tracks = Tracks {
+        audio,
+        subtitles,
+        start,
+    };
+    (
+        sources,
+        (!tracks.is_empty() || start >= 0).then_some(tracks),
+    )
 }
 
 impl Tracks {
@@ -131,6 +169,7 @@ impl Tracks {
                 self.audio.len(),
                 self.subtitles.len(),
                 append.into(),
+                self.start,
             ) != 0
         }
     }
@@ -174,7 +213,11 @@ impl Selection {
                 subtitles.push(path);
             }
         }
-        let tracks = Tracks { audio, subtitles };
+        let tracks = Tracks {
+            audio,
+            subtitles,
+            start: -1,
+        };
         if sources.is_empty() {
             return Err("Enter a file or link to open.");
         }
@@ -211,7 +254,7 @@ impl Selection {
         if append {
             // Explicit Append must also preserve an idle playlist.
             let added = if self.sources.len() > 1 {
-                player.services.engine.files(&self.sources, true)
+                player.services.engine.files(&self.sources, true, -1)
             } else {
                 self.tracks.submit(&source, true)
             };
