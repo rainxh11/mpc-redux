@@ -6,6 +6,7 @@ Requires ffmpeg on PATH. Only messages to this process's own windows are sent.
 import argparse
 import ctypes
 import ctypes.wintypes as win
+from functools import cache
 import json
 import shutil
 import socket
@@ -23,6 +24,55 @@ ROOT = Path(__file__).resolve().parents[1]
 CLIP_SIZE = (960, 540)
 USER = ctypes.windll.user32
 USER.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+
+
+@cache
+def secondary_display():
+    """Resolve the non-primary display in physical pixels for isolated tests."""
+    if os.environ.get("MPC_TEST_SECONDARY") != "1":
+        return None
+
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("size", win.DWORD), ("bounds", win.RECT), ("work", win.RECT),
+                    ("flags", win.DWORD), ("device", win.WCHAR * 32)]
+
+    displays = []
+
+    @ctypes.WINFUNCTYPE(win.BOOL, win.HANDLE, win.HDC, ctypes.POINTER(win.RECT), win.LPARAM)
+    def collect(handle, dc, rect, data):
+        info = MonitorInfo()
+        info.size = ctypes.sizeof(info)
+        if USER.GetMonitorInfoW(win.HANDLE(handle), ctypes.byref(info)) and not info.flags & 1:
+            displays.append((handle, info))
+        return True
+
+    USER.EnumDisplayMonitors(None, None, collect, 0)
+    if not displays:
+        raise RuntimeError("MPC_TEST_SECONDARY requires a connected non-primary monitor")
+    handle, info = displays[0]
+    b = info.bounds
+    print("Secondary display", info.device, (b.left, b.top, b.right, b.bottom), flush=True)
+    return handle, info
+
+
+def display_settings():
+    target = secondary_display()
+    if not target:
+        return ""
+    _, info = target
+    return (f"RememberWindowPos=1\nLastWindowPos={info.work.left + 48};{info.work.top + 48}\n"
+            f"FullScreenMonitor={info.device}\n")
+
+
+def check_display(*handles):
+    target = secondary_display()
+    if not target:
+        return
+    expected, info = target
+    USER.MonitorFromWindow.restype = win.HANDLE
+    for hwnd in handles:
+        if USER.MonitorFromWindow(win.HWND(hwnd), 0) != expected:
+            raise AssertionError(f"Window {hwnd} is outside secondary display {info.device}")
 
 
 def wait_for(query, seconds=12):

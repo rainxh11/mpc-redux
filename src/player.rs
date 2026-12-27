@@ -1385,7 +1385,11 @@ pub extern "C" fn canopy_run() -> i32 {
         gpui_platform::application().with_assets(Assets).run(|cx| {
             mpc_typography::fonts::register(cx);
             let mut size0 = size(px(1120.), px(630.));
-            if let Some(display) = cx.primary_display() {
+            let display_id = Backend::startup_display(cx);
+            if let Some(display) = display_id
+                .and_then(|id| cx.find_display(id))
+                .or_else(|| cx.primary_display())
+            {
                 let bounds = display.bounds().size;
                 let ratio = (f32::from(bounds.width) * 0.85 / 1120.)
                     .min(f32::from(bounds.height) * 0.85 / 630.)
@@ -1393,7 +1397,10 @@ pub extern "C" fn canopy_run() -> i32 {
                 size0 = size(px(1120. * ratio), px(630. * ratio));
             }
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size0, cx))),
+                display_id,
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    display_id, size0, cx,
+                ))),
                 window_min_size: Some(size(px(360.), px(216.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(APP_NAME.into()),

@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 
-from smoke import ROOT, USER, dimensions, wait_for, windows
+from smoke import ROOT, USER, check_display, display_settings, dimensions, wait_for, windows
 
 capture = runpy.run_path(str(Path(__file__).with_name("check-startup.py")))["capture"]
 
@@ -16,7 +16,7 @@ capture = runpy.run_path(str(Path(__file__).with_name("check-startup.py")))["cap
 def check(exe, settings, clips=(), *, header=False):
     app = exe.parent
     exe.with_suffix(".ini").write_text(
-        "; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nShowOSD=0\n"
+        f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nShowOSD=0\n"
         "WindowModeStartup=2\nSpecifiedWindowSize=1298;729\n"
         f"{settings}\n[Video]\nVideoRenderer=5\n"
         '[Commands2]\nCommandMod0=824 3 7b "" 5 0 0 0\n', encoding="utf-16")
@@ -29,6 +29,7 @@ def check(exe, settings, clips=(), *, header=False):
 
         ui = wait_for(lambda: find("Zed::Window", clips[0].name if clips else "MPC-REDUX"), 25)
         time.sleep(.8)
+        check_display(ui)
         if clips:
             USER.PostMessageW(wait_for(lambda: find("MPC-BE")), 0x111, 888, 0)
             time.sleep(.5)

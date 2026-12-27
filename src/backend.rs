@@ -62,6 +62,7 @@ struct OptionInfo {
     factory: i32,
 }
 unsafe extern "C" {
+    fn mpc_frame_hwnd() -> *mut c_void;
     fn mpc_files(paths: *const *const u16, count: usize, append: i32) -> i32;
     fn mpc_playlist(
         context: *mut c_void,
@@ -173,6 +174,19 @@ fn checked(ok: i32) -> Result<(), String> {
 }
 
 impl Backend {
+    /// MPC-BE has already resolved the saved position and /monitor switch
+    /// before GPUI creates its first window. Use the same Windows HMONITOR.
+    pub fn startup_display(cx: &App) -> Option<gpui::DisplayId> {
+        use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+        let frame = unsafe { mpc_frame_hwnd() };
+        if frame.is_null() {
+            return None;
+        }
+        let monitor = unsafe { MonitorFromWindow(frame, MONITOR_DEFAULTTONEAREST) };
+        cx.find_display(gpui::DisplayId::new(monitor as u64))
+            .map(|display| display.id())
+    }
+
     pub fn toggle_flybar_pin(&self) {
         unsafe { mpc_toggle_flybar_pin() }
     }

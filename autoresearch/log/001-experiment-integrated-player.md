@@ -140,6 +140,10 @@ The visible window now drives MPC-BE’s pause and restore block. The player rea
 
 All 111 workspace tests and 37 overlapping native-feature tests passed. The evaluation returned 8.
 
+### Startup display
+
+GPUI now takes its initial display from the native player window, which MPC-BE positions before launching the Rust UI. On this Windows desktop the primary screen was 3840 × 2160. The non-primary display was 2560 × 1440 with origin (3840, 156). The appearance test checked the window against the non-primary monitor handle and measured the tagged episode filename above its smaller season title, with respective peak intensities of 255 and 190. Startup logo preferences, playlist scaling and toolbar sizing passed on that screen as well.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
