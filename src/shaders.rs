@@ -20,6 +20,7 @@ enum ShaderOp {
     Create,
     Restore,
     Template,
+    Delete,
 }
 
 unsafe extern "C" {
@@ -188,6 +189,7 @@ enum Next {
     Select(usize),
     Profile(i32),
     New,
+    Delete,
     Close,
 }
 
@@ -251,6 +253,42 @@ impl Document {
     }
 }
 
+const PAGE: usize = 5;
+
+struct Completion {
+    start: usize,
+    entries: Vec<(&'static str, &'static str)>,
+    active: usize,
+}
+
+impl Completion {
+    fn at(doc: &Document, manual: bool) -> Option<Self> {
+        if !doc.selection().is_empty() {
+            return None;
+        }
+        let prefix = doc.text[..doc.caret]
+            .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()?;
+        if prefix.is_empty() && !manual {
+            return None;
+        }
+        let entries: Vec<_> = HLSL
+            .iter()
+            .copied()
+            .filter(|(signature, _)| {
+                signature
+                    .get(..prefix.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+            })
+            .collect();
+        (!entries.is_empty()).then_some(Self {
+            start: doc.caret - prefix.len(),
+            entries,
+            active: 0,
+        })
+    }
+}
+
 struct Editor {
     store: Entity<Store>,
     focus: FocusHandle,
@@ -271,6 +309,7 @@ struct Editor {
     output: String,
     active: bool,
     pending: Option<Next>,
+    completion: Option<Completion>,
 }
 
 impl Editor {
@@ -295,6 +334,33 @@ impl Editor {
         })
         .detach();
         cx.on_release(|this, _| this.restore()).detach();
+        cx.observe_window_activation(window, |this, w, cx| {
+            this.completion = None;
+            if w.is_window_active() && this.pending.is_none() {
+                let library = files(this.dx);
+                if let Some(i) = this.selected {
+                    let name = &this.files[i].name;
+                    if let Some(index) = library
+                        .iter()
+                        .position(|f| f.name.eq_ignore_ascii_case(name))
+                    {
+                        this.selected = Some(index);
+                    } else {
+                        // Keep the open document if its file was moved in Explorer.
+                        let name = name.clone();
+                        this.selected = None;
+                        this.name.update(cx, |input, cx| input.reset(name, cx));
+                        this.report(
+                            "This file was moved or deleted. Save to recreate it.".into(),
+                            cx,
+                        );
+                    }
+                }
+                this.files = library;
+            }
+            cx.notify();
+        })
+        .detach();
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |w, cx| {
             weak.update(cx, |this, cx| {
@@ -328,6 +394,7 @@ impl Editor {
             output: String::new(),
             active: false,
             pending: None,
+            completion: None,
         };
         this.switch(Next::Select(0), window, cx);
         if engine.state().load != 2 && this.selected.is_some() {
@@ -351,7 +418,8 @@ impl Editor {
     }
 
     fn request(&mut self, next: Next, w: &mut Window, cx: &mut Context<Self>) {
-        if self.dirty() {
+        self.completion = None;
+        if self.dirty() || matches!(next, Next::Delete) {
             self.pending = Some(next);
             w.activate_window();
             cx.notify();
@@ -370,6 +438,24 @@ impl Editor {
                 return;
             }
             Next::New => None,
+            Next::Delete => {
+                let Some(i) = self.selected.filter(|&i| self.files[i].local) else {
+                    return;
+                };
+                let name = &self.files[i].name;
+                if let Err(msg) = shader(ShaderOp::Delete, self.dx, name, "") {
+                    self.report(msg, cx);
+                    return;
+                }
+                let library = files(self.dx);
+                // A deleted override exposes the original bundled shader again.
+                let next = library
+                    .iter()
+                    .position(|f| f.name.eq_ignore_ascii_case(name))
+                    .or_else(|| library.len().checked_sub(1).map(|last| i.min(last)));
+                profile = Some((self.dx, library));
+                next
+            }
             Next::Select(i) => self.files.get(i).map(|_| i),
             Next::Profile(dx) => {
                 let library = files(dx);
@@ -399,6 +485,9 @@ impl Editor {
             self.list.set_offset(Point::default());
         }
         self.selected = row;
+        if let Some(i) = row {
+            self.list.scroll_to_item(i);
+        }
         self.name
             .update(cx, |name, cx| name.reset(String::new(), cx));
         if row.is_none() {
@@ -434,7 +523,23 @@ impl Editor {
             .unwrap_or_else(|| self.name.read(cx).content.trim().to_string())
     }
 
+    fn open_folder(&mut self, cx: &mut Context<Self>) {
+        self.completion = None;
+        let Ok((_, path)) = shader(ShaderOp::Folder, self.dx, "", "") else {
+            return self.report("Cannot locate the shader folder.".into(), cx);
+        };
+        if path.is_empty() {
+            return self.report("Cannot locate the shader folder.".into(), cx);
+        }
+        if let Err(error) = std::fs::create_dir_all(&path) {
+            return self.report(format!("Cannot create the shader folder. {error}"), cx);
+        }
+        cx.open_with_system(std::path::Path::new(&path));
+        cx.notify();
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
+        self.completion = None;
         let name = self.label(cx);
         if name.is_empty()
             || name.ends_with('.')
@@ -476,6 +581,7 @@ impl Editor {
     }
 
     fn preview(&mut self, cx: &mut Context<Self>) {
+        self.completion = None;
         let mut label = self.label(cx);
         if label.is_empty() {
             label = "Preview".into();
@@ -514,6 +620,36 @@ impl Editor {
         cx.notify();
     }
 
+    fn accept(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.completion.take()
+            && let Some(&(signature, _)) = menu.entries.get(index)
+        {
+            let call = signature.split_inclusive('(').next().unwrap_or(signature);
+            w.focus(&self.focus, cx);
+            self.edit(menu.start..self.doc.caret, call, w, cx);
+        }
+    }
+
+    fn complete_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = &mut self.completion else {
+            return false;
+        };
+        let active = menu.active;
+        match key {
+            "up" | "pageup" => {
+                menu.active = active.saturating_sub(if key == "up" { 1 } else { PAGE })
+            }
+            "down" | "pagedown" => {
+                menu.active =
+                    (active + if key == "down" { 1 } else { PAGE }).min(menu.entries.len() - 1)
+            }
+            "enter" | "tab" => self.accept(active, w, cx),
+            "escape" => self.completion = None,
+            _ => return false,
+        }
+        true
+    }
+
     fn edit(&mut self, range: Range<usize>, value: &str, w: &mut Window, cx: &mut Context<Self>) {
         self.undo.push(self.doc.clone());
         if self.undo.len() > 128 {
@@ -528,6 +664,7 @@ impl Editor {
 
     fn changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.restore();
+        self.completion = None;
         self.marked = None;
         self.output.clear();
         w.notify_text_input_changed(&self.focus);
@@ -552,10 +689,14 @@ impl Editor {
                 self.pending = None;
                 w.focus(&self.focus, cx);
             }
+        } else if self.focus.is_focused(w) && !ctrl && !mods.alt && self.complete_key(key, w, cx) {
+            // Keep Enter, Tab and Escape inside the completion list.
         } else if key == "escape" || toggle {
             if !e.is_held {
                 self.request(Next::Close, w, cx);
             }
+        } else if ctrl && key == "space" && self.focus.is_focused(w) {
+            self.completion = Completion::at(&self.doc, true);
         } else if ctrl && key == "s" {
             if !e.is_held {
                 self.save(cx);
@@ -585,6 +726,7 @@ impl Editor {
             let next = caret + text[caret..].chars().next().map_or(0, char::len_utf8);
             match key {
                 "a" if ctrl => {
+                    self.completion = None;
                     self.doc.anchor = 0;
                     self.doc.caret = text.len();
                 }
@@ -630,6 +772,7 @@ impl Editor {
                     self.edit(selection, if key == "tab" { "\t" } else { "\n" }, w, cx)
                 }
                 "home" | "end" | "left" | "right" | "up" | "down" | "pageup" | "pagedown" => {
+                    self.completion = None;
                     let (row, col) = self.doc.position(caret);
                     let page = (f32::from(self.scroll.bounds().size.height) / ROW).max(1.) as usize;
                     self.doc.caret = match key {
@@ -660,6 +803,81 @@ impl Editor {
         cx.stop_propagation();
         cx.notify();
     }
+    fn suggestions(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> Option<Div> {
+        let menu = self.completion.as_ref()?;
+        if !self.focus.is_focused(w) || self.pending.is_some() {
+            return None;
+        }
+        let (line, col) = self.doc.position(menu.start);
+        let pos = self.scroll.bounds().origin
+            + self.scroll.offset()
+            + point(px(GUTTER + self.cell * col as f32), px(ROW * line as f32));
+        let viewport = w.viewport_size();
+        let width = px(360.).min(viewport.width - px(16.));
+        let count = menu.entries.len().min(PAGE);
+        let first = menu
+            .active
+            .saturating_sub(PAGE / 2)
+            .min(menu.entries.len() - count);
+        let height = px(118. + count as f32 * 28.);
+        let left = pos
+            .x
+            .clamp(px(8.), (viewport.width - width - px(8.)).max(px(8.)));
+        let below = pos.y + px(ROW + 3.);
+        let above = pos.y - height - px(3.);
+        let top = if below + height < viewport.height || above < px(8.) {
+            below.min(viewport.height - height).max(px(8.))
+        } else {
+            above
+        };
+        Some(
+            div()
+                .absolute()
+                .occlude()
+                .left(left)
+                .top(top)
+                .w(width)
+                .flex()
+                .flex_col()
+                .bg(rgb(t.panel))
+                .border_1()
+                .border_color(rgb(t.edge))
+                .p(px(6.))
+                .rounded(px(9.))
+                .shadow_md()
+                .children(menu.entries.iter().enumerate().skip(first).take(count).map(
+                    |(i, &(signature, _))| {
+                        div()
+                            .id(("hlsl-suggestion", i))
+                            .cursor_pointer()
+                            .role(Role::Button)
+                            .aria_label(signature)
+                            .aria_selected(i == menu.active)
+                            .flex()
+                            .items_center()
+                            .h(px(28.))
+                            .px(px(8.))
+                            .rounded(px(5.))
+                            .typeset(Type::ChapterTime)
+                            .when(i == menu.active, |s| {
+                                s.bg(rgb(t.accent).opacity(0.16)).text_color(rgb(t.accent))
+                            })
+                            .when(i != menu.active, |s| s.hover(|s| s.bg(rgb(t.raised))))
+                            .child(signature)
+                            .on_click(cx.listener(move |this, _, w, cx| this.accept(i, w, cx)))
+                    },
+                ))
+                .child(
+                    div()
+                        .pt(px(6.))
+                        .px(px(8.))
+                        .typeset(Type::Help)
+                        .text_color(rgb(t.muted))
+                        .child(menu.entries[menu.active].1),
+                ),
+        )
+    }
+
     fn source(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let focused = self.focus.is_focused(w) && self.pending.is_none();
         let entity = cx.entity();
@@ -685,6 +903,11 @@ impl Editor {
             .rounded(px(8.))
             .cursor_text()
             .overflow_scroll()
+            .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                if this.completion.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .track_scroll(&self.scroll)
             .role(Role::TextInput)
             .aria_label("HLSL source")
@@ -692,6 +915,7 @@ impl Editor {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                    this.completion = None;
                     w.focus(&this.focus, cx);
                     let index = this.index_at(e.position);
                     if e.click_count >= 2 {
@@ -838,6 +1062,7 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         let r = self.doc.bytes(range);
+        self.completion = None;
         self.doc.anchor = r.start;
         self.doc.caret = r.end;
         self.reveal(w, cx);
@@ -864,6 +1089,9 @@ impl EntityInputHandler for Editor {
             .or(self.marked.take())
             .unwrap_or_else(|| self.doc.selection());
         self.edit(r, &text.replace("\r\n", "\n").replace('\r', "\n"), w, cx);
+        if text.len() == 1 && text.as_bytes()[0].is_ascii_alphanumeric() {
+            self.completion = Completion::at(&self.doc, false);
+        }
     }
     fn replace_and_mark_text_in_range(
         &mut self,
@@ -916,6 +1144,22 @@ impl EntityInputHandler for Editor {
     ) -> Option<usize> {
         Some(self.doc.utf16(self.index_at(p)))
     }
+}
+
+fn tool(label: &'static str, image: &'static str, t: &Theme) -> Stateful<Div> {
+    div()
+        .id(label)
+        .role(Role::Button)
+        .aria_label(label)
+        .cursor_pointer()
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(30.))
+        .bg(rgb(t.raised))
+        .hover(|s| s.bg(rgb(t.text).opacity(0.15)))
+        .child(icon(image, t.text, 16.))
 }
 
 fn button(label: &'static str, t: &Theme) -> Stateful<Div> {
@@ -1092,7 +1336,16 @@ impl Render for Editor {
                             .typeset(Type::ChapterTime)
                             .text_color(rgb(t.muted))
                             .child(label),
-                    ),
+                    )
+                    .child(
+                        tool("Open shader folder", "folder", t)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx))),
+                    )
+                    .when(self.selected.is_some_and(|i| self.files[i].local), |r| {
+                        r.child(tool("Delete shader file", "trash", t).on_click(
+                            cx.listener(|this, _, w, cx| this.request(Next::Delete, w, cx)),
+                        ))
+                    }),
             )
             .child(self.source(t, w, cx))
             .child(div().typeset(Type::GroupHeading).child("Compiler output"))
@@ -1123,7 +1376,14 @@ impl Render for Editor {
             .bg(rgb(t.panel))
             .child(header)
             .child(div().flex().flex_1().min_h_0().child(library).child(body))
+            .children(self.suggestions(t, w, cx))
             .when_some(self.pending, |root, next| {
+                let delete = matches!(next, Next::Delete);
+                let question = if delete {
+                    format!("Delete {}.hlsl?", self.label(cx))
+                } else {
+                    "Discard unsaved shader changes?".to_owned()
+                };
                 root.child(
                     div()
                         .absolute()
@@ -1136,6 +1396,7 @@ impl Render for Editor {
                         .child(
                             div()
                                 .bg(rgb(t.panel))
+                                .w(px(392.))
                                 .p(px(20.))
                                 .flex()
                                 .flex_col()
@@ -1144,8 +1405,12 @@ impl Render for Editor {
                                 .child(
                                     div()
                                         .typeset(Type::GroupHeading)
-                                        .child("Discard unsaved shader changes?"),
+                                        .child(question),
                                 )
+                                .when(delete, |d| {
+                                    d.child(div().typeset(Type::Help).text_color(rgb(t.muted))
+                                        .child("This permanently removes the local file and discards unsaved edits. Bundled originals stay available."))
+                                })
                                 .child(
                                     row()
                                         .justify_end()
@@ -1156,7 +1421,7 @@ impl Render for Editor {
                                                 cx.notify();
                                             },
                                         )))
-                                        .child(button("Discard", t).on_click(cx.listener(
+                                        .child(button(if delete { "Delete" } else { "Discard" }, t).on_click(cx.listener(
                                             move |this, _, w, cx| this.switch(next, w, cx),
                                         ))),
                                 ),
@@ -1165,3 +1430,100 @@ impl Render for Editor {
             })
     }
 }
+
+// Signatures and help from MPC-BE 1.9.3 ShaderEditorDlg.cpp (s_HLSLFuncs).
+#[rustfmt::skip]
+const HLSL: &[(&str, &str)] = &[
+    ("abs(x)", "Absolute value (per component)."),
+    ("acos(x)", "Returns the arccosine of each component of x. Each component should be in the range [-1, 1]."),
+    ("all(x)", "Test if all components of x are nonzero."),
+    ("any(x)", "Test is any component of x is nonzero."),
+    ("asin(x)", "Returns the arcsine of each component of x. Each component should be in the range [-pi/2, pi/2]."),
+    ("atan(x)", "Returns the arctangent of x. The return values are in the range [-pi/2, pi/2]."),
+    ("atan2(y, x)", "Returns the arctangent of y/x. The signs of y and x are used to determine the quadrant of the return values in the range [-pi, pi]. atan2 is well-defined for every point other than the origin, even if x equals 0 and y does not equal 0."),
+    ("ceil(x)", "Returns the smallest integer which is greater than or equal to x."),
+    ("clamp(x, min, max)", "Clamps x to the range [min, max]."),
+    ("clip(x)", "Discards the current pixel, if any component of x is less than zero. This can be used to simulate clip planes, if each component of x represents the distance from a plane."),
+    ("cos(x)", "Returns the cosine of x."),
+    ("cosh(x)", "Returns the hyperbolic cosine of x."),
+    ("cross(a, b)", "Returns the cross product of two 3D vectors a and b."),
+    ("D3DCOLORtoUBYTE4(x)", "Swizzles and scales components of the 4D vector x to compensate for the lack of UBYTE4 support in some hardware."),
+    ("ddx(x)", "Returns the partial derivative of x with respect to the screen-space x-coordinate."),
+    ("ddy(x)", "Returns the partial derivative of x with respect to the screen-space y-coordinate."),
+    ("degrees(x)", "Converts x from radians to degrees."),
+    ("determinant(m)", "Returns the determinant of the square matrix m."),
+    ("distance(a, b)", "Returns the distance between two points a and b."),
+    ("dot(a, b)", "Returns the dot product of two vectors a and b."),
+    ("exp(x)", "Returns the base-e exponent ex."),
+    ("exp2(value a)", "Base 2 Exp (per component)."),
+    ("faceforward(n, i, ng)", "Returns -n * sign(dot(i, ng))."),
+    ("floor(x)", "Returns the greatest integer which is less than or equal to x."),
+    ("fmod(a, b)", "Returns the floating point remainder f of a / b such that a = i * b + f, where i is an integer, f has the same sign as x, and the absolute value of f is less than the absolute value of b."),
+    ("frac(x)", "Returns the fractional part f of x, such that f is a value greater than or equal to 0, and less than 1."),
+    ("frc(value a)", "Fractional part (per component)."),
+    ("frexp(x, out exp)", "Returns the mantissa and exponent of x. frexp returns the mantissa, and the exponent is stored in the output parameter exp. If x is 0, the function returns 0 for both the mantissa and the exponent."),
+    ("fwidth(x)", "Returns abs(ddx(x))+abs(ddy(x))."),
+    ("isfinite(x)", "Returns true if x is finite, false otherwise."),
+    ("isinf(x)", "Returns true if x is +INF or -INF, false otherwise."),
+    ("isnan(x)", "Returns true if x is NAN or QNAN, false otherwise."),
+    ("ldexp(x, exp)", "Returns x * 2exp."),
+    ("len(value a)", "Vector length."),
+    ("length(v)", "Returns the length of the vector v."),
+    ("lerp(a, b, s)", "Returns a + s(b - a). This linearly interpolates between a and b, such that the return value is a when s is 0, and b when s is 1."),
+    ("lit(ndotl, ndoth, m)", "Returns a lighting vector (ambient, diffuse, specular, 1): ambient = 1; diffuse = (ndotl < 0) ? 0 : ndotl; specular = (ndotl < 0) || (ndoth < 0) ? 0 : (ndoth * m);"),
+    ("log(x)", "Returns the base-e logarithm of x. If x is negative, the function returns indefinite. If x is 0, the function returns +INF."),
+    ("log10(x)", "Returns the base-10 logarithm of x. If x is negative, the function returns indefinite. If x is 0, the function returns +INF."),
+    ("log2(x)", "Returns the base-2 logarithm of x. If x is negative, the function returns indefinite. If x is 0, the function returns +INF."),
+    ("max(a, b)", "Selects the greater of a and b."),
+    ("min(a, b)", "Selects the lesser of a and b."),
+    ("modf(x, out ip)", "Splits the value x into fractional and integer parts, each of which has the same sign and x. The signed fractional portion of x is returned. The integer portion is stored in the output parameter ip."),
+    ("mul(a, b)", "Performs matrix multiplication between a and b. If a is a vector, it treated as a row vector. If b is a vector, it is treated as a column vector. The inner dimension acolumns and brows must be equal. The result has the dimension arows x bcolumns."),
+    ("noise(x)", "Not yet implemented."),
+    ("normalize(v)", "Returns the normalized vector v / length(v). If the length of v is 0, the result is indefinite."),
+    ("pow(x, y)", "Returns x^y."),
+    ("radians(x)", "Converts x from degrees to radians."),
+    ("reflect(i, n)", "Returns the reflection vector v, given the entering ray direction i, and the surface normal n. Such that v = i - 2 * dot(i, n) * n"),
+    ("refract(i, n, eta)", "Returns the refraction vector v, given the entering ray direction i, the surface normal n, and the relative index of refraction eta. If the angle between i and n is too great for a given eta, refract returns (0,0,0)."),
+    ("round(x)", "Rounds x to the nearest integer."),
+    ("rsqrt(x)", "Returns 1 / sqrt(x)."),
+    ("saturate(x)", "Clamps x to the range [0, 1]."),
+    ("sign(x)", "Computes the sign of x. Returns -1 if x is less than 0, 0 if x equals 0, and 1 if x is greater than zero."),
+    ("sin(x)", "Returns the sine of x."),
+    ("sincos(x, out s, out c)", "Returns the sine and cosine of x. sin(x) is stored in the output parameter s. cos(x) is stored in the output parameter c."),
+    ("sinh(x)", "Returns the hyperbolic sine of x."),
+    ("smoothstep(min, max, x)", "Returns 0 if x < min. Returns 1 if x > max. Returns a smooth Hermite interpolation between 0 and 1, if x is in the range [min, max]."),
+    ("sqrt(value a)", "Square root (per component)."),
+    ("step(a, x)", "Returns (x >= a) ? 1 : 0."),
+    ("tan(x)", "Returns the tangent of x."),
+    ("tanh(x)", "Returns the hyperbolic tangent of x."),
+    ("tex1D(s, t)", "1D texture lookup. s is a sampler or a sampler1D object. t is a scalar."),
+    ("tex1D(s, t, ddx, ddy)", "1D texture lookup, with derivatives. s is a sampler or sampler1D object. t, ddx, and ddy are scalars."),
+    ("tex1Dbias(s, t)", "1D biased texture lookup. s is a sampler or sampler1D object. t is a 4D vector. The mip level is biased by t.w before the lookup takes place."),
+    ("tex1Dgrad(s, t, ddx, ddy)", "1D texture lookup with a gradient."),
+    ("tex1Dlod(s, t)", "1D texture lookup with LOD."),
+    ("tex1Dproj(s, t)", "1D projective texture lookup. s is a sampler or sampler1D object. t is a 4D vector. t is divided by its last component before the lookup takes place."),
+    ("tex2D(s, t)", "2D texture lookup. s is a sampler or a sampler2D object. t is a 2D texture coordinate."),
+    ("tex2D(s, t, ddx, ddy)", "2D texture lookup, with derivatives. s is a sampler or sampler2D object. t, ddx, and ddy are 2D vectors."),
+    ("tex2Dbias(s, t)", "2D biased texture lookup. s is a sampler or sampler2D object. t is a 4D vector. The mip level is biased by t.w before the lookup takes place."),
+    ("tex2Dgrad(s, t, ddx, ddy)", "2D texture lookup with a gradient."),
+    ("tex2Dlod(s, t)", "2D texture lookup with LOD."),
+    ("tex2Dproj(s, t)", "2D projective texture lookup. s is a sampler or sampler2D object. t is a 4D vector. t is divided by its last component before the lookup takes place."),
+    ("tex3D(s, t)", "3D volume texture lookup. s is a sampler or a sampler3D object. t is a 3D texture coordinate."),
+    ("tex3D(s, t, ddx, ddy)", "3D volume texture lookup, with derivatives. s is a sampler or sampler3D object. t, ddx, and ddy are 3D vectors."),
+    ("tex3Dbias(s, t)", "3D biased texture lookup. s is a sampler or sampler3D object. t is a 4D vector. The mip level is biased by t.w before the lookup takes place."),
+    ("tex3Dgrad(s, t, ddx, ddy)", "3D texture lookup with a gradient."),
+    ("tex3Dlod(s, t)", "3D texture lookup with LOD."),
+    ("tex3Dproj(s, t)", "3D projective volume texture lookup. s is a sampler or sampler3D object. t is a 4D vector. t is divided by its last component before the lookup takes place."),
+    ("texCUBE(s, t)", "3D cube texture lookup. s is a sampler or a samplerCUBE object. t is a 3D texture coordinate."),
+    ("texCUBE(s, t, ddx, ddy)", "3D cube texture lookup, with derivatives. s is a sampler or samplerCUBE object. t, ddx, and ddy are 3D vectors."),
+    ("texCUBEbias(s, t)", "3D biased cube texture lookup. s is a sampler or samplerCUBE object. t is a 4-dimensional vector. The mip level is biased by t.w before the lookup takes place."),
+    ("texCUBEgrad(s, t, ddx, ddy)", "Cube texture lookup with a gradient."),
+    ("texCUBElod(s, t)", "Cube texture lookup with LOD."),
+    ("texCUBEproj(s, t)", "3D projective cube texture lookup. s is a sampler or samplerCUBE object. t is a 4D vector. t is divided by its last component before the lookup takes place."),
+    ("transpose(m)", "Returns the transpose of the matrix m. If the source is dimension mrows x mcolumns, the result is dimension mcolumns x mrows."),
+    ("trunc(x)", "Truncates floating-point value(s) to integer value(s)"),
+    ("abort()", "Terminates the current draw or dispatch call being executed."),
+    ("asfloat(x)", "Convert the input type to a float."),
+    ("asint(x)", "Convert the input type to an integer."),
+    ("asuint(x)", "Convert the input type to an unsigned integer."),
+];

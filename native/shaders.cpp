@@ -53,6 +53,19 @@ struct CanopyShaders {
         return false;
     }
 
+    static bool remove(int dx, LPCWSTR name) {
+        auto f = frame();
+        const auto dir = folder(dx);
+        if (!f || dir.IsEmpty() || !name || !*name || wcspbrk(name, L"\\/:|<>\"?*\r\n"))
+            return false;
+        // DeleteShaderFile returns true only when it also evicts a cache entry.
+        // A just-saved shader may not have been loaded into that cache yet.
+        const CString path = dir + name + L".hlsl";
+        if (!f->DeleteShaderFile(name, dx == 11) && PathFileExistsW(path)) return false;
+        restore();
+        return true;
+    }
+
     static bool save(int dx, LPCWSTR name, LPCWSTR source, bool replace, bool refresh = true) {
         auto f = frame();
         CString path = folder(dx);
@@ -277,6 +290,12 @@ extern "C" int mpc_shader(int op, int dx, LPCWSTR name, LPCWSTR source,
             }
             break;
         }
+        case 7:
+            if (!CanopyShaders::remove(dx, name)) {
+                output = L"Could not delete the shader file. Check folder permissions.";
+                result = -1;
+            }
+            break;
         default: return -1;
         }
     } catch (CException* error) {
