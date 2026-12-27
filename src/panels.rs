@@ -427,6 +427,14 @@ impl Player {
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.wake();
         match e.keystroke.key.as_str() {
+            "h" if self.panel == Panel::None
+                && self.state.load == 2
+                && e.keystroke.modifiers == Modifiers::default() =>
+            {
+                self.force_hide = true;
+                self.hidden = true;
+                self.overlay.cancel();
+            }
             "escape" if self.panel != Panel::None => self.show(Panel::None, w, cx),
             "escape" if self.overlay.cancel() => {}
             "escape" if w.is_fullscreen() => w.toggle_fullscreen(),
@@ -471,6 +479,7 @@ impl Render for Player {
             transfer: self.transfer.clone(),
             chapter_markers: appearance.chapter_markers,
             seek_previews: appearance.seek_previews,
+            preview: self.preview.clone(),
             reduce_motion: appearance.reduce_motion,
             reduce_transparency: appearance.reduce_transparency,
             accent: t.video_accent,
@@ -480,9 +489,7 @@ impl Render for Player {
         };
         let weak = cx.weak_entity();
         let overlay = self.overlay.render(model, w, cx, move |action, w, cx| {
-            if !matches!(action, Action::Preview(_)) {
-                let _ = weak.update(cx, |p, cx| p.dispatch(Command::Ui(action), w, cx));
-            }
+            let _ = weak.update(cx, |p, cx| p.dispatch(Command::Ui(action), w, cx));
         });
         let mut root = div()
             .id("player")

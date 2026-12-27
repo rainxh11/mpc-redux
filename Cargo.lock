@@ -811,6 +811,7 @@ dependencies = [
  "dirs",
  "gpui",
  "gpui_platform",
+ "image",
  "mpc-preferences",
  "mpc-stream",
  "mpc-transport",

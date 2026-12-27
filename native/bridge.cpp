@@ -212,6 +212,59 @@ struct CanopyBridge {
         f->m_pCAP->SetSubpicSettings(&subpic);
         if (f->GetMediaState() != State_Running) f->m_pCAP->Paint(false);
     }
+    // Preview has its own paused graph. Never change position or media state
+    // on the main graph, and never put the MFC thumbnail window on screen.
+    static int request_preview(int64_t ms) {
+        auto f = frame();
+        if (!loaded(f) || !f->CanPreviewUse() || !f->m_pMS_preview ||
+            !f->m_pMC_preview || f->GetPlaybackMode() != PM_FILE ||
+            ms < 0 || ms > f->GetDur() / 10000) return 0;
+        auto target = f->GetClosestKeyFrame(ms * 10000);
+        return SUCCEEDED(f->m_pMS_preview->SetPositions(&target,
+            AM_SEEKING_AbsolutePositioning, nullptr, AM_SEEKING_NoPositioning));
+    }
+    static int preview_frame(uint8_t* dst, size_t capacity) {
+        auto f = frame();
+        if (!loaded(f) || !f->CanPreviewUse() || !f->m_pMC_preview || !dst ||
+            capacity < 320 * 180 * 4) return 0;
+        OAFilterState state;
+        if (f->m_pMC_preview->GetState(0, &state) != S_OK || state != State_Paused) return 0;
+        BITMAPINFOHEADER info = {sizeof(info)};
+        BYTE* pixels = nullptr;
+        DWORD bytes = 0;
+        REFERENCE_TIME time = 0;
+        std::vector<BYTE> dib;
+        CComHeapPtr<BYTE> owned;
+        if (f->m_pCAP_preview) {
+            auto& cap = f->m_pCAP_preview;
+            if (cap->GetDIB(nullptr, &bytes) != S_OK || bytes <= sizeof(info) || bytes > 128 * 1024 * 1024) return 0;
+            dib.resize(bytes);
+            if (cap->GetDIB(dib.data(), &bytes) != S_OK || bytes > dib.size() || bytes <= sizeof(info)) return 0;
+            memcpy(&info, dib.data(), sizeof(info));
+            pixels = dib.data() + sizeof(info);
+            bytes -= sizeof(info);
+        } else if (f->m_pMFVDC_preview) {
+            if (f->m_pMFVDC_preview->GetCurrentImage(&info, &pixels, &bytes, &time) != S_OK) return 0;
+            owned.Attach(pixels);
+        }
+        if (!pixels || info.biBitCount != 32 || info.biWidth <= 0 || !info.biHeight ||
+            info.biHeight == LONG_MIN || info.biSize != sizeof(info)) return 0;
+        const long width = info.biWidth, height = abs(info.biHeight);
+        if (int64_t(width) * height > bytes / 4) return 0;
+        const double scale = (std::min)(320.0 / width, 180.0 / height);
+        const int w = (std::max)(1, int(width * scale)), h = (std::max)(1, int(height * scale));
+        for (int y = 0; y < h; ++y) {
+            const int row = y * int64_t(height) / h;
+            const auto src = pixels + (info.biHeight > 0 ? height - 1 - row : row) * width * 4;
+            auto out = dst + (((180 - h) / 2 + y) * 320 + (320 - w) / 2) * 4;
+            for (int x = 0; x < w; ++x) {
+                memcpy(out, src + (x * int64_t(width) / w) * 4, 3);
+                out[3] = 255;
+                out += 4;
+            }
+        }
+        return 1;
+    }
     static void apply_audio() {
         auto frame = CanopyBridge::frame();
         if (!loaded(frame)) return;
@@ -227,6 +280,9 @@ struct CanopyBridge {
 };
 void canopy_apply_audio() { CanopyBridge::apply_audio(); }
 extern "C" {
+void mpc_preview_enabled(int enabled) { AfxGetAppSettings().fSmartSeek = enabled != 0; }
+int mpc_preview_seek(int64_t ms) { return CanopyBridge::request_preview(ms); }
+int mpc_preview_frame(uint8_t* out, size_t size) { return CanopyBridge::preview_frame(out, size); }
 void mpc_clearance(int pixels) { CanopyBridge::avoid_controls(pixels); }
 int32_t mpc_open(const wchar_t* p) { return CanopyBridge::open(p); }
 int32_t mpc_play(void) { return CanopyBridge::transport(0); }

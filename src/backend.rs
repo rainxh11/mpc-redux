@@ -46,6 +46,9 @@ unsafe extern "C" {
     fn mpc_set_volume(v: i32) -> i32;
     fn mpc_set_mute(v: i32) -> i32;
     fn mpc_set_subtitle_delay(v: i32) -> i32;
+    fn mpc_preview_enabled(enabled: i32);
+    fn mpc_preview_seek(ms: i64) -> i32;
+    fn mpc_preview_frame(out: *mut u8, size: usize) -> i32;
     fn mpc_clearance(pixels: i32);
     fn mpc_load_subtitle(path: *const u16) -> i32;
     fn mpc_subtitle_off() -> i32;
@@ -106,6 +109,21 @@ fn checked(ok: i32) -> Result<(), String> {
 }
 
 impl Backend {
+    pub fn previews(&self, enabled: bool) {
+        unsafe { mpc_preview_enabled(enabled.into()) }
+    }
+    pub fn request_preview(&self, ms: u64) -> bool {
+        unsafe { mpc_preview_seek(ms as i64) != 0 }
+    }
+    pub fn preview_frame(&self) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        // GPUI accepts premultiplied BGRA, including the transparent letterbox.
+        let mut pixels = vec![0; 320 * 180 * 4];
+        if unsafe { mpc_preview_frame(pixels.as_mut_ptr(), pixels.len()) } == 0 {
+            return None;
+        }
+        let frame = image::Frame::new(image::RgbaImage::from_raw(320, 180, pixels)?);
+        Some(std::sync::Arc::new(gpui::RenderImage::new(vec![frame])))
+    }
     pub fn clearance(&self, pixels: i32) {
         // SAFETY: only called by the native graph's owner thread.
         unsafe { mpc_clearance(pixels) }

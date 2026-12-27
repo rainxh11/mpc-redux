@@ -19,6 +19,9 @@ typedef struct mpc_snapshot {
     int32_t volume_step, launch_fullscreen, exit_focus, exit_end;
     int32_t pause_minimized, prevent_minimize, show_bars;
 } mpc_snapshot;
+void mpc_preview_enabled(int enabled);
+int mpc_preview_seek(int64_t ms);
+int mpc_preview_frame(uint8_t* out, size_t size);
 int32_t mpc_open(const wchar_t *path_or_url);
 int32_t mpc_play(void);
 int32_t mpc_pause(void);

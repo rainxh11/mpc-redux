@@ -75,12 +75,18 @@ struct Player {
     last_mouse: Point<Pixels>,
     pending_click: Option<Instant>,
     awaiting: Option<Instant>,
+    preview: Option<(u64, std::sync::Arc<RenderImage>)>,
+    preview_request: Option<(u64, u64, Instant)>,
+    force_hide: bool,
     hidden: bool,
     was_active: bool,
 }
 
 impl Player {
     fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        services
+            .engine
+            .previews(services.prefs.read(cx).appearance().seek_previews);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let link = cx.new(Input::new);
@@ -90,6 +96,9 @@ impl Player {
             i.set_placeholder("Paste a magnet link or media URL", cx)
         });
         cx.observe(&services.prefs, |this, store, cx| {
+            this.services
+                .engine
+                .previews(store.read(cx).appearance().seek_previews);
             let theme = store.read(cx).theme().clone();
             this.link.update(cx, |i, cx| i.set_theme(&theme, cx));
             cx.notify();
@@ -121,6 +130,9 @@ impl Player {
             last_mouse: point(px(0.), px(0.)),
             pending_click: None,
             awaiting: None,
+            preview: None,
+            preview_request: None,
+            force_hide: false,
             hidden: false,
             was_active: true,
         };
@@ -147,6 +159,7 @@ impl Player {
         player
     }
     fn wake(&mut self) {
+        self.force_hide = false;
         self.last_input = Instant::now();
         self.hidden = false;
     }
@@ -326,6 +339,17 @@ impl Player {
             self.native_command(id, w, cx);
             dirty = true;
         }
+        if let Some((generation, ms, start)) = self.preview_request {
+            if self.generation != generation || start.elapsed() > Duration::from_millis(850) {
+                self.preview_request = None;
+            } else if start.elapsed() >= Duration::from_millis(75)
+                && let Some(image) = self.services.engine.preview_frame()
+            {
+                self.preview = Some((ms, image));
+                self.preview_request = None;
+                dirty = true;
+            }
+        }
         let next = self.services.engine.state();
         let loaded = next.load == 2;
         if w.is_fullscreen()
@@ -380,13 +404,14 @@ impl Player {
             self.pending_click = None;
             self.services.engine.command(889);
         }
-        let hide = next.play == 2
-            && self.panel == Panel::None
-            && self.error.is_empty()
-            && self.message.is_empty()
-            && !self.overlay.busy()
-            && (w.is_fullscreen() && next.show_bars == 0
-                || self.last_input.elapsed() >= Duration::from_millis(2200));
+        let hide = self.force_hide
+            || next.play == 2
+                && self.panel == Panel::None
+                && self.error.is_empty()
+                && self.message.is_empty()
+                && !self.overlay.busy()
+                && (w.is_fullscreen() && next.show_bars == 0
+                    || self.last_input.elapsed() >= Duration::from_millis(2200));
         let clearance = if hide || !loaded {
             0.
         } else if w.viewport_size().height < px(320.) {
@@ -513,6 +538,15 @@ impl Player {
         self.dispatch(cmd, w, cx)
     }
     fn dispatch(&mut self, cmd: Command, w: &mut Window, cx: &mut Context<Self>) {
+        if let Command::Ui(Action::Preview(target)) = cmd {
+            if let Some((_, old)) = self.preview.take() {
+                let _ = w.drop_image(old);
+            }
+            self.preview_request = target
+                .filter(|&ms| self.services.engine.request_preview(ms))
+                .map(|ms| (self.generation, ms, Instant::now()));
+            return;
+        }
         self.wake();
         self.pending_click = None;
         if self.panel != Panel::None && !matches!(cmd, Command::Show(_)) {
@@ -550,7 +584,7 @@ impl Player {
                 Action::Maximize => w.zoom_window(),
                 Action::Fullscreen => w.toggle_fullscreen(),
                 Action::Close => w.remove_window(),
-                Action::Preview(_) => {}
+                Action::Preview(_) => unreachable!(),
             },
             Command::Page(page) => {
                 self.refresh(cx);
