@@ -9,6 +9,7 @@
 - `Event::Opened { entries: Vec<Entry> }`: entries have `id: usize`, `name: String`, `bytes: u64`, and `kind: EntryKind` (`Video` or `Subtitle`). IDs are valid only for the current session.
 - `Event::PlaybackReady { id: usize, url: String, bytes: u64 }`: the loopback URL is a per-session secret and supports HTTP byte ranges.
 - `Event::VerifiedSpans { id: usize, spans: Vec<Span> }`: `Span { start: u64, end: u64 }` uses file-relative byte offsets, start inclusive and end exclusive.
+- `Event::Progress { id, downloaded, total, bytes_per_second }` reports verified selected-file bytes and the live session download rate.
 - `Event::SubtitleReady { id: usize, path: PathBuf }`.
 - `Event::Cancelled` and `Event::Error { message: String }`.
 

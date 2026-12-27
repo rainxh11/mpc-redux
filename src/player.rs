@@ -20,7 +20,7 @@ mod panels;
 #[builder]
 struct Services {
     engine: Rc<Backend>,
-    stream: StreamService,
+    stream: Rc<StreamService>,
     prefs: Entity<Store>,
 }
 
@@ -64,6 +64,7 @@ struct Player {
     selected: Option<(usize, u64)>,
     subtitle_job: Option<usize>,
     availability: Vec<(f64, f64)>,
+    transfer: String,
     local: Vec<PathBuf>,
     tracks: Vec<prefs::Track>,
     message: String,
@@ -107,6 +108,7 @@ impl Player {
             selected: None,
             subtitle_job: None,
             availability: vec![],
+            transfer: String::new(),
             local: vec![],
             tracks: vec![],
             message: String::new(),
@@ -156,6 +158,7 @@ impl Player {
         self.entries.clear();
         self.selected = None;
         self.availability.clear();
+        self.transfer.clear();
         self.subtitle_job = None;
         self.panel = Panel::None;
         self.error.clear();
@@ -211,8 +214,17 @@ impl Player {
                 if let Some(entry) = self.entries.iter().find(|e| e.id == id) {
                     self.selected = Some((id, bytes));
                     self.availability.clear();
+                    self.transfer.clear();
                     self.start(&url, entry.name.clone());
                 }
+            }
+            Event::Progress {
+                id,
+                downloaded,
+                total,
+                bytes_per_second,
+            } if self.selected.is_some_and(|(selected, _)| selected == id) => {
+                self.transfer = media::transfer_label(downloaded, total, bytes_per_second);
             }
             Event::VerifiedSpans { id, spans } => {
                 if let Some((current, size)) = self.selected
@@ -489,6 +501,7 @@ impl Player {
                 self.awaiting = None;
                 self.subtitle_job = None;
                 self.availability.clear();
+                self.transfer.clear();
                 self.title = "MPC-BE".into();
                 self.generation += 1;
             }
@@ -554,9 +567,16 @@ pub extern "C" fn canopy_run() -> i32 {
                     let _ = store.update(cx, |s, _| s.flush());
                     true
                 });
+                let stream = Rc::new(StreamService::new());
+                let shutdown = stream.clone();
+                cx.on_app_quit(move |_| {
+                    shutdown.shutdown();
+                    async {}
+                })
+                .detach();
                 let services = Services::builder()
                     .engine(engine)
-                    .stream(StreamService::new())
+                    .stream(stream)
                     .prefs(prefs)
                     .build()
                     .expect("player dependencies");

@@ -24,6 +24,7 @@ type Shared = Rc<RefCell<Interaction>>;
 #[derive(Clone, Default)]
 pub struct Model {
     pub title: String,
+    pub transfer: String,
     pub generation: u64,
     pub visible: bool,
     pub loaded: bool, // false renders header only
@@ -435,6 +436,20 @@ fn footer(
             .whitespace_nowrap()
             .child(readout),
     );
+    if !m.transfer.is_empty() {
+        let narrow = l.width < 520.;
+        footer = footer.child(
+            div()
+                .absolute()
+                .right(px(l.inset))
+                .bottom(px(l.track + if narrow { 37. } else { 15. }))
+                .font(time_font())
+                .text_size(px(if narrow { 11. } else { 13. }))
+                .line_height(px(20.))
+                .whitespace_nowrap()
+                .child(m.transfer.clone()),
+        );
+    }
     let timeline = Rail {
         track: Track::Time,
         width: l.rail_width(),

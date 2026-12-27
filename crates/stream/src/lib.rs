@@ -8,7 +8,11 @@ use axum::{
 use librqbit::{AddTorrent, AddTorrentOptions, Api, ManagedTorrent, Session};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 use tokio::{
@@ -44,18 +48,57 @@ pub struct Span {
 }
 #[derive(Debug)]
 pub enum Event {
-    Opened { entries: Vec<Entry> },
-    PlaybackReady { id: usize, url: String, bytes: u64 },
-    VerifiedSpans { id: usize, spans: Vec<Span> },
-    SubtitleReady { id: usize, path: PathBuf },
+    Opened {
+        entries: Vec<Entry>,
+    },
+    PlaybackReady {
+        id: usize,
+        url: String,
+        bytes: u64,
+    },
+    VerifiedSpans {
+        id: usize,
+        spans: Vec<Span>,
+    },
+    SubtitleReady {
+        id: usize,
+        path: PathBuf,
+    },
+    Progress {
+        id: usize,
+        downloaded: u64,
+        total: Option<u64>,
+        bytes_per_second: u64,
+    },
     Cancelled,
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
+type Queued = (u64, Request);
+type Worker = (
+    async_mpsc::UnboundedSender<Queued>,
+    std::thread::JoinHandle<()>,
+);
+
 pub struct StreamService {
-    tx: async_mpsc::UnboundedSender<Request>,
-    rx: Mutex<mpsc::Receiver<Event>>,
+    worker: Mutex<Option<Worker>>,
+    generation: AtomicU64,
+    rx: Mutex<mpsc::Receiver<(u64, Event)>>,
 }
+
+#[derive(Clone)]
+struct Events {
+    generation: u64,
+    tx: mpsc::Sender<(u64, Event)>,
+}
+impl Events {
+    fn send(&self, event: Event) {
+        let _ = self.tx.send((self.generation, event));
+    }
+}
+
 impl Default for StreamService {
     fn default() -> Self {
         Self::new()
@@ -65,30 +108,65 @@ impl StreamService {
     pub fn new() -> Self {
         let (tx, requests) = async_mpsc::unbounded_channel();
         let (events, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        let join = std::thread::spawn(move || {
             match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .worker_threads(2)
                 .build()
             {
-                Ok(runtime) => runtime.block_on(run(requests, events)),
+                Ok(runtime) => runtime.block_on(run(
+                    requests,
+                    Events {
+                        generation: 0,
+                        tx: events,
+                    },
+                )),
                 Err(e) => {
-                    let _ = events.send(Event::Error {
-                        message: e.to_string(),
-                    });
+                    let _ = events.send((
+                        0,
+                        Event::Error {
+                            message: e.to_string(),
+                        },
+                    ));
                 }
             }
         });
         Self {
-            tx,
+            worker: Mutex::new(Some((tx, join))),
+            generation: AtomicU64::new(0),
             rx: Mutex::new(rx),
         }
     }
     pub fn send(&self, request: Request) {
-        let _ = self.tx.send(request);
+        let worker = self.worker.lock().unwrap();
+        if let Some((tx, _)) = worker.as_ref() {
+            let generation = if matches!(request, Request::Cancel | Request::Open { .. }) {
+                self.generation.fetch_add(1, Ordering::AcqRel) + 1
+            } else {
+                self.generation.load(Ordering::Acquire)
+            };
+            let _ = tx.send((generation, request));
+        }
     }
     pub fn poll(&self) -> Option<Event> {
-        self.rx.lock().ok()?.try_recv().ok()
+        let rx = self.rx.lock().ok()?;
+        while let Ok((generation, event)) = rx.try_recv() {
+            if generation == self.generation.load(Ordering::Acquire) {
+                return Some(event);
+            }
+        }
+        None
+    }
+    pub fn shutdown(&self) {
+        if let Some((tx, join)) = self.worker.lock().unwrap().take() {
+            drop(tx);
+            let _ = join.join();
+        }
+    }
+}
+impl Drop for StreamService {
+    fn drop(&mut self) {
+        self.shutdown()
     }
 }
 
@@ -112,8 +190,8 @@ impl Active {
         drop(self.dir);
     }
 }
-fn error(events: &mpsc::Sender<Event>, e: impl std::fmt::Display) {
-    let _ = events.send(Event::Error {
+fn error(events: &Events, e: impl std::fmt::Display) {
+    events.send(Event::Error {
         message: e.to_string(),
     });
 }
@@ -130,6 +208,15 @@ async fn open(source: String) -> anyhow::Result<Active> {
         },
     )
     .await?;
+    let source = if let Some((scheme, tail)) = source.split_once(':')
+        && matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "magnet" | "http" | "https"
+        ) {
+        format!("{}:{tail}", scheme.to_ascii_lowercase())
+    } else {
+        source
+    };
     let input = if source.starts_with("magnet:")
         || source.starts_with("http://")
         || source.starts_with("https://")
@@ -194,43 +281,156 @@ async fn open(source: String) -> anyhow::Result<Active> {
         playback_tasks: Vec::new(),
     })
 }
-async fn run(mut requests: async_mpsc::UnboundedReceiver<Request>, events: mpsc::Sender<Event>) {
+impl Active {
+    async fn select(&mut self, id: usize, events: &Events) -> anyhow::Result<()> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.id == id && e.kind == EntryKind::Video)
+            .ok_or_else(|| anyhow::anyhow!("Invalid video selection"))?;
+        let (url, server) = start_server(self.torrent.clone(), id, entry.bytes).await?;
+        for task in self.playback_tasks.drain(..) {
+            task.abort();
+        }
+        self.playback_tasks.push(server);
+        events.send(Event::PlaybackReady {
+            id,
+            url,
+            bytes: entry.bytes,
+        });
+        let torrent = self.torrent.clone();
+        let api = Api::new(self.session.clone(), None);
+        let events = events.clone();
+        self.playback_tasks.push(tokio::spawn(async move {
+            let total = torrent.with_metadata(|m| m.file_infos[id].len).ok();
+            let mut downloaded = 0;
+            let mut previous = None;
+            loop {
+                if let Ok((bits, _)) = api.api_dump_haves(torrent.id().into())
+                    && let Ok(spans) = torrent.with_metadata(|m| {
+                        let f = &m.file_infos[id];
+                        let plen = m.lengths().default_piece_length() as u64;
+                        let have = f
+                            .piece_range
+                            .clone()
+                            .filter(|&p| bits.get(p as usize).is_some_and(|b| *b));
+                        verified_spans(have.map(u64::from), plen, f.offset_in_torrent, f.len)
+                    })
+                    && previous.as_ref() != Some(&spans)
+                {
+                    downloaded = spans.iter().map(|s| s.end - s.start).sum();
+                    previous = Some(spans.clone());
+                    events.send(Event::VerifiedSpans { id, spans });
+                }
+                let stats = torrent.stats();
+                if let Some(message) = stats.error {
+                    events.send(Event::Error { message });
+                    break;
+                }
+                let bytes_per_second = stats.live.map_or(0, |s| s.download_speed.as_bytes());
+                events.send(Event::Progress {
+                    id,
+                    downloaded,
+                    total,
+                    bytes_per_second,
+                });
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }));
+        Ok(())
+    }
+    fn subtitle(&mut self, id: usize, events: &Events) -> anyhow::Result<()> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.id == id && e.kind == EntryKind::Subtitle)
+            .ok_or_else(|| anyhow::anyhow!("Invalid subtitle selection"))?;
+        let torrent = self.torrent.clone();
+        // Never use a torrent path as the destination. The sanitized basename
+        // lets the native renderer display the actual title and language.
+        let folder = self.dir.path().join(format!("caption-{id}"));
+        let path = folder.join(&entry.name);
+        let events = events.clone();
+        self.tasks.retain(|t| !t.is_finished());
+        self.tasks.push(tokio::spawn(async move {
+            let result = async {
+                tokio::fs::create_dir_all(folder).await?;
+                let mut src = torrent.stream(id).await?;
+                let mut dst = tokio::fs::File::create(&path).await?;
+                tokio::io::copy(&mut src, &mut dst).await?;
+                dst.sync_all().await?;
+                Ok::<(), anyhow::Error>(())
+            }
+            .await;
+            match result {
+                Ok(()) => events.send(Event::SubtitleReady { id, path }),
+                Err(e) => error(&events, e),
+            }
+        }));
+        Ok(())
+    }
+}
+
+fn verified_spans(
+    pieces: impl Iterator<Item = u64>,
+    plen: u64,
+    offset: u64,
+    len: u64,
+) -> Vec<Span> {
+    let mut spans: Vec<Span> = Vec::new();
+    let relative = |piece: u64| piece.saturating_mul(plen).saturating_sub(offset).min(len);
+    for piece in pieces {
+        let (start, end) = (relative(piece), relative(piece + 1));
+        if start >= end {
+            continue;
+        }
+        if let Some(last) = spans.last_mut()
+            && last.end == start
+        {
+            last.end = end;
+        } else {
+            spans.push(Span { start, end });
+        }
+    }
+    spans
+}
+
+async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Events) {
     let mut active: Option<Active> = None;
     let mut opening: Option<JoinHandle<anyhow::Result<Active>>> = None;
     loop {
         tokio::select! {
-            req = requests.recv() => match req {
-                Some(Request::Open { source }) => {
-                    if let Some(h) = opening.take() { h.abort(); let _ = h.await; }
-                    if let Some(a) = active.take() { a.close().await; }
-                    opening = Some(tokio::spawn(open(source)));
+            request=requests.recv()=>{
+                if matches!(request,None|Some((_,Request::Open{..}|Request::Cancel))){
+                    if let Some(h)=opening.take(){h.abort();let _=h.await;}
+                    if let Some(a)=active.take(){a.close().await;}
                 }
-                Some(Request::Cancel) | None => {
-                    if let Some(h) = opening.take() { h.abort(); let _ = h.await; }
-                    if let Some(a) = active.take() { a.close().await; }
-                    if req.is_none() { break; }
-                    let _ = events.send(Event::Cancelled);
-                }
-                Some(Request::SelectVideo { id }) => if let Some(a) = active.as_mut() {
-                    match a.entries.iter().find(|e| e.id == id && e.kind == EntryKind::Video).cloned() {
-                        Some(entry) => match start_server(a.torrent.clone(), id, entry.bytes).await {
-                            Ok((url, task)) => { for t in a.playback_tasks.drain(..) { t.abort(); } a.playback_tasks.push(task); let _ = events.send(Event::PlaybackReady { id, url, bytes: entry.bytes });
-                                let torrent = a.torrent.clone(); let api = Api::new(a.session.clone(), None); let ev = events.clone();
-                                a.playback_tasks.push(tokio::spawn(async move { let mut previous: Option<Vec<Span>> = None; loop { if let Ok((bits, _)) = api.api_dump_haves(torrent.id().into()) { if let Ok(spans) = torrent.with_metadata(|m| { let f = &m.file_infos[id]; let plen = m.lengths().default_piece_length() as u64; let mut spans: Vec<Span> = Vec::new(); for p in f.piece_range.clone() { if bits.get(p as usize).is_some_and(|b| *b) { let start = (p as u64 * plen).saturating_sub(f.offset_in_torrent).min(f.len); let end = ((p as u64 + 1) * plen).saturating_sub(f.offset_in_torrent).min(f.len); if let Some(last) = spans.last_mut() { if last.end == start { last.end = end; continue; } } if start < end { spans.push(Span { start, end }); } } } spans }) { if previous.as_ref() != Some(&spans) { previous = Some(spans.clone()); let _ = ev.send(Event::VerifiedSpans { id, spans }); } } } tokio::time::sleep(Duration::from_secs(1)).await; } }));
-                            }, Err(e) => error(&events, e)
-                        }, None => error(&events, "invalid video id")
+                let Some((generation,request))=request else{break};
+                events.generation=generation;
+                match request {
+                    Request::Open{source}=>opening=Some(tokio::spawn(open(source))),
+                    Request::Cancel=>events.send(Event::Cancelled),
+                    request=>{
+                        let Some(a)=active.as_mut() else{error(&events,"No torrent is open");continue};
+                        let result=match request{
+                            Request::SelectVideo{id}=>a.select(id,&events).await,
+                            Request::DownloadSubtitle{id}=>a.subtitle(id,&events),
+                            _=>unreachable!(),
+                        };
+                        if let Err(e)=result{error(&events,e)}
                     }
-                } else { error(&events, "no torrent is open"); },
-                Some(Request::DownloadSubtitle { id }) => if let Some(a) = active.as_mut() {
-                    if let Some(entry) = a.entries.iter().find(|e| e.id == id && e.kind == EntryKind::Subtitle).cloned() {
-                        let torrent = a.torrent.clone(); let extension = entry.name.rsplit('.').next().unwrap_or("sub"); let path = a.dir.path().join(format!("subtitle-{id}.{extension}")); let ev = events.clone();
-                        a.tasks.push(tokio::spawn(async move { let result = async { let mut src = torrent.stream(id).await?; let mut dst = tokio::fs::File::create(&path).await?; tokio::io::copy(&mut src, &mut dst).await?; Ok::<(), anyhow::Error>(()) }.await; match result { Ok(()) => { let _ = ev.send(Event::SubtitleReady { id, path }); }, Err(e) => error(&ev, e) } }));
-                    } else { error(&events, "invalid subtitle id"); }
-                } else { error(&events, "no torrent is open"); },
-            },
-            result = async { opening.as_mut().unwrap().await }, if opening.is_some() => {
-                opening = None;
-                match result { Ok(Ok(a)) => { let _ = events.send(Event::Opened { entries: a.entries.clone() }); active = Some(a); }, Ok(Err(e)) => error(&events, format!("{e:#}")), Err(e) => error(&events, e) }
+                }
+            }
+            result=async{opening.as_mut().unwrap().await},if opening.is_some()=>{
+                opening=None;
+                match result{
+                    Ok(Ok(a))=>{
+                        events.send(Event::Opened{entries:a.entries.clone()});
+                        active=Some(a);
+                    }
+                    Ok(Err(e))=>error(&events,format!("{e:#}")),
+                    Err(e)=>error(&events,e),
+                }
             }
         }
     }
@@ -358,6 +558,28 @@ async fn serve_file(
 #[cfg(test)]
 mod torrent {
     use super::*;
+    #[test]
+    fn selected_file_boundaries_and_holes() {
+        assert_eq!(
+            verified_spans([1, 2, 4, 5].into_iter(), 100, 140, 312),
+            [
+                Span { start: 0, end: 160 },
+                Span {
+                    start: 260,
+                    end: 312
+                }
+            ]
+        );
+    }
+    #[test]
+    fn cancel_discards_queued_results_and_joins_worker() {
+        let service = StreamService::new();
+        service.send(Request::SelectVideo { id: 1 });
+        service.send(Request::Cancel);
+        service.shutdown();
+        assert!(matches!(service.poll(), Some(Event::Cancelled)));
+        assert!(service.poll().is_none());
+    }
     #[test]
     fn range_parsing() {
         assert_eq!(parse_range("bytes=2-4", 10), Some((2, 4)));

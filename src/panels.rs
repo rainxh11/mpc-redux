@@ -468,6 +468,7 @@ impl Render for Player {
             can_previous: loaded,
             can_next: loaded,
             availability: self.availability.clone(),
+            transfer: self.transfer.clone(),
             chapter_markers: appearance.chapter_markers,
             seek_previews: appearance.seek_previews,
             reduce_motion: appearance.reduce_motion,

@@ -79,6 +79,15 @@ pub fn size_label(bytes: u64) -> String {
     unreachable!()
 }
 
+pub fn transfer_label(downloaded: u64, total: Option<u64>, bytes_per_second: u64) -> String {
+    let total = total.map(size_label).unwrap_or_else(|| "unknown".into());
+    format!(
+        "{}/s   {} / {total}",
+        size_label(bytes_per_second),
+        size_label(downloaded)
+    )
+}
+
 pub fn fractions(spans: &[mpc_stream::Span], size: u64) -> Vec<(f64, f64)> {
     if size == 0 {
         return vec![];
@@ -122,6 +131,14 @@ mod subtitles {
 #[cfg(test)]
 mod playback {
     use super::*;
+    #[test]
+    fn transfer_readout_displays_verified_bytes() {
+        assert_eq!(
+            transfer_label(4096, Some(1048576), 2048),
+            "2.0 KiB/s   4.0 KiB / 1.0 MiB"
+        );
+        assert_eq!(transfer_label(0, None, 0), "0.0 B/s   0.0 B / unknown");
+    }
     #[test]
     fn only_torrent_sources_route_to_rqbit() {
         assert!(is_torrent("MAGNET:?xt=urn:btih:aa"));
