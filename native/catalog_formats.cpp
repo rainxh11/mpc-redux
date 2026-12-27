@@ -10,14 +10,6 @@
 #include "SelectMediaType.h"
 #include "DSUtil/DSUtil.h"
 #include "DSUtil/SysVersion.h"
-#include "filters/parser/AviSplitter/AviSplitter.h"
-#include "filters/parser/MpegSplitter/MpegSplitter.h"
-#include "filters/parser/MatroskaSplitter/MatroskaSplitter.h"
-#include "filters/reader/CDDAReader/CDDAReader.h"
-#include "filters/reader/VTSReader/VTSReader.h"
-#include "filters/transform/MPCVideoDec/MPCVideoDec.h"
-#include "filters/transform/DVDVideoDecoder/MpcDvdVideoDecoder.h"
-#include "filters/transform/MpaDecFilter/MpaDecFilter.h"
 #include <dmoreg.h>
 #include <wmcodecdsp.h>
 #include <moreuuids.h>
@@ -155,14 +147,6 @@ Filters::iterator findFilter(Filters& fs, const FilterOverride* f) {
  return std::find_if(fs.begin(), fs.end(), [f](const auto& p) { return p.get() == f; });
 }
 CString stale() { return L"The filter has changed; reopen this setting."; }
-CString internalProperties(CUnknown* (WINAPI *create)(LPUNKNOWN,HRESULT*), CWnd* owner) {
- HRESULT hr; CUnknown* object=create(nullptr,&hr); if (!object) return L"Unable to create this filter.";
- CComPtr<IUnknown> unknown=(IUnknown*)(INonDelegatingUnknown*)object;
- if (FAILED(hr)) return L"Unable to create this filter.";
- CComQIPtr<ISpecifyPropertyPages> pages=unknown.p; if (!pages) return L"This filter does not expose property pages.";
- CComPropertySheet sheet(L"Filter properties",owner); if (!sheet.AddPages(pages)) return L"This filter does not expose property pages.";
- sheet.DoModal(); return CString();
-}
 CString associate(CMediaFormatCategory& category, bool on, CAppSettings& s) {
  if (on && !CPPageFormats::RegisterApp()) return L"Could not register the application. Administrator privileges may be required.";
  CString exts = category.GetExtsWithPeriod(); int pos = 0; bool ok = true;
@@ -264,15 +248,6 @@ void catalog_formats(Catalog& c) {
  for (int i=0;i<4;++i) { auto kind=autoplay[i]; CString id; id.Format(L"formats.autoplay.%d",i);
   c.toggle(id,autoplayNames[i],CPPageFormats::IsAutoPlayRegistered(kind),false,[kind](bool v) { CPPageFormats::AddAutoPlayToRegistry(kind,v); if(kind==CPPageFormats::AP_DVDMOVIE) CPPageFormats::AddAutoPlayToRegistry(CPPageFormats::AP_BDMOVIE,v); return CPPageFormats::IsAutoPlayRegistered(kind)==v ? CString() : CString(L"Unable to change autoplay registration."); });
  }
- c.group = L"Internal filters";
- struct Internal { const wchar_t* id; const wchar_t* name; CUnknown* (WINAPI *fn)(LPUNKNOWN,HRESULT*); };
- static const Internal internal[] = {
-  {L"avi",L"AVI splitter properties",CreateInstance<CAviSplitterFilter>}, {L"mpeg",L"MPEG splitter properties",CreateInstance<CMpegSplitterFilter>},
-  {L"matroska",L"Matroska splitter properties",CreateInstance<CMatroskaSplitterFilter>}, {L"cdda",L"Audio CD reader properties",CreateInstance<CCDDAReader>},
-  {L"vts",L"DVD title set reader properties",CreateInstance<CVTSReader>}, {L"video",L"Video decoder properties",CreateInstance<CMPCVideoDecFilter>},
-  {L"mpeg2",L"MPEG-2 decoder properties",CreateInstance<CMpeg2DecFilter>}, {L"audio",L"Audio decoder properties",CreateInstance<CMpaDecFilter>}
- };
- for (const auto& entry : internal) c.action(CString(L"formats.internal.") + entry.id, entry.name, false, [fn=entry.fn,owner=c.frame]() { return internalProperties(fn,owner); });
  c.group = L"External filters";
  c.action(L"formats.external.add_file", L"Add filters from file", false, [&s, owner=c.frame]() {
   CFileDialog dlg(TRUE, nullptr, nullptr, OFN_EXPLORER|OFN_ENABLESIZING|OFN_HIDEREADONLY|OFN_NOCHANGEDIR, L"DirectShow filters (*.ax;*.dll)|*.ax;*.dll||", owner);

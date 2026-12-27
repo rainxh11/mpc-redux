@@ -84,6 +84,9 @@ void catalog_general(Catalog&);
 void catalog_network(Catalog&);
 void catalog_av(Catalog&);
 void catalog_formats(Catalog&);
+void catalog_readers(Catalog&);
+void catalog_decoders(Catalog&);
+void catalog_videodec(Catalog&);
 
 namespace {
 std::unique_ptr<Catalog> current;
@@ -96,6 +99,9 @@ struct Info {
 
 // Only build dynamic device and association lists when opening Settings.
 // Rust copies each string before the next catalog is built. No pointers cross threads.
+// Drop retained COM interfaces while the player thread is still initialized.
+extern "C" void canopy_release_catalog() { current.reset(); }
+
 extern "C" int mpc_catalog_open() {
     try {
         auto next = std::make_unique<Catalog>(AfxGetAppSettings(), canopy_defaults(), AfxGetMainFrame());
@@ -104,6 +110,9 @@ extern "C" int mpc_catalog_open() {
         catalog_network(*next);
         catalog_av(*next);
         catalog_formats(*next);
+        catalog_readers(*next);
+        catalog_decoders(*next);
+        catalog_videodec(*next);
         std::set<CString> ids;
         for (const auto& row : next->rows) {
             if (row.id.IsEmpty() || !ids.insert(row.id).second) {

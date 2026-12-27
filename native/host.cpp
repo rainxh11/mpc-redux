@@ -9,11 +9,13 @@ extern "C" void mpc_movie_size(int*, int*);
 static CRect startup, lastNormal;
 
 extern "C" int canopy_run();
+extern "C" void canopy_release_catalog();
 
 int CMPlayerCApp::Run() {
     // GPUI owns the STA message pump. Graph events, MFC timers and window
     // messages continue on the same thread as InitInstance.
     int status = canopy_run();
+    canopy_release_catalog();
     if (m_pMainWnd && IsWindow(m_pMainWnd->GetSafeHwnd())) {
         m_pMainWnd->SendMessage(WM_CLOSE);
     }

@@ -8,10 +8,14 @@ extern "C" {
 #include <ExtLib/ffmpeg/libavcodec/defs.h>
 }
 
+struct CatalogAV {
+    static IGraphBuilder* graph(CMainFrame* frame) { return frame ? frame->m_pGB.p : nullptr; }
+};
+
 void catalog_videodec(Catalog& c)
 {
     CComQIPtr<IMPCVideoDecFilter> decoder;
-    if(c.frame && c.frame->m_pGB)decoder=FindFilter(__uuidof(CMPCVideoDecFilter),c.frame->m_pGB);
+    if (auto graph = CatalogAV::graph(c.frame)) decoder=FindFilter(__uuidof(CMPCVideoDecFilter),graph);
     if(!decoder) {
         HRESULT hr=S_OK;CUnknown* instance=CreateInstance<CMPCVideoDecFilter>(nullptr,&hr);
         if(instance){CComPtr<IUnknown> owner=(IUnknown*)(INonDelegatingUnknown*)instance;if(SUCCEEDED(hr))decoder=owner;}

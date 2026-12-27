@@ -74,6 +74,7 @@ unsafe extern "C" {
     fn mpc_chapter_count() -> i32;
     fn mpc_chapter(i: i32, ms: *mut i64, b: *mut u16, n: usize) -> i32;
     fn mpc_hide_cursor(hwnd: *mut c_void);
+    fn canopy_release_catalog();
     fn mpc_attach(hwnd: *mut c_void) -> i32;
     fn mpc_align(hwnd: *mut c_void, visible: i32, fullscreen: i32);
     fn mpc_bar(seek: i32, out: *mut u16, size: usize) -> i32;
@@ -292,6 +293,10 @@ impl Backend {
         }
         chapters.sort_by_key(|c| c.start_ms);
         chapters
+    }
+    pub fn release_settings(&self) {
+        // The catalog can retain the active decoder and audio renderer through COM.
+        unsafe { canopy_release_catalog() }
     }
     pub fn settings(&self, expanded: bool) -> Snapshot {
         let mut s = Snapshot::default();
