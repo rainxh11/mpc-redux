@@ -21,6 +21,8 @@ typedef struct mpc_option_info {
 } mpc_option_info;
 int32_t mpc_option_text(int32_t index, int32_t factory, wchar_t* buffer, size_t n);
 int32_t mpc_option_set_text(int32_t index, const wchar_t* value);
+int32_t mpc_reset_subtitle_style(void);
+int32_t mpc_set_subtitle_opacity(uint8_t opacity);
 int32_t mpc_option_count(void);
 int32_t mpc_option_get(int32_t index, mpc_option_info *info);
 int32_t mpc_option_choice(int32_t index, int32_t choice_index, int32_t *value, const wchar_t **label);

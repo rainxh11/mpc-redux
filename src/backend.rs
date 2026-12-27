@@ -76,6 +76,8 @@ unsafe extern "C" {
         n: usize,
     ) -> i32;
     fn mpc_set_remote(id: i32, field: i32, value: i32, alias: *const u16) -> i32;
+    fn mpc_reset_subtitle_style() -> i32;
+    fn mpc_set_subtitle_opacity(opacity: u8) -> i32;
     fn mpc_option_count() -> i32;
     fn mpc_option_get(i: i32, info: *mut OptionInfo) -> i32;
     fn mpc_option_choice(i: i32, j: i32, value: *mut i32, label: *mut *const u16) -> i32;
@@ -286,6 +288,7 @@ impl Backend {
                     "WinLIRC" | "Media keys" => Page::Hotkeys,
                     "Audio" | "Audio decoders" | "Processing" => Page::Audio,
                     "Subtitles" | "Rendering" => Page::Subtitles,
+                    name if name.starts_with("Subtitle ") => Page::Subtitles,
                     "Video" | "Fullscreen" | "Video decoders" => Page::Video,
                     _ => Page::Advanced,
                 };
@@ -310,12 +313,21 @@ impl Backend {
                     3 => Value::Text(text(|b, n| mpc_option_text(i, 0, b, n))),
                     _ => Value::Int(opt.value.into()),
                 };
-                let description = if label(opt.id) == "strWinLircAddr" {
-                    "Host and port, for example 127.0.0.1:8765".into()
-                } else if opt.kind == 1 {
-                    format!("{} – {}", opt.min, opt.max)
-                } else {
-                    String::new()
+                let description = match label(opt.id).as_str() {
+                    "strWinLircAddr" => "Host and port, for example 127.0.0.1:8765".into(),
+                    "fUseDefaultSubtitlesStyle" => "Override styles defined by the subtitle file.".into(),
+                    "bSubtitleAutoDetectCodePage" => "Detect the character encoding of external text subtitles.".into(),
+                    "iSubtitleDefaultCodePage" => "Used when detection is off or fails. Reopen the subtitle file after changing this.".into(),
+                    "substyle.fontWeight" => "400 is regular, 700 is bold.".into(),
+                    "substyle.fontSize" => "Size in points. Decimal values are supported.".into(),
+                    "substyle.charSet" => "Windows character set used to choose matching glyphs.".into(),
+                    "substyle.fontSpacing" => "Extra space between characters.".into(),
+                    "substyle.color0" => "Main dialogue text.".into(),
+                    "substyle.color1" => "Secondary text and karaoke highlighting.".into(),
+                    "substyle.color3" => "Also used for the opaque background.".into(),
+                    "fOverridePlacement" => "Use the horizontal and vertical percentages instead of the track position.".into(),
+                    _ if opt.kind == 1 => format!("{} – {}",opt.min,opt.max),
+                    _ => String::new()
                 };
                 s.options.push(Setting {
                     id: i.to_string(),
@@ -334,6 +346,18 @@ impl Backend {
                     unavailable: None,
                 });
             }
+            s.options.push(Setting {
+                id: "subtitle.link".into(),
+                page: Page::Subtitles,
+                group: "Subtitle colors".into(),
+                label: "Link opacity controls".into(),
+                description: "Start at the average opacity and adjust all four colors together."
+                    .into(),
+                value: Value::Bool(false),
+                default: Value::Bool(false),
+                choices: vec![],
+                unavailable: None,
+            });
             let mut codes = vec![];
             for i in 0.. {
                 let (mut code, mut name) = (0, ptr::null());
@@ -420,6 +444,8 @@ impl Backend {
         // SAFETY: native setters validate indices and ranges. No pointer escapes this call.
         unsafe {
             match change {
+                Change::ResetSubtitleStyle => checked(mpc_reset_subtitle_style()),
+                Change::SetSubtitleOpacity(n) => checked(mpc_set_subtitle_opacity(n)),
                 Change::OriginalOptions => checked(mpc_options_open_original()),
                 Change::Bind { id, key, clear } => {
                     let id = index(&id)?;

@@ -53,6 +53,7 @@ pub struct Model {
     pub accent: u32, // 0xRRGGBB videoAccent
     pub ink: u32, // videoInk
     pub scrim: u32,
+    pub hide_backdrop: bool, // remove title and transport fills only
     pub shortcuts: Vec<(Action, String)>, // optional overrides, empty string hides shortcut
     pub preview: Option<(u64, std::sync::Arc<gpui::RenderImage>)>, // exact target ms, optional
 }

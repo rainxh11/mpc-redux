@@ -502,6 +502,7 @@ impl Render for Player {
             accent: t.video_accent,
             ink: t.video_ink,
             scrim: t.scrim,
+            hide_backdrop: !appearance.overlay.visible(fullscreen),
             ..Default::default()
         };
         let weak = cx.weak_entity();

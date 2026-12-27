@@ -20,7 +20,9 @@ pub struct Theme {
     pub accent: u32, pub on_accent: u32, pub edge: u32, pub video_accent: u32,
     pub video_ink: u32, pub video_text: u32, pub scrim: u32,
 }
+pub enum OverlayMode { Windowed, Always, Never }
 pub struct Appearance {
+    pub overlay: OverlayMode, // controls background, defaults to windowed only
     pub palette: String, pub acrylic_opacity: f32, // 0.60 to 1.00
     pub chapter_markers: bool, pub seek_previews: bool,
     pub reduce_motion: bool, pub reduce_transparency: bool,
@@ -28,7 +30,7 @@ pub struct Appearance {
 pub enum Page { Appearance, Playback, Video, Audio, Subtitles, Chapters, Hotkeys, Advanced }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
-    pub options: Vec<Setting>, pub shortcuts: Vec<Shortcut>,
+    pub options: Vec<Setting>, pub shortcuts: Vec<Shortcut>, pub media_keys: Vec<String>,
     pub chapters: Vec<Chapter>, pub tracks: Vec<Track>,
 }
 pub struct Setting {

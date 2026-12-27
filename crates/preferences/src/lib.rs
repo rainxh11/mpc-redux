@@ -70,9 +70,47 @@ pub static THEMES: LazyLock<Vec<Theme>> = LazyLock::new(|| {
         .collect()
 });
 
+/// The background behind the controls, independent of auto-hide and tooltips.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OverlayMode {
+    #[default]
+    Windowed,
+    Always,
+    Never,
+}
+
+impl OverlayMode {
+    pub fn visible(self, fullscreen: bool) -> bool {
+        match self {
+            Self::Windowed => !fullscreen,
+            Self::Always => true,
+            Self::Never => false,
+        }
+    }
+}
+
+#[test]
+fn overlay_preserves_old_profiles_and_respects_both_window_states() {
+    let prefs: Appearance = serde_json::from_str(r#"{"palette":"ember"}"#).unwrap();
+    assert_eq!(prefs.overlay, OverlayMode::Windowed);
+    assert_eq!(prefs.palette, "ember");
+    for (mode, windowed, fullscreen) in [
+        (OverlayMode::Windowed, true, false),
+        (OverlayMode::Always, true, true),
+        (OverlayMode::Never, false, false),
+    ] {
+        let value = serde_json::to_string(&mode).unwrap();
+        let restored: OverlayMode = serde_json::from_str(&value).unwrap();
+        assert_eq!(restored.visible(false), windowed);
+        assert_eq!(restored.visible(true), fullscreen);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Appearance {
+    pub overlay: OverlayMode,
     pub palette: String,
     pub acrylic_opacity: f32,
     pub chapter_markers: bool,
@@ -85,6 +123,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             palette: "canopy".into(),
+            overlay: OverlayMode::default(),
             acrylic_opacity: 0.78,
             chapter_markers: true,
             seek_previews: true,
@@ -188,6 +227,8 @@ pub struct Track {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     OriginalOptions,
+    ResetSubtitleStyle,
+    SetSubtitleOpacity(u8),
     Set {
         id: String,
         value: Value,
@@ -204,7 +245,44 @@ pub enum Change {
     },
 }
 
+impl Setting {
+    fn is_opacity(&self) -> bool {
+        self.group == "Subtitle colors" && matches!(self.value, Value::Int(_))
+    }
+}
+
 impl Snapshot {
+    // MPC-BE links the four alpha sliders for this edit session. Start at
+    // their mean before applying subsequent changes to all four colors.
+    fn linked_opacity(&self, change: &Change) -> Result<Option<u8>, String> {
+        let Change::Set { id, value } = change else {
+            return Ok(None);
+        };
+        if id == "subtitle.link" && value == &Value::Bool(true) {
+            let mut sum = 0;
+            let mut n = 0;
+            for row in self.options.iter().filter(|r| r.is_opacity()) {
+                if let Value::Int(amount) = row.value {
+                    sum += amount;
+                    n += 1;
+                }
+            }
+            if n != 0 {
+                return Ok(Some((sum / n) as u8));
+            }
+        } else if let Value::Int(v) = value
+            && self.options.iter().any(|s| s.id == *id && s.is_opacity())
+            && self
+                .options
+                .iter()
+                .any(|s| s.id == "subtitle.link" && s.value == Value::Bool(true))
+        {
+            return Ok(Some(
+                u8::try_from(*v).map_err(|_| "Opacity must be between 0 and 255.")?,
+            ));
+        }
+        Ok(None)
+    }
     fn choices<'a>(&'a self, row: &'a Setting) -> &'a [String] {
         if row.id.starts_with("media.") {
             &self.media_keys
@@ -259,6 +337,24 @@ impl Snapshot {
                     if t.kind == kind {
                         t.selected = t.id == id;
                     }
+                }
+            }
+            Change::ResetSubtitleStyle => {
+                for s in &mut self.options {
+                    if matches!(
+                        s.group.as_str(),
+                        "Subtitle colors"
+                            | "Subtitle font"
+                            | "Subtitle outline"
+                            | "Subtitle position"
+                    ) {
+                        s.value = s.default.clone();
+                    }
+                }
+            }
+            Change::SetSubtitleOpacity(n) => {
+                for s in self.options.iter_mut().filter(|s| s.is_opacity()) {
+                    s.value = Value::Int(n.into())
                 }
             }
             Change::Seek(_) | Change::OriginalOptions => {}
@@ -375,7 +471,13 @@ impl Store {
                 }
             }
         }
-        (self.handler)(change.clone(), cx)?;
+        if let Some(opacity) = self.snapshot.linked_opacity(&change)? {
+            let linked = Change::SetSubtitleOpacity(opacity);
+            (self.handler)(linked.clone(), cx)?;
+            self.snapshot.accept(linked);
+        } else if !matches!(&change,Change::Set{id,..} if id=="subtitle.link") {
+            (self.handler)(change.clone(), cx)?;
+        }
         self.snapshot.accept(change);
         cx.notify();
         Ok(())

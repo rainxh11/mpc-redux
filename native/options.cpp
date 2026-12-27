@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cwctype>
 void canopy_apply_audio();
+void canopy_watch_subtitles(bool enabled);
 
 namespace {
 struct Choice { int value; const wchar_t* label; };
@@ -249,7 +250,9 @@ extern "C" int32_t mpc_option_set(int32_t index, int32_t value) {
         else settings.WinLircClient.DisConnect();
     }
     auto frame = AfxGetMainFrame();
-    if (!wcsncmp(option->id, L"substyle.", 9)) {
+    if (!wcscmp(option->id, L"fAutoReloadExtSubtitles")) {
+        canopy_watch_subtitles(settings.fAutoReloadExtSubtitles);
+    } else if (!wcsncmp(option->id, L"substyle.", 9)) {
         frame->UpdateSubDefaultStyle();
     } else if (!wcscmp(option->group, L"Network")) {
         http::connectTimeout = settings.iNetworkTimeout * 1000;
@@ -323,6 +326,18 @@ extern "C" int32_t mpc_option_set_text(int32_t index, const wchar_t* value) {
         else if (!wcscmp(id, L"substyle.shadowDepth") && number >= 0 && number <= 100) style.shadowDepthX = style.shadowDepthY = number;
         else return 0;
     }
+    AfxGetMainFrame()->UpdateSubDefaultStyle();
+    return 1;
+}
+
+extern "C" int32_t mpc_reset_subtitle_style() {
+    AfxGetAppSettings().subdefstyle = factory_settings().subdefstyle;
+    AfxGetMainFrame()->UpdateSubDefaultStyle();
+    return 1;
+}
+
+extern "C" int32_t mpc_set_subtitle_opacity(uint8_t opacity) {
+    for (auto& alpha : AfxGetAppSettings().subdefstyle.alpha) alpha = 255 - opacity;
     AfxGetMainFrame()->UpdateSubDefaultStyle();
     return 1;
 }

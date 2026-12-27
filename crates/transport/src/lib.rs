@@ -49,6 +49,7 @@ pub struct Model {
     pub accent: u32, // 0xRRGGBB videoAccent
     pub ink: u32,    // videoInk
     pub scrim: u32,
+    pub hide_backdrop: bool,
     pub shortcuts: Vec<(Action, String)>, // optional overrides, empty string hides shortcut
     pub preview: Option<(u64, std::sync::Arc<gpui::RenderImage>)>, // exact target ms, optional
 }
@@ -356,15 +357,17 @@ fn header(m: &Model, l: Layout, offset: f32, scrubbing: bool, dispatch: &Dispatc
         .h(px(48.))
         .flex()
         .items_center()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w_full()
-                .h(px(if m.reduce_transparency { 48. } else { 88. }))
-                .bg(background),
-        );
+        .when(!m.hide_backdrop, |row| {
+            row.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(if m.reduce_transparency { 48. } else { 88. }))
+                    .bg(background),
+            )
+        });
     let mut name = div()
         .flex_1()
         .min_w_0()
@@ -428,7 +431,7 @@ fn footer(
         .top(px(l.height - h + offset))
         .w(px(l.width))
         .h(px(h))
-        .bg(fill);
+        .when(!m.hide_backdrop, |bar| bar.bg(fill));
     let duration = m.duration_ms.unwrap_or_default();
     footer = footer.child(
         div()

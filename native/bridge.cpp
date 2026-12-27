@@ -192,6 +192,18 @@ struct CanopyBridge {
         if (f->m_pDVS) { int old = 0, mul = 0, div = 0; if (FAILED(f->m_pDVS->get_SubtitleTiming(&old, &mul, &div)) || FAILED(f->m_pDVS->put_SubtitleTiming(ms, mul, div))) return 0; }
         f->SetSubtitleDelay(ms); return 1;
     }
+    static void watch_subtitles(bool enabled) {
+        auto f = frame();
+        if (!f || enabled == f->subChangeNotifyThread.joinable()) return;
+        if (enabled) {
+            f->m_EventSubChangeStopNotify.Reset();
+            f->subChangeNotifyThreadStart();
+        } else {
+            f->m_EventSubChangeRefreshNotify.Reset();
+            f->m_EventSubChangeStopNotify.Set();
+            f->subChangeNotifyThread.join();
+        }
+    }
     static void avoid_controls(int pixels) {
         static ISubStream* previous = nullptr;
         static int last = -1;
@@ -278,6 +290,7 @@ struct CanopyBridge {
     }
     static void* video() { auto f = frame(); return f ? f->m_wndView.GetSafeHwnd() : nullptr; }
 };
+void canopy_watch_subtitles(bool enabled) { CanopyBridge::watch_subtitles(enabled); }
 void canopy_apply_audio() { CanopyBridge::apply_audio(); }
 extern "C" {
 void mpc_preview_enabled(int enabled) { AfxGetAppSettings().fSmartSeek = enabled != 0; }
