@@ -18,11 +18,11 @@ try {
     & "$PSScriptRoot/native-build.ps1" -Jobs $Jobs -OverlayScript "$PSScriptRoot/overlay.ps1"
     $out = ".cache/native/MPC-BE-1.9.3/_bin/mpc-be_x64"
     New-Item -ItemType Directory -Force target/player | Out-Null
-    Copy-Item "$out/mpc-be64.exe" target/player/MPC-REDUX.exe -Force
-    $info = (Get-Item target/player/MPC-REDUX.exe).VersionInfo
+    $info = (Get-Item "$out/mpc-be64.exe").VersionInfo
     if ($info.ProductName -ne 'MPC-REDUX' -or $info.OriginalFilename -ne 'MPC-REDUX.exe') {
         throw 'Expected the MPC-REDUX version resources. Check the native overlay.'
     }
+    & "$PSScriptRoot/stage-player.ps1" -Binary "$out/mpc-be64.exe"
     Copy-Item MPC-BE-1.9.3/LICENSE.txt target/player/MPC-BE-LICENSE.txt
     foreach ($family in 'Geist','JetBrainsMono') {
         $licenses = "target/player/fonts/$family"
