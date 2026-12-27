@@ -4,6 +4,9 @@
 #include "bridge.h"
 #include "Misc.h"
 #include <deque>
+#include <algorithm>
+extern "C" void mpc_movie_size(int*, int*);
+static CRect startup, lastNormal;
 
 extern "C" int canopy_run();
 
@@ -16,6 +19,10 @@ int CMPlayerCApp::Run() {
     }
     // MFC returns the last dispatched wParam (often IDCANCEL after a dialog).
     // The GPUI event loop owns the process status. Always run profile cleanup.
+    if (!lastNormal.IsRectEmpty()) {
+        m_s.szLastWindowSize = lastNormal.Size();
+        m_s.ptLastWindowPos = lastNormal.TopLeft();
+    }
     ExitInstance();
     return status;
 }
@@ -28,6 +35,10 @@ BOOL canopy_queue(UINT command) {
 }
 
 static bool editing = false;
+extern "C" void mpc_hide_cursor(HWND ui) {
+    POINT point;
+    if (GetCursorPos(&point) && WindowFromPoint(point)==ui && GetForegroundWindow()==ui) SetCursor(nullptr);
+}
 static HWND chrome = nullptr;
 
 extern "C" int mpc_next_command() {
@@ -154,7 +165,109 @@ static LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
 
 // Clip the native frame to its video view. The transparent GPUI window
 // immediately above it is the sole visible caption and input surface.
-extern "C" void mpc_align(HWND ui, int visible) {
+// Persist the GPUI rectangle. The clipped video owner's dimensions include
+// the hidden caption, playlist, and toolbar and must never become the next size.
+
+static bool wasPlaying = false, wasFullscreen = false;
+static CSize movie;
+static void position_player(HWND ui, bool playing, bool fullscreen) {
+    auto& s = AfxGetAppSettings();
+    CRect rect;
+    GetWindowRect(ui, &rect);
+    if (rect.IsRectEmpty() || IsIconic(ui)) return;
+    bool initial = startup.IsRectEmpty();
+    bool transition = playing != wasPlaying;
+    if (initial) {
+        auto size = s.nStartupWindowMode == STARTUPWND_REMLAST ? s.szLastWindowSize :
+            s.nStartupWindowMode == STARTUPWND_SPECIFIED ? s.szSpecifiedWndSize : rect.Size();
+        if (size.cx <= 0 || size.cy <= 0) size = rect.Size();
+        CPoint pos = s.bRememberWindowPos ? s.ptLastWindowPos : rect.CenterPoint() - CSize(size.cx/2, size.cy/2);
+        CRect proposed(pos, size);
+        MONITORINFO m = {sizeof(m)};
+        GetMonitorInfoW(MonitorFromRect(&proposed, MONITOR_DEFAULTTONEAREST), &m);
+        CRect area(m.rcWork);
+        size.cx = std::clamp<LONG>(size.cx, 1L, area.Width());
+        size.cy = std::clamp<LONG>(size.cy, 1L, area.Height());
+        pos.x = std::clamp<LONG>(pos.x, area.left, area.right - size.cx);
+        pos.y = std::clamp<LONG>(pos.y, area.top, area.bottom - size.cy);
+        startup = CRect(pos,size);
+        if (startup != rect) {
+            SetWindowPos(ui,nullptr,pos.x,pos.y,size.cx,size.cy,SWP_NOZORDER|SWP_NOACTIVATE);
+            GetWindowRect(ui,&rect);
+        }
+        lastNormal = rect;
+    }
+    if (fullscreen && !wasFullscreen && s.strFullScreenMonitor != L"Current") {
+        MONITORINFOEXW target = {};
+        target.cbSize = sizeof(target);
+        EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR h,HDC,LPRECT,LPARAM data)->BOOL {
+            MONITORINFOEXW m = {};
+            m.cbSize = sizeof(m);
+            if (GetMonitorInfoW(h,&m) && AfxGetAppSettings().strFullScreenMonitor == m.szDevice) {
+                *reinterpret_cast<MONITORINFOEXW*>(data) = m;
+                return FALSE;
+            }
+            return TRUE;
+        },reinterpret_cast<LPARAM>(&target));
+        CRect monitor(target.rcMonitor);
+        if (!monitor.IsRectEmpty()) SetWindowPos(ui,nullptr,monitor.left,monitor.top,monitor.Width(),monitor.Height(),SWP_NOZORDER|SWP_NOACTIVATE);
+    }
+    if (transition) {
+        int w=0,h=0;
+        mpc_movie_size(&w,&h);
+        movie = CSize(w,h);
+    }
+    if (!fullscreen && !IsZoomed(ui)) {
+        if (transition && ((playing && s.nPlaybackWindowMode && movie.cx>0 && movie.cy>0)
+                           || (!playing && s.bResetWindowAfterClosingFile))) {
+            MONITORINFO m = {sizeof(m)};
+            GetMonitorInfoW(MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST), &m);
+            CRect area(m.rcWork);
+            CSize size = startup.Size();
+            if (playing) {
+                double scale = s.nAutoScaleFactor / 100.;
+                if (s.nPlaybackWindowMode == PLAYBACKWND_FITSCREEN || s.nPlaybackWindowMode == PLAYBACKWND_FITSCREENLARGER) {
+                    double factor = s.nAutoFitFactor==33 ? 1./3 : s.nAutoFitFactor==67 ? 2./3 : s.nAutoFitFactor/100.;
+                    scale = factor * std::min(double(area.Width())/movie.cx,double(area.Height())/movie.cy);
+                    if (s.nPlaybackWindowMode == PLAYBACKWND_FITSCREENLARGER) scale=std::min(1.,scale);
+                }
+                size = CSize(int(movie.cx*scale),int(movie.cy*scale));
+            }
+            size.cx = std::clamp<LONG>(size.cx,1L,area.Width());
+            size.cy = std::clamp<LONG>(size.cy,1L,area.Height());
+            auto center = rect.CenterPoint();
+            SetWindowPos(ui,nullptr,std::clamp<LONG>(center.x-size.cx/2,area.left,area.right-size.cx),
+                std::clamp<LONG>(center.y-size.cy/2,area.top,area.bottom-size.cy),size.cx,size.cy,SWP_NOACTIVATE|SWP_NOZORDER);
+            GetWindowRect(ui,&rect);
+        }
+        if (!wasFullscreen) lastNormal=rect;
+    }
+    wasFullscreen=fullscreen;
+    wasPlaying=playing;
+}
+
+static bool adjust_drag(HWND hwnd, UINT msg, WPARAM edge, LPARAM param) {
+    auto& s=AfxGetAppSettings();
+    CRect r(*reinterpret_cast<RECT*>(param));
+    if (msg==WM_MOVING && s.bSnapToDesktopEdges) {
+        MONITORINFO m={sizeof(m)};
+        GetMonitorInfoW(MonitorFromRect(&r,MONITOR_DEFAULTTONEAREST),&m);
+        int gap = MulDiv(10,GetDpiForWindow(hwnd),96);
+        auto delta=[gap](int a,int b) {return abs(a)<gap ? a : abs(b)<gap ? b : 0;};
+        r.OffsetRect(delta(m.rcWork.left-r.left,m.rcWork.right-r.right),
+                     delta(m.rcWork.top-r.top,m.rcWork.bottom-r.bottom));
+    } else if (msg==WM_SIZING && movie.cx>0 && movie.cy>0 &&
+               (s.bLimitWindowProportions != (GetKeyState(VK_CONTROL)<0))) {
+        if (edge==WMSZ_TOP || edge==WMSZ_BOTTOM) r.right = r.left+MulDiv(r.Height(),movie.cx,movie.cy);
+        else if (edge==WMSZ_TOPLEFT || edge==WMSZ_TOPRIGHT) r.top = r.bottom-MulDiv(r.Width(),movie.cy,movie.cx);
+        else r.bottom = r.top+MulDiv(r.Width(),movie.cy,movie.cx);
+    } else return false;
+    *reinterpret_cast<RECT*>(param)=r;
+    return true;
+}
+
+extern "C" void mpc_align(HWND ui, int visible, int fullscreen) {
+    position_player(ui, visible != 0, fullscreen != 0);
     HWND frame = static_cast<HWND>(mpc_frame_hwnd());
     HWND video = static_cast<HWND>(mpc_video_hwnd());
     if (!frame || !video || !IsWindow(ui)) return;
@@ -187,6 +300,7 @@ extern "C" void mpc_align(HWND ui, int visible) {
 }
 
 static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if ((msg == WM_MOVING || msg == WM_SIZING) && adjust_drag(hwnd,msg,w,l)) return TRUE;
     if (msg == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, input_proc, id);
         chrome = nullptr;

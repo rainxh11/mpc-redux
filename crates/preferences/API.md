@@ -7,6 +7,7 @@ pub fn open(store: Entity<Store>, cx: &mut App) -> anyhow::Result<()>
 pub fn open_page(store: Entity<Store>, page: Page, cx: &mut App) -> anyhow::Result<()>
 impl Store {
     pub fn new(path: PathBuf, snapshot: Snapshot, handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static) -> Self
+    pub fn with_reload(self, read: impl Fn() -> Snapshot + 'static) -> Self
     pub fn theme(&self) -> &Theme
     pub fn appearance(&self) -> &Appearance
     pub fn snapshot(&self) -> &Snapshot
@@ -27,7 +28,7 @@ pub struct Appearance {
     pub chapter_markers: bool, pub seek_previews: bool,
     pub reduce_motion: bool, pub reduce_transparency: bool,
 }
-pub enum Page { Appearance, Playback, Video, Audio, Subtitles, Chapters, Hotkeys, Advanced }
+pub enum Page { Appearance, Player, Playback, Video, Audio, Subtitles, Chapters, Hotkeys, Filters, Network, Devices, Advanced }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub options: Vec<Setting>, pub shortcuts: Vec<Shortcut>, pub media_keys: Vec<String>,
@@ -39,19 +40,24 @@ pub struct Setting {
     pub choices: Vec<String>, // Value::Choice is a zero-based index
     pub unavailable: Option<String>, // Some(reason) disables editing
 }
-pub enum Value { Bool(bool), Int(i64), Float(f64), Text(String), Choice(usize) }
+pub enum Value { Bool(bool), Int(i64), Float(f64), Text(String), Choice(usize), Action { confirm: bool } }
 pub struct Shortcut { pub id: String, pub label: String, pub key: String, pub default: String }
 pub struct Chapter { pub start_ms: u64, pub title: String }
 pub enum TrackKind { Audio, Subtitle }
 pub struct Track { pub kind: TrackKind, pub id: i32, pub label: String, pub selected: bool }
 pub enum Change {
-    OriginalOptions, // open the native property sheet on its owner thread
+    ResetBindings(Vec<String>),
+    FilterGroup { group: String, enabled: bool },
+    ResetSubtitleStyle,
+    SetSubtitleOpacity(u8),
     Set { id: String, value: Value },
     Bind { id: String, key: String, clear: Vec<String> },
     Seek(u64), // milliseconds
     SelectTrack { kind: TrackKind, id: i32 },
 }
 ```
+
+The player passes a reload callback to refresh dependent controls after dynamic edits. Native group paths use a spaced chevron (for example, `Mouse › Wheel up`) to nest repeated controls beneath a single section. The GPUI window owns all top-level settings navigation.
 
 All data types are Clone + Debug + PartialEq. Page and TrackKind are Copy + Eq. IDs must be unique in each collection (track IDs per kind). Shortcut keys use GPUI keystroke strings such as `ctrl-o`, `space`, `alt-shift-f2`, or empty for unbound. Bind applies the new key and clears conflicting command IDs in the same operation. Parent validates numeric ranges, persists runtime changes and supplies a subtitle off track if supported. Appearance writes are internal.
 

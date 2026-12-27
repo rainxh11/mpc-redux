@@ -6,8 +6,11 @@ $app = Join-Path $Source 'src/apps/mplayerc'
 if ((Resolve-Path $app).Path -eq (Resolve-Path $original).Path) { throw 'Build in a copy of the upstream archive.' }
 function Write-OverlayFile($name, $value) {
     $path = Join-Path $app $name
-    if (!(Test-Path $path) -or [IO.File]::ReadAllText($path) -cne $value) {
-        [IO.File]::WriteAllText($path, $value, [Text.UTF8Encoding]::new($false))
+    # MSVC otherwise interprets the nested section delimiter in the system ANSI code page.
+    $bom = $name -like 'catalog*.cpp'
+    if (!(Test-Path $path) -or [IO.File]::ReadAllText($path) -cne $value -or
+        ($bom -and [IO.File]::ReadAllBytes($path)[0] -ne 0xef)) {
+        [IO.File]::WriteAllText($path, $value, [Text.UTF8Encoding]::new($bom))
     }
 }
 & "$PSScriptRoot/identity.ps1" -Root $root -App $app -Original $original
@@ -43,13 +46,14 @@ $cpp = $cpp.Replace('ShutDown(2);', "m_nStatus = DISCONNECTED;`n    ShutDown(2);
 # The elevated formats command also uses the GPUI settings window.
 $cpp = $cpp -replace '(?s)if \(m_s.nCLSwitches & CLSW_ADMINOPTION\) \{.*?\r?\n\t\}', @'
 if (m_s.nCLSwitches & CLSW_ADMINOPTION) {
-        m_bRunAdmin = true;
+        // Save the full profile because all settings are editable in GPUI.
         m_s.nCLSwitches |= CLSW_NEW;
         extern BOOL canopy_queue(UINT);
         canopy_queue(0x10000);
     }
 '@
 if ($cpp.Contains('CPPageSheet options(')) { throw 'Unexpected legacy options entry point' }
+$cpp = $cpp -replace '(?s)void CMPlayerCApp::OnAppAbout\(\).*?\r?\n\}', "void CMPlayerCApp::OnAppAbout() { extern BOOL canopy_queue(UINT); canopy_queue(ID_APP_ABOUT); }"
 Write-OverlayFile 'mplayerc.cpp' $cpp
 $video = [IO.File]::ReadAllText("$original/PPageVideo.cpp")
 Write-OverlayFile 'PPageVideo.cpp' ($video + "`nHRESULT canopy_renderer(int type) { return IsRendererAvailable(type); }`n")

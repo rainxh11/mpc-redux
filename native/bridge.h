@@ -18,6 +18,7 @@ typedef struct mpc_snapshot {
     int32_t subtitle_delay_ms;
     int32_t volume_step, launch_fullscreen, exit_focus, exit_end;
     int32_t pause_minimized, prevent_minimize, show_bars;
+    int32_t timeout, title_style, seek_style, tooltip, tooltip_position, preview_size, online_preview, hide_cursor;
 } mpc_snapshot;
 void mpc_preview_enabled(int enabled);
 int mpc_preview_seek(int64_t ms);

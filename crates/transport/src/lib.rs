@@ -44,6 +44,9 @@ pub struct Model {
     pub availability: Vec<(f64, f64)>, // normalized start and end, 0..=1
     pub chapter_markers: bool,
     pub seek_previews: bool,
+    pub hide_tooltip: bool,
+    pub tooltip_below: bool,
+    pub preview_percent: i32,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
     pub accent: u32, // 0xRRGGBB videoAccent

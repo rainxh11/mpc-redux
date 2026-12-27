@@ -56,6 +56,10 @@ pub(super) fn render(
 ) -> Option<Div> {
     let mut s = shared.borrow_mut();
     let dragging = s.dragging == Some(Track::Time);
+    if m.hide_tooltip && !dragging && !m.seek_previews {
+        request(&mut s, None, now, window, dispatch);
+        return None;
+    }
     let (target, alpha) = if dragging {
         (s.target, 1.)
     } else if let Some((at, started)) = s.hover {
@@ -93,7 +97,16 @@ pub(super) fn render(
     let label = clock(target, duration);
     let chip_width = (Type::PreviewTime.width(window, &label).ceil() + 16.).max(56.);
     let accent = rgb(m.accent);
-    let width = if frame.is_some() { 160. } else { chip_width };
+    if m.hide_tooltip && !dragging && frame.is_none() {
+        return None;
+    }
+    let width = if frame.is_none() {
+        chip_width
+    } else if m.preview_percent == 0 {
+        160.
+    } else {
+        (l.width * m.preview_percent as f32 / 100.).clamp(100., (l.height * 0.65).clamp(100., 320.))
+    };
     let x = l.inset + l.rail_width() * fraction(target, duration) as f32;
     let (left, caret) = anchor(l.width, x, width);
     let chip = div()
@@ -138,8 +151,8 @@ pub(super) fn render(
         stack = stack.child(
             div()
                 .relative()
-                .w(px(160.))
-                .h(px(90.))
+                .w(px(width))
+                .h(px(width * 9. / 16.))
                 .rounded(px(12.))
                 .bg(rgb(m.scrim))
                 .overflow_hidden()
@@ -157,16 +170,18 @@ pub(super) fn render(
                         .border(px(1.5))
                         .border_color(accent),
                 )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom(px(5.))
-                        .left_0()
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(chip),
-                ),
+                .when(!m.hide_tooltip || dragging, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(5.))
+                            .left_0()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .child(chip),
+                    )
+                }),
         );
     } else {
         stack = stack.child(chip);
@@ -196,7 +211,14 @@ pub(super) fn render(
         Type::Speed.width(window, &m.transfer)
     };
     let gap = readout_gap(l.width, l.inset, left, width, readout_width, transfer_width);
-    let height = if frame.is_some() { 90. } else { 24. };
+    if m.tooltip_below && frame.is_none() && l.track > 36. && title.is_none() {
+        return Some(stack.top(px(l.height - l.track + 8.)));
+    }
+    let height = if frame.is_some() {
+        width * 9. / 16.
+    } else {
+        24.
+    };
     Some(
         stack
             .top(px(l.height - l.track - gap - height))

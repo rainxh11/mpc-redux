@@ -61,6 +61,7 @@ struct Player {
     state: State,
     source: String,
     title: String,
+    display_title: String,
     generation: u64,
     chapters: Vec<(u64, String)>,
     entries: Vec<Entry>,
@@ -119,6 +120,7 @@ impl Player {
             state: State::default(),
             source: String::new(),
             title: APP_NAME.into(),
+            display_title: APP_NAME.into(),
             generation: 0,
             chapters: vec![],
             entries: vec![],
@@ -145,9 +147,10 @@ impl Player {
             hidden: false,
             was_active: true,
         };
-        if let Some(source) = std::env::args()
-            .skip(1)
-            .find(|s| !s.starts_with(['/', '-']))
+        if !std::env::args().any(|a| a.eq_ignore_ascii_case("/adminoption"))
+            && let Some(source) = std::env::args()
+                .skip(1)
+                .find(|s| !s.starts_with(['/', '-']))
         {
             player.open(source);
         }
@@ -219,6 +222,7 @@ impl Player {
         self.chapters.clear();
         self.tracks.clear();
         self.local.clear();
+        self.display_title.clone_from(&title);
         self.title = title;
         self.message.clear();
         self.error.clear();
@@ -375,8 +379,37 @@ impl Player {
         {
             w.toggle_fullscreen()
         }
-        self.services.engine.sync(loaded, self.panel == Panel::Link);
-        if loaded && (self.state.load != 2 || self.awaiting.is_some()) {
+        self.services
+            .engine
+            .sync(loaded, self.panel == Panel::Link, w.is_fullscreen());
+        let opened = loaded && (self.state.load != 2 || self.awaiting.is_some());
+        if opened
+            || loaded
+                && (next.title_style != self.state.title_style
+                    || next.seek_style != self.state.seek_style)
+        {
+            // Keep the selected name for loopback streams. The native graph only sees a private endpoint.
+            let bar = |style, seek| {
+                if style == 0 {
+                    String::new()
+                } else if self.selected.is_some()
+                    || media::http(&self.source)
+                    || media::is_torrent(&self.source)
+                {
+                    self.title.clone()
+                } else {
+                    self.services.engine.bar(seek)
+                }
+            };
+            let title = bar(next.title_style, false);
+            self.display_title = bar(next.seek_style, true);
+            if title.is_empty() {
+                w.set_window_title(APP_NAME)
+            } else {
+                w.set_window_title(&format!("{title} · {APP_NAME}"))
+            }
+        }
+        if opened {
             if next.launch_fullscreen != 0 && !w.is_fullscreen() {
                 w.toggle_fullscreen()
             }
@@ -390,7 +423,7 @@ impl Player {
                 .map(|c| (c.start_ms, c.title))
                 .collect();
             self.refresh(false, cx);
-            w.set_window_title(&format!("{} · {APP_NAME}", self.title));
+
             dirty = true;
         } else if let Some(since) = self.awaiting {
             if next.load == 0 && since.elapsed() > Duration::from_millis(800) {
@@ -417,14 +450,21 @@ impl Player {
             self.pending_click = None;
             self.mouse_command(1, Modifiers::default(), w, cx);
         }
+        let idle = match (w.is_fullscreen(), next.timeout) {
+            (true, -1) => false,
+            (true, n) if n > 0 => self.last_input.elapsed() >= Duration::from_secs(n as u64),
+            _ => self.last_input.elapsed() >= Duration::from_millis(2200),
+        };
         let hide = self.force_hide
             || next.play == 2
                 && self.panel == Panel::None
                 && self.error.is_empty()
                 && self.message.is_empty()
                 && !self.overlay.busy()
-                && (w.is_fullscreen() && next.show_bars == 0
-                    || self.last_input.elapsed() >= Duration::from_millis(2200));
+                && (w.is_fullscreen() && next.show_bars == 0 || idle);
+        if hide && (w.is_fullscreen() || next.hide_cursor != 0) && active {
+            self.services.engine.hide_cursor();
+        }
         let clearance = if hide || !loaded {
             0.
         } else if w.viewport_size().height < px(320.) {
@@ -458,9 +498,11 @@ impl Player {
     }
     fn show(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
         self.panel = panel;
-        self.services
-            .engine
-            .sync(self.state.load == 2, panel == Panel::Link);
+        self.services.engine.sync(
+            self.state.load == 2,
+            panel == Panel::Link,
+            w.is_fullscreen(),
+        );
         if panel == Panel::Link {
             self.link.update(cx, |i, cx| i.reset(String::new(), cx));
             w.focus(&self.link.read(cx).focus.clone(), cx);
@@ -530,6 +572,7 @@ impl Player {
             }
             830 | 831 => Command::Ui(Action::Fullscreen),
             815 => Command::Ui(Action::Settings),
+            0xe140 => Command::About,
             1160 => Command::Page(Page::Audio),
             1170 => Command::Page(Page::Subtitles),
             0x10000 => Command::Page(Page::Player),
@@ -648,6 +691,7 @@ impl Player {
                 self.notice = None;
                 self.saved = None;
                 self.title = APP_NAME.into();
+                self.display_title = APP_NAME.into();
                 w.set_window_title(APP_NAME);
                 self.generation += 1;
             }

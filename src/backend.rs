@@ -25,6 +25,14 @@ pub struct State {
     pub pause_minimized: i32,
     pub prevent_minimize: i32,
     pub show_bars: i32,
+    pub timeout: i32,
+    pub title_style: i32,
+    pub seek_style: i32,
+    pub tooltip: i32,
+    pub tooltip_position: i32,
+    pub preview_size: i32,
+    pub online_preview: i32,
+    pub hide_cursor: i32,
 }
 #[derive(Default)]
 #[repr(C)]
@@ -65,8 +73,10 @@ unsafe extern "C" {
     fn mpc_audio_track(i: i32, b: *mut u16, n: usize, on: *mut i32) -> i32;
     fn mpc_chapter_count() -> i32;
     fn mpc_chapter(i: i32, ms: *mut i64, b: *mut u16, n: usize) -> i32;
+    fn mpc_hide_cursor(hwnd: *mut c_void);
     fn mpc_attach(hwnd: *mut c_void) -> i32;
-    fn mpc_align(hwnd: *mut c_void, visible: i32);
+    fn mpc_align(hwnd: *mut c_void, visible: i32, fullscreen: i32);
+    fn mpc_bar(seek: i32, out: *mut u16, size: usize) -> i32;
     fn mpc_editing(active: i32);
     fn mpc_next_command() -> i32;
     fn mpc_key(i: i32, key: *mut i32, original: *mut i32, name: *mut u16, n: usize) -> i32;
@@ -168,11 +178,17 @@ impl Backend {
     pub fn downloads(&self) -> crate::settings::Downloads {
         self.1.borrow().clone()
     }
-    pub fn sync(&self, visible: bool, editing: bool) {
+    pub fn hide_cursor(&self) {
+        unsafe { mpc_hide_cursor(self.0) }
+    }
+    pub fn bar(&self, seek: bool) -> String {
+        unsafe { text(|b, n| mpc_bar(seek.into(), b, n)) }
+    }
+    pub fn sync(&self, visible: bool, editing: bool, fullscreen: bool) {
         // SAFETY: accessed only by Player on its owner thread, before window destruction.
         unsafe {
             mpc_editing(editing.into());
-            mpc_align(self.0, visible.into())
+            mpc_align(self.0, visible.into(), fullscreen.into())
         }
     }
     pub fn next(&self) -> i32 {

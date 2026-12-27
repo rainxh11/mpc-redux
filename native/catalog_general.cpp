@@ -47,7 +47,7 @@ void catalog_general(Catalog& c)
         {L"None", L"File name", L"Title", L"Full path"}, [&s, f](int v) { s.iTitleBarTextStyle = v; CatalogGeneral::title(f); return CString(); });
     c.choice(L"general.seektext", L"Seek bar text", s.iSeekBarTextStyle, d.iSeekBarTextStyle,
         {L"None", L"File name", L"Title", L"Full path"}, [&s](int v) { s.iSeekBarTextStyle = v; return CString(); });
-    c.toggle(L"general.tray", L"Show tray icon", s.bTrayIcon, d.bTrayIcon, [&s](bool v) { s.bTrayIcon = v; return CString(); });
+    c.toggle(L"general.tray", L"Show tray icon", s.bTrayIcon, d.bTrayIcon, [&s,f](bool v) { s.bTrayIcon = v; if(f) f->ShowTrayIcon(v); return CString(); });
     c.toggle(L"general.priority", L"Above normal process priority", s.dwPriority != NORMAL_PRIORITY_CLASS, d.dwPriority != NORMAL_PRIORITY_CLASS, [&s](bool v) {
         DWORD priority = v ? ABOVE_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS;
         if (!SetPriorityClass(GetCurrentProcess(), priority)) return CString(L"Could not change process priority.");
@@ -116,8 +116,8 @@ void catalog_general(Catalog& c)
     COLOR_ROW(L"osdgradient1", "OSD gradient start", clrGrad1ABGR);
     COLOR_ROW(L"osdgradient2", "OSD gradient end", clrGrad2ABGR);
     c.group = L"Window size";
-    NUM_ROW(L"width", "Specified window width", szSpecifiedWndSize.cx, 1, 32767);
-    NUM_ROW(L"height", "Specified window height", szSpecifiedWndSize.cy, 1, 32767);
+    NUM_ROW(L"width", "Specified window width", szSpecifiedWndSize.cx, 300, 3840);
+    NUM_ROW(L"height", "Specified window height", szSpecifiedWndSize.cy, 200, 2160);
     c.choice(L"general.scale", L"Video scale", s.nAutoScaleFactor == 50 ? 0 : s.nAutoScaleFactor == 200 ? 2 : 1, d.nAutoScaleFactor == 50 ? 0 : d.nAutoScaleFactor == 200 ? 2 : 1,
         {L"50%", L"100%", L"200%"}, [&s](int v) { static const int scales[] = {50, 100, 200}; s.nAutoScaleFactor = scales[v]; return CString(); });
     c.group = L"Advanced";

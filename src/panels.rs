@@ -510,7 +510,7 @@ impl Render for Player {
         let fullscreen = w.is_fullscreen();
         let maximized = w.is_maximized();
         let model = Model {
-            title: self.title.clone(),
+            title: self.display_title.clone(),
             generation: self.generation,
             visible: !self.hidden,
             loaded,
@@ -557,7 +557,12 @@ impl Render for Player {
             availability: self.availability.clone(),
             transfer: self.transfer.clone(),
             chapter_markers: appearance.chapter_markers,
-            seek_previews: appearance.seek_previews,
+            seek_previews: appearance.seek_previews
+                && (self.state.online_preview != 0
+                    || !(media::http(&self.source) || media::is_torrent(&self.source))),
+            hide_tooltip: self.state.tooltip == 0,
+            tooltip_below: self.state.tooltip_position != 0,
+            preview_percent: self.state.preview_size,
             preview: self.preview.clone(),
             reduce_motion: appearance.reduce_motion,
             reduce_transparency: appearance.reduce_transparency,

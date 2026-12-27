@@ -17,6 +17,15 @@ struct CanopyBridge {
         CWnd* wnd = AfxGetMainWnd();
         return wnd && ::IsWindow(wnd->GetSafeHwnd()) ? DYNAMIC_DOWNCAST(CMainFrame, wnd) : nullptr;
     }
+    static CSize movie_size() {
+        auto f = frame();
+        return loaded(f) && !f->m_bAudioOnly ? f->GetVideoSize() : CSize(0,0);
+    }
+    static int bar(bool seek, wchar_t* out, size_t cap) {
+        auto f=frame();
+        auto& s=AfxGetAppSettings();
+        return loaded(f) && copy(f->GetTextForBar(seek ? s.iSeekBarTextStyle : s.iTitleBarTextStyle),out,cap);
+    }
     static int hold(bool start, int flags) {
         auto f = frame();
         if (!f) return 0;
@@ -136,6 +145,14 @@ struct CanopyBridge {
         auto f = frame(); if (!f || !s) return 0;
         *s = {}; s->load_state = f->m_eMediaLoadState; s->play_state = -1;
         const auto& settings = AfxGetAppSettings();
+        s->timeout = settings.nShowBarsWhenFullScreenTimeOut;
+        s->title_style = settings.iTitleBarTextStyle;
+        s->seek_style = settings.iSeekBarTextStyle;
+        s->tooltip = settings.fUseTimeTooltip;
+        s->tooltip_position = settings.nTimeTooltipPosition;
+        s->preview_size = settings.iSmartSeekSize;
+        s->online_preview = settings.bSmartSeekOnline;
+        s->hide_cursor = settings.bHideWindowedMousePointer;
         s->volume_step = settings.nVolumeStep;
         s->launch_fullscreen = settings.fLaunchfullscreen && !f->m_bAudioOnly;
         s->exit_focus = settings.fExitFullScreenAtFocusLost;
@@ -316,6 +333,11 @@ struct CanopyBridge {
     }
     static void* video() { auto f = frame(); return f ? f->m_wndView.GetSafeHwnd() : nullptr; }
 };
+extern "C" void mpc_movie_size(int* x, int* y) {
+    auto size=CanopyBridge::movie_size();
+    *x=size.cx; *y=size.cy;
+}
+extern "C" int mpc_bar(int seek, wchar_t* out, size_t cap) {return CanopyBridge::bar(seek != 0,out,cap);}
 extern "C" int mpc_hold(int start, int flags) { return CanopyBridge::hold(start != 0, flags); }
 void canopy_apply_option(const wchar_t* id) { CanopyBridge::apply(id); }
 void canopy_watch_subtitles(bool enabled) { CanopyBridge::watch_subtitles(enabled); }

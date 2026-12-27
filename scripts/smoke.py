@@ -57,8 +57,41 @@ def dimensions(hwnd):
     return rect.right, rect.bottom
 
 
-def run_player(folder, source, timeout=20, remote=None):
+def verify_settings(path):
+    # Read actual descriptors from the statically linked Windows app, so source
+    # encoding and native-side enumeration are covered as well as the UI.
+    rows = [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines()]
+    assert all(len(row) == 5 for row in rows)
+    assert len({row[1] for row in rows}) == len(rows), "Duplicate setting IDs"
+    assert all(row[1] != "catalog.retry" for row in rows)
+    pages = {
+        "Player": ["Player", "Formats", "Mouse", "Logo", "Interface", "On-screen display", "Window size", "History"],
+        "Playback": ["Playback", "DVD", "Downloads"],
+        "Network": ["Network", "Web server", "Online video"],
+        "Video": ["Video", "Fullscreen", "Frame synchronization", "Color correction"],
+        "Audio": ["Audio", "Processing"],
+        "Subtitles": ["Subtitles", "Rendering", "Subtitle font", "Subtitle colors", "Subtitle outline", "Subtitle position"],
+        "Devices": ["Capture"],
+        "Filters": ["Source filters", "Video decoders", "Audio decoders", "Internal filters", "External filters", "Filter priority"],
+        "Hotkeys": ["WinLIRC", "Media keys"],
+        "Advanced": ["Advanced"],
+    }
+    for page, groups in pages.items():
+        actual = {group for p, _, group, _, _ in rows if p == page}
+        assert set(groups) <= actual, (page, set(groups) - actual)
+    assert all(group == "Advanced" for page, _, group, _, _ in rows if page == "Advanced")
+    assert len([r for r in rows if r[2]=="Mouse" and int(r[4])>100]) == 28
+    assert len([r for r in rows if r[2]=="On-screen display"]) >= 12
+    assert {"Font family", "Font weight", "Font size", "Font character set", "Primary color",
+            "Outline color", "Default text encoding"} <= {r[3] for r in rows if r[0]=="Subtitles"}
+    return len(rows)
+
+
+def run_player(folder, source, timeout=20, remote=None, mouse=False):
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
+    report = folder / "settings.tsv"
+    report.unlink(missing_ok=True)
+    env["MPC_REDUX_SETTINGS_REPORT"] = str(report)
     proc = subprocess.Popen([str(folder / "MPC-REDUX.exe"), "/new", str(source)], cwd=folder, env=env)
     try:
         def playing():
@@ -96,8 +129,18 @@ def run_player(folder, source, timeout=20, remote=None):
         time.sleep(0.4)
         USER.PostMessageW(hwnd, 0x100, 13, 1)
         wait_for(lambda: dimensions(hwnd) == original)
-        USER.PostMessageW(hwnd, 0x100, 0x60 if remote else 79, 1)  # Keypad 0 or O
+        if mouse:
+            rect = win.RECT()
+            USER.GetWindowRect(hwnd, ctypes.byref(rect))
+            assert (rect.right-rect.left, rect.bottom-rect.top)==(900,560), rect
+            center = original[0]//2 + ((original[1]//2)<<16)
+            USER.PostMessageW(hwnd, 0x207, 16, center)
+            USER.PostMessageW(hwnd, 0x208, 0, center)
+        else:
+            USER.PostMessageW(hwnd, 0x100, 0x60 if remote else 79, 1)  # Keypad 0 or O
         settings = wait_for(lambda: next((h for h, _, title in windows(proc.pid) if title == "Settings"), None))
+        assert not any(title=="Options" for _,_,title in windows(proc.pid))
+        verify_settings(report)
         USER.PostMessageW(settings, 16, 0, 0)
         wait_for(lambda: not USER.IsWindow(settings))
         USER.PostMessageW(hwnd, 16, 0, 0)
@@ -180,7 +223,11 @@ def main():
             run_player(folder, clip, remote=remote)
             print("WinLIRC, repeat, media key, keypad and accelerator profile restart passed")
         profile.write_text(initial, encoding="utf-16")
-        print("Local video, Enter fullscreen and restore, Settings and clean exit passed")
+        profile.write_text(initial + "[Settings]\nWindowModeStartup=2\nSpecifiedWindowSize=900;560\n"
+                           "[Mouse]\nButtonMiddle=815;0;0;0\n", encoding="utf-16")
+        run_player(folder, clip, mouse=True)
+        print(f"Local video, Enter fullscreen and restore, mouse, {verify_settings(folder / 'settings.tsv')} settings and clean exit passed")
+        profile.write_text(initial, encoding="utf-16")
         for ranged in (True, False):
             check_http(folder, clip, ranged)
         if args.sample:
