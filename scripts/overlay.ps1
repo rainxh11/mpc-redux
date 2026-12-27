@@ -5,6 +5,11 @@ $original = Join-Path $root 'MPC-BE-1.9.3/src/apps/mplayerc'
 $app = Join-Path $Source 'src/apps/mplayerc'
 if ((Resolve-Path $app).Path -eq (Resolve-Path $original).Path) { throw 'Build in a copy of the upstream archive.' }
 function Write-OverlayFile($name, $value) {
+    if ($name -in @('mplayerc.cpp','MainFrm.cpp','PlayerPlaylistBar.cpp','PlayerCaptureDialog.cpp',
+                     'PlayerSubresyncBar.cpp','PlayerYtDlp.cpp','UpdateChecker.cpp','FGManager.cpp','FGManagerBDA.cpp')) {
+        $value = $value -replace '(?i)(#include "stdafx\.h")', ('$1' + "`n#include ""alerts.h""")
+        $value = $value -replace '\bAfxMessageBox\(', 'canopy_notice(' -replace '\bMessageBoxW\(', 'canopy_message('
+    }
     $path = Join-Path $app $name
     # MSVC otherwise interprets the nested section delimiter in the system ANSI code page.
     $bom = $name -like 'catalog*.cpp'
@@ -13,11 +18,14 @@ function Write-OverlayFile($name, $value) {
         [IO.File]::WriteAllText($path, $value, [Text.UTF8Encoding]::new($bom))
     }
 }
+foreach ($name in 'PlayerCaptureDialog.cpp','PlayerYtDlp.cpp','UpdateChecker.cpp','FGManager.cpp') {
+    Write-OverlayFile $name ([IO.File]::ReadAllText("$original/$name"))
+}
 & "$PSScriptRoot/identity.ps1" -Root $root -App $app -Original $original
 $catalog = @(Get-ChildItem "$root/native/catalog*.cpp" -File | ForEach-Object { $_.Name })
-$adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp','track_styles.cpp','pan_scan.cpp','tuner.cpp','graph_reports.cpp','active_filters.cpp')
+$adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp','track_styles.cpp','pan_scan.cpp','tuner.cpp','graph_reports.cpp','active_filters.cpp','alerts.cpp','save_copy.cpp','open_media.cpp')
 Write-OverlayFile 'active_filters.h' ([IO.File]::ReadAllText("$root/native/active_filters.h"))
-foreach ($name in @('host.cpp','bridge.h','bridge.cpp','options.h','options.cpp','catalog.h') + $catalog + $adapters) {
+foreach ($name in @('host.cpp','alerts.h','bridge.h','bridge.cpp','options.h','options.cpp','catalog.h') + $catalog + $adapters) {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
 }
 # Use the exact labels and enum indices compiled by the upstream filter page.
@@ -57,7 +65,7 @@ foreach ($page in 'PPageFileInfoDetails','PPageFileInfoClip','PPageFileInfoRes')
     Write-OverlayFile "$page.h" ($header.Replace($macro, "$macro`n    friend struct CanopyFileInfo;"))
 }
 $header = [IO.File]::ReadAllText("$original/MainFrm.h")
-$header = $header.Replace('DECLARE_DYNAMIC(CMainFrame)', 'DECLARE_DYNAMIC(CMainFrame) friend struct CanopyFileInfo; friend struct CanopyLibrary; friend struct CanopyTrackStyles; friend struct CanopyTuner; friend struct CanopyPanScan; friend struct ActiveFilters;')
+$header = $header.Replace('DECLARE_DYNAMIC(CMainFrame)', 'DECLARE_DYNAMIC(CMainFrame) friend struct CanopyFileInfo; friend struct CanopyLibrary; friend struct CanopyTrackStyles; friend struct CanopyTuner; friend struct CanopyPanScan; friend struct ActiveFilters; friend struct CanopyThumbnails; friend struct CanopySaveCopy; friend struct CanopySaveSubtitle; friend struct CanopyOpenMedia;')
 Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge; friend struct CanopyCues; friend struct CanopyShaders; friend struct CanopyCapture; friend struct CatalogGeneral; friend void catalog_general(struct Catalog&); friend struct CatalogAV; friend void catalog_av(struct Catalog&); friend void catalog_network(struct Catalog&);')
 $header = [IO.File]::ReadAllText("$original/mplayerc.h")
 Write-OverlayFile 'mplayerc.h' ($header.Replace('virtual BOOL InitInstance();','virtual BOOL InitInstance(); virtual int Run() override;'))
@@ -79,6 +87,8 @@ if (m_s.nCLSwitches & CLSW_ADMINOPTION) {
 '@
 if ($cpp.Contains('CPPageSheet options(')) { throw 'Unexpected legacy options entry point' }
 $cpp = $cpp -replace '(?s)void CMPlayerCApp::OnAppAbout\(\).*?\r?\n\}', "void CMPlayerCApp::OnAppAbout() { extern BOOL canopy_queue(UINT); canopy_queue(ID_APP_ABOUT); }"
+$cpp = & "$PSScriptRoot/overlay-help.ps1" -Cpp $cpp -Original $original -App $app -Root $root
+$cpp = $cpp -replace '(BOOL CMPlayerCApp::InitInstance\(\)\s*\{)', '$1 canopy_check_alert(m_lpCmdLine);'
 Write-OverlayFile 'mplayerc.cpp' $cpp
 $video = [IO.File]::ReadAllText("$original/PPageVideo.cpp")
 Write-OverlayFile 'PPageVideo.cpp' ($video + "`nHRESULT canopy_renderer(int type) { return IsRendererAvailable(type); }`n")
@@ -135,7 +145,13 @@ void CMainFrame::ShowOptions(int idPage)
 if ($main.Contains('CPPageSheet options(')) { throw 'Unexpected legacy options entry point' }
 # The native command map also receives WM_COMMAND, web and remote inputs.
 # Use the same GPUI path as the configurable keyboard table.
+foreach ($name in 'save-copy','thumbnails','save-subtitle') {
+    $main = & "$PSScriptRoot/overlay-$name.ps1" -Main $main -Original $original -App $app -Root $root
+}
 $routes = @{
+    OnFileSaveImage = 'ID_FILE_SAVE_IMAGE'
+    OnFileSaveThumbnails = 'ID_FILE_SAVE_THUMBNAILS'
+    OnMenuAfterPlayback = 'ID_MENU_AFTERPLAYBACK'
     OnMenuFilters = 'ID_MENU_FILTERS'
     OnMenuPlayerShort = 'ID_MENU_PLAYER_SHORT'
     OnMenuPlayerLong = 'ID_MENU_PLAYER_LONG'
@@ -209,6 +225,10 @@ $playlist = $playlist.Replace('sCurrentPath = pli.m_fi.GetPath();','sCurrentPath
 $playlist = $playlist -replace '(?s)case M_MEDIAINFO:\s*\{.*?\}\s*break;', 'case M_MEDIAINFO: { extern BOOL canopy_queue(UINT); if (canopyItem < 0x40000000) canopy_queue(0x40000000 | canopyItem); } break;'
 Write-OverlayFile 'PlayerPlaylistBar.cpp' $playlist
 Write-OverlayFile 'session_library.inc' ([IO.File]::ReadAllText("$root/native/session_library.inc"))
+# Reuse MPC's checked-state logic for both groups of After playback actions.
+$after = [regex]::Match($main, '(?s)void CMainFrame::OnUpdateAfterplayback\(CCmdUI\* pCmdUI\)\s*\{.*?\r?\n\}').Value
+if (!$after.Contains('SetMenuRadioCheck(pCmdUI, bChecked);')) { throw 'Missing native playback completion checks' }
+$main += "`n" + $after.Replace('void CMainFrame::OnUpdateAfterplayback(CCmdUI* pCmdUI)', 'extern "C" int mpc_after_playback_checked(UINT id)').Replace('pCmdUI->m_nID','id').Replace('SetMenuRadioCheck(pCmdUI, bChecked);','return bChecked;')
 Write-OverlayFile 'MainFrm.cpp' $main
 # Keep the original status messages below the GPUI title.
 $osd = [IO.File]::ReadAllText("$original/OSD.cpp")
@@ -217,7 +237,7 @@ $osd = $osd.Replace('m_MainWndRect.top + 10, rectMessages.Width()', 'm_MainWndRe
 Write-OverlayFile 'OSD.cpp' $osd
 $project = [IO.File]::ReadAllText("$original/mpc-be.vcxproj")
 $project = $project.Replace('<ClCompile Include="AboutDlg.cpp" />','<ClCompile Include="host.cpp" /><ClCompile Include="bridge.cpp" /><ClCompile Include="options.cpp" /><ClCompile Include="AboutDlg.cpp" />')
-foreach ($dialog in 'MediaTypesDlg','TunerScanDlg','ShaderCombineDlg','PnSPresetsDlg','FavoriteAddDlg','HistoryDlg','PPageFileInfoSheet') {
+foreach ($dialog in 'MediaTypesDlg','TunerScanDlg','ShaderCombineDlg','PnSPresetsDlg','FavoriteAddDlg','HistoryDlg','PPageFileInfoSheet','CmdLineHelpDlg','SaveTaskDlg','SaveFFmpegDialog','ThumbsTaskDlg','SaveImageDialog','OpenDlg') {
     $project = $project.Replace('<ClCompile Include="' + $dialog + '.cpp" />','')
 }
 $entries = ($catalog + $adapters | ForEach-Object { '<ClCompile Include="' + $_ + '" />' }) -join ''

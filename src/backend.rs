@@ -62,6 +62,7 @@ unsafe extern "C" {
         visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, *const u16),
     );
     fn mpc_play_item(id: u32) -> i32;
+    fn mpc_after_playback_checked(id: u32) -> i32;
     fn mpc_item_path(id: u32, b: *mut u16, n: usize) -> i32;
     fn mpc_get_path(b: *mut u16, n: usize) -> i32;
     fn mpc_open(path: *const u16) -> i32;
@@ -295,6 +296,9 @@ impl Backend {
     }
     pub fn play_item(&self, id: u32) -> bool {
         unsafe { mpc_play_item(id) != 0 }
+    }
+    pub fn after_playback_checked(&self, id: u32) -> bool {
+        unsafe { mpc_after_playback_checked(id) != 0 }
     }
     pub fn item_path(&self, id: u32) -> String {
         text(|b, n| unsafe { mpc_item_path(id, b, n) })

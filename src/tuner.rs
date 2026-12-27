@@ -753,6 +753,7 @@ impl Render for Tuner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
 
     #[test]
     fn scan_range_accepts_single_frequency_and_rejects_bad_steps_and_offsets() {

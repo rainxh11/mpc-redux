@@ -188,6 +188,80 @@ impl Player {
         };
         let title = match self.panel {
             Panel::None => return div().into_any_element(),
+            Panel::Export => {
+                rows.extend([
+                    (
+                        "chevron-left",
+                        "Player".into(),
+                        String::new(),
+                        Command::Show(Panel::More),
+                    ),
+                    (
+                        "download",
+                        "Save a copy".into(),
+                        hint("805"),
+                        Command::SaveCopy,
+                    ),
+                    (
+                        "camera",
+                        "Save image".into(),
+                        hint("806"),
+                        Command::SaveImage(false),
+                    ),
+                    (
+                        "layers",
+                        "Save thumbnails".into(),
+                        hint("808"),
+                        Command::SaveImage(true),
+                    ),
+                    (
+                        "subtitles",
+                        "Save subtitles".into(),
+                        hint("810"),
+                        Command::SaveSubtitle,
+                    ),
+                ]);
+                "Save media"
+            }
+            Panel::AfterPlayback => {
+                rows.push((
+                    "chevron-left",
+                    "Playback tools".into(),
+                    String::new(),
+                    Command::Show(Panel::Tools),
+                ));
+                for (id, label) in [
+                    (948, "Do nothing"),
+                    (912, "Exit player"),
+                    (913, "Sleep"),
+                    (914, "Hibernate"),
+                    (915, "Shut down"),
+                    (916, "Sign out"),
+                    (917, "Lock"),
+                    (1081, "Do nothing"),
+                    (1077, "Exit player"),
+                    (1078, "Close file"),
+                    (1080, "Close file and minimize"),
+                    (947, "Play next in folder"),
+                    (1079, "Loop folder"),
+                ] {
+                    if id == 948 || id == 1081 {
+                        headings.push((rows.len(), if id == 948 { "Once" } else { "Every time" }));
+                    }
+                    let img = if self.services.engine.after_playback_checked(id) {
+                        "check"
+                    } else {
+                        "clock"
+                    };
+                    rows.push((
+                        img,
+                        label.into(),
+                        hint(&id.to_string()),
+                        Command::AfterPlayback(id),
+                    ));
+                }
+                "After playback"
+            }
             Panel::Presets => {
                 rows.push((
                     "chevron-left",
@@ -211,16 +285,16 @@ impl Player {
             Panel::Tools => {
                 rows.extend([
                     (
-                        "chip",
-                        "Active filters".into(),
-                        hint("951"),
-                        Command::ActiveFilters(None),
-                    ),
-                    (
                         "chevron-left",
                         "Player".into(),
                         String::new(),
                         Command::Show(Panel::More),
+                    ),
+                    (
+                        "chip",
+                        "Active filters".into(),
+                        hint("951"),
+                        Command::ActiveFilters(None),
                     ),
                     (
                         "layers",
@@ -255,6 +329,18 @@ impl Player {
                     ("capture", "Capture".into(), hint("825"), Command::Capture),
                     ("network", "Tuner scan".into(), hint("974"), Command::Tuner),
                 ]);
+                rows.push((
+                    "clock",
+                    "After playback".into(),
+                    hint("1003"),
+                    Command::Show(Panel::AfterPlayback),
+                ));
+                rows.push((
+                    "keyboard",
+                    "Command line switches".into(),
+                    hint("941"),
+                    Command::Help,
+                ));
                 "Playback tools"
             }
             Panel::More | Panel::Short => {
@@ -267,9 +353,25 @@ impl Player {
                 rows.push((
                     "magnet",
                     "Magnet or URL".into(),
-                    hint("800"),
+                    String::new(),
                     Command::Show(Panel::Link),
                 ));
+                if self.panel == Panel::More {
+                    rows.push((
+                        "disc",
+                        "Open media…".into(),
+                        hint("800"),
+                        Command::OpenMedia,
+                    ));
+                    if self.state.load == 2 {
+                        rows.push((
+                            "download",
+                            "Save media".into(),
+                            String::new(),
+                            Command::Show(Panel::Export),
+                        ));
+                    }
+                }
                 let (image, label, target) = if archive && !self.entries.is_empty() {
                     ("folder", "Archive videos", Panel::Files)
                 } else {
@@ -539,7 +641,13 @@ impl Player {
             } else if chooser {
                 "video-choices"
             } else {
-                "choices"
+                match self.panel {
+                    Panel::Tools => "tools",
+                    Panel::Presets => "presets",
+                    Panel::AfterPlayback => "after",
+                    Panel::Export => "export",
+                    _ => "choices",
+                }
             })
             .overflow_y_scroll()
             .max_h((w.viewport_size().height - px(if captions { 164. } else { 116. })).max(px(68.)))

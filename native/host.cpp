@@ -45,6 +45,7 @@ extern "C" void mpc_hide_cursor(HWND ui) {
     if (GetCursorPos(&point) && WindowFromPoint(point)==ui && GetForegroundWindow()==ui) SetCursor(nullptr);
 }
 static HWND chrome = nullptr;
+HWND canopy_player_window() { return chrome; }
 
 extern "C" int mpc_next_command() {
     if (pending.empty()) return 0;

@@ -450,6 +450,7 @@ pub unsafe extern "C" fn canopy_alert(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_DEFBUTTON3, MB_OK};
 
     #[test]

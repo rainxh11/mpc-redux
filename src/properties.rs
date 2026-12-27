@@ -970,6 +970,7 @@ impl Render for Properties {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
 
     #[test]
     fn filenames_are_single_safe_windows_components() {

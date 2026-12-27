@@ -19,3 +19,6 @@ mod timecode;
 
 #[cfg(all(test, not(feature = "native")))]
 mod pan_scan;
+
+#[cfg(all(windows, any(test, feature = "native")))]
+mod alerts;

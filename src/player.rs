@@ -20,10 +20,14 @@ mod about;
 mod active_filters;
 #[path = "capture.rs"]
 mod capture;
+#[path = "command_help.rs"]
+mod command_help;
 #[path = "graph_reports.rs"]
 mod graph_reports;
 #[path = "library.rs"]
 mod library;
+#[path = "open_media.rs"]
+mod open_media;
 #[path = "pan_scan.rs"]
 mod pan_scan;
 #[path = "panels.rs"]
@@ -32,12 +36,18 @@ mod panels;
 mod properties;
 #[path = "resync.rs"]
 mod resync;
+#[path = "save_copy.rs"]
+mod save_copy;
+#[path = "save_subtitle.rs"]
+mod save_subtitle;
 #[path = "sessions.rs"]
 mod sessions;
 #[path = "shader_selector.rs"]
 mod shader_selector;
 #[path = "shaders.rs"]
 mod shaders;
+#[path = "thumbnails.rs"]
+mod thumbnails;
 #[path = "track_styles.rs"]
 mod track_styles;
 #[path = "tuner.rs"]
@@ -55,6 +65,8 @@ enum Panel {
     None,
     More,
     Tools,
+    Export,
+    AfterPlayback,
     Presets,
     Short,
     Link,
@@ -93,6 +105,12 @@ enum Command {
     Capture,
     Shaders,
     ShaderSelector,
+    Help,
+    OpenMedia,
+    SaveCopy,
+    SaveSubtitle,
+    SaveImage(bool),
+    AfterPlayback(u32),
     ActiveFilters(Option<usize>),
     TrackStyles,
     Tuner,
@@ -120,6 +138,7 @@ struct Player {
     selected: Option<(usize, u64)>,
     subtitle_job: Option<usize>,
     pending_subtitles: Vec<PathBuf>,
+    pending_tracks: Option<open_media::Tracks>,
     availability: Vec<(f64, f64)>,
     transfer: String,
     notice: Option<(String, Instant)>,
@@ -184,6 +203,7 @@ impl Player {
             selected: None,
             subtitle_job: None,
             pending_subtitles: vec![],
+            pending_tracks: None,
             availability: vec![],
             transfer: String::new(),
             notice: None,
@@ -249,6 +269,7 @@ impl Player {
         self.saved = None;
         self.subtitle_job = None;
         self.pending_subtitles.clear();
+        self.pending_tracks = None;
         self.panel = Panel::None;
         self.error.clear();
         self.message.clear();
@@ -308,11 +329,15 @@ impl Player {
         }
     }
     fn open(&mut self, source: String) {
+        self.open_with_tracks(source, None);
+    }
+    fn open_with_tracks(&mut self, source: String, tracks: Option<open_media::Tracks>) {
         let source = source.trim().trim_matches('"').to_owned();
         if source.is_empty() {
             return;
         }
         self.replace_source(source.clone());
+        self.pending_tracks = tracks;
         if media::is_archive(&source) {
             self.message = "Reading archive…".into();
             let cfg = self.services.engine.downloads();
@@ -342,7 +367,10 @@ impl Player {
         }
     }
     fn start(&mut self, path: &str, title: String) {
-        let started = self.services.engine.open(path);
+        let started = match self.pending_tracks.take() {
+            Some(tracks) => tracks.open(path),
+            None => self.services.engine.open(path),
+        };
         self.started(title, started);
     }
     fn started(&mut self, title: String, started: bool) {
@@ -451,6 +479,7 @@ impl Player {
             }
             Event::Error { message } => {
                 self.pending_subtitles.clear();
+                self.pending_tracks = None;
                 self.subtitle_job = None;
                 self.message.clear();
                 self.error = message;
@@ -462,6 +491,7 @@ impl Player {
         self.stop_subtitle_job();
         if self.selected.is_some() {
             self.pending_subtitles.clear();
+            self.pending_tracks = None;
         }
         self.message = if media::is_archive(&self.source) {
             "Buffering video from archive…"
@@ -652,6 +682,7 @@ impl Player {
             if next.load == 0 && since.elapsed() > Duration::from_millis(800) {
                 self.awaiting = None;
                 self.pending_subtitles.clear();
+                self.pending_tracks = None;
                 self.message.clear();
                 self.error = self.services.engine.status();
                 if self.error.is_empty() {
@@ -879,7 +910,12 @@ impl Player {
                 Command::Show(if frame { Panel::GoFrame } else { Panel::GoTime })
             }
             969 => Command::File(false),
-            800 => Command::Show(Panel::Link),
+            800 => Command::OpenMedia,
+            805 => Command::SaveCopy,
+            806 | 808 => Command::SaveImage(id == 808),
+            810 => Command::SaveSubtitle,
+            941 => Command::Help,
+            1003 => Command::Show(Panel::AfterPlayback),
             809 => Command::File(true),
             1000 => Command::Show(Panel::Audio),
             1001 => Command::Show(Panel::Captions),
@@ -1042,6 +1078,28 @@ impl Player {
                     self.show_notice("Unable to apply the selected preset.".into())
                 }
             }
+            Command::Help => command_help::open(self.services.prefs.clone(), w, cx),
+            Command::AfterPlayback(id) => self.services.engine.command(id),
+            Command::SaveImage(sheet) => {
+                if let Err(e) = thumbnails::open(sheet, self.services.prefs.clone(), w, cx) {
+                    self.show_notice(e.to_string())
+                }
+            }
+            Command::SaveCopy => {
+                if let Err(e) = save_copy::open(self.services.prefs.clone(), w, cx) {
+                    self.show_notice(e.to_string())
+                }
+            }
+            Command::SaveSubtitle => {
+                if let Err(e) = save_subtitle::open(self.services.prefs.clone(), w, cx) {
+                    self.show_notice(e.to_string())
+                }
+            }
+            Command::OpenMedia => {
+                if let Err(e) = open_media::open(self.services.prefs.clone(), w, cx) {
+                    self.show_notice(e.to_string())
+                }
+            }
             Command::About => about::open(self.services.prefs.clone(), w, cx),
             Command::GoTo => self.services.engine.command(893),
             Command::Jump => {
@@ -1099,6 +1157,7 @@ impl Player {
                 self.awaiting = None;
                 self.subtitle_job = None;
                 self.pending_subtitles.clear();
+                self.pending_tracks = None;
                 self.availability.clear();
                 self.transfer.clear();
                 self.notice = None;
@@ -1113,7 +1172,8 @@ impl Player {
     }
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(not(test), unsafe(no_mangle))]
+#[cfg_attr(test, allow(dead_code))]
 pub extern "C" fn canopy_run() -> i32 {
     std::panic::set_hook(Box::new(|info| {
         if let Ok(path) = std::env::current_exe() {

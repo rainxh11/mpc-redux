@@ -1166,6 +1166,7 @@ impl Render for Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
 
     fn item(path: &str) -> Item {
         Item {

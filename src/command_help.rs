@@ -76,7 +76,8 @@ impl Reference {
 /// # Safety
 /// The UTF-16 diagnostic must be readable for `length` units on entry. It is
 /// copied before entering the GPUI loop.
-#[unsafe(no_mangle)]
+#[cfg_attr(not(test), unsafe(no_mangle))]
+#[cfg_attr(test, allow(dead_code))]
 pub unsafe extern "C" fn canopy_start_help(warning: *const u16, length: usize) -> i32 {
     std::panic::catch_unwind(|| {
         let warning = if length == 0 || warning.is_null() {
@@ -466,7 +467,7 @@ impl Render for Help {
                             .when(!compact, |d| d.flex_1().min_w_0())
                             .child(entry.description.clone()),
                     )
-                    .on_click(cx.listener(move |this, e, w, cx| {
+                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                         w.focus(&this.focus, cx);
                         this.select(index, cx);
                         if e.click_count() == 2 {

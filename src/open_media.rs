@@ -760,6 +760,7 @@ impl Render for OpenMedia {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
 
     #[test]
     fn selection_keeps_tracks_grouped_and_deduplicates_subtitles() {
