@@ -272,6 +272,26 @@ if (!$main.Contains('canopy_goto(m_wndSeekBar.GetPos()')) { throw 'Missing nativ
 # A native menu or remote must not unclip the old frame or open a hidden dock bar.
 $main = $main -replace '(?s)(void CMainFrame::OnFileOpenDevice\(\).*?ID_FILE_CLOSEMEDIA\);)\s*SetForegroundWindow\(\);\s*ShowWindow\(SW_SHOW\);', '$1'
 $main = $main.Replace('SendMessageW(WM_COMMAND, wc.cmd)', 'canopy_queue(wc.cmd)')
+# Explorer and a second invocation send WM_COPYDATA to the native frame.
+# Keep its parser, filters and local playlist rules. Let the GPUI player
+# resolve managed sources, and notify it when a native open supersedes one.
+$main = $main.Replace('bool fSetForegroundWindow = false;', @'
+extern bool canopy_forward_launch();
+    if (canopy_forward_launch()) return 0;
+    const bool launchFullscreen = (s.nCLSwitches & (CLSW_FULLSCREEN | CLSW_ADD)) == CLSW_FULLSCREEN;
+    bool fSetForegroundWindow = false;
+'@)
+$main = $main -replace 'if \(fSetForegroundWindow && !\(s\.nCLSwitches & CLSW_NOFOCUS\)\) \{\s*SetForegroundWindow\(\);\s*\}', @'
+if (fSetForegroundWindow) {
+        extern BOOL canopy_queue(UINT);
+        canopy_queue(launchFullscreen ? 0x10015 : 0x10003);
+        if (!(s.nCLSwitches & CLSW_NOFOCUS)) canopy_queue(0x10008);
+    }
+'@
+if ([regex]::Matches($main, 'if \(canopy_forward_launch\(\)\)').Count -ne 1 -or
+    [regex]::Matches($main, 'canopy_queue\(launchFullscreen').Count -ne 1) {
+    throw 'Unexpected MPC-BE command line handler'
+}
 $main = $main.Replace('LRESULT CMainFrame::OnAppCommand(', "BOOL canopy_queue(UINT);`nLRESULT CMainFrame::OnAppCommand(")
 $main = $main -replace '(?s)void CMainFrame::ShowOptions\(int idPage\).*?\r?\n\}', @'
 void CMainFrame::ShowOptions(int idPage)

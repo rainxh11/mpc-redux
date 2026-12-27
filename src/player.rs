@@ -147,6 +147,7 @@ impl Opening {
 struct SourceSession {
     generation: u64,
     opening: Opening,
+    fullscreen: bool,
     subtitle_job: Option<usize>,
     pending_subtitles: Vec<PathBuf>,
     pending_tracks: Option<open_media::Tracks>,
@@ -323,8 +324,7 @@ impl Player {
             hidden: false,
             was_active: true,
         };
-        let (sources, tracks) = open_media::startup(cx);
-        player.open_selection(&sources, false, tracks);
+        open_media::launch(&mut player, false, cx);
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 cx.background_executor()
@@ -796,7 +796,10 @@ impl Player {
             }
         }
         if opened {
-            if next.launch_fullscreen != 0 && !w.is_fullscreen() {
+            let fullscreen = std::mem::take(&mut self.session.fullscreen);
+            if (next.launch_fullscreen != 0 || fullscreen && next.audio_only == 0)
+                && !w.is_fullscreen()
+            {
                 w.toggle_fullscreen()
             }
             self.session.opening = Opening::Idle;
@@ -1013,11 +1016,17 @@ impl Player {
                 }
                 return;
             }
-            0x10003 => {
-                // The library already replaced the graph. Only retire the previous stream.
+            0x10014 => {
+                open_media::launch(self, true, cx);
+                return;
+            }
+            0x10003 | 0x10015 => {
+                // A library or command-line action already replaced the graph.
+                // Only retire the previous stream.
                 let path = self.services.engine.path();
                 self.selected = None;
                 self.replace_source(path.clone());
+                self.session.fullscreen = id == 0x10015;
                 self.started(
                     Path::new(&path)
                         .file_name()
@@ -1576,6 +1585,7 @@ mod opening_tests {
         for opening in [Opening::Resolving, Opening::Choosing] {
             let mut session = SourceSession {
                 opening,
+                fullscreen: true,
                 pending_subtitles: vec![PathBuf::from("first.srt")],
                 subtitle_job: Some(17),
                 ..SourceSession::default()
@@ -1584,12 +1594,14 @@ mod opening_tests {
             assert!(session.select(3));
             assert!(!session.select(3));
             assert_eq!(session.generation, picker);
+            assert!(session.fullscreen);
             assert_eq!(session.pending_subtitles, [PathBuf::from("first.srt")]);
             assert_eq!(session.subtitle_job, Some(17));
 
             assert!(session.select(8));
             assert_eq!(session.opening, Opening::Waiting(8));
             assert_ne!(session.generation, picker);
+            assert!(!session.fullscreen);
             assert!(session.pending_subtitles.is_empty());
             assert_eq!(session.subtitle_job, None);
         }

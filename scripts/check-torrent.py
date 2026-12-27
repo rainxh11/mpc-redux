@@ -7,6 +7,7 @@ messages target windows owned by the child player; no global input is used.
 import ctypes
 import ctypes.wintypes as wt
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -21,9 +22,10 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from smoke import ROOT, USER, check_display, display_settings, dimensions, wait_for, windows
+from smoke import ROOT, USER, check_display, display_settings, dimensions, http_origin, wait_for, windows
 
 
 def bencode(value):
@@ -226,7 +228,27 @@ def snapshot(app, ui, name):
                                     "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
 
 
-def check_magnet(player, direct):
+def forward_launch(frame, proc, args):
+    """Exercise MPC's single-instance command line without finding other players."""
+    owner = wt.DWORD()
+    USER.GetWindowThreadProcessId(wt.HWND(frame), ctypes.byref(owner))
+    assert proc.poll() is None and owner.value == proc.pid
+    check_display(frame)
+
+    class CopyData(ctypes.Structure):
+        _fields_ = [("code", ctypes.c_size_t), ("size", wt.DWORD), ("data", wt.LPVOID)]
+
+    payload = struct.pack("<I", len(args)) + ("\0".join(map(str, args)) + "\0").encode("utf-16-le")
+    buf = ctypes.create_string_buffer(payload)
+    data = CopyData(0x6ABE51, len(payload), ctypes.addressof(buf))
+    send = ctypes.WinDLL("user32", use_last_error=True).SendMessageTimeoutW
+    send.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, ctypes.POINTER(CopyData),
+                     wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t)]
+    result = ctypes.c_size_t()
+    assert send(frame, 0x4A, 0, ctypes.byref(data), 2, 5000, ctypes.byref(result)) and result.value
+
+
+def check_magnet(player, direct, forward=False):
     """Resolve a fresh info hash over BEP 9 before requesting any movie pieces."""
     with tempfile.TemporaryDirectory(prefix="redux-magnet-") as temp:
         root = Path(temp)
@@ -235,7 +257,12 @@ def check_magnet(player, direct):
                         "testsrc2=size=640x360:rate=24:duration=40", "-an", "-c:v",
                         "libx264", "-preset", "ultrafast", "-movflags", "+faststart", movie], check=True)
         data = movie.read_bytes()
-        movie.unlink()
+        if forward:
+            config = root / "MPC-REDUX"
+            config.mkdir()
+            (config / "downloads.json").write_text(json.dumps({"folder": str(root / "downloads")}))
+        else:
+            movie.unlink()
         piece = 16384
         info = {b"name": b"Magnet video.mp4", b"private": 1,
                 b"piece length": piece, b"source": os.urandom(16)}
@@ -274,14 +301,21 @@ def check_magnet(player, direct):
             # The start offset belongs to the selected stream. Its numeric
             # argument must never be classified as a second input video.
             args = [magnet, "/start", "12000"] if direct else []
-            proc = subprocess.Popen([exe, "/new", *args], cwd=temp, env=env)
+            proc = subprocess.Popen([exe, "/new", *([movie] if forward else args)], cwd=temp, env=env)
 
             def gpui(name):
                 assert proc.poll() is None, proc.returncode
                 return next((h for h, cls, t in windows(proc.pid)
                              if cls == "Zed::Window" and name in t), None)
 
-            if not direct:
+            if forward:
+                ui = wait_for(lambda: gpui(movie.name), 20)
+                frame = wait_for(lambda: next((h for h, cls, _ in windows(proc.pid) if cls == "MPC-BE"), None))
+                check_display(ui, frame)
+                time.sleep(.6)
+                original = dimensions(ui)
+                forward_launch(frame, proc, [*args, "/fullscreen"])
+            elif not direct:
                 ui = wait_for(lambda: gpui("MPC-REDUX"), 20)
                 time.sleep(.5)
                 USER.PostMessageW(ui, 0x100, 0x7b, 1)
@@ -324,6 +358,43 @@ def check_magnet(player, direct):
             if direct:
                 assert 12000 <= first < 18000, first
             last = wait_for(lambda: (p if (p := position()) >= first + 750 else None))
+            if forward:
+                wait_for(lambda: dimensions(ui)[0] > original[0])
+                check_display(ui, frame)
+                USER.PostMessageW(ui, 0x100, 13, 1)
+                USER.PostMessageW(ui, 0x101, 13, 0xc0000001)
+                wait_for(lambda: dimensions(ui) == original)
+                forward_launch(frame, proc, [movie, "/start", "5000"])
+                wait_for(lambda: gpui(movie.name))
+                wait_for(lambda: 5000 <= position() < 10000)
+                wait_for(lambda: not list(root.glob("mpc-stream-*")))
+                check_display(ui, frame)
+                print("Same player opened a forwarded magnet in fullscreen and returned to local playback")
+                archive = root / "試験 #1.zip"
+                with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as out:
+                    out.write(movie, "archived.mp4")
+                time.sleep(.6)  # MPC adds /add to commands received within 500 ms.
+                forward_launch(frame, proc, [archive, "/start", "15000"])
+                wait_for(lambda: gpui("archived.mp4"))
+                wait_for(lambda: 15000 <= position() < 20000)
+                assert not (root / "archived.mp4").exists()
+                requests = []
+                handler = http_origin(data, True, requests, "video/mp4")
+                with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+                    threading.Thread(target=server.serve_forever, daemon=True).start()
+                    try:
+                        time.sleep(.6)
+                        url = f"http://127.0.0.1:{server.server_port}/range.mp4?token=%2F&n=2"
+                        forward_launch(frame, proc, [url, "/start", "9000"])
+                        wait_for(lambda: gpui("range.mp4"))
+                        wait_for(lambda: 9000 <= position() < 14000)
+                        saved = root / "downloads" / "range.mp4"
+                        wait_for(saved.is_file)
+                        assert saved.read_bytes() == data and len(requests) > 1, requests
+                        check_display(ui, frame)
+                        print("Forwarded ZIP and HTTP offsets passed,", len(requests), "requests, saved bytes matched")
+                    finally:
+                        server.shutdown()
             USER.PostMessageW(ui, 16, 0, 0)
             assert proc.wait(15) == 0 and not list(root.glob("mpc-stream-*"))
             if not direct:
@@ -524,27 +595,30 @@ def main():
                 time.sleep(.5)
                 return snapshot(app, ui, label)
 
-            def queue_for_choice():
-                drop_files(ui, proc, [torrent])
+            def queue_for_choice(forward=False):
+                send, destination = (forward_launch, frame) if forward else (drop_files, ui)
+                send(destination, proc, [torrent])
                 time.sleep(3)
-                drop_files(ui, proc, [sub])
+                send(destination, proc, [sub])
                 time.sleep(.5)
 
-            previous = open_local("previous")
-            queue_for_choice()
-            assert snapshot(app, ui, "waiting") == previous, "Queued caption leaked onto the previous graph"
-            click(0, 40)
-            wait_for(lambda: find("Zed::Window", "second/movie.mkv"), 20)
-            time.sleep(1)
-            USER.PostMessageW(frame, 0x111, 888, 0)
-            time.sleep(.5)
-            queued = snapshot(app, ui, "queued")
-            assert queued != before and queued != loaded, "Expected the separately dropped subtitle"
-            key(0x7a)
-            time.sleep(.5)
-            assert snapshot(app, ui, "queued-off") == before, "Caption attached to the wrong video"
-            key(0x7a)
-            time.sleep(.3)
+            for method in ("drop", "forward"):
+                previous = open_local(method + "-previous")
+                queue_for_choice(forward=method == "forward")
+                assert snapshot(app, ui, method + "-waiting") == previous, "Queued caption leaked onto the previous graph"
+                click(0, 40)
+                wait_for(lambda: find("Zed::Window", "second/movie.mkv"), 20)
+                time.sleep(1)
+                USER.PostMessageW(frame, 0x111, 888, 0)
+                time.sleep(.5)
+                queued = snapshot(app, ui, method + "-queued")
+                assert queued != before and queued != loaded, "Expected the separately supplied subtitle"
+                key(0x7a)
+                time.sleep(.5)
+                assert snapshot(app, ui, method + "-queued-off") == before, "Caption attached to the wrong video"
+                key(0x7a)
+                time.sleep(.3)
+                print(method, "retained caption until choice and protected the old graph")
             queue_for_choice()
             key(0x79)  # Close the pending source before picking a video.
             wait_for(lambda: any(h == ui and t == "MPC-REDUX" for h, _, t in windows(proc.pid)), 8)
@@ -564,5 +638,6 @@ def main():
 if __name__ == "__main__":
     check_magnet(ROOT / "target/player/MPC-REDUX.exe", direct=False)
     check_magnet(ROOT / "target/player/MPC-REDUX.exe", direct=True)
+    check_magnet(ROOT / "target/player/MPC-REDUX.exe", direct=True, forward=True)
     check_delayed_seek(ROOT / "target/player/MPC-REDUX.exe")
     main()

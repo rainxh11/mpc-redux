@@ -25,7 +25,8 @@ const HINTS: [&str; 3] = [
 type FolderVisitor = extern "C" fn(*mut c_void, *const u16, usize);
 
 unsafe extern "C" {
-    fn mpc_startup(
+    fn mpc_take_launch(
+        queued: i32,
         context: *mut c_void,
         visit: extern "C" fn(*mut c_void, i32, *const u16, usize),
         start: *mut i64,
@@ -118,7 +119,7 @@ pub(super) struct Tracks {
     pub(super) start: i64,
 }
 
-pub(super) fn startup(cx: &App) -> (Vec<PathBuf>, Option<Tracks>) {
+pub(super) fn launch(player: &mut Player, queued: bool, cx: &App) {
     type Paths = [Vec<PathBuf>; 3];
     extern "C" fn visit(ctx: *mut c_void, field: i32, value: *const u16, len: usize) {
         use std::{ffi::OsString, os::windows::ffi::OsStringExt};
@@ -132,20 +133,35 @@ pub(super) fn startup(cx: &App) -> (Vec<PathBuf>, Option<Tracks>) {
     }
     let mut paths = Paths::default();
     let mut start = -1;
-    let paste = unsafe { mpc_startup(std::ptr::from_mut(&mut paths).cast(), visit, &mut start) };
+    let flags = unsafe {
+        mpc_take_launch(
+            queued.into(),
+            std::ptr::from_mut(&mut paths).cast(),
+            visit,
+            &mut start,
+        )
+    };
     let [mut sources, audio, subtitles] = paths;
-    if paste != 0 {
+    if flags & 1 != 0 {
         sources = media::read_clipboard(cx).unwrap_or_default();
     }
+    let append = flags & 2 != 0;
+    let fullscreen = flags & 4 != 0 && !append;
     let tracks = Tracks {
         audio,
         subtitles,
         start,
     };
-    (
-        sources,
+    let generation = player.session.generation;
+    player.open_selection(
+        &sources,
+        append,
         (!tracks.is_empty() || start >= 0).then_some(tracks),
-    )
+    );
+    // Subtitle-only launches and failed appends leave the current session intact.
+    if generation != player.session.generation && player.error.is_empty() {
+        player.session.fullscreen = fullscreen;
+    }
 }
 
 impl Tracks {
@@ -195,6 +211,13 @@ fn paths(value: &str) -> Vec<PathBuf> {
 
 fn managed(source: &str) -> bool {
     media::is_archive(source) || media::is_torrent(source) || media::direct_download(source)
+}
+
+#[cfg_attr(not(test), unsafe(no_mangle))]
+unsafe extern "C" fn canopy_managed_path(path: *const u16, len: usize) -> i32 {
+    // SAFETY: HandleCmdLine keeps its CString alive for this synchronous query.
+    let path = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(path, len) });
+    (managed(&path) || media::is_subtitle(Path::new(&path))).into()
 }
 
 impl Selection {
@@ -1084,6 +1107,25 @@ mod tests {
             [PathBuf::from("Movie 1.srt"), PathBuf::from("other.ass")]
         );
         assert!(Selection::parse(["a.mkv|b.mkv", "c.ac3", ""], false).is_err());
+    }
+
+    #[test]
+    fn forwarded_sources_use_the_same_stream_and_caption_rules() {
+        for (path, managed) in [
+            ("https://host/clip.mp4?token=%2F&x=2", true),
+            ("https://host/live.m3u8", false),
+            ("MAGNET:?xt=urn:btih:abc", true),
+            (r"C:\試験 #1.TORRENT", true),
+            (r"C:\movies\parts.r01", true),
+            (r"C:\film.zip", true),
+            (r"C:\captions\test.ASS", true),
+            (r"C:\movies\normal.mkv", false),
+            (r"C:\videos\queue.mpcpl", false),
+        ] {
+            let units: Vec<u16> = path.encode_utf16().collect();
+            let routed = unsafe { canopy_managed_path(units.as_ptr(), units.len()) };
+            assert_eq!(routed != 0, managed, "{path}");
+        }
     }
 
     #[test]

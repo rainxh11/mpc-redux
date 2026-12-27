@@ -217,6 +217,14 @@ On the secondary monitor, all 54 pairs started with consecutive frame numbers an
 
 Both subtitle timing editor tests and 95 EVR image comparisons against the original MPC-BE 1.9.3 passed. All 112 workspace tests and 38 overlapping native-feature tests passed. Formatting, the native-feature check and the eight evaluation areas passed.
 
+### Media forwarded to an existing player
+
+The default single-instance setting forwards command lines to MPC-BE's hidden frame. Before this change the test frame accepted a direct-peer magnet while playing a local video, but the seed received no metadata request in 12 seconds. The updated handler copies the parsed launch arguments on the window thread. GPUI resolves streams and sidecars just as it does at startup. Native local playlist actions notify the player when they replace a stream. The fullscreen switch follows the first selected video and clears on cancellation or replacement.
+
+On the secondary monitor, the same player received a magnet at 12,017 ms, advanced to 12,774 ms, exited fullscreen with Enter and switched to a local video at five seconds. The torrent cache disappeared. A ZIP with a Unicode path started at 15 seconds and a ranged HTTP video started at nine seconds. The downloaded file matched the generated video after ten requests. During the multi-file chooser a forwarded caption remained off the previous graph and appeared on the selected video. Cancelling a pending selection did not attach its subtitle to the next file.
+
+The check sends the same WM_COPYDATA payload as the Windows client directly to its own test process. It does not exercise Explorer registration or discovery of another process. Fresh fullscreen startup, Space, Escape, media buttons, IME, custom bindings and 30 mouse-down transitions also passed. The workspace suite passed 112 tests and the overlapping native-feature suite passed 39. Formatting, native compilation and all eight evaluation areas passed.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

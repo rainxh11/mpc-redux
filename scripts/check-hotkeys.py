@@ -59,6 +59,8 @@ def check(folder, binary, clip, redux, case):
     args = [str(exe), "/new", str(clip)]
     if case == "startup":
         args = [str(exe), "/new", "/volume", "37", str(clip), "/startpos", "00:00:17"]
+    if case == "startup-fullscreen":
+        args.append("/fullscreen")
     proc = subprocess.Popen(args, cwd=folder, env=env)
     try:
         def find(cls):
@@ -269,6 +271,15 @@ def check(folder, binary, clip, redux, case):
             if redux:
                 immediate_playback()
             print(exe.name, "Escape exits and pauses, paused exit, Space and media toggle passed")
+        elif case == "startup-fullscreen":
+            if redux:
+                key(13)
+            else:
+                USER.PostMessageW(frame, 0x111, 830, 0)
+            wait_for(lambda: dimensions(ui)[0] < normal[0])
+            check_display(ui, frame)
+            assert state() == (2, 1)
+            print(exe.name, "started fullscreen and returned to windowed playback")
         elif case == "startup":
             observed = state(b"position", b"volumelevel")
             assert 17000 <= observed[0] < 23000 and observed[1] == 37, observed
@@ -318,7 +329,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, help="Also run against a stock MPC-BE 1.9.3 executable")
     parser.add_argument("--player", type=Path, default=ROOT / "target/player/MPC-REDUX.exe")
-    cases = ["default", "custom", "startup", "minimize", "continue", "tray", *FINISH, *MANUAL, *FOCUS]
+    cases = ["default", "custom", "startup", "startup-fullscreen", "minimize", "continue", "tray",
+             *FINISH, *MANUAL, *FOCUS]
     parser.add_argument("--case", choices=cases, action="append")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="redux-hotkeys-") as temp:

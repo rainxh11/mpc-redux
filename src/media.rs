@@ -113,7 +113,7 @@ pub fn clipboard_paths(item: &gpui::ClipboardItem) -> Option<Vec<PathBuf>> {
     .then_some(paths)
 }
 
-fn is_subtitle(path: &Path) -> bool {
+pub(crate) fn is_subtitle(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(mpc_stream::is_subtitle_extension)

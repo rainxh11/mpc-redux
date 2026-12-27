@@ -6,27 +6,61 @@
 #include "bridge.h"
 #include "DSUtil/FileHandle.h"
 #include <ShObjIdl.h>
+#include <algorithm>
+#include <deque>
 #include <list>
 #include <vector>
 
-// InitInstance has already parsed the command line. Keep switch operands
-// separate from media and let GPUI resolve streams before opening the graph.
-extern "C" int mpc_startup(void* context, void (*visit)(void*, int, LPCWSTR, size_t), LONGLONG* start) {
-    auto& settings = AfxGetAppSettings();
-    const auto flags = settings.nCLSwitches;
+// HandleCmdLine reuses the global settings for each forwarded launch. Copy
+// the parsed arguments before another message can overwrite them. Producers
+// and the GPUI consumer run on the same window thread.
+struct Launch {
+    std::list<CString> files, audio;
+    CSubtitleItemList subtitles;
+    UINT64 flags;
+    LONGLONG start;
+    int volume;
+
+    explicit Launch(CAppSettings& s)
+        : files(s.slFiles), audio(s.slDubs), subtitles(s.slSubs), flags(s.nCLSwitches),
+          start((flags & CLSW_STARTVALID) ? s.rtStart : -1),
+          volume((flags & CLSW_VOLUME) ? s.nCmdVolume : -1) {
+        s.nCLSwitches &= ~(CLSW_VOLUME | CLSW_STARTVALID | CLSW_CLIPBOARD | CLSW_FULLSCREEN);
+        s.rtStart = 0;
+    }
+};
+
+static std::deque<Launch> forwarded;
+extern "C" int canopy_managed_path(LPCWSTR path, size_t length);
+extern BOOL canopy_queue(UINT);
+
+bool canopy_forward_launch() {
+    auto& s = AfxGetAppSettings();
+    if (s.nCLSwitches & (CLSW_DVD | CLSW_CD | CLSW_DEVICE | CLSW_ADMINOPTION)) return false;
+    if (!(s.nCLSwitches & CLSW_CLIPBOARD) &&
+        std::none_of(s.slFiles.begin(), s.slFiles.end(), [](const CString& path) {
+            return canopy_managed_path(path, path.GetLength()) != 0;
+        })) return false;
+    forwarded.emplace_back(s);
+    canopy_queue(0x10014);
+    return true;
+}
+
+extern "C" int mpc_take_launch(int queued, void* context, void (*visit)(void*, int, LPCWSTR, size_t), LONGLONG* start) {
+    if (queued && forwarded.empty()) return 0;
+    Launch launch = queued ? std::move(forwarded.front()) : Launch(AfxGetAppSettings());
+    if (queued) forwarded.pop_front();
+    const auto flags = launch.flags;
     if (flags & CLSW_ADMINOPTION) return 0;
-    if (flags & CLSW_VOLUME) {
-        mpc_set_volume(settings.nCmdVolume);
-    }
-    if (flags & CLSW_STARTVALID) *start = settings.rtStart;
-    settings.nCLSwitches &= ~(CLSW_VOLUME | CLSW_STARTVALID | CLSW_CLIPBOARD);
-    settings.rtStart = 0;
+    if (launch.volume >= 0) mpc_set_volume(launch.volume);
+    *start = launch.start;
     if (!(flags & CLSW_CLIPBOARD)) {
-        for (const auto& path : settings.slFiles) visit(context, 0, path, path.GetLength());
+        for (const auto& path : launch.files) visit(context, 0, path, path.GetLength());
     }
-    for (const auto& path : settings.slDubs) visit(context, 1, path, path.GetLength());
-    for (const auto& sub : settings.slSubs) visit(context, 2, sub.GetPath(), sub.GetPath().GetLength());
-    return (flags & CLSW_CLIPBOARD) != 0;
+    for (const auto& path : launch.audio) visit(context, 1, path, path.GetLength());
+    for (const auto& sub : launch.subtitles) visit(context, 2, sub.GetPath(), sub.GetPath().GetLength());
+    return ((flags & CLSW_CLIPBOARD) ? 1 : 0) | ((flags & CLSW_ADD) ? 2 : 0) |
+        ((flags & CLSW_FULLSCREEN) ? 4 : 0);
 }
 
 extern "C" int mpc_open_options(void* context, void (*visit)(void*, int, LPCWSTR, size_t)) {

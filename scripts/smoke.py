@@ -453,10 +453,7 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False, link_field=
             profile.write_bytes(backup)
 
 
-def check_http(folder, clip, ranged):
-    data = clip.read_bytes()
-    requests = []
-
+def http_origin(data, ranged, requests, content_type="video/x-matroska"):
     class Origin(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -470,12 +467,18 @@ def check_http(folder, clip, ranged):
                 self.send_header("Content-Range", f"bytes {first}-{last}/{len(data)}")
             else:
                 self.send_response(200)
-            self.send_header("Content-Type", "video/x-matroska")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(last - first + 1))
             self.end_headers()
             self.wfile.write(data[first:last + 1])
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:
+    return Origin
+
+
+def check_http(folder, clip, ranged):
+    data = clip.read_bytes()
+    requests = []
+    with ThreadingHTTPServer(("127.0.0.1", 0), http_origin(data, ranged, requests)) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         name = "parallel.mkv" if ranged else "sequential.mkv"
         try:
