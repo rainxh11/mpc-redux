@@ -140,6 +140,7 @@ def capture(folder, binary, media, redux, profile="", commands=None):
         if redux:
             key(ord("H"))  # hide controllable overlay for the reference comparison
             time.sleep(.5)
+        fullscreen = dimensions(ui)
         for name, action, vk in commands or [("active", 0, 0), ("off", 956, ord("W")), ("restored", 956, ord("W"))]:
             if action:
                 if redux and vk:
@@ -150,6 +151,9 @@ def capture(folder, binary, media, redux, profile="", commands=None):
                 if redux:
                     key(ord("H"))
                     time.sleep(.3)
+            assert dimensions(ui) == fullscreen, (
+                f"{exe.name} left fullscreen before {name}. "
+                f"Expected {fullscreen}, got {dimensions(ui)}")
             snapshot(name, True)
             snapshot(name + "-source")
         USER.PostMessageW(ui, 16, 0, 0)

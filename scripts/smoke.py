@@ -276,21 +276,44 @@ def verify_settings(path):
     return len(rows)
 
 
-def run_player(folder, source, timeout=20, remote=None, mouse=False):
+def run_player(folder, source, timeout=20, remote=None, mouse=False, link_field=False):
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
     report = folder / "settings.tsv"
     report.unlink(missing_ok=True)
     env["MPC_REDUX_SETTINGS_REPORT"] = str(report)
     if mouse:
         env["MPC_REDUX_BINDINGS_REPORT"] = str(folder / "bindings.tsv")
-    proc = subprocess.Popen([str(folder / "MPC-REDUX.exe"), "/new", str(source)], cwd=folder, env=env)
+    args = [str(folder / "MPC-REDUX.exe"), "/new"]
+    if link_field:
+        profile = folder / "MPC-REDUX.ini"
+        backup = profile.read_bytes()
+        profile.write_text('; MPC-BE\n[Audio]\nMute=1\n[Commands2]\nCommandMod0=800 3 7b "" 5 0 0 0\n',
+                           encoding="utf-16")
+    else:
+        args.append(str(source))
+    proc = subprocess.Popen(args, cwd=folder, env=env)
     try:
+        if link_field:
+            # Type into the real GPUI field without changing the system clipboard.
+            ui = wait_for(lambda: next((h for h, cls, title in windows(proc.pid)
+                                       if cls == "Zed::Window" and title == "MPC-REDUX"), None))
+            time.sleep(.4)
+            before = dimensions(ui)
+            USER.PostMessageW(ui, 0x100, 0x7B, 1)
+            time.sleep(.5)
+            for ch in source:
+                USER.PostMessageW(ui, 0x102, ord(ch), 1)
+            time.sleep(.2)
+            USER.PostMessageW(ui, 0x100, 13, 1)
         def playing():
             assert proc.poll() is None, f"Player exited with {proc.returncode}"
             found = windows(proc.pid)
             if any(name == "MPC-BE" for _, name, _ in found):
                 return next((h for h, name, title in found if name == "Zed::Window" and title.endswith("MPC-REDUX") and title != "MPC-REDUX"), None)
         hwnd = wait_for(playing, timeout)
+        if link_field:
+            assert dimensions(hwnd) == before, "Submitting a link toggled fullscreen"
+            print("HTTP link entered through the GPUI field started playback")
         for size in (0, 1):
             assert USER.SendMessageW(hwnd, 0x7F, size, 0), "Missing window icon"
         original = dimensions(hwnd)
@@ -347,6 +370,8 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False):
         if proc.poll() is None:
             proc.terminate()
             proc.wait()
+        if link_field:
+            profile.write_bytes(backup)
 
 
 def check_http(folder, clip, ranged):
@@ -375,7 +400,7 @@ def check_http(folder, clip, ranged):
         Thread(target=server.serve_forever, daemon=True).start()
         name = "parallel.mkv" if ranged else "sequential.mkv"
         try:
-            run_player(folder, f"http://127.0.0.1:{server.server_port}/{name}")
+            run_player(folder, f"http://127.0.0.1:{server.server_port}/{name}", link_field=ranged)
         finally:
             server.shutdown()
         assert (folder / "downloads" / name).read_bytes() == data

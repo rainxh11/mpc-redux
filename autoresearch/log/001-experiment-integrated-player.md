@@ -4,7 +4,7 @@
 
 Keep the single candidate. The baseline had no Rust workspace and scored 0. The unchanged evaluation command returned 8. Each of timeline, appearance, hotkeys, settings, subtitles, torrent, playback and icons had at least one passing test. The original scoring contract gives no credit for a failing suite.
 
-## Build and validation
+## Initial build and validation
 
 Windows x64 build 26300.10251, Rust MSVC 1.100.0, GPUI 0.3.0 at 531fd5df2f7fb9c6f8406f885c5254dfa5755ba9. The native build uses the supplied MPC-BE 1.9.3 tree, VS 2022 MSVC 14.44.35207, and AMD Radeon RX 7900 GRE. The build copy is disposable. GPUI owns the application message loop and overlays the original native video view. The Rust static library is linked into the player.
 
@@ -18,9 +18,21 @@ Windows x64 build 26300.10251, Rust MSVC 1.100.0, GPUI 0.3.0 at 531fd5df2f7fb9c6
 - The player resolved Geist weights 400, 500 and 600 and JetBrainsMono Nerd Font Mono Regular. The advance of both 11:11 and 08:08 was 42.000004 DIP. The font licenses are included.
 - The native table contains 192 command definitions. GPUI has 214 native setting descriptors and the download and appearance controls. The original Options property sheet was opened and dismissed from Advanced.
 
+## Integrated follow-up
+
+The original checks above describe the first build of the same candidate. Later commits removed the application Options sheet and moved the specialist settings to GPUI. The linked player exposed 1,261 rows with the test profile and devices. The count includes individual choices such as remote assignments. The catalog test checks group membership and selected fields. It does not exercise every control or installed device.
+
+The Windows release at `3c677f7` passed the following focused checks.
+
+- All 67 locked workspace tests passed. The native-feature Rust check and the x64 release link succeeded.
+- The smoke script compared all 192 initial keyboard and media assignments with the original command definitions, accounting for Enter fullscreen. It also exercised WinLIRC, the keypad, actual-size zoom, compact mode, two-file playlist navigation and desktop window ordering. Settings and About were checked on a single display, including restoring them over fullscreen playback. The temporary profile left personal settings alone.
+- The subtitle comparison checked 26 decoded source and fullscreen images against an unmodified 1.9.3 player. The cases cover embedded SRT, a CP1256 sidecar, custom placement and colors, authored ASS, visibility, switching tracks and changing delay. An initial reference run left fullscreen during the ASS case. The harness now checks window dimensions before every pair. The repeat completed with all images equal.
+- With background Subresync disabled, the timing test applied an anchor to one cue, checked the shift of the following cue, reset the timing and checked the original sidecar bytes. Time and frame input both passed. The DX11 editor compiled and previewed a bundled shader. The Capture window was opened without accessing capture devices or starting a recording.
+- A 4K HDR sample and the Sintel torrent opened in the linked build. The HTTP test started playback from a URL typed into the GPUI link field and compared completed file bytes for ranged and sequential responses. The setup extraction and UI checks passed and the ZIP matched all five manifest entries. The release checks verified the 735-entry license catalog and 773 icon frames.
+
 ## Remaining checks
 
-Native settings still provide several specialist editors. Full command-by-command and subtitle-by-subtitle equivalence has not been established. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. The Windows smoke script exercises command-line inputs. Explorer drag-and-drop, clipboard paste, the file picker, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
+Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Explorer drag-and-drop, system clipboard paste, the file picker, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
 
 ## Reproduction
 
