@@ -1,0 +1,117 @@
+#include "stdafx.h"
+#include "MainFrm.h"
+#include "catalog.h"
+#include "mplayerc.h"
+#include "PPageFormats.h"
+
+struct CatalogGeneral {
+    static void logo(CMainFrame* f) { if (f) f->m_wndView.LoadLogo(); }
+    static void title(CMainFrame* f) { if (f) f->UpdateWindowTitle(); }
+
+    static void preview(CMainFrame* f, int v) { if (f) f->m_wndPreView.SetRelativeSize(v); }
+    static void font(CMainFrame* f) { if (f) f->m_wndPlaylistBar.ScaleFont(); }
+    static void toolbar(CMainFrame* f) {
+        if (!f) return;
+        f->m_wndToolBar.ScaleToolbar(); f->RecalcLayout();
+        f->m_wndFlyBar.UpdateButtonImages(); f->m_OSD.UpdateButtonImages();
+    }
+    static void flybar(CMainFrame* f, bool v) {
+        if (!f) return;
+        if (v && !f->m_wndFlyBar) f->CreateFlyBar();
+        else if (!v && f->m_wndFlyBar) f->DestroyFlyBar();
+    }
+    static void osdOpacity(CMainFrame* f, int v) { if (f && f->m_OSD) f->m_OSD.SetLayeredWindowAttributes(RGB(255, 0, 255), 255 - v, LWA_ALPHA | LWA_COLORKEY); }
+    static CString location(CMainFrame* f, SettingsLocation dest) {
+        if (AfxGetProfile().GetSettingsLocation() == dest) return CString();
+        if (!f) return CString(L"The player is unavailable.");
+        f->m_wndPlaylistBar.TDeleteAllPlaylists();
+        const bool ok = AfxGetMyApp()->ChangeSettingsLocation(dest);
+        f->m_wndPlaylistBar.TSaveAllPlaylists();
+        return ok ? CString() : CString(L"Could not change the settings location.");
+    }
+    static void reset(CMainFrame* f) { if (f) f->m_wndPlaylistBar.TDeleteAllPlaylists(); }
+};
+
+void catalog_general(Catalog& c)
+{
+    auto& s = c.s;
+    auto& d = c.defaults;
+    auto* f = c.frame;
+#define BOOL_ROW(id, label, member) c.toggle(L"general." id, L##label, s.member, d.member, [&s](bool v) { s.member = v; return CString(); })
+#define NUM_ROW(id, label, member, lo, hi) c.number(L"general." id, L##label, s.member, d.member, lo, hi, [&s](int v) { s.member = v; return CString(); })
+#define COLOR_ROW(id, label, member) c.color(L"general." id, L##label, s.member, d.member, [&s](COLORREF v) { s.member = v; return CString(); })
+    c.group = L"Player";
+    c.choice(L"general.instances", L"Multiple instances", s.iMultipleInst, d.iMultipleInst,
+        {L"Force a single process", L"Use same process for every file", L"New process for every file"}, [&s](int v) { if (s.iMultipleInst != v && CPPageFormats::ShellExtExists()) { CRegKey key; if (ERROR_SUCCESS == key.Create(HKEY_CURRENT_USER, shellExtKeyName)) { key.SetDWORDValue(IDS_RS_MULTIINST, v); key.Close(); } if (ERROR_SUCCESS == key.Create(HKEY_LOCAL_MACHINE, shellExtKeyName)) key.SetDWORDValue(IDS_RS_MULTIINST, v); } s.iMultipleInst = v; return CString(); });
+    c.choice(L"general.title", L"Title bar text", s.iTitleBarTextStyle, d.iTitleBarTextStyle,
+        {L"None", L"File name", L"Title", L"Full path"}, [&s, f](int v) { s.iTitleBarTextStyle = v; CatalogGeneral::title(f); return CString(); });
+    c.choice(L"general.seektext", L"Seek bar text", s.iSeekBarTextStyle, d.iSeekBarTextStyle,
+        {L"None", L"File name", L"Title", L"Full path"}, [&s](int v) { s.iSeekBarTextStyle = v; return CString(); });
+    c.toggle(L"general.tray", L"Show tray icon", s.bTrayIcon, d.bTrayIcon, [&s](bool v) { s.bTrayIcon = v; return CString(); });
+    c.toggle(L"general.priority", L"Above normal process priority", s.dwPriority != NORMAL_PRIORITY_CLASS, d.dwPriority != NORMAL_PRIORITY_CLASS, [&s](bool v) {
+        DWORD priority = v ? ABOVE_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS;
+        if (!SetPriorityClass(GetCurrentProcess(), priority)) return CString(L"Could not change process priority.");
+        s.dwPriority = priority; return CString();
+    });
+    BOOL_ROW(L"zoom", "Remember pan and scan zoom", bSavePnSZoom);
+    BOOL_ROW(L"hidecd", "Hide optical drives submenu", bHideCDROMsSubMenu);
+    c.action(L"general.profile_registry", L"Store settings in the registry", true, [f]() { return CatalogGeneral::location(f, SETS_REGISTRY); }).disabled = AfxGetProfile().GetSettingsLocation() == SETS_REGISTRY ? L"Current location" : L"";
+    c.action(L"general.profile_user", L"Store settings in a user profile INI file", true, [f]() { return CatalogGeneral::location(f, SETS_USERPROFILE); }).disabled = AfxGetProfile().GetSettingsLocation() == SETS_USERPROFILE ? L"Current location" : L"";
+    c.action(L"general.profile_program", L"Store settings in an INI file beside the player", true, [f]() { return CatalogGeneral::location(f, SETS_PROGRAMDIR); }).disabled = AfxGetProfile().GetSettingsLocation() == SETS_PROGRAMDIR ? L"Current location" : L"";
+    c.action(L"general.export", L"Export settings", false, []() { AfxGetMyApp()->ExportSettings(); return CString(); });
+    c.group = L"History";
+    BOOL_ROW(L"urltitle", "Show web page titles in recent files", bRecentFilesShowUrlTitle);
+    NUM_ROW(L"recentcount", "Recent files in menu", iRecentFilesNumber, APP_RECENTFILES_MIN, APP_RECENTFILES_MAX);
+    c.number(L"general.historylimit", L"Maximum history entries", static_cast<int>(s.nHistoryEntriesMax), static_cast<int>(d.nHistoryEntriesMax), 100, 900, [&s](int v) {
+        if (v % 100) return CString(L"Enter a multiple of 100.");
+        auto& h = AfxGetMyApp()->m_HistoryFile;
+        if (static_cast<unsigned>(v) < h.GetSessionsCount()) return CString(L"The current history exceeds this limit. Clear history first.");
+        s.nHistoryEntriesMax = v; h.SetMaxCount(v); return CString();
+    });
+    c.action(L"general.clearhistory", L"Clear history", true, []() { return AfxGetMyApp()->m_HistoryFile.Clear() ? CString() : CString(L"Could not clear history."); });
+    c.group = L"Interface";
+    BOOL_ROW(L"dark", "Use dark theme", bUseDarkTheme);
+    BOOL_ROW(L"darkmenu", "Dark menus", bDarkMenu);
+    BOOL_ROW(L"darktitle", "Dark title bar", bDarkTitle);
+    BOOL_ROW(L"darkdialogs", "Dark dialogs", bDarkDialogs);
+    NUM_ROW(L"brightness", "Theme brightness", nThemeBrightness, 0, 100);
+    NUM_ROW(L"red", "Theme red", nThemeRed, 0, 255);
+    NUM_ROW(L"green", "Theme green", nThemeGreen, 0, 255);
+    NUM_ROW(L"blue", "Theme blue", nThemeBlue, 0, 255);
+    COLOR_ROW(L"face", "Theme face color", clrFaceABGR);
+    COLOR_ROW(L"outline", "Theme outline color", clrOutlineABGR);
+    BOOL_ROW(L"taskbar", "Taskbar thumbnail controls", fUseWin7TaskBar);
+    BOOL_ROW(L"tooltip", "Show time tooltip", fUseTimeTooltip);
+    c.choice(L"general.tooltipposition", L"Time tooltip position", s.nTimeTooltipPosition, d.nTimeTooltipPosition, {L"Above", L"Below"}, [&s](int v) { s.nTimeTooltipPosition = v; return CString(); });
+    BOOL_ROW(L"smartseek", "Seek preview", fSmartSeek);
+    BOOL_ROW(L"smartonline", "Seek preview for online media", bSmartSeekOnline);
+    c.number(L"general.smartsize", L"Seek preview size (%)", s.iSmartSeekSize, d.iSmartSeekSize, 5, 30, [&s, f](int v) { s.iSmartSeekSize = v; CatalogGeneral::preview(f, v); return CString(); });
+    c.choice(L"general.smartvr", L"Seek preview renderer", s.iSmartSeekVR, d.iSmartSeekVR, {L"EVR", L"EVR Custom Presenter"}, [&s](int v) { s.iSmartSeekVR = v; return CString(); });
+    BOOL_ROW(L"chapters", "Show chapter markers", fChapterMarker);
+    c.toggle(L"general.flybar", L"Show flybar", s.fFlybar, d.fFlybar, [&s, f](bool v) { s.fFlybar = v; CatalogGeneral::flybar(f, v); return CString(); });
+    c.number(L"general.playlistfont", L"Playlist font size (%)", s.iPlsFontPercent, d.iPlsFontPercent, 100, 200, [&s, f](int v) { s.iPlsFontPercent = v; CatalogGeneral::font(f); return CString(); }).help = L"Restart the player to update playlist row height.";
+    c.choice(L"general.toolbarsize", L"Toolbar size", (s.iToolbarSize - 24) / 4, (d.iToolbarSize - 24) / 4, {L"24", L"28", L"32", L"36", L"40", L"44", L"48"}, [&s, f](int v) { s.iToolbarSize = 24 + v * 4; CatalogGeneral::toolbar(f); return CString(); });
+    c.group = L"Logo";
+    c.toggle(L"general.logoexternal", L"Use external logo", s.bLogoExternal, d.bLogoExternal, [&s, f](bool v) { s.bLogoExternal = v; CatalogGeneral::logo(f); return CString(); });
+    c.choice(L"general.logoid", L"Built-in logo", s.nLogoId == IDF_LOGO1 ? 1 : 0, d.nLogoId == IDF_LOGO1 ? 1 : 0, {L"Logo 1", L"Logo 2"}, [&s, f](int v) { s.nLogoId = v ? IDF_LOGO1 : IDF_LOGO0; CatalogGeneral::logo(f); return CString(); });
+    c.text(L"general.logopath", L"External logo file", s.strLogoFileName, d.strLogoFileName, [&s, f](CString v) {
+        if (!v.IsEmpty() && (GetFileAttributesW(v) == INVALID_FILE_ATTRIBUTES || (GetFileAttributesW(v) & FILE_ATTRIBUTE_DIRECTORY))) return CString(L"Enter an existing image file path.");
+        s.strLogoFileName = v; CatalogGeneral::logo(f); return CString();
+    });
+    c.group = L"On-screen display";
+    c.number(L"general.osdopacity", L"OSD transparency", s.nOSDTransparent, d.nOSDTransparent, 0, 255, [&s, f](int v) { s.nOSDTransparent = v; CatalogGeneral::osdOpacity(f, v); return CString(); });
+    NUM_ROW(L"osdborder", "OSD border width", nOSDBorder, 0, 5);
+    COLOR_ROW(L"osdfontcolor", "OSD font color", clrFontABGR);
+    COLOR_ROW(L"osdgradient1", "OSD gradient start", clrGrad1ABGR);
+    COLOR_ROW(L"osdgradient2", "OSD gradient end", clrGrad2ABGR);
+    c.group = L"Window size";
+    NUM_ROW(L"width", "Specified window width", szSpecifiedWndSize.cx, 1, 32767);
+    NUM_ROW(L"height", "Specified window height", szSpecifiedWndSize.cy, 1, 32767);
+    c.choice(L"general.scale", L"Video scale", s.nAutoScaleFactor == 50 ? 0 : s.nAutoScaleFactor == 200 ? 2 : 1, d.nAutoScaleFactor == 50 ? 0 : d.nAutoScaleFactor == 200 ? 2 : 1,
+        {L"50%", L"100%", L"200%"}, [&s](int v) { static const int scales[] = {50, 100, 200}; s.nAutoScaleFactor = scales[v]; return CString(); });
+    c.group = L"Advanced";
+    c.action(L"general.reset", L"Reset settings and playlists on exit", true, [&s, f]() { s.bResetSettings = true; CatalogGeneral::reset(f); return CString(); }).help = L"Deletes saved playlists and resets settings when the player exits.";
+#undef BOOL_ROW
+#undef NUM_ROW
+#undef COLOR_ROW
+}
