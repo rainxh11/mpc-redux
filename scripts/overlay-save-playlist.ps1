@@ -23,7 +23,14 @@ if (!$writer.Contains('return bar.SaveMPCPlayList(') -or !$writer.Contains('retu
 $header = [IO.File]::ReadAllText("$Original/PlayerPlaylistBar.h")
 $macro = 'DECLARE_DYNAMIC(CPlayerPlaylistBar)'
 if (!$header.Contains($macro)) { throw 'Missing playlist bar declaration' }
-$header = $header.Replace($macro, "$macro`n    friend struct CanopySavePlaylist;")
+# Write both adapters' declarations together. Rewriting this shared header
+# twice would make every incremental build recompile the player.
+$header = $header.Replace($macro, @'
+DECLARE_DYNAMIC(CPlayerPlaylistBar)
+    friend struct CanopySavePlaylist;
+    friend struct CanopyPlaylistTabs;
+    int CanopyChangeTab(UINT action, UINT id, const CString& strGetName, CString* suggestion = nullptr);
+'@)
 $path = Join-Path $App 'PlayerPlaylistBar.h'
 if (!(Test-Path -LiteralPath $path) -or [IO.File]::ReadAllText($path) -cne $header) {
     [IO.File]::WriteAllText($path, $header, [Text.UTF8Encoding]::new($false))
