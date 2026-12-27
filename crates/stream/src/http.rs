@@ -341,7 +341,7 @@ pub(super) async fn run(
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(45))
-        .user_agent("Canopy/1.0")
+        .user_agent(concat!("MPC-REDUX/", env!("CARGO_PKG_VERSION")))
         .http1_only()
         .build()?;
     // A 200 response is already the sequential transfer. Reuse it, including for

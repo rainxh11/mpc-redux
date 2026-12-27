@@ -16,7 +16,7 @@ impl Default for Downloads {
             folder: dirs::download_dir()
                 .or_else(dirs::home_dir)
                 .unwrap_or_else(std::env::temp_dir)
-                .join("Canopy"),
+                .join(crate::APP_NAME),
         }
     }
 }

@@ -91,13 +91,17 @@ foreach ($alias in $aliases.Keys) {
 foreach ($file in Get-ChildItem -LiteralPath $icons -File -Filter '*.ico') {
     if (!$byName.ContainsKey($file.BaseName)) {throw "Assign an ID to $($file.Name) in native/file-icons.txt"}
 }
-$resources = [IO.File]::ReadAllText("$Original/res/mplayerc.rc2")
+$resources = Set-PlayerVersion ([IO.File]::ReadAllText("$Original/res/mplayerc.rc2"))
 $resources = $resources.Replace('res\\icon.ico','res\\canopy.ico').Replace('res\\main.png','res\\canopy.png')
 $resources = $resources.Replace('res\\Icon_41.ico','res\\file_icons\\cda.ico').Replace('res\\Icon_114.ico','res\\file_icons\\ifo.ico').Replace('res\\Icon_116.ico','res\\file_icons\\icon.ico')
 if (!$resources.Contains('res\\canopy.ico')) {throw 'Missing main icon resource'}
 Write-OverlayFile 'res/mplayerc.rc2' ($resources + [Environment]::NewLine + ($rc -join [Environment]::NewLine) + [Environment]::NewLine)
 
 $source = [IO.File]::ReadAllText("$Original/PPageFormats.cpp")
+# Keep registration, autoplay and context menu handlers separate from MPC-BE.
+$source = $source.Replace('L"mpc-be64"', 'L"MPC-REDUX"').Replace('L"mpc-be"', 'L"MPC-REDUX"')
+$source = $source.Replace('L"MPC-BE"', 'L"MPC-REDUX"').Replace('\\Media\\MPC-BE\\', '\\Media\\MPC-REDUX\\')
+$source = $source.Replace('MPCBE.Autorun', 'MPC-REDUX.Autorun').Replace('MPCBEPlay', 'MPC-REDUXPlay')
 $first = $source.IndexOf('typedef int (*GetIconIndexFunc)')
 $last = $source.IndexOf('bool CPPageFormats::RegisterApp()', $first)
 $function = @"

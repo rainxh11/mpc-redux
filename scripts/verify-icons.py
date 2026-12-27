@@ -4,7 +4,7 @@ from pathlib import Path
 import struct
 
 ROOT = Path(__file__).resolve().parents[1]
-PLAYER = ROOT / "target/player/Canopy.exe"
+PLAYER = ROOT / "target/player/MPC-REDUX.exe"
 KERNEL = c.WinDLL("kernel32", use_last_error=True)
 SHELL = c.windll.shell32
 for name in ("LoadLibraryExW", "FindResourceW", "LoadResource", "LockResource"):

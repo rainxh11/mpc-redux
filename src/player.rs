@@ -1,4 +1,5 @@
 use crate::{
+    APP_NAME,
     assets::Assets,
     backend::{Backend, State},
     media,
@@ -111,7 +112,7 @@ impl Player {
             panel: Panel::None,
             state: State::default(),
             source: String::new(),
-            title: "MPC-BE".into(),
+            title: APP_NAME.into(),
             generation: 0,
             chapters: vec![],
             entries: vec![],
@@ -216,7 +217,7 @@ impl Player {
         if self.services.engine.open(path) {
             self.awaiting = Some(Instant::now())
         } else {
-            self.error = "MPC-BE could not open this source.".into();
+            self.error = "MPC-REDUX could not open this source.".into();
         }
     }
     fn stream_event(&mut self, event: Event) {
@@ -307,7 +308,7 @@ impl Player {
     fn load_sub(&mut self, path: PathBuf) {
         self.message.clear();
         if !self.services.engine.subtitle(&path.to_string_lossy()) {
-            self.error = "MPC-BE could not load this subtitle file.".into()
+            self.error = "MPC-REDUX could not load this subtitle file.".into()
         }
     }
     fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -376,7 +377,7 @@ impl Player {
                 .map(|c| (c.start_ms, c.title))
                 .collect();
             self.refresh(cx);
-            w.set_window_title(&format!("{} · MPC-BE", self.title));
+            w.set_window_title(&format!("{} · {APP_NAME}", self.title));
             dirty = true;
         } else if let Some(since) = self.awaiting {
             if next.load == 0 && since.elapsed() > Duration::from_millis(800) {
@@ -626,7 +627,8 @@ impl Player {
                 self.transfer.clear();
                 self.notice = None;
                 self.saved = None;
-                self.title = "MPC-BE".into();
+                self.title = APP_NAME.into();
+                w.set_window_title(APP_NAME);
                 self.generation += 1;
             }
         }
@@ -656,7 +658,7 @@ pub extern "C" fn canopy_run() -> i32 {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size0, cx))),
                 window_min_size: Some(size(px(360.), px(216.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("MPC-BE".into()),
+                    title: Some(APP_NAME.into()),
                     appears_transparent: true,
                     ..Default::default()
                 }),
@@ -666,7 +668,7 @@ pub extern "C" fn canopy_run() -> i32 {
             let player = cx.open_window(options, |w, cx| {
                 let engine = Rc::new(Backend::new(w).expect("attach player window"));
                 let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-                    .join("Canopy")
+                    .join(APP_NAME)
                     .join("appearance.json");
                 let native = engine.clone();
                 let store = cx.new(|_| {

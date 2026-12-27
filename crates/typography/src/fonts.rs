@@ -30,7 +30,7 @@ pub fn register(cx: &App) {
     let system = cx.text_system();
     let install = |family: &str, bytes: &'static [u8]| {
         if let Err(err) = system.add_fonts(vec![Cow::Borrowed(bytes)]) {
-            eprintln!("Canopy failed to register {family}. Using a system font. {err:#}");
+            eprintln!("MPC-REDUX failed to register {family}. Using a system font. {err:#}");
             return false;
         }
         true

@@ -199,7 +199,7 @@ impl Player {
                 ));
                 rows.push((
                     "advanced",
-                    "All MPC-BE options".into(),
+                    "All player options".into(),
                     String::new(),
                     Command::NativeOptions,
                 ));
