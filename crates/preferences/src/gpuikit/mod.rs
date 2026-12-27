@@ -12,9 +12,11 @@ use std::{cell::Cell, rc::Rc};
 mod input;
 pub use input::Input;
 
-pub(crate) fn switch(
+/// Caption and track share one focus target, hit area and accessibility node.
+pub(crate) fn switch_row(
     id: impl Into<ElementId>,
     label: String,
+    caption: Div,
     on: bool,
     disabled: bool,
     reduce_motion: bool,
@@ -27,10 +29,10 @@ pub(crate) fn switch(
         .id(id)
         .flex()
         .items_center()
-        .justify_center()
-        .flex_none()
-        .h(px(34.))
-        .w(px(48.))
+        .gap(px(10.))
+        .px(px(10.))
+        .py(px(7.))
+        .min_h(px(46.))
         .rounded(px(8.))
         .border_2()
         .border_color(transparent_black())
@@ -43,11 +45,15 @@ pub(crate) fn switch(
                 .cursor_pointer()
                 .focus_visible(|style| style.border_color(rgb(theme.accent)))
                 .hover(|style| style.bg(rgb(theme.text).opacity(0.09)))
+                .active(|style| style.bg(rgb(theme.text).opacity(0.15)))
         })
-        .when(disabled, |this| this.cursor_not_allowed().opacity(0.45))
+        .when(disabled, |this| this.cursor_not_allowed())
+        .child(caption.flex_1().min_w_0())
         .child(
             div()
                 .relative()
+                .flex_none()
+                .when(disabled, |d| d.opacity(0.45))
                 .w(px(40.))
                 .h(px(22.))
                 .bg(rgb(track_bg))

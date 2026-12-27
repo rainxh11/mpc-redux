@@ -241,17 +241,36 @@ impl Settings {
         let disabled =
             s.unavailable.is_some() || (matches!(s.value, Value::Choice(_)) && choices.is_empty());
         let id = s.id.clone();
-        let control = match &s.value {
+        let reset_visible = !disabled && s.value != s.default;
+        let caption = column()
+            .gap(px(2.))
+            .child(s.label.clone())
+            .when(!s.description.is_empty(), |d| {
+                d.child(support(&s.description, t))
+            })
+            .when_some(data.collision(&s.id, &s.value), |d, other| {
+                d.child(support(&format!("Also assigned to {other}"), t))
+            })
+            .when_some(s.unavailable.as_deref(), |d, reason| {
+                d.child(support(reason, t))
+            });
+        let setting = row().id(("setting", i)).flex_none();
+        let setting = match &s.value {
             Value::Bool(on) => {
                 let next = !on;
-                gpuikit::switch(
+                let toggle = gpuikit::switch_row(
                     ("switch", i),
                     s.label.clone(),
+                    caption,
                     *on,
                     disabled,
                     self.store.read(cx).appearance().reduce_motion || cx.reduce_motion(),
                     t,
                 )
+                .flex_1()
+                .min_w_0()
+                // Reserve Reset's width inside the click target until it appears.
+                .when(!reset_visible, |d| d.pr(px(40.)))
                 .when(!disabled, |d| {
                     d.on_click(cx.listener(move |this, _, w, cx| {
                         this.send(
@@ -263,7 +282,8 @@ impl Settings {
                             cx,
                         );
                     }))
-                })
+                });
+                setting.child(toggle)
             }
             value => {
                 let (label, choice) = match value {
@@ -280,7 +300,7 @@ impl Settings {
                     Value::Bool(_) => unreachable!(),
                 };
                 let display = if label.is_empty() { "Empty" } else { &label };
-                button(("value", i), format!("{} · {display}", s.label), t)
+                let control = button(("value", i), format!("{} · {display}", s.label), t)
                     .h(px(34.))
                     .px(px(8.))
                     .gap(px(6.))
@@ -308,49 +328,32 @@ impl Settings {
                             }
                             cx.notify();
                         }))
-                    })
+                    });
+                setting
+                    .min_h(px(48.))
+                    .pl(px(12.))
+                    .py(px(6.))
+                    .when(!reset_visible, |d| d.pr(px(30.)))
+                    .child(caption.flex_1().min_w_0().mr(px(8.)))
+                    .child(control)
             }
         };
         let id = s.id.clone();
         let default = s.default.clone();
-        row()
-            .id(("setting", i))
-            .min_h(px(48.))
-            .flex_none()
-            .py(px(6.))
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(divider(t))
-            .child(
-                column()
-                    .flex_1()
-                    .min_w_0()
-                    .child(s.label.clone())
-                    .when(!s.description.is_empty(), |d| {
-                        d.child(support(&s.description, t))
-                    })
-                    .when_some(data.collision(&s.id, &s.value), |d, other| {
-                        d.child(support(&format!("Also assigned to {other}"), t))
-                    })
-                    .when_some(s.unavailable.as_deref(), |d, reason| {
-                        d.child(support(reason, t))
-                    }),
+        setting.when(reset_visible, |d| {
+            d.child(
+                reset(i, &s.label, t).on_click(cx.listener(move |this, _, w, cx| {
+                    this.send(
+                        Change::Set {
+                            id: id.clone(),
+                            value: default.clone(),
+                        },
+                        w,
+                        cx,
+                    );
+                })),
             )
-            .child(control)
-            .when(!disabled && s.value != s.default, |d| {
-                d.child(
-                    reset(i, &s.label, t).on_click(cx.listener(move |this, _, w, cx| {
-                        this.send(
-                            Change::Set {
-                                id: id.clone(),
-                                value: default.clone(),
-                            },
-                            w,
-                            cx,
-                        );
-                    })),
-                )
-            })
+        })
     }
 
     pub(super) fn editor(&self, t: &Theme, data: &Snapshot, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -392,7 +395,7 @@ impl Settings {
                 .filter(|(_, track)| track.kind == kind && matches(&track.label))
                 .peekable();
             if tracks.peek().is_some() {
-                rows.push(section("Track").into_any_element());
+                rows.push(group_heading("Track", t).into_any_element());
                 for (i, track) in tracks {
                     let id = track.id;
                     rows.push(
@@ -504,7 +507,9 @@ impl Settings {
                 Value::Text(alias) => alias,
                 _ => "",
             };
-            if !matches(selected)
+            let group_name = groups::section_for(s);
+            if !matches(group_name)
+                && !matches(selected)
                 && ![&s.group, &s.label, &s.description, &s.id]
                     .into_iter()
                     .any(|v| matches(v))
@@ -512,17 +517,19 @@ impl Settings {
                 continue;
             }
             let element = self.setting(i, s, data, t, cx).into_any_element();
-            if let Some((_, group)) = groups.iter_mut().find(|(name, _)| *name == s.group) {
+            if let Some((_, group)) = groups.iter_mut().find(|(name, _)| *name == group_name) {
                 group.push(element);
             } else {
-                groups.push((&s.group, vec![element]));
+                groups.push((group_name, vec![element]));
             }
         }
         for (group, controls) in groups {
-            if !group.is_empty() {
-                rows.push(section(group).into_any_element());
-            }
-            rows.extend(controls);
+            rows.push(
+                group_panel(group, t)
+                    .when(!rows.is_empty(), |d| d.mt(px(12.)))
+                    .children(controls)
+                    .into_any_element(),
+            );
         }
         if rows.is_empty() {
             let text = if !query.is_empty() {
@@ -544,7 +551,7 @@ fn section(label: &str) -> Div {
         .typeset(Type::GroupHeading)
         .child(label.to_owned())
 }
-fn support(label: &str, t: &Theme) -> Div {
+pub(super) fn support(label: &str, t: &Theme) -> Div {
     div()
         .typeset(Type::Help)
         .text_color(rgb(t.muted))

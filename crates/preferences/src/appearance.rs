@@ -62,6 +62,7 @@ fn atomic_replacements_restore_every_palette_page_and_switch() {
             ..Default::default()
         };
         prefs.appearance = Appearance {
+            overlay: OverlayMode::Always,
             palette: theme.id.clone(),
             acrylic_opacity: 0.96,
             chapter_markers: false,
@@ -416,7 +417,7 @@ fn rendered_media_callbacks_and_backend_veto_are_exact() {
 fn opacity_drag_keyboard_and_reset_preserve_one_store() {
     use gpui::{MouseButton, point};
     let (_dir, store, mut cx) = show(Snapshot::default());
-    cx.simulate_resize(size(px(660.), px(900.)));
+    cx.simulate_resize(size(px(660.), px(1280.)));
     draw(&mut cx);
     let bounds = cx.debug_bounds("opacity").unwrap();
     cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
@@ -440,12 +441,82 @@ fn opacity_drag_keyboard_and_reset_preserve_one_store() {
     );
     click(&mut cx, "Reduce motion");
     click(&mut cx, "Reduce transparency");
+    for (label, expected) in [
+        ("Control background · Always", OverlayMode::Always),
+        ("Control background · Windowed only", OverlayMode::Windowed),
+        ("Control background · Never", OverlayMode::Never),
+    ] {
+        click(&mut cx, label);
+        assert_eq!(
+            cx.update(|_, cx| store.read(cx).appearance().overlay),
+            expected
+        );
+    }
     click(&mut cx, "Mist");
     click(&mut cx, "Reset appearance");
     assert_eq!(
         cx.update(|_, cx| store.read(cx).appearance().clone()),
         Appearance::default()
     );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn switch_rows_have_one_hit_target_with_independent_reset_and_disabled_state() {
+    use gpui::point;
+    use std::{cell::RefCell, rc::Rc};
+    let mut data = Snapshot::default();
+    for (label, disabled) in [("Fast seek", false), ("Loop forever", true)] {
+        data.options.push(Setting {
+            id: label.into(),
+            page: Page::Playback,
+            group: "Playback".into(),
+            label: label.into(),
+            description: "Helper text".into(),
+            value: Value::Bool(false),
+            default: Value::Bool(false),
+            choices: vec![],
+            unavailable: disabled.then(|| "Unavailable".into()),
+        });
+    }
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let log = changes.clone();
+    let (_dir, store, mut cx) = show_with(data, move |change, _| {
+        log.borrow_mut().push(change);
+        Ok(())
+    });
+    let row = cx.debug_bounds("Chapter markers").unwrap();
+    cx.simulate_click(
+        point(row.left() + px(20.), row.center().y),
+        Modifiers::default(),
+    );
+    assert!(!cx.update(|_, cx| store.read(cx).appearance().chapter_markers));
+    click(&mut cx, "Playback");
+    let row = cx.debug_bounds("Fast seek").unwrap();
+    assert!(row.size.width > px(380.));
+    let track = point(row.right() - px(62.), row.center().y);
+    for position in [
+        point(row.left() + px(18.), row.bottom() - px(16.)),
+        track,
+        row.center(),
+    ] {
+        cx.simulate_click(position, Modifiers::default());
+        draw(&mut cx);
+    }
+    click(&mut cx, "Reset Fast seek");
+    click(&mut cx, "Loop forever");
+    assert_eq!(
+        changes.take(),
+        [true, false, true, false].map(|on| Change::Set {
+            id: "Fast seek".into(),
+            value: Value::Bool(on)
+        })
+    );
+    click(&mut cx, "Search playback");
+    cx.simulate_keystrokes("s p e e d");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Fast seek").is_some());
+    assert!(cx.debug_bounds("Loop forever").is_none());
 }
 
 #[test]

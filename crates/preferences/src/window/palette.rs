@@ -128,35 +128,71 @@ impl Settings {
                     }))
             }));
         let percent = (a.acrylic_opacity * 100.).round() as u8;
-        let toggles = [
-            (Toggle::Markers, "Chapter markers", a.chapter_markers),
-            (Toggle::Previews, "Seek previews", a.seek_previews),
-            (Toggle::Motion, "Reduce motion", a.reduce_motion),
-            (
-                Toggle::Transparency,
-                "Reduce transparency",
-                a.reduce_transparency,
-            ),
-        ];
+        let toggle = |key, label: &'static str, hint, on| {
+            gpuikit::switch_row(
+                label,
+                label.into(),
+                column().child(label).child(super::editor::support(hint, t)),
+                on,
+                false,
+                a.reduce_motion || cx.reduce_motion(),
+                t,
+            )
+            .aria_description(hint)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.change_appearance(
+                    |a| {
+                        let target = match key {
+                            Toggle::Markers => &mut a.chapter_markers,
+                            Toggle::Previews => &mut a.seek_previews,
+                            Toggle::Motion => &mut a.reduce_motion,
+                            Toggle::Transparency => &mut a.reduce_transparency,
+                        };
+                        *target = !*target;
+                    },
+                    cx,
+                );
+            }))
+        };
         column()
             .gap(px(24.))
             .flex_none()
             .child(
                 column()
                     .gap(px(10.))
-                    .child(div().typeset(Type::GroupHeading).child("Color palette"))
+                    .child(group_heading("Color palette", t))
                     .child(grid),
             )
+            .child(group_panel("Timeline", t)
+                .child(toggle(Toggle::Markers, "Chapter markers", "Mark chapter starts on the seek bar.", a.chapter_markers))
+                .child(toggle(Toggle::Previews, "Seek previews", "Preview a frame when hovering over the seek bar.", a.seek_previews)))
+            .child(group_panel("Control background", t)
+                .child(column().p(px(12.)).gap(px(10.))
+                    .child(super::editor::support("Show the gradient behind playback controls. Windowed only hides it in fullscreen.", t))
+                    .child(row().gap(px(4.)).children([
+                        (OverlayMode::Windowed, "Windowed only"),
+                        (OverlayMode::Always, "Always"),
+                        (OverlayMode::Never, "Never"),
+                    ].into_iter().enumerate().map(|(i,(mode, label))| {
+                        let selected = a.overlay == mode;
+                        button(("gradient", i), format!("Control background · {label}"), t)
+                            .min_h(px(36.))
+                            .flex_grow(1.).px(px(6.)).gap(px(4.))
+                            .aria_selected(selected)
+                            .when(selected, |d| d.bg(rgb(t.accent).opacity(0.16))
+                                .text_color(rgb(t.accent)).child(icon("check", 14., t.accent)))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.change_appearance(|a| a.overlay = mode, cx);
+                            }))
+                    })))))
             .child(
-                column()
-                    .border_t_1()
-                    .border_color(divider(t))
+                group_panel("Window and motion", t)
                     .child(
                         row()
-                            .min_h(px(58.))
+                            .min_h(px(54.))
+                            .px(px(12.))
                             .gap(px(10.))
-                            .border_b_1()
-                            .border_color(divider(t))
                             .child(div().flex_1().child("Acrylic opacity"))
                             .child(
                                 div()
@@ -171,51 +207,8 @@ impl Settings {
                                     .child(format!("{percent}%")),
                             ),
                     )
-                    .children(
-                        toggles
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, (toggle, label, on))| {
-                                row()
-                                    .min_h(px(44.))
-                                    .justify_between()
-                                    .border_b_1()
-                                    .border_color(divider(t))
-                                    .child(label)
-                                    .child(
-                                        gpuikit::switch(
-                                            ("appearance", i),
-                                            label.into(),
-                                            on,
-                                            false,
-                                            a.reduce_motion || cx.reduce_motion(),
-                                            t,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.change_appearance(
-                                                    |a| {
-                                                        let target = match toggle {
-                                                            Toggle::Markers => {
-                                                                &mut a.chapter_markers
-                                                            }
-                                                            Toggle::Previews => {
-                                                                &mut a.seek_previews
-                                                            }
-                                                            Toggle::Motion => &mut a.reduce_motion,
-                                                            Toggle::Transparency => {
-                                                                &mut a.reduce_transparency
-                                                            }
-                                                        };
-                                                        *target = !*target;
-                                                    },
-                                                    cx,
-                                                );
-                                            }),
-                                        ),
-                                    )
-                            }),
-                    ),
+                    .child(toggle(Toggle::Motion, "Reduce motion", "Skip transitions and switch animations.", a.reduce_motion))
+                    .child(toggle(Toggle::Transparency, "Reduce transparency", "Use solid surfaces instead of translucent panels.", a.reduce_transparency))
             )
             .child(
                 button("reset", "Reset appearance", t)

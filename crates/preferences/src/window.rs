@@ -1,5 +1,6 @@
 use super::{
-    Appearance, Change, Page, Setting, Snapshot, Store, THEMES, Theme, TrackKind, Value,
+    Appearance, Change, OverlayMode, Page, Setting, Snapshot, Store, THEMES, Theme, TrackKind,
+    Value,
     gpuikit::{self, Input, Slider},
 };
 use gpui::{prelude::*, *};
@@ -9,7 +10,9 @@ use std::time::Instant;
 #[cfg(all(windows, not(test)))]
 mod capture;
 pub(super) mod editor;
+mod groups;
 mod palette;
+use groups::{group_heading, group_panel};
 
 const PAGES: [Page; 8] = [
     Page::Appearance,
