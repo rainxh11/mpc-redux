@@ -201,6 +201,20 @@ struct CanopyBridge {
         }
         return 0;
     }
+    static int toggle_playback() {
+        auto f = frame();
+        if (!f) return -1;
+        if (!loaded(f)) {
+            f->OnPlayPlayPause(); // Preserve the native open/replay action.
+            return -1;
+        }
+        // Same decision as OnPlayPlayPause. Return the graph state from this
+        // press so a drag or double-click can undo it without a second query.
+        const auto before = f->GetMediaState();
+        if (before == State_Running) f->OnPlayPause();
+        else f->OnPlayPlay();
+        return before;
+    }
     static int transport(int op) {
         auto f = frame(); if (!loaded(f)) return 0;
         if (op == 0) f->OnPlayPlay(); else if (op == 1) f->OnPlayPause(); else f->OnPlayStop();
@@ -555,6 +569,7 @@ int32_t mpc_open(const wchar_t* p) { return CanopyBridge::open(p); }
 int32_t mpc_files(const wchar_t* const* paths, size_t count, int32_t append) { return CanopyBridge::files(paths, count, append != 0); }
 void mpc_playlist(void* context, mpc_playlist_visitor visitor) { CanopyBridge::playlist(context, visitor); }
 int32_t mpc_play_item(uint32_t id) { return CanopyBridge::play_item(id); }
+int32_t mpc_toggle_playback(void) { return CanopyBridge::toggle_playback(); }
 int32_t mpc_play(void) { return CanopyBridge::transport(0); }
 int32_t mpc_pause(void) { return CanopyBridge::transport(1); }
 int32_t mpc_stop(void) { return CanopyBridge::transport(2); }

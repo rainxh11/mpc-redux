@@ -380,6 +380,7 @@ fn icon_button(
     } else {
         label.to_owned()
     };
+    let press = (action == TogglePlay && !disabled).then(|| dispatch.clone());
     el = hint(el, name.clone(), key.clone(), m.scrim)
         .role(Role::Button)
         .accessibility_id(format!("{scope}-{}", if flybar { stable_id } else { id }))
@@ -391,9 +392,12 @@ fn icon_button(
         .when(!key.is_empty(), |el| el.aria_keyshortcuts(key))
         .when(action != ToggleMute, |el| el.occlude())
         .when_some(caption, |el, area| el.window_control_area(area))
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();
+            if let Some(dispatch) = &press {
+                dispatch(TogglePlay, window, cx);
+            }
         });
     if disabled {
         return el.cursor_not_allowed();
@@ -402,9 +406,12 @@ fn icon_button(
     el.tab_index(0)
         .focus_visible(|s| ring(s, m.accent))
         .cursor_pointer()
-        .on_click(move |_, window, cx| {
+        .on_click(move |event, window, cx| {
             cx.stop_propagation();
-            dispatch(action, window, cx);
+            // Keyboard and accessibility activations have no mouse-down.
+            if action != TogglePlay || !matches!(event, gpui::ClickEvent::Mouse(_)) {
+                dispatch(action, window, cx);
+            }
         })
 }
 

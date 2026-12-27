@@ -78,6 +78,7 @@ unsafe extern "C" {
     fn mpc_reset_bindings(ids: *const i32, count: usize) -> i32;
     fn mpc_mouse(action: i32, flags: i32) -> i32;
     fn mpc_hold(start: i32, flags: i32) -> i32;
+    fn mpc_toggle_playback() -> i32;
     fn mpc_command(id: u32) -> i32;
     fn mpc_get_snapshot(s: *mut State) -> i32;
     fn mpc_toggle_flybar_pin();
@@ -332,6 +333,10 @@ impl Backend {
     }
     pub fn hold(&self, start: bool, flags: i32) -> bool {
         unsafe { mpc_hold(start.into(), flags) != 0 }
+    }
+    pub fn toggle_playback(&self) -> Option<i32> {
+        let previous = unsafe { mpc_toggle_playback() };
+        (previous >= 0).then_some(previous)
     }
     pub fn command(&self, id: u32) {
         unsafe {

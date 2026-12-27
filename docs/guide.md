@@ -7,6 +7,7 @@ MPC-REDUX is an English Windows x64 GPUI frontend for the supplied MPC-BE 1.9.3 
 Run `target/player/MPC-REDUX.exe` after building. Use Ctrl+Q for a file, Ctrl+O for **Open media** with optional audio and subtitle files, or drop a video, ZIP, RAR or torrent onto the player. Ctrl+V opens a copied HTTP link, magnet URI, Explorer file selection or quoted path list. Drop a subtitle onto an open video to switch tracks, or select a video and its subtitles together. You can also drop a subtitle while a torrent, archive or link is opening. It follows the first video you choose. Cancelling or switching to a different video clears the pending subtitles. Command-line media arguments also work.
 
 - Enter toggles fullscreen. Alt+Enter is disabled. Ctrl+Enter retains the original fullscreen command. Space toggles playback. Escape dismisses the active panel or cancels a seek first. In fullscreen, an unassigned Escape returns to the window and pauses playback. An existing Escape binding, even with a modifier, disables that fallback. Subtitle positions stay fixed when the controls appear. If the controls cover a caption, press H to hide them and move the pointer to restore them. An existing H binding takes priority.
+- Press the left mouse button on the video or the play button to pause or resume immediately. The hand pointer marks the video and active controls. If the press becomes a window drag or a fullscreen double-click, the player restores the previous playback state. To use two rapid clicks in the same spot as independent presses, set **Mouse → Double click** to **None**.
 - The filled **GPU** indicator beside **CC** appears when MPC-BE reports hardware video decoding. Software decoding leaves it hidden even with GPU rendering enabled. In compact windows below 640 logical pixels the player replaces that control group with **More**.
 - The playback header shows the filename first and the media title beneath it when the two differ. Search Settings for **Playback header** to show only the filename, show the full path or hide both lines. **Title bar text** controls the Windows taskbar title separately.
 - **Pause minimized video** pauses playback when you minimize the player and resumes it when you restore the window. If you paused it yourself, it stays paused. Enable **Show tray icon** to minimize to the notification area. Click the tray icon to restore the player.
@@ -81,7 +82,7 @@ For a new release, use matching versions in the player and installer Cargo manif
 
 ## Checks
 
-To run the appearance, picker, torrent, hotkey and subtitle comparison checks on a secondary monitor, set `$env:MPC_TEST_SECONDARY = "1"` in PowerShell before running them. Each uses a temporary player profile and verifies the selected display. The checks stop if no secondary monitor is available. Use `Remove-Item Env:MPC_TEST_SECONDARY` to restore default placement.
+To run the appearance, picker, torrent, hotkey, click latency and subtitle comparison checks on a secondary monitor, set `$env:MPC_TEST_SECONDARY = "1"` in PowerShell before running them. Each uses a temporary player profile and verifies the selected display. The checks stop if no secondary monitor is available. Use `Remove-Item Env:MPC_TEST_SECONDARY` to restore default placement.
 
 ```powershell
 cargo test --workspace --locked --lib --tests
@@ -95,9 +96,12 @@ python -B scripts/check-startup.py
 python -B scripts/check-appearance.py
 python -B scripts/check-flybar.py
 python -B scripts/check-hotkeys.py
+python -B scripts/check-click-latency.py
 ```
 
 The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes actions under a temporary registry key, leaving Windows file associations unchanged.
+
+The click check times synchronous mouse-down handling and independently reads playback state through MPC-BE’s localhost status page before releasing the button. Use `--sample PATH` for a local video or `--baseline --player PATH` to measure an older build that waits for release. The optional `--marker` check requires MinGW-w64 g++ and an unobstructed secondary display. It compares GPUI presses with direct native commands using DXGI desktop presentation timestamps and a small changing patch in a 60 fps test clip. These timings include compositor latency and exclude physical mouse and monitor response.
 
 Run `python scripts/compare-subtitles.py --reference PATH_TO_ORIGINAL_EXE` with an unmodified MPC-BE 1.9.3 executable to compare captured frames from both players. It generates a silent clip with embedded SRT, then tests a CP1256 sidecar, positioned ASS, VobSub, Blu-ray PGS, Matroska subtitles and timed LRC captions. For the two bitmap formats and Matroska it cycles twice between the embedded and external tracks to catch duplicate entries. It compares source and fullscreen frames, checks visibility, track selection, timing, size and position commands, and verifies that showing or hiding the controls leaves subtitle placement unchanged in both windowed and fullscreen playback. The timing test edits two cues on a disposable sidecar, verifies interpolation and undo from captured pixels, and checks both time and frame entry. Run just that test with `--editor-only`. Use `--output NEW_DIRECTORY` to retain the comparison images.
 

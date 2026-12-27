@@ -245,7 +245,8 @@ struct Player {
     last_mouse: Point<Pixels>,
     flybar_hovered: bool,
     pending_flybar_tab: Option<bool>,
-    pending_click: Option<Instant>,
+    // Pre-press graph state, only needed if the click becomes a different gesture.
+    click_restore: Option<i32>,
     diagnostics: Vec<(String, String)>,
     next_diagnostics: Option<Instant>,
     press: Option<Point<Pixels>>,
@@ -310,7 +311,7 @@ impl Player {
             last_mouse: point(px(0.), px(0.)),
             flybar_hovered: false,
             pending_flybar_tab: None,
-            pending_click: None,
+            click_restore: None,
             diagnostics: vec![],
             next_diagnostics: None,
             press: None,
@@ -384,7 +385,7 @@ impl Player {
         self.reset_opening();
         self.panel = Panel::None;
         self.error.clear();
-        self.pending_click = None;
+        self.click_restore = None;
         self.source = source;
     }
     fn open_paths(&mut self, paths: &[PathBuf], append: bool) {
@@ -659,7 +660,7 @@ impl Player {
             self.right_button = false;
             self.right_menu = false;
             self.services.engine.hold(false, 0);
-            self.pending_click = None;
+            self.click_restore = None;
             self.overlay.cancel();
         }
         self.was_active = active;
@@ -705,6 +706,9 @@ impl Player {
             dirty = true;
         }
         let loaded = next.load == 2;
+        if !loaded || self.state.playlist_id != next.playlist_id {
+            self.click_restore = None;
+        }
         // MPC-BE's Info and Statistics bars are clipped with the owner. Reuse
         // their formatted metadata and renderer counters in the GPUI surface.
         if !loaded || next.control_bars & 12 == 0 {
@@ -823,13 +827,6 @@ impl Player {
         if !loaded && self.state.load == 2 {
             self.refresh(false, cx);
             dirty = true;
-        }
-        if self
-            .pending_click
-            .is_some_and(|deadline| deadline <= Instant::now())
-        {
-            self.pending_click = None;
-            self.mouse_command(1, Modifiers::default(), w, cx);
         }
         let idle = match (w.is_fullscreen(), next.timeout) {
             (true, -1) => false,
@@ -978,6 +975,26 @@ impl Player {
         })
         .detach();
     }
+    fn toggle_playback(&mut self, cx: &mut Context<Self>) -> Option<i32> {
+        let previous = self.services.engine.toggle_playback()?;
+        // Paint the button on this frame. The normal snapshot reconciles any
+        // asynchronous graph change or rejected command.
+        self.state.play = if previous == 2 { 1 } else { 2 };
+        self.wake();
+        cx.notify();
+        Some(previous)
+    }
+    fn restore_click(&mut self, cx: &mut Context<Self>) {
+        if let Some(previous) = self.click_restore.take() {
+            self.services.engine.command(match previous {
+                2 => 887, // Play
+                1 => 888, // Pause
+                _ => 890, // Stop
+            });
+            self.state.play = previous;
+            cx.notify();
+        }
+    }
     fn native_command(&mut self, id: i32, w: &mut Window, cx: &mut Context<Self>) {
         let cmd = match id {
             0x10012 => {
@@ -1041,6 +1058,12 @@ impl Player {
                 return;
             }
             830 | 831 => Command::Ui(Action::Fullscreen),
+            889 => {
+                // A shortcut or remote command must leave the open panel alone.
+                self.click_restore = None;
+                self.toggle_playback(cx);
+                return;
+            }
             823 => Command::Resync,
             825 => Command::Capture,
             826 => Command::Shaders,
@@ -1142,13 +1165,15 @@ impl Player {
             return;
         }
         self.wake();
-        self.pending_click = None;
+        self.click_restore = None;
         if self.panel != Panel::None && !matches!(cmd, Command::Show(_) | Command::Jump) {
             self.show(Panel::None, w, cx)
         }
         match cmd {
             Command::Ui(action) => match action {
-                Action::TogglePlay => self.services.engine.command(889),
+                Action::TogglePlay => {
+                    self.toggle_playback(cx);
+                }
                 Action::Next => self.services.engine.command(922),
                 Action::Previous => self.services.engine.command(921),
                 Action::Seek(ms) => self.services.engine.seek(ms as i64),

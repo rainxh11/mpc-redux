@@ -1315,6 +1315,9 @@ impl Render for Player {
         }
         let mut root = div()
             .id("player")
+            .when(loaded && self.panel == Panel::None, |el| {
+                el.cursor_pointer()
+            })
             .relative()
             .size_full()
             .overflow_hidden()
@@ -1328,11 +1331,14 @@ impl Render for Player {
                         || (e.position.y - start.y).abs() > px(5.))
                 {
                     p.press = None;
-                    p.services.engine.hold(false, 0);
+                    if p.services.engine.hold(false, 0) {
+                        p.click_restore = None;
+                    }
                     if !w.is_fullscreen()
                         && p.services.engine.mouse(0, 0) != 0
                         && e.pressed_button == Some(MouseButton::Left)
                     {
+                        p.restore_click(cx);
                         w.start_window_move();
                     }
                 }
@@ -1373,12 +1379,8 @@ impl Render for Player {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|p, _, _, _| {
-                    if p.press.take().is_some() && !p.services.engine.hold(false, 0) {
-                        let delay = unsafe {
-                            windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()
-                        };
-                        p.pending_click =
-                            Some(Instant::now() + Duration::from_millis(delay.into()));
+                    if p.press.take().is_some() && p.services.engine.hold(false, 0) {
+                        p.click_restore = None;
                     }
                 }),
             );
@@ -1411,16 +1413,31 @@ impl Render for Player {
                     .absolute()
                     .inset_0()
                     .id("film")
+                    .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|p, e: &MouseDownEvent, w, cx| {
-                            p.pending_click = None;
+                            let flags = p.mouse_flags(e.modifiers);
                             if e.click_count == 2 {
-                                p.mouse_command(2, e.modifiers, w, cx)
-                            } else {
-                                p.press = Some(e.position);
-                                p.services.engine.hold(true, p.mouse_flags(e.modifiers));
+                                let double = p.services.engine.mouse(2, flags);
+                                if double != 0 {
+                                    if double == 889 && p.click_restore.take().is_some() {
+                                        return; // The first press already toggled playback.
+                                    }
+                                    p.restore_click(cx);
+                                    p.native_command(double, w, cx);
+                                    return;
+                                }
                             }
+                            p.press = Some(e.position);
+                            p.click_restore = None;
+                            let single = p.services.engine.mouse(1, flags);
+                            if single == 889 {
+                                p.click_restore = p.toggle_playback(cx);
+                            } else if single != 0 {
+                                p.native_command(single, w, cx);
+                            }
+                            p.services.engine.hold(true, flags);
                         }),
                     )
                     .on_scroll(cx.listener(|p, e: &ScrollEvent, w, cx| {

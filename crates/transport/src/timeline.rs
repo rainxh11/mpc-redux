@@ -335,8 +335,11 @@ fn large_toolbar_keeps_play_centered_and_volume_operable() {
             .unwrap();
         assert!(first.left() > last.right());
         assert_eq!(cx.debug_bounds("transport-gpu").is_some(), width >= 640.);
-        cx.simulate_click(point(play.left() + px(2.), play.center().y), mods);
+        let target = point(play.left() + px(2.), play.center().y);
+        cx.simulate_mouse_down(target, MouseButton::Left, mods);
         assert_eq!(actions.take(), [Action::TogglePlay]);
+        cx.simulate_mouse_up(target, MouseButton::Left, mods);
+        assert!(actions.take().is_empty());
         if width < 800. {
             cx.simulate_mouse_move(mute.center(), None, mods);
             draw(cx);
