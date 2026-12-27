@@ -66,12 +66,12 @@ fn shader(op: ShaderOp, dx: i32, name: &str, source: &str) -> Result<(bool, Stri
 }
 
 #[derive(Clone)]
-struct File {
-    name: String,
-    local: bool,
+pub(super) struct File {
+    pub(super) name: String,
+    pub(super) local: bool,
 }
 
-fn files(dx: i32) -> Vec<File> {
+pub(super) fn files(dx: i32) -> Vec<File> {
     let mut list = BTreeMap::new();
     let mut add = |path: &str, local| {
         if let Some((name, extension)) = path.rsplit_once('.')
@@ -109,7 +109,7 @@ fn files(dx: i32) -> Vec<File> {
     list.into_values().collect()
 }
 
-fn load(file: &File, dx: i32) -> Result<String, String> {
+pub(super) fn load(file: &File, dx: i32) -> Result<String, String> {
     if file.local {
         return shader(ShaderOp::Read, dx, &file.name, "").map(|(_, text)| text);
     }
@@ -134,6 +134,10 @@ fn load(file: &File, dx: i32) -> Result<String, String> {
     } else {
         text
     })
+}
+
+pub(super) fn restore_chains() {
+    let _ = shader(ShaderOp::Restore, 0, "", "");
 }
 
 pub(super) fn toggle(store: Entity<Store>, engine: Rc<Backend>, player: &Window, cx: &mut App) {
@@ -341,7 +345,7 @@ impl Editor {
 
     fn restore(&mut self) {
         if self.active {
-            let _ = shader(ShaderOp::Restore, self.dx, "", "");
+            restore_chains();
             self.active = false;
         }
     }
