@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -51,10 +52,12 @@ class Seed(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, data, piece_length, info_hash):
+    def __init__(self, data, piece_length, info_hash, metadata=None):
         self.data = data
         self.piece_length = piece_length
         self.info_hash = info_hash
+        self.metadata = metadata
+        self.metadata_requests = []
         self.requests = []
         self.first_delay = 0
         self.block_delay = 0
@@ -68,7 +71,18 @@ class Peer(socketserver.BaseRequestHandler):
         try:
             hello = receive(sock, 68)
             assert hello[:20] == b"\x13BitTorrent protocol" and hello[28:48] == self.server.info_hash
-            sock.sendall(b"\x13BitTorrent protocol" + bytes(8) + self.server.info_hash + b"-TEST00-012345678901")
+            metadata = self.server.metadata
+            flags = bytearray(8)
+            if metadata:
+                flags[5] = 0x10  # BEP 10 extension protocol
+            sock.sendall(b"\x13BitTorrent protocol" + flags + self.server.info_hash + b"-TEST00-012345678901")
+
+            def extended(code, body):
+                sock.sendall(struct.pack(">IBB", len(body) + 2, 20, code) + body)
+
+            response_id = None
+            if metadata:
+                extended(0, bencode({b"m": {b"ut_metadata": 7}, b"metadata_size": len(metadata)}))
             count = math.ceil(len(self.server.data) / self.server.piece_length)
             bits = bytearray([255] * math.ceil(count / 8))
             if count % 8:
@@ -81,6 +95,19 @@ class Peer(socketserver.BaseRequestHandler):
                     continue
                 assert size <= 1024 * 1024
                 message = receive(sock, size)
+                if metadata and message[:2] == b"\x14\x00":
+                    # The client specifies its own extension ID for responses.
+                    match = re.search(rb"11:ut_metadatai(\d+)e", message)
+                    assert match, message
+                    response_id = int(match[1])
+                if metadata and message[:2] == b"\x14\x07":
+                    assert response_id and b"8:msg_typei0e" in message
+                    piece = int(re.search(rb"5:piecei(\d+)e", message)[1])
+                    block = metadata[piece * 16384:(piece + 1) * 16384]
+                    assert block
+                    self.server.metadata_requests.append(piece)
+                    extended(response_id, bencode({b"msg_type": 1, b"piece": piece,
+                                                   b"total_size": len(metadata)}) + block)
                 if message[0] == 6:
                     index, begin, length = struct.unpack(">III", message[1:])
                     assert length <= 128 * 1024 and begin + length <= self.server.piece_length
@@ -196,6 +223,112 @@ def snapshot(app, ui, name):
     dest = path.rename(app / (name + ".png"))
     return subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", str(dest),
                                     "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+
+
+def check_magnet(player, direct):
+    """Resolve a fresh info hash over BEP 9 before requesting any movie pieces."""
+    with tempfile.TemporaryDirectory(prefix="redux-magnet-") as temp:
+        root = Path(temp)
+        movie = root / "local.mp4"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "testsrc2=size=640x360:rate=24:duration=40", "-an", "-c:v",
+                        "libx264", "-preset", "ultrafast", "-movflags", "+faststart", movie], check=True)
+        data = movie.read_bytes()
+        movie.unlink()
+        piece = 16384
+        info = {b"name": b"Magnet video.mp4", b"private": 1,
+                b"piece length": piece, b"source": os.urandom(16)}
+        if direct:
+            info[b"length"] = len(data)
+        else:
+            info[b"name"] = b"Season"
+            info[b"files"] = [{b"length": len(data), b"path": [name]}
+                              for name in (b"Trailer.mp4", b"Magnet video.mp4")]
+            data += data
+        info[b"pieces"] = b"".join(hashlib.sha1(data[i:i + piece]).digest()
+                                   for i in range(0, len(data), piece))
+        info = bencode(info)
+        seed = Seed(data, piece, hashlib.sha1(info).digest(), info)
+        tracker = ThreadingHTTPServer(("127.0.0.1", 0), Tracker)
+        tracker.peer_port = seed.server_address[1]
+        tracker.announces = 0
+        for server in (seed, tracker):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        magnet = f"magnet:?xt=urn:btih:{seed.info_hash.hex()}&dn=Magnet%20video"
+        magnet += ("&x.pe=" + urllib.parse.quote(f"127.0.0.1:{tracker.peer_port}") if direct
+                   else "&so=0&tr=" + urllib.parse.quote(f"http://127.0.0.1:{tracker.server_port}/announce"))
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        exe = root / "MPC-REDUX.exe"
+        shutil.copy2(player, exe)
+        exe.with_suffix(".ini").write_text(
+            "; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nShowOSD=0\n"
+            f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
+            "[Video]\nVideoRenderer=5\n"
+            '[Commands2]\nCommandMod0=800 3 7b "" 5 0 0 0\n', encoding="utf-16")
+        env = dict(os.environ, TEMP=temp, TMP=temp, LOCALAPPDATA=temp)
+        proc = None
+        try:
+            proc = subprocess.Popen([exe, "/new"] + ([magnet] if direct else []), cwd=temp, env=env)
+
+            def gpui(name):
+                assert proc.poll() is None, proc.returncode
+                return next((h for h, cls, t in windows(proc.pid)
+                             if cls == "Zed::Window" and name in t), None)
+
+            if not direct:
+                ui = wait_for(lambda: gpui("MPC-REDUX"), 20)
+                time.sleep(.5)
+                USER.PostMessageW(ui, 0x100, 0x7b, 1)
+                dialog = wait_for(lambda: gpui("Open media"))
+                time.sleep(.5)
+                for ch in magnet:
+                    USER.PostMessageW(dialog, 0x102, ord(ch), 1)
+                USER.PostMessageW(dialog, 0x100, 13, 1)
+                USER.PostMessageW(dialog, 0x101, 13, 0xc0000001)
+                wait_for(lambda: not USER.IsWindow(dialog))
+
+            def position():
+                assert proc.poll() is None, proc.returncode
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/variables.html", timeout=1) as r:
+                        match = re.search(rb'<p id="position">(\d+)</p>', r.read())
+                        return int(match[1]) if match else 0
+                except OSError:
+                    return 0
+
+            try:
+                wait_for(lambda: seed.metadata_requests, 12)
+            except TimeoutError as e:
+                raise AssertionError(f"Magnet never requested metadata, announces={tracker.announces}") from e
+            assert bool(tracker.announces) != direct
+            if not direct:
+                wait_for(lambda: len(set(seed.metadata_requests)) == math.ceil(len(info) / 16384))
+                time.sleep(1)
+                assert not seed.requests, "Received movie bytes before the user chose a file"
+                width, height = dimensions(ui)
+                point = width // 2 | ((height // 2 + round(40 * USER.GetDpiForWindow(ui) / 96)) << 16)
+                for msg in (0x200, 0x201, 0x202):
+                    USER.PostMessageW(ui, msg, int(msg == 0x201), point)
+                    time.sleep(.1)
+            wait_for(lambda: seed.requests, 12)
+            ui = wait_for(lambda: gpui("Magnet video.mp4"), 20)
+            first = wait_for(lambda: position() or None)
+            last = wait_for(lambda: (p if (p := position()) >= first + 750 else None))
+            USER.PostMessageW(ui, 16, 0, 0)
+            assert proc.wait(15) == 0 and not list(root.glob("mpc-stream-*"))
+            if not direct:
+                assert min(i for i, _, _ in seed.requests) >= len(data) // 2 // piece
+            print("Magnet", "x.pe" if direct else "tracker", "metadata", seed.metadata_requests,
+                  "movie blocks", len(seed.requests), "playback", first, "to", last, "ms")
+        finally:
+            if proc and proc.poll() is None:
+                proc.terminate()
+                proc.wait()
+            for server in (tracker, seed):
+                server.shutdown()
+                server.server_close()
 
 
 def check_delayed_seek(player):
@@ -411,5 +544,7 @@ def main():
 
 
 if __name__ == "__main__":
+    check_magnet(ROOT / "target/player/MPC-REDUX.exe", direct=False)
+    check_magnet(ROOT / "target/player/MPC-REDUX.exe", direct=True)
     check_delayed_seek(ROOT / "target/player/MPC-REDUX.exe")
     main()

@@ -12,7 +12,8 @@ use axum::{
 pub use http::{DEFAULT_CONNECTIONS, MAX_CONNECTIONS};
 use librqbit::{AddTorrent, AddTorrentOptions, Api, ManagedTorrent, Session};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -296,6 +297,39 @@ fn media_kind(ext: &str) -> Option<EntryKind> {
     }
 }
 
+// rqbit accepts initial peers separately from its magnet parser. Decode each
+// hint once, without looking up hostnames or changing the order of trackers.
+fn magnet_input(source: &str) -> anyhow::Result<(String, Vec<SocketAddr>)> {
+    let url = reqwest::Url::parse(source)?;
+    let mut magnet = reqwest::Url::parse("magnet:")?;
+    let mut peers = Vec::new();
+    let mut seen = HashSet::new();
+    {
+        let mut query = magnet.query_pairs_mut();
+        for (key, value) in url.query_pairs() {
+            match key.as_ref() {
+                "x.pe" => {
+                    if let Ok(addr) = value.parse::<SocketAddr>()
+                        && addr.port() != 0
+                        && !addr.ip().is_unspecified()
+                        && !addr.ip().is_multicast()
+                        && seen.insert(addr)
+                    {
+                        peers.push(addr);
+                    }
+                }
+                // Start with no files selected. The player presents the whole
+                // video list, so do not expand ranges from the URI in rqbit.
+                "so" => {}
+                _ => {
+                    query.append_pair(&key, &value);
+                }
+            }
+        }
+    }
+    Ok((magnet.into(), peers))
+}
+
 async fn open(source: String) -> anyhow::Result<Active> {
     let dir = tempfile::Builder::new().prefix("mpc-stream-").tempdir()?;
     let session = Session::new_with_opts(
@@ -318,22 +352,23 @@ async fn open(source: String) -> anyhow::Result<Active> {
     } else {
         source
     };
-    let input = if source.starts_with("magnet:")
-        || source.starts_with("http://")
-        || source.starts_with("https://")
-    {
-        AddTorrent::from_url(source.clone())
+    let mut opts = AddTorrentOptions {
+        only_files: Some(vec![]),
+        ..Default::default()
+    };
+    let input = if source.starts_with("magnet:") {
+        let (magnet, peers) = magnet_input(&source)?;
+        if !peers.is_empty() {
+            opts.initial_peers = Some(peers);
+        }
+        AddTorrent::from_url(magnet)
+    } else if source.starts_with("http://") || source.starts_with("https://") {
+        AddTorrent::from_url(source)
     } else {
         AddTorrent::from_bytes(tokio::fs::read(&source).await?)
     };
     let torrent = session
-        .add_torrent(
-            input,
-            Some(AddTorrentOptions {
-                only_files: Some(vec![]),
-                ..Default::default()
-            }),
-        )
+        .add_torrent(input, Some(opts))
         .await?
         .into_handle()
         .ok_or_else(|| anyhow::anyhow!("torrent was not added"))?;
@@ -819,6 +854,46 @@ async fn serve_file(
 #[cfg(test)]
 mod torrent {
     use super::*;
+    #[test]
+    fn magnet_hints_decode_once_and_preserve_trackers_and_names() {
+        let (magnet, peers) = magnet_input(concat!(
+            "MAGNET:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+            "&dn=Movie%20%231+%2B+subtitles&x.pe=127.0.0.1%3A5000",
+            "&tr=http%3A%2F%2Ftracker.test%2Fa%3Fk%3D%252B%26v%3D7",
+            "&x.pe=%5B2001%3Adb8%3A%3A1%5D%3A6000&x.pe=127.0.0.1:5000",
+            "&so=0-10&tr=udp://other.test:1234/announce"
+        ))
+        .unwrap();
+        assert_eq!(
+            peers,
+            ["127.0.0.1:5000", "[2001:db8::1]:6000"].map(|s| s.parse::<SocketAddr>().unwrap())
+        );
+        let url = reqwest::Url::parse(&magnet).unwrap();
+        assert_eq!(
+            url.query_pairs().collect::<Vec<_>>(),
+            [
+                (
+                    "xt".into(),
+                    "urn:btih:0123456789abcdef0123456789abcdef01234567".into()
+                ),
+                ("dn".into(), "Movie #1 + subtitles".into()),
+                ("tr".into(), "http://tracker.test/a?k=%2B&v=7".into()),
+                ("tr".into(), "udp://other.test:1234/announce".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn unusable_peer_hints_do_not_break_magnet_discovery() {
+        let (_, peers) = magnet_input(concat!(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+            "&x.pe=&x.pe=invalid&x.pe=hostname:3000&x.pe=127.0.0.1:0",
+            "&x.pe=0.0.0.0:1234&x.pe=[ff02::1]:1234&x.pe=[::1]:65536"
+        ))
+        .unwrap();
+        assert!(peers.is_empty());
+    }
+
     #[test]
     fn playable_formats_exclude_scripts_and_disc_launchers() {
         for ext in ["mkv", "m2ts", "hevc", "webm", "mp4", "mov"] {

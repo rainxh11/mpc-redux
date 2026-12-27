@@ -9,7 +9,7 @@
 - `Request::Http { source, folder, connections }` downloads into a partial file under the destination folder. The default is eight connections. The server must confirm byte ranges with HTTP 206 and the requested Content-Range. A full response is reused for sequential transfer.
 - `Event::HttpReady { url, name, total, ranged }` opens the seekable local endpoint. Show the fallback warning when `ranged` is false. HTTP progress uses file ID zero. The length may be unknown until EOF.
 - `Event::Saved { path }` reports the final path after a successful download. Existing files receive a numeric suffix on collision. `Event::NativeUrl` redirects web pages and adaptive playlists to the existing media engine.
-- `Request::Open { source: String }`: source is a magnet URI, HTTP(S) torrent URL, or local `.torrent` path. Replaces any prior session.
+- `Request::Open { source: String }` replaces the prior session with a magnet URI, HTTP(S) torrent URL, or local `.torrent` path. Each valid `x.pe` IPv4 or bracketed IPv6 socket address is passed to rqbit once as an initial peer. Tracker order is preserved. The host selects files after metadata arrives, so magnet `so` ranges do not bypass the chooser.
 - `Request::SelectVideo { id: usize }`: select an entry from `Event::Opened`.
 - `Request::DownloadSubtitle { id: usize }`: download a listed subtitle to a local temporary path.
 - `Request::Cancel`: stop and remove the current session.

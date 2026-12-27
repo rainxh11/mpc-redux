@@ -116,6 +116,14 @@ At `e02bdf7`, moving to the compact player's top edge produced zero bright pixel
 
 All 105 workspace tests and 35 overlapping native-feature tests passed. The eight-area evaluation returned 8. The stock-player hotkey comparison and all 46 source and fullscreen subtitle frame comparisons passed. The four windowed caption checks and timing editor checks passed too.
 
+## Magnet metadata and direct peers, 2026-12-27
+
+With `934724c` a generated tracker magnet played, but a fresh magnet with only an `x.pe` hint made zero metadata requests to the supplied seed in 12 seconds. The bundled rqbit accepts initial peers separately from its magnet parser. The player now passes decoded socket addresses to that API and keeps the file selection in GPUI.
+
+The linked test requested both metadata blocks via a tracker magnet entered through Open media. It requested no movie data until the second file was chosen, skipped the first file's distinct pieces and advanced from 70 to 820 ms. The direct-peer magnet requested its metadata without the tracker and advanced automatically from 57 to 890 ms. Both checks used fresh info hashes and a local seed. The delayed-peer test jumped from 613 to 100,000 ms and advanced to 100,565 ms during download. Dropped and on-demand subtitle checks also passed. All 107 workspace tests and 35 overlapping native-feature tests passed. The evaluation returned 8.
+
+The Windows clipboard test reads links and Explorer file lists on a separate, noninteractive station. GPUI refuses windowed startup there, so the linked magnet checks exercise the Open media field and command line. They do not establish a full Ctrl+V playback sequence.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
