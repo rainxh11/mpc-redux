@@ -157,6 +157,12 @@ impl Player {
                     hint("800"),
                     Command::Show(Panel::Link),
                 ));
+                rows.push((
+                    "playlist",
+                    "Playlist".into(),
+                    hint("824"),
+                    Command::Show(Panel::Playlist),
+                ));
                 if !self.entries.is_empty() {
                     rows.push((
                         "download",
@@ -235,6 +241,21 @@ impl Player {
                     });
                 }
                 "Player"
+            }
+            Panel::Playlist => {
+                for (id, name, duration) in &self.playlist {
+                    rows.push((
+                        if *id == self.state.playlist_id {
+                            "play"
+                        } else {
+                            "video"
+                        },
+                        name.clone(),
+                        duration.clone(),
+                        Command::PlayItem(*id),
+                    ));
+                }
+                "Playlist"
             }
             Panel::Files => {
                 for e in self.entries.iter().filter(|e| e.kind == EntryKind::Video) {
@@ -329,11 +350,33 @@ impl Player {
             .flex()
             .flex_col()
             .gap(px(2.));
+        let playlist = self.panel == Panel::Playlist;
+        if playlist && self.playlist.is_empty() {
+            content = content.child(
+                div()
+                    .py(px(16.))
+                    .px(px(10.))
+                    .typeset(Type::Help)
+                    .text_color(rgb(t.muted))
+                    .child("Add files or drop videos here to start a playlist."),
+            );
+        }
         let hover = rgb(t.raised);
         for (index, (img, label, info, cmd)) in rows.into_iter().enumerate() {
+            let current = matches!(&cmd,Command::PlayItem(id) if *id==self.state.playlist_id);
             content = content.child(
                 div()
                     .id(("choice", index))
+                    .when(playlist, |row| {
+                        row.role(Role::Button)
+                            .aria_label(label.clone())
+                            .aria_selected(current)
+                            .tab_index(0)
+                    })
+                    .when(current, |row| {
+                        row.bg(rgb(t.accent).opacity(0.13))
+                            .text_color(rgb(t.accent))
+                    })
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -345,10 +388,22 @@ impl Player {
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .child(icon(img, t.accent, 18.))
-                    .child(div().flex_1().min_w_0().typeset(Type::Label).child(label))
                     .child(
                         div()
-                            .typeset(Type::Help)
+                            .flex_1()
+                            .min_w_0()
+                            .typeset(Type::Label)
+                            .when(playlist, |label| label.truncate().text_ellipsis_middle())
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .typeset(if playlist {
+                                Type::ChapterTime
+                            } else {
+                                Type::Help
+                            })
+                            .when(playlist, |time| time.flex_none().whitespace_nowrap())
                             .text_color(rgb(t.muted))
                             .child(info),
                     )
@@ -401,7 +456,11 @@ impl Player {
             .child(
                 div()
                     .occlude()
-                    .w((w.viewport_size().width - px(32.)).min(px(472.)))
+                    .w((w.viewport_size().width - px(32.)).min(px(if playlist {
+                        560.
+                    } else {
+                        472.
+                    })))
                     .p(px(12.))
                     .rounded(px(14.))
                     .flex()
@@ -417,7 +476,19 @@ impl Player {
                             .items_center()
                             .justify_between()
                             .pl(px(10.))
-                            .child(div().typeset(Type::GroupHeading).child(title))
+                            .gap(px(8.))
+                            .child(div().flex_1().typeset(Type::GroupHeading).child(title))
+                            .when(playlist, |header| {
+                                header.child(button(
+                                    cx,
+                                    "playlist-add",
+                                    "plus",
+                                    "Add files",
+                                    Command::AddFiles,
+                                    t,
+                                    false,
+                                ))
+                            })
                             .child(
                                 div()
                                     .id("dismiss")
@@ -627,9 +698,9 @@ impl Render for Player {
                 }
             }))
             .on_drop(cx.listener(|p, paths: &ExternalPaths, w, cx| {
-                if let Some(path) = paths.0.first() {
+                if !paths.0.is_empty() {
                     p.show(Panel::None, w, cx);
-                    p.open(path.to_string_lossy().into_owned());
+                    p.open_paths(&paths.0, false);
                     cx.notify()
                 }
             }))
