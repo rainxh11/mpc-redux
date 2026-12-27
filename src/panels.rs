@@ -60,18 +60,7 @@ impl Player {
             .gap(px(16.))
             .bg(rgb(t.base))
             .when(!short, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(76.))
-                        .rounded(px(24.))
-                        .bg(rgb(t.panel))
-                        .border_1()
-                        .border_color(rgb(t.edge).opacity(0.34))
-                        .child(icon("play", t.accent, 34.)),
-                )
+                el.child(img("logo.png").size(px(100.)).object_fit(ObjectFit::Contain))
             })
             .child(
                 div()

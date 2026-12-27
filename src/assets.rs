@@ -2,15 +2,20 @@ use gpui::{AssetSource, SharedString};
 use std::borrow::Cow;
 
 #[derive(rust_embed::RustEmbed)]
-#[folder = "assets/"]
+#[folder = "assets/icons/"]
+#[prefix = "icons/"]
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path == "logo.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/logo.png"))));
+        }
         Ok(Self::get(path).map(|f| f.data))
     }
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         Ok(Self::iter()
+            .chain(std::iter::once(Cow::Borrowed("logo.png")))
             .filter(|p| p.starts_with(path))
             .map(|p| p.into_owned().into())
             .collect())

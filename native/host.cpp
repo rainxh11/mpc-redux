@@ -128,6 +128,12 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
 }
 
 extern "C" int mpc_attach(HWND ui) {
+    for (int kind : { ICON_SMALL, ICON_BIG }) {
+        const int size = GetSystemMetrics(kind == ICON_SMALL ? SM_CXSMICON : SM_CXICON);
+        auto icon = LoadImageW(AfxGetInstanceHandle(), MAKEINTRESOURCEW(IDR_MAINFRAME),
+            IMAGE_ICON, size, size, LR_SHARED);
+        if (icon) SendMessageW(ui, WM_SETICON, kind, reinterpret_cast<LPARAM>(icon));
+    }
     auto& keys = AfxGetAppSettings().wmcmds;
     for (auto& c : keys) {
         if (c.cmd == ID_VIEW_FULLSCREEN_2 || (c.key == VK_RETURN && (c.fVirt & FALT))) {

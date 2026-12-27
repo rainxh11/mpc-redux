@@ -10,6 +10,7 @@ function Write-OverlayFile($name, $value) {
         [IO.File]::WriteAllText($path, $value, [Text.UTF8Encoding]::new($false))
     }
 }
+& "$PSScriptRoot/icon-resources.ps1" -Root $root -App $app -Original $original
 foreach ($name in 'host.cpp','bridge.h','bridge.cpp','options.h','options.cpp') {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
 }
