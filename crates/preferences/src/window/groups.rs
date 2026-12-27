@@ -279,7 +279,7 @@ fn symbol(name: &str) -> &'static str {
         "Video" | "Presentation" => "video",
         "Internal filters" | "External filters" | "Audio filters" | "Filter priority" => "chip",
         "Reset" => "reset",
-        "Formats" => "folder",
+        "Formats" | "Archive playback" => "folder",
         "Timeline" | "Seek distances" | "Speed and seeking" => "timeline",
         "Control background" | "On-screen display" => "layers",
         "Color palette" | "Subtitle colors" | "Subtitle opacity" => "appearance",
@@ -324,6 +324,7 @@ pub(super) fn group_panel(name: &str, t: &Theme) -> Div {
             Some("Choose which formats use the built-in decoder.")
         }
         "Source filters" => Some("Use the built-in reader to open these formats and streams."),
+        "Archive playback" => Some("Changes apply the next time you open a ZIP or RAR archive."),
         "Seek distances" => Some("Set how far the forward and backward shortcuts jump."),
         "Subtitle opacity" => Some("0 is transparent and 255 is fully opaque."),
         _ => None,

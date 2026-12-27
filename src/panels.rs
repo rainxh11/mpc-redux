@@ -112,7 +112,11 @@ impl Player {
                         div()
                             .typeset(Type::Label)
                             .text_color(rgb(t.muted))
-                            .child("Drop a video or torrent, or paste a link"),
+                            .child(if narrow {
+                                "Drop a video, ZIP, RAR or torrent"
+                            } else {
+                                "Drop a video, ZIP, RAR or torrent, or paste a link"
+                            }),
                     ),
             )
             .child(
@@ -159,6 +163,7 @@ impl Player {
         let mut rows: Vec<(&str, String, String, Command)> = vec![];
         let captions = self.panel == Panel::Captions;
         let chooser = captions || self.panel == Panel::Files;
+        let archive = media::is_archive(&self.source);
         let mut headings = Vec::new();
         let mut selected_row = None;
         let keys = &self.services.prefs.read(cx).snapshot().shortcuts;
@@ -196,13 +201,13 @@ impl Player {
                     hint("800"),
                     Command::Show(Panel::Link),
                 ));
-                rows.push((
-                    "playlist",
-                    "Playlist".into(),
-                    hint("824"),
-                    Command::Show(Panel::Playlist),
-                ));
-                if !self.entries.is_empty() {
+                let (image, label, target) = if archive && !self.entries.is_empty() {
+                    ("folder", "Archive videos", Panel::Files)
+                } else {
+                    ("playlist", "Playlist", Panel::Playlist)
+                };
+                rows.push((image, label.into(), hint("824"), Command::Show(target)));
+                if !archive && !self.entries.is_empty() {
                     rows.push((
                         "download",
                         "Torrent files".into(),
@@ -329,7 +334,11 @@ impl Player {
                         Command::Video(e.id),
                     ));
                 }
-                "Choose a video"
+                if archive {
+                    "Choose a video in the archive"
+                } else {
+                    "Choose a video"
+                }
             }
             Panel::Captions => {
                 // The backend owns track IDs and the active track, including Off.
@@ -381,7 +390,7 @@ impl Player {
                 for e in self
                     .entries
                     .iter()
-                    .filter(|e| e.kind == EntryKind::Subtitle)
+                    .filter(|e| !archive && e.kind == EntryKind::Subtitle)
                 {
                     rows.push((
                         "download",
@@ -394,7 +403,14 @@ impl Player {
                     headings.push((first, "From this torrent"));
                 }
                 if !self.local.is_empty() {
-                    headings.push((rows.len(), "In the video folder"));
+                    headings.push((
+                        rows.len(),
+                        if archive {
+                            "Beside the archive"
+                        } else {
+                            "In the video folder"
+                        },
+                    ));
                 }
                 for path in &self.local {
                     rows.push((

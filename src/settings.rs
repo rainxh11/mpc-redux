@@ -3,11 +3,18 @@ use mpc_stream::{DEFAULT_CONNECTIONS, MAX_CONNECTIONS};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+const DEFAULT_ARCHIVE_SECONDS: usize = 60;
+const MAX_ARCHIVE_SECONDS: usize = 3600;
+const DEFAULT_ARCHIVE_CAP_MIB: usize = 512;
+const MAX_ARCHIVE_CAP_MIB: usize = 4096;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Downloads {
     pub connections: usize,
     pub folder: PathBuf,
+    pub archive_seconds: usize,
+    pub archive_cap_mib: usize,
 }
 impl Default for Downloads {
     fn default() -> Self {
@@ -17,16 +24,25 @@ impl Default for Downloads {
                 .or_else(dirs::home_dir)
                 .unwrap_or_else(std::env::temp_dir)
                 .join(crate::APP_NAME),
+            archive_seconds: DEFAULT_ARCHIVE_SECONDS,
+            archive_cap_mib: DEFAULT_ARCHIVE_CAP_MIB,
         }
     }
 }
 impl Downloads {
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
+        let mut settings = std::fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
             .filter(|s| (1..=MAX_CONNECTIONS).contains(&s.connections) && s.folder.is_absolute())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if !(1..=MAX_ARCHIVE_SECONDS).contains(&settings.archive_seconds) {
+            settings.archive_seconds = DEFAULT_ARCHIVE_SECONDS;
+        }
+        if !(1..=MAX_ARCHIVE_CAP_MIB).contains(&settings.archive_cap_mib) {
+            settings.archive_cap_mib = DEFAULT_ARCHIVE_CAP_MIB;
+        }
+        settings
     }
     pub fn change(&mut self, path: &Path, id: &str, v: Value) -> Result<(), String> {
         let mut next = self.clone();
@@ -37,10 +53,21 @@ impl Downloads {
             ("http.folder", Value::Text(s)) if Path::new(s.trim()).is_absolute() => {
                 next.folder = s.trim().into()
             }
+            ("archive.seconds", Value::Int(n)) if (1..=MAX_ARCHIVE_SECONDS as i64).contains(&n) => {
+                next.archive_seconds = n as usize
+            }
+            ("archive.cap_mib", Value::Int(n)) if (1..=MAX_ARCHIVE_CAP_MIB as i64).contains(&n) => {
+                next.archive_cap_mib = n as usize
+            }
+            ("archive.seconds", _) => {
+                return Err(format!("Enter 1 to {MAX_ARCHIVE_SECONDS} seconds."));
+            }
+            ("archive.cap_mib", _) => return Err(format!("Enter 1 to {MAX_ARCHIVE_CAP_MIB} MiB.")),
             ("http.connections", _) => {
                 return Err(format!("Enter 1 to {MAX_CONNECTIONS} connections."));
             }
-            _ => return Err("Enter an absolute download folder path.".into()),
+            ("http.folder", _) => return Err("Enter an absolute download folder path.".into()),
+            _ => return Err("Unknown setting.".into()),
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -53,11 +80,11 @@ impl Downloads {
         *self = next;
         Ok(())
     }
-    pub fn options(&self) -> [Setting; 2] {
-        let row = |id: &str, label: &str, description: &str, value, default| Setting {
+    pub fn options(&self) -> [Setting; 4] {
+        let row = |group: &str, id: &str, label: &str, description: &str, value, default| Setting {
             id: id.into(),
             page: Page::Playback,
-            group: "Downloads".into(),
+            group: group.into(),
             label: label.into(),
             description: description.into(),
             value,
@@ -67,6 +94,7 @@ impl Downloads {
         };
         [
             row(
+                "Downloads",
                 "http.connections",
                 "HTTP range connections",
                 &format!("1 to {MAX_CONNECTIONS} per download. Changes apply to the next link."),
@@ -74,11 +102,30 @@ impl Downloads {
                 Value::Int(DEFAULT_CONNECTIONS as i64),
             ),
             row(
+                "Downloads",
                 "http.folder",
                 "Download folder",
                 "Completed HTTP files are saved here.",
                 Value::Text(self.folder.display().to_string()),
                 Value::Text(Self::default().folder.display().to_string()),
+            ),
+            row(
+                "Archive playback",
+                "archive.seconds",
+                "Buffer duration (seconds)",
+                &format!(
+                    "Target 1 to {MAX_ARCHIVE_SECONDS} seconds at the total bitrate, up to the RAM limit."
+                ),
+                Value::Int(self.archive_seconds as i64),
+                Value::Int(DEFAULT_ARCHIVE_SECONDS as i64),
+            ),
+            row(
+                "Archive playback",
+                "archive.cap_mib",
+                "Buffer RAM limit (MiB)",
+                &format!("Set a limit of 1 to {MAX_ARCHIVE_CAP_MIB} MiB for ZIP and RAR video."),
+                Value::Int(self.archive_cap_mib as i64),
+                Value::Int(DEFAULT_ARCHIVE_CAP_MIB as i64),
             ),
         ]
     }
@@ -86,6 +133,52 @@ impl Downloads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_defaults_preserve_existing_download_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("downloads.json");
+        let mut old = serde_json::json!({"connections": 3, "folder": dir.path()});
+        std::fs::write(&path, old.to_string()).unwrap();
+        let cfg = Downloads::load(&path);
+        assert_eq!(cfg.connections, 3);
+        assert_eq!(cfg.folder, dir.path());
+        assert_eq!((cfg.archive_seconds, cfg.archive_cap_mib), (60, 512));
+
+        old["archive_seconds"] = 0.into();
+        old["archive_cap_mib"] = 4097.into();
+        std::fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(Downloads::load(&path), cfg);
+    }
+
+    #[test]
+    fn archive_options_validate_persist_and_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("downloads.json");
+        let mut cfg = Downloads::default();
+        for (id, default, max) in [
+            ("archive.seconds", 60, 3600),
+            ("archive.cap_mib", 512, 4096),
+        ] {
+            for n in [1, max] {
+                cfg.change(&path, id, Value::Int(n)).unwrap();
+                let loaded = Downloads::load(&path);
+                let row = loaded.options().into_iter().find(|s| s.id == id).unwrap();
+                assert_eq!(row.page, Page::Playback);
+                assert_eq!(row.group, "Archive playback");
+                assert_eq!(row.value, Value::Int(n));
+                assert_eq!(row.default, Value::Int(default));
+                for invalid in [-1, 0, max + 1, i64::MAX] {
+                    assert!(cfg.change(&path, id, Value::Int(invalid)).is_err());
+                }
+                assert_eq!(cfg, loaded);
+                assert_eq!(Downloads::load(&path), loaded);
+                cfg.change(&path, id, row.default).unwrap();
+                assert_eq!(Downloads::load(&path), Downloads::default());
+            }
+        }
+    }
+
     #[test]
     fn settings_connection_limits_and_persistence() {
         let dir = tempfile::tempdir().unwrap();
