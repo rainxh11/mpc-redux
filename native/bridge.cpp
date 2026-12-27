@@ -5,6 +5,7 @@
 #include "Subtitles/RTS.h"
 #include "SubPic/MemSubPic.h"
 #include "DSUtil/DSUtil.h"
+#include "DSUtil/DXVAState.h"
 #include <moreuuids.h>
 #include <clsids.h>
 #include <algorithm>
@@ -260,6 +261,9 @@ struct CanopyBridge {
         s->volume = f->GetVolume(); s->muted = AfxGetAppSettings().fMute;
         if (loaded(f)) {
             auto state = f->GetMediaState();
+            // Use the same runtime signal as MPC-BE's GPU indicator. Selecting
+            // a hardware backend does not mean it accepted this video.
+            s->gpu_decoding = state != -1 && !f->m_bAudioOnly && DXVAState::GetState();
             s->play_state = state == State_Running ? 2 : state == State_Paused ? 1 : 0;
             s->position_ms = f->GetPos() / 10000; s->duration_ms = f->GetDur() / 10000;
             if (f->m_pCAP) s->subtitle_delay_ms = f->m_pCAP->GetSubtitleDelay();

@@ -263,6 +263,44 @@ fn actual_window_routes_only_control_clicks_to_the_overlay() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
+fn gpu_chip_tracks_active_decoding_without_moving_subtitles() {
+    let mut app = TestAppContext::single();
+    let player = player();
+    let actions = player.commands.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    let set_gpu = |cx: &mut VisualTestContext, active| {
+        view.update(cx, |root, cx| {
+            root.model.gpu_decoding = active;
+            cx.notify();
+        });
+        draw(cx);
+    };
+    for (width, height) in [(640., 216.), (800., 450.), (1120., 630.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(cx);
+        let cc = cx.debug_bounds("transport-subtitles").unwrap();
+        assert!(cx.debug_bounds("transport-gpu").is_none());
+        set_gpu(cx, true);
+        let chip = cx.debug_bounds("transport-gpu").unwrap();
+        assert_eq!(cx.debug_bounds("transport-subtitles"), Some(cc));
+        assert_eq!(chip.center().y, cc.center().y);
+        assert_eq!(chip.right() + px(8.), cc.left());
+        assert!(chip.left() >= cx.debug_bounds("transport-next").unwrap().right() + px(8.));
+        cx.simulate_click(cc.center(), Modifiers::default());
+        assert_eq!(actions.take(), [Action::Subtitles]);
+        set_gpu(cx, false);
+        assert!(cx.debug_bounds("transport-gpu").is_none());
+    }
+    set_gpu(cx, true);
+    cx.simulate_resize(size(px(639.), px(360.)));
+    draw(cx);
+    assert!(cx.debug_bounds("transport-gpu").is_none());
+    assert!(cx.debug_bounds("transport-subtitles").is_none());
+    assert!(cx.debug_bounds("transport-more").is_some());
+}
+
+#[test]
 fn off_track_release_commits_once_and_capture_loss_does_not_seek() {
     let mut app = TestAppContext::single();
     let player = player();

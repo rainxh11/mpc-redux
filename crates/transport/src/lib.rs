@@ -31,6 +31,7 @@ pub struct Model {
     pub fullscreen: bool,
     pub maximized: bool,
     pub playing: bool,
+    pub gpu_decoding: bool,
     pub ended: bool,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
@@ -584,6 +585,9 @@ fn footer(
     }
     let mut right = row().right(px(l.inset));
     if l.width >= 640. {
+        if m.gpu_decoding {
+            right = right.child(controls::gpu_chip(m));
+        }
         right = right.child(button(Action::Subtitles, m, dispatch));
     } else {
         right = right.child(button(Action::More, m, dispatch));

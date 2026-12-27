@@ -41,6 +41,7 @@ pub struct Model {
     pub fullscreen: bool,
     pub maximized: bool,
     pub playing: bool,
+    pub gpu_decoding: bool, // active hardware video decoder, shown beside Subtitles at widths >= 640
     pub ended: bool,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,

@@ -1174,6 +1174,7 @@ impl Render for Player {
             fullscreen,
             maximized,
             playing: self.state.play == 2,
+            gpu_decoding: loaded && self.state.gpu_decoding != 0,
             ended: self.state.play == 0
                 && self.state.duration > 0
                 && self.state.pos >= self.state.duration - 50,

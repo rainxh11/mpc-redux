@@ -80,6 +80,10 @@ The 0.1.1 portable executable, extracted from the release ZIP, jumped from 537 m
 
 The stock 1.9.3 player left fullscreen and paused on unassigned Escape. The 0.1.1 executable failed that comparison. After the dispatch changes, both the stock and linked builds passed the same generated-video checks for Escape while playing and paused, Ctrl+Escape reservation, Space, a media toggle, two commands on one button, OEM filtering and explicit VK_PROCESSKEY assignment. The linked player also ignored held Enter. The smoke run matched all 192 default assignments, verified WinLIRC repeats, keypad persistence and the Alt+Enter exception. The analog tuner arrow-key route was inspected in source only.
 
+## Hardware decoder indicator, 2026-12-27
+
+The GPUI transport reads the same DXVAState flag as the native MPC-BE toolbar. On an AMD Radeon RX 7900 GRE with the same renderer and H.264 clip, the GPUI capture had 0 mint chip pixels with hardware decoding disabled and 1,085 with hardware decoding enabled. Switching to FFV1, the supplied 4K HEVC sample, FFV1 again and the original H.264 clip produced 0, 1,085, 0 and 1,085 respectively. CC remained visible at 181 bright pixels throughout. The GPUI layout test checks alignment, spacing, subtitle clicks and the compact breakpoint. All 97 workspace tests and 32 overlapping native-feature tests passed. The eight-area evaluation remained at 8.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Explorer drag-and-drop, system clipboard paste, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

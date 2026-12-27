@@ -21,6 +21,7 @@ typedef struct mpc_snapshot {
     int32_t control_bars, caption_mode, zero_hours, remaining_time;
     uint32_t playlist_id;
     int32_t timeout, title_style, seek_style, tooltip, tooltip_position, preview_size, online_preview, hide_cursor;
+    int32_t gpu_decoding; /* active hardware video decoder, independent of the renderer */
 } mpc_snapshot;
 void mpc_preview_enabled(int enabled);
 int mpc_preview_seek(int64_t ms);

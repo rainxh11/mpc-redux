@@ -42,6 +42,7 @@ pub struct State {
     pub preview_size: i32,
     pub online_preview: i32,
     pub hide_cursor: i32,
+    pub gpu_decoding: i32,
 }
 #[derive(Default)]
 #[repr(C)]

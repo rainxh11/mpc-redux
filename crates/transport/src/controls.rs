@@ -146,6 +146,26 @@ pub(super) fn ring(s: StyleRefinement, accent: u32) -> StyleRefinement {
     ])
 }
 
+pub(super) fn gpu_chip(m: &Model) -> impl IntoElement {
+    div()
+        .id("transport-gpu")
+        .debug_selector(|| "transport-gpu".to_owned())
+        .flex_none()
+        .typeset(Type::Tooltip)
+        .whitespace_nowrap()
+        .px(px(8.))
+        .py(px(3.))
+        .rounded_full()
+        .bg(rgb(m.accent))
+        .text_color(rgb(m.ink))
+        .when(m.visible, |el| {
+            el.role(Role::Status)
+                .accessibility_id("transport-gpu")
+                .aria_label("GPU video decoding active")
+        })
+        .child("GPU")
+}
+
 pub(super) fn button(action: Action, m: &Model, dispatch: &Dispatch) -> Stateful<Div> {
     use super::Action::*;
     let playlist = m.chapters.is_empty();
@@ -229,6 +249,7 @@ pub(super) fn button(action: Action, m: &Model, dispatch: &Dispatch) -> Stateful
     };
     let mut el = div()
         .id(stable_id)
+        .debug_selector(|| format!("transport-{stable_id}"))
         .w(px(width))
         .h(px(height))
         .flex()
