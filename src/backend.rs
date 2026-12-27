@@ -65,7 +65,17 @@ unsafe extern "C" {
     fn mpc_editing(active: i32);
     fn mpc_next_command() -> i32;
     fn mpc_key(i: i32, key: *mut i32, original: *mut i32, name: *mut u16, n: usize) -> i32;
-    fn mpc_bind(id: i32, key: i32) -> i32;
+    fn mpc_bind(id: i32, key: i32, clear: *const i32, count: usize) -> i32;
+    fn mpc_media_key(i: i32, value: *mut i32, label: *mut *const u16) -> i32;
+    fn mpc_remote(
+        i: i32,
+        media: *mut i32,
+        original: *mut i32,
+        repeat: *mut i32,
+        alias: *mut u16,
+        n: usize,
+    ) -> i32;
+    fn mpc_set_remote(id: i32, field: i32, value: i32, alias: *const u16) -> i32;
     fn mpc_option_count() -> i32;
     fn mpc_option_get(i: i32, info: *mut OptionInfo) -> i32;
     fn mpc_option_choice(i: i32, j: i32, value: *mut i32, label: *mut *const u16) -> i32;
@@ -142,7 +152,7 @@ impl Backend {
             "Cannot attach keyboard input"
         );
         let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-            .join("Canopy/downloads.json");
+            .join("MPC-REDUX/downloads.json");
         Ok(Self(
             hwnd,
             crate::settings::Downloads::load(&path).into(),
@@ -273,6 +283,7 @@ impl Backend {
                 let group = label(opt.group);
                 let page = match group.as_str() {
                     "Playback" | "Window size" | "History" | "DVD" => Page::Playback,
+                    "WinLIRC" | "Media keys" => Page::Hotkeys,
                     "Audio" | "Audio decoders" | "Processing" => Page::Audio,
                     "Subtitles" | "Rendering" => Page::Subtitles,
                     "Video" | "Fullscreen" | "Video decoders" => Page::Video,
@@ -299,7 +310,9 @@ impl Backend {
                     3 => Value::Text(text(|b, n| mpc_option_text(i, 0, b, n))),
                     _ => Value::Int(opt.value.into()),
                 };
-                let description = if opt.kind == 1 {
+                let description = if label(opt.id) == "strWinLircAddr" {
+                    "Host and port, for example 127.0.0.1:8765".into()
+                } else if opt.kind == 1 {
                     format!("{} – {}", opt.min, opt.max)
                 } else {
                     String::new()
@@ -321,6 +334,17 @@ impl Backend {
                     unavailable: None,
                 });
             }
+            let mut codes = vec![];
+            for i in 0.. {
+                let (mut code, mut name) = (0, ptr::null());
+                if mpc_media_key(i, &mut code, &mut name) == 0 {
+                    break;
+                }
+                codes.push(code);
+                s.media_keys.push(hotkeys::media_label(&label(name)));
+            }
+            let choice =
+                |key| Value::Choice(codes.iter().position(|v| *v == key).unwrap_or(usize::MAX));
             for i in 0.. {
                 let (mut key, mut original, mut id) = (0, 0, 0);
                 let name = text(|b, n| {
@@ -330,6 +354,42 @@ impl Backend {
                 if id == 0 {
                     break;
                 }
+                let (mut media, mut factory, mut repeat) = (0, 0, 0);
+                let alias = text(|b, n| mpc_remote(i, &mut media, &mut factory, &mut repeat, b, n));
+                let remote = |prefix: &str, group: &str, label: String, value, default| Setting {
+                    id: format!("{prefix}.{id}"),
+                    page: Page::Hotkeys,
+                    group: group.into(),
+                    label,
+                    description: String::new(),
+                    value,
+                    default,
+                    choices: vec![],
+                    unavailable: None,
+                };
+                s.options.extend([
+                    remote(
+                        "media",
+                        "Media keys",
+                        name.clone(),
+                        choice(media),
+                        choice(factory),
+                    ),
+                    remote(
+                        "alias",
+                        "WinLIRC",
+                        name.clone(),
+                        Value::Text(alias),
+                        Value::Text(String::new()),
+                    ),
+                    remote(
+                        "repeat",
+                        "WinLIRC",
+                        format!("{name} · Repeat interval"),
+                        Value::Int(repeat.into()),
+                        Value::Int(5),
+                    ),
+                ]);
                 s.shortcuts.push(Shortcut {
                     id: id.to_string(),
                     label: name,
@@ -367,10 +427,11 @@ impl Backend {
                         return Err("Enter is reserved for fullscreen.".into());
                     }
                     let code = hotkeys::encode(&key)?;
-                    for c in clear {
-                        checked(mpc_bind(index(&c)?, 0))?
-                    }
-                    checked(mpc_bind(id, code))
+                    let clear = clear
+                        .iter()
+                        .map(|c| index(c))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    checked(mpc_bind(id, code, clear.as_ptr(), clear.len()))
                 }
                 Change::SelectTrack { kind, id } => checked(match kind {
                     TrackKind::Audio => mpc_select_audio_track(id),
@@ -381,6 +442,31 @@ impl Backend {
                 Change::Set { id, value } => {
                     if id.starts_with("http.") {
                         return self.1.borrow_mut().change(&self.2, &id, value);
+                    }
+                    if let Some((prefix, command)) = id.split_once('.') {
+                        let command = index(command)?;
+                        return match (prefix, value) {
+                            ("media", Value::Choice(i)) => {
+                                let (mut code, mut label) = (0, ptr::null());
+                                checked(mpc_media_key(
+                                    i.try_into().map_err(|_| "Invalid media key")?,
+                                    &mut code,
+                                    &mut label,
+                                ))?;
+                                checked(mpc_set_remote(command, 0, code, ptr::null()))
+                            }
+                            ("alias", Value::Text(alias)) => {
+                                let alias = hotkeys::remote_name(&alias)?;
+                                checked(mpc_set_remote(command, 1, 0, wide(&alias).as_ptr()))
+                            }
+                            ("repeat", Value::Int(n)) => checked(mpc_set_remote(
+                                command,
+                                2,
+                                n.try_into().map_err(|_| "Outside supported range")?,
+                                ptr::null(),
+                            )),
+                            _ => Err("Invalid remote control setting".into()),
+                        };
                     }
                     let v = match value {
                         Value::Text(s) if !s.contains('\0') => {

@@ -2,6 +2,7 @@
 #include "stdafx.h"
 #include "MainFrm.h"
 #include "options.h"
+#include "mplayerc.h"
 #include "DSUtil/HTTPAsync.h"
 void canopy_apply_audio();
 
@@ -150,6 +151,9 @@ static const Option options[] = {
     BOOL_OPT("DVD", "Use default DVD path", bUseDVDPath),
     TEXT_OPT("DVD", "DVD path", strDVDPath),
     BOOL_OPT("DVD", "Closed captions", bClosedCaptions),
+    BOOL_OPT("Media keys", "Use global media keys", bGlobalMedia),
+    BOOL_OPT("WinLIRC", "Enable WinLIRC", bWinLirc),
+    TEXT_OPT("WinLIRC", "Server address", strWinLircAddr),
     #include "filters.inc"
 };
 #undef BOOL_OPT
@@ -195,7 +199,14 @@ extern "C" int32_t mpc_option_set(int32_t index, int32_t value) {
         if (!valid) return 0;
     } else if (value < option->minimum || value > option->maximum) return 0;
     auto& settings = AfxGetAppSettings();
+    const bool global = !wcscmp(option->id, L"bGlobalMedia");
+    if (global) AfxGetMyApp()->UnregisterHotkeys();
     option->write(settings, value);
+    if (global) AfxGetMyApp()->RegisterHotkeys();
+    if (!wcscmp(option->id, L"bWinLirc")) {
+        if (settings.bWinLirc) settings.WinLircClient.Connect(settings.strWinLircAddr);
+        else settings.WinLircClient.DisConnect();
+    }
     auto frame = AfxGetMainFrame();
     if (!wcscmp(option->group, L"Network")) {
         http::connectTimeout = settings.iNetworkTimeout * 1000;
@@ -228,6 +239,9 @@ extern "C" int32_t mpc_option_text(int32_t index, int32_t factory, wchar_t* buff
 extern "C" int32_t mpc_option_set_text(int32_t index, const wchar_t* value) {
     const auto* option = get_option(index);
     if (!option || !option->text || !value || wcslen(value) >= 4096) return 0;
-    AfxGetAppSettings().*option->text = value;
+    auto& settings = AfxGetAppSettings();
+    settings.*option->text = value;
+    if (option->text == &CAppSettings::strWinLircAddr && settings.bWinLirc)
+        settings.WinLircClient.Connect(settings.strWinLircAddr);
     return 1;
 }

@@ -142,11 +142,16 @@ impl Settings {
                                     .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
                             );
                     } else {
-                        detail =
-                            detail.children(s.choices.iter().enumerate().map(|(i, choice)| {
+                        detail = detail.children(data.choices(s).iter().enumerate().map(
+                            |(i, choice)| {
                                 let id = s.id.clone();
                                 let selected = s.value == Value::Choice(i);
-                                selection(("choice", i), choice, selected, t).on_click(cx.listener(
+                                let used = data.collision(&id, &Value::Choice(i));
+                                let label = used.map_or_else(
+                                    || choice.clone(),
+                                    |other| format!("{choice} · {other}"),
+                                );
+                                selection(("choice", i), &label, selected, t).on_click(cx.listener(
                                     move |this, _, w, cx| {
                                         this.send(
                                             Change::Set {
@@ -158,7 +163,8 @@ impl Settings {
                                         )
                                     },
                                 ))
-                            }));
+                            },
+                        ));
                     }
                 }
             }
@@ -223,9 +229,17 @@ impl Settings {
         )
     }
 
-    fn setting(&self, i: usize, s: &Setting, t: &Theme, cx: &Context<Self>) -> Stateful<Div> {
-        let disabled = s.unavailable.is_some()
-            || (matches!(s.value, Value::Choice(_)) && s.choices.is_empty());
+    fn setting(
+        &self,
+        i: usize,
+        s: &Setting,
+        data: &Snapshot,
+        t: &Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let choices = data.choices(s);
+        let disabled =
+            s.unavailable.is_some() || (matches!(s.value, Value::Choice(_)) && choices.is_empty());
         let id = s.id.clone();
         let control = match &s.value {
             Value::Bool(on) => {
@@ -257,7 +271,7 @@ impl Settings {
                     Value::Float(n) => (n.to_string(), false),
                     Value::Text(text) => (text.clone(), false),
                     Value::Choice(index) => (
-                        s.choices
+                        choices
                             .get(*index)
                             .cloned()
                             .unwrap_or_else(|| "Unavailable".into()),
@@ -265,7 +279,8 @@ impl Settings {
                     ),
                     Value::Bool(_) => unreachable!(),
                 };
-                button(("value", i), format!("{} · {label}", s.label), t)
+                let display = if label.is_empty() { "Empty" } else { &label };
+                button(("value", i), format!("{} · {display}", s.label), t)
                     .h(px(34.))
                     .px(px(8.))
                     .gap(px(6.))
@@ -275,11 +290,7 @@ impl Settings {
                     .bg(rgb(t.raised))
                     .border_1()
                     .border_color(rgb(t.edge))
-                    .child(div().min_w_0().truncate().child(if label.is_empty() {
-                        "Empty".to_owned()
-                    } else {
-                        label.clone()
-                    }))
+                    .child(div().min_w_0().truncate().child(display.to_owned()))
                     .when(choice, |d| d.child(icon("chevron-down", 14., t.muted)))
                     .when(disabled, |d| {
                         d.opacity(0.45).tab_stop(false).cursor_not_allowed()
@@ -318,6 +329,9 @@ impl Settings {
                     .when(!s.description.is_empty(), |d| {
                         d.child(support(&s.description, t))
                     })
+                    .when_some(data.collision(&s.id, &s.value), |d, other| {
+                        d.child(support(&format!("Also assigned to {other}"), t))
+                    })
                     .when_some(s.unavailable.as_deref(), |d, reason| {
                         d.child(support(reason, t))
                     }),
@@ -346,16 +360,16 @@ impl Settings {
         let query = self.query.read(cx).content.trim().to_lowercase();
         let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
         let mut rows = Vec::new();
-        if self.page == Page::Advanced && matches("All MPC-BE options") {
+        if self.page == Page::Advanced && matches("All player options") {
             rows.push(
-                button("native-options", "All MPC-BE options", t)
+                button("native-options", "All player options", t)
                     .h(px(42.))
                     .px(px(12.))
                     .gap(px(8.))
                     .flex_none()
                     .bg(rgb(t.raised))
                     .child(icon("advanced", 18., t.accent))
-                    .child("All MPC-BE options")
+                    .child("All player options")
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.send(Change::OriginalOptions, w, cx);
                         if this.error.is_none() {
@@ -429,10 +443,13 @@ impl Settings {
                 );
             }
         }
-        if self.page == Page::Hotkeys {
+        if self.page == Page::Hotkeys && self.input_group == "WinLIRC" && query.is_empty() {
+            rows.push(support("Assign a remote command or use the player command ID. Set the repeat interval to 0 to act only on the first press.",t).into_any_element());
+        }
+        if self.page == Page::Hotkeys && self.input_group == "Keyboard" {
             for (i, s) in data.shortcuts.iter().enumerate() {
                 let name = shortcut_label(&s.key);
-                if !matches(&s.label) && !matches(&s.key) && !matches(&name) {
+                if !matches(&s.id) && !matches(&s.label) && !matches(&s.key) && !matches(&name) {
                     continue;
                 }
                 let id = s.id.clone();
@@ -445,22 +462,28 @@ impl Settings {
                         .gap(px(8.))
                         .border_b_1()
                         .border_color(divider(t))
-                        .child(div().flex_1().child(s.label.clone()))
                         .child(
-                            button(("bind", i), format!("Change {} · {name}", s.label), t)
-                                .min_h(px(34.))
-                                .max_w(relative(0.52))
-                                .px(px(10.))
-                                .bg(rgb(t.raised))
-                                .text_color(rgb(t.accent))
-                                .child(name)
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.mode = Mode::Capture(id.clone());
-                                    this.error = None;
-                                    w.focus(&this.focus, cx);
-                                    cx.notify();
-                                })),
+                            column()
+                                .flex_1()
+                                .min_w_0()
+                                .child(s.label.clone())
+                                .child(support(&format!("ID {}", s.id), t)),
                         )
+                        .when(s.id == "831", |d| d.child(support("Enter · Reserved", t)))
+                        .when(s.id != "831", |d| {
+                            d.child(
+                                button(("bind", i), format!("Change {} · {name}", s.label), t)
+                                    .min_h(px(34.))
+                                    .max_w(relative(0.52))
+                                    .px(px(10.))
+                                    .bg(rgb(t.raised))
+                                    .text_color(rgb(t.accent))
+                                    .child(name)
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.start_capture(id.clone(), w, cx);
+                                    })),
+                            )
+                        })
                         .when(s.key != s.default, |d| {
                             d.child(reset(i, &s.label, t).on_click(cx.listener(
                                 move |this, _, w, cx| {
@@ -473,19 +496,22 @@ impl Settings {
             }
         }
         let mut groups: Vec<(&str, Vec<AnyElement>)> = Vec::new();
-        for (i, s) in data
-            .options
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.page == self.page)
-        {
-            if ![&s.group, &s.label, &s.description, &s.id]
-                .into_iter()
-                .any(|v| matches(v))
+        for (i, s) in data.options.iter().enumerate().filter(|(_, s)| {
+            s.page == self.page && (self.page != Page::Hotkeys || s.group == self.input_group)
+        }) {
+            let selected = match &s.value {
+                Value::Choice(i) => data.choices(s).get(*i).map_or("", String::as_str),
+                Value::Text(alias) => alias,
+                _ => "",
+            };
+            if !matches(selected)
+                && ![&s.group, &s.label, &s.description, &s.id]
+                    .into_iter()
+                    .any(|v| matches(v))
             {
                 continue;
             }
-            let element = self.setting(i, s, t, cx).into_any_element();
+            let element = self.setting(i, s, data, t, cx).into_any_element();
             if let Some((_, group)) = groups.iter_mut().find(|(name, _)| *name == s.group) {
                 group.push(element);
             } else {

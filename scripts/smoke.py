@@ -8,6 +8,7 @@ import ctypes
 import ctypes.wintypes as win
 import json
 import shutil
+import socket
 import os
 from pathlib import Path
 import subprocess
@@ -56,19 +57,38 @@ def dimensions(hwnd):
     return rect.right, rect.bottom
 
 
-def run_player(folder, source, timeout=20):
+def run_player(folder, source, timeout=20, remote=None):
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
-    proc = subprocess.Popen([str(folder / "Canopy.exe"), "/new", str(source)], cwd=folder, env=env)
+    proc = subprocess.Popen([str(folder / "MPC-REDUX.exe"), "/new", str(source)], cwd=folder, env=env)
     try:
         def playing():
             assert proc.poll() is None, f"Player exited with {proc.returncode}"
             found = windows(proc.pid)
             if any(name == "MPC-BE" for _, name, _ in found):
-                return next((h for h, name, title in found if name == "Zed::Window" and title.endswith("MPC-BE") and title != "MPC-BE"), None)
+                return next((h for h, name, title in found if name == "Zed::Window" and title.endswith("MPC-REDUX") and title != "MPC-REDUX"), None)
         hwnd = wait_for(playing, timeout)
         for size in (0, 1):
             assert USER.SendMessageW(hwnd, 0x7F, size, 0), "Missing window icon"
         original = dimensions(hwnd)
+        if remote:
+            # A WinLIRC name and a Windows application command bound to
+            # GUI actions should affect GPUI, never the hidden video owner.
+            with remote.accept()[0] as client:
+                client.sendall(b"0000000000000000 00 REDUX_FULLSCREEN fixture\n")
+                wait_for(lambda: dimensions(hwnd)[0] > original[0])
+                time.sleep(0.35)
+                client.sendall(b"0000000000000000 01 REDUX_FULLSCREEN fixture\n")
+                time.sleep(0.35)
+                assert dimensions(hwnd)[0] > original[0], "Repeat should be skipped"
+                client.sendall(b"0000000000000000 02 REDUX_FULLSCREEN fixture\n")
+                wait_for(lambda: dimensions(hwnd) == original)
+            USER.PostMessageW(hwnd, 0x319, hwnd, 27 << 16)  # WM_APPCOMMAND, Help
+            options = wait_for(lambda: next((h for h, _, title in windows(proc.pid) if title == "Settings"), None))
+            USER.PostMessageW(options, 16, 0, 0)
+            wait_for(lambda: not USER.IsWindow(options))
+            USER.PostMessageW(hwnd, 0x104, 13, (1 << 29) | 1)  # Alt+Enter
+            time.sleep(0.4)
+            assert dimensions(hwnd) == original, "Alt+Enter must stay disabled"
         USER.PostMessageW(hwnd, 0x100, 32, 1)  # Space
         time.sleep(0.4)
         USER.PostMessageW(hwnd, 0x100, 13, 1)
@@ -76,14 +96,14 @@ def run_player(folder, source, timeout=20):
         time.sleep(0.4)
         USER.PostMessageW(hwnd, 0x100, 13, 1)
         wait_for(lambda: dimensions(hwnd) == original)
-        USER.PostMessageW(hwnd, 0x100, 79, 1)  # O
+        USER.PostMessageW(hwnd, 0x100, 0x60 if remote else 79, 1)  # Keypad 0 or O
         settings = wait_for(lambda: next((h for h, _, title in windows(proc.pid) if title == "Settings"), None))
         USER.PostMessageW(settings, 16, 0, 0)
         wait_for(lambda: not USER.IsWindow(settings))
         USER.PostMessageW(hwnd, 16, 0, 0)
         assert proc.wait(15) == 0
         assert not list(folder.glob("mpc-stream-*")), "Leftover torrent session"
-        assert not (folder / "Canopy.panic.log").exists()
+        assert not (folder / "MPC-REDUX.panic.log").exists()
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -131,10 +151,10 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="canopy-check-") as temp:
         folder = Path(temp)
-        shutil.copy2(ROOT / "target/player/Canopy.exe", folder)
-        (folder / "Canopy.ini").write_text("; MPC-BE\n[Audio]\nMute=1\n", encoding="utf-16")
-        (folder / "Canopy").mkdir()
-        (folder / "Canopy/downloads.json").write_text(json.dumps({"connections": 3, "folder": str(folder / "downloads")}))
+        shutil.copy2(ROOT / "target/player/MPC-REDUX.exe", folder)
+        (folder / "MPC-REDUX.ini").write_text("; MPC-BE\n[Audio]\nMute=1\n", encoding="utf-16")
+        (folder / "MPC-REDUX").mkdir()
+        (folder / "MPC-REDUX/downloads.json").write_text(json.dumps({"connections": 3, "folder": str(folder / "downloads")}))
         clip = folder / "clip.mkv"
         subtitle = "1\n00:00:00,000 --> 00:00:29,000\nEmbedded\n"
         (folder / "embedded.srt").write_text(subtitle)
@@ -142,7 +162,24 @@ def main():
                         "-i", "embedded.srt", "-c:v", "libx264", "-preset", "ultrafast", "-c:s", "srt", clip.name],
                        cwd=folder, check=True)
         (folder / "clip.en.srt").write_text(subtitle.replace("Embedded", "Sidecar"))
-        run_player(folder, clip)
+        profile = folder / "MPC-REDUX.ini"
+        initial = profile.read_text(encoding="utf-16")
+        with socket.socket() as remote:
+            remote.bind(("127.0.0.1", 0))
+            remote.listen()
+            remote.settimeout(8)
+            profile.write_text(initial + "[Settings]\nUseWinLirc=1\n"
+                f"WinLircAddr=127.0.0.1:{remote.getsockname()[1]}\n"
+                '[Commands2]\nCommandMod0=830 b d "REDUX_FULLSCREEN" 2 3 0 3\n'
+                'CommandMod1=815 3 60 "" 5 0 27 0\n'
+                'CommandMod2=831 13 d "" 5 0 0 0\n', encoding="utf-16")
+            run_player(folder, clip, remote=remote)
+            saved = profile.read_text(encoding="utf-8-sig")
+            assert "REDUX_FULLSCREEN" in saved and '815 3 60 "" 5 0 27 0' in saved
+            assert '831 13 d' not in saved
+            run_player(folder, clip, remote=remote)
+            print("WinLIRC, repeat, media key, keypad and accelerator profile restart passed")
+        profile.write_text(initial, encoding="utf-16")
         print("Local video, Enter fullscreen and restore, Settings and clean exit passed")
         for ranged in (True, False):
             check_http(folder, clip, ranged)

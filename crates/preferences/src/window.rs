@@ -6,6 +6,8 @@ use gpui::{prelude::*, *};
 use mpc_typography::{Type, Typeset};
 use std::time::Instant;
 
+#[cfg(all(windows, not(test)))]
+mod capture;
 pub(super) mod editor;
 mod palette;
 
@@ -129,8 +131,11 @@ enum Mode {
 pub(super) struct Settings {
     store: Entity<Store>,
     page: Page,
+    input_group: &'static str,
     menu: bool,
     mode: Mode,
+    #[cfg(all(windows, not(test)))]
+    raw_capture: Option<capture::Capture>,
     focus: FocusHandle,
     palette: FocusHandle,
     query: Entity<Input>,
@@ -233,8 +238,11 @@ impl Settings {
         Self {
             store,
             page,
+            input_group: "Keyboard",
             menu: false,
             mode: Mode::Browse,
+            #[cfg(all(windows, not(test)))]
+            raw_capture: None,
             focus,
             palette: cx.focus_handle().tab_stop(true),
             query,
@@ -274,10 +282,64 @@ impl Settings {
         cx.notify();
     }
 
+    fn start_capture(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = Mode::Capture(id.clone());
+        self.error = None;
+        window.focus(&self.focus, cx);
+        #[cfg(all(windows, not(test)))]
+        if let Some(capture) = capture::Capture::start(window) {
+            self.raw_capture = Some(capture);
+            cx.spawn_in(window, async move |weak, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(16))
+                        .await;
+                    if !matches!(
+                        cx.update(|window, cx| weak.update(cx, |this, cx| {
+                            if !matches!(&this.mode, Mode::Capture(target) if *target == id) {
+                                this.raw_capture = None;
+                                return false;
+                            }
+                            let Some(capture) = &this.raw_capture else {
+                                return false;
+                            };
+                            let Some(code) = capture.key() else {
+                                return true;
+                            };
+                            this.raw_capture = None;
+                            match code {
+                                27 => this.cancel(window, cx),
+                                8 | 46 => this.bind(id.clone(), String::new(), window, cx),
+                                _ => this.bind(
+                                    id.clone(),
+                                    crate::hotkeys::describe(code),
+                                    window,
+                                    cx,
+                                ),
+                            }
+                            false
+                        })),
+                        Ok(Ok(true))
+                    ) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
         if let Mode::Capture(id) = self.mode.clone() {
+            // GPUI translates shortcuts before DispatchMessage. Let the armed
+            // window subclass receive the original virtual key and scan code.
+            #[cfg(all(windows, not(test)))]
+            if self.raw_capture.is_some() {
+                return;
+            }
             window.prevent_default();
             cx.stop_propagation();
             if event.is_held {
@@ -481,6 +543,31 @@ impl Render for Settings {
                     .child(self.page.name()),
             );
             if self.page != Page::Appearance && self.mode == Mode::Browse {
+                if self.page == Page::Hotkeys {
+                    body = body.child(
+                        row().flex_none().gap(px(4.)).children(
+                            ["Keyboard", "Media keys", "WinLIRC"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, label)| {
+                                    let selected = self.input_group == label;
+                                    button(("input-group", i), label, t)
+                                        .flex_1()
+                                        .h(px(34.))
+                                        .aria_selected(selected)
+                                        .when(selected, |d| {
+                                            d.bg(rgb(t.accent).opacity(0.16))
+                                                .text_color(rgb(t.accent))
+                                        })
+                                        .child(label)
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.input_group = label;
+                                            this.navigate(Page::Hotkeys, w, cx);
+                                        }))
+                                }),
+                        ),
+                    );
+                }
                 body = body.child(self.search(t, cx));
             }
             let content = column()

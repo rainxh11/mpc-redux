@@ -72,10 +72,45 @@ pub fn encode(input: &str) -> Result<i32, String> {
     let code = (1..=254)
         .find(|k| describe(*k) == key)
         .ok_or_else(|| "Unsupported Windows shortcut".to_string())?;
-    if code == 13 && (mods == 0 || mods & 16 != 0) {
+    if code == 13 && (mods == 0 || mods == 16) {
         return Err("Enter is reserved for fullscreen. Alt+Enter is disabled.".into());
     }
     Ok(code | (mods << 16))
+}
+
+pub fn media_label(raw: &str) -> String {
+    if raw.is_empty() {
+        return "Unbound".into();
+    }
+    raw.split('_')
+        .map(|part| match part {
+            "NEXTTRACK" => "Next track".into(),
+            "PREVIOUSTRACK" => "Previous track".into(),
+            "MCE" | "TV" | "DVD" | "DWM" => part.to_owned(),
+            _ => {
+                let mut word = part.to_ascii_lowercase();
+                if let Some(first) = word.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// MPC-BE stores the name as one quoted token in a 128-character buffer.
+// Reject delimiters which would truncate all later bindings on the next load.
+pub fn remote_name(input: &str) -> Result<String, String> {
+    let alias = input.trim().replace(' ', "_");
+    if alias.encode_utf16().count() > 125
+        || alias
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '"')
+    {
+        return Err("Use at most 125 characters without quotes or control characters.".into());
+    }
+    Ok(alias)
 }
 
 #[cfg(test)]
@@ -93,6 +128,16 @@ mod tests {
             }
         }
         assert_ne!(encode("1"), encode("numpad1"));
+    }
+    #[test]
+    fn remote_profile_and_media_labels() {
+        assert_eq!(media_label("MEDIA_NEXTTRACK"), "Media Next track");
+        assert_eq!(media_label(""), "Unbound");
+        assert_eq!(remote_name("  Play Movie ").unwrap(), "Play_Movie");
+        assert!(remote_name("too\nmany").is_err());
+        assert!(remote_name("bad\"").is_err());
+        assert!(remote_name(&"x".repeat(126)).is_err());
+        assert_eq!(encode("ctrl-alt-enter").unwrap(), 13 | (24 << 16));
     }
     #[test]
     fn enter_is_reserved_and_alt_enter_is_unavailable() {

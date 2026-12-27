@@ -10,7 +10,7 @@ function Write-OverlayFile($name, $value) {
         [IO.File]::WriteAllText($path, $value, [Text.UTF8Encoding]::new($false))
     }
 }
-& "$PSScriptRoot/icon-resources.ps1" -Root $root -App $app -Original $original
+& "$PSScriptRoot/identity.ps1" -Root $root -App $app -Original $original
 foreach ($name in 'host.cpp','bridge.h','bridge.cpp','options.h','options.cpp') {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
 }
@@ -36,13 +36,45 @@ $cpp = [IO.File]::ReadAllText("$original/mplayerc.cpp")
 $cpp = $cpp -replace '(?m)^\s*\{ID_LANGUAGE_(?!ENGLISH).+?,\s*$',''
 $cpp = $cpp -replace 'pFrame->ShowWindow\(.+?;','pFrame->ShowWindow(SW_HIDE);'
 $cpp = $cpp.Replace('pFrame->SetDefaultFullscreenState();','').Replace('SendCommandLine(m_pMainWnd->m_hWnd);','').Replace('pFrame->SetFocus();','')
+$cpp = $cpp.Replace('m_pWnd->SendMessageW(WM_COMMAND, wc.cmd);','canopy_queue(wc.cmd);')
+$cpp = $cpp.Replace('void CRemoteCtrlClient::ExecuteCommand(', "BOOL canopy_queue(UINT);`nvoid CRemoteCtrlClient::ExecuteCommand(")
+$cpp = $cpp.Replace('ShutDown(2);', "m_nStatus = DISCONNECTED;`n    ShutDown(2);")
 Write-OverlayFile 'mplayerc.cpp' $cpp
+# Use the actual Windows and Media Center choices from the linked page.
+$accel = [IO.File]::ReadAllText("$original/PPageAccelTbl.cpp")
+$accel += @'
+
+extern "C" int mpc_media_key(int i, int* value, const wchar_t** label) {
+    if (i < 0 || size_t(i) >= std::size(g_CommandList)) return 0;
+    *value = g_CommandList[i].appcmd;
+    *label = g_CommandList[i].cmdname;
+    return 1;
+}
+'@
+# Normalize imported and edited profiles before either accelerator table is built.
+$reserve = @'
+    for (auto& command : COMMANDS) {
+        const int mods = command.fVirt & (FCONTROL | FALT | FSHIFT);
+        if (command.cmd == ID_VIEW_FULLSCREEN_2) {
+            command.key = VK_RETURN;
+            command.fVirt = FVIRTKEY | FNOINVERT;
+        } else if (command.key == VK_RETURN && (!mods || mods == FALT)) {
+            command.key = 0;
+            command.fVirt = FVIRTKEY | FNOINVERT;
+        }
+    }
+'@
+$accel = $accel.Replace('s.wmcmds = m_wmcmds;', $reserve.Replace('COMMANDS','m_wmcmds') + "`n    s.wmcmds = m_wmcmds;")
+Write-OverlayFile 'PPageAccelTbl.cpp' $accel
 $cpp = [IO.File]::ReadAllText("$original/AppSettings.cpp")
 $cpp = $cpp -replace '(addcmd\(ID_VIEW_FULLSCREEN_2,\s+IDS_AG_FULLSCREEN_2,\s+VK_RETURN, )FALT', '$1 0'
+$cpp = $cpp.Replace('std::vector<ACCEL> Accel(wmcmds.size());', $reserve.Replace('COMMANDS','wmcmds') + "`n    std::vector<ACCEL> Accel(wmcmds.size());")
 Write-OverlayFile 'AppSettings.cpp' $cpp
 # The GPUI surface owns fullscreen transitions, including launch preferences.
 $main = [IO.File]::ReadAllText("$original/MainFrm.cpp")
 $main = $main -replace '(?m)if \(s\.fLaunchfullscreen && !([^\r\n]+)\) \{\s*ToggleFullscreen\(true, true\);\s*\}', ''
+$main = $main.Replace('SendMessageW(WM_COMMAND, wc.cmd)', 'canopy_queue(wc.cmd)')
+$main = $main.Replace('LRESULT CMainFrame::OnAppCommand(', "BOOL canopy_queue(UINT);`nLRESULT CMainFrame::OnAppCommand(")
 Write-OverlayFile 'MainFrm.cpp' $main
 # Keep the original status messages below the GPUI title.
 $osd = [IO.File]::ReadAllText("$original/OSD.cpp")

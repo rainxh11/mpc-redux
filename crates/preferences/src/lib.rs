@@ -10,6 +10,7 @@ use std::{
 };
 
 mod gpuikit;
+pub mod hotkeys;
 pub use gpuikit::Input;
 mod window;
 pub use window::{open, open_page};
@@ -111,6 +112,7 @@ pub enum Page {
 pub struct Snapshot {
     pub options: Vec<Setting>,
     pub shortcuts: Vec<Shortcut>,
+    pub media_keys: Vec<String>,
     pub chapters: Vec<Chapter>,
     pub tracks: Vec<Track>,
 }
@@ -203,6 +205,31 @@ pub enum Change {
 }
 
 impl Snapshot {
+    fn choices<'a>(&'a self, row: &'a Setting) -> &'a [String] {
+        if row.id.starts_with("media.") {
+            &self.media_keys
+        } else {
+            &row.choices
+        }
+    }
+    fn collision(&self, id: &str, value: &Value) -> Option<&str> {
+        let prefix = match value {
+            Value::Choice(i) if *i > 0 && id.starts_with("media.") => "media.",
+            Value::Text(alias) if !alias.is_empty() && id.starts_with("alias.") => "alias.",
+            _ => return None,
+        };
+        self.options
+            .iter()
+            .find(|s| {
+                s.id != id
+                    && s.id.starts_with(prefix)
+                    && match (&s.value, value) {
+                        (Value::Text(a), Value::Text(b)) => a.eq_ignore_ascii_case(b),
+                        _ => s.value == *value,
+                    }
+            })
+            .map(|s| s.label.as_str())
+    }
     fn conflicts(&self, id: &str, key: &str) -> Vec<String> {
         self.shortcuts
             .iter()
@@ -329,7 +356,25 @@ impl Store {
         }
     }
 
-    fn apply(&mut self, change: Change, cx: &mut Context<Self>) -> Result<(), String> {
+    fn apply(&mut self, mut change: Change, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Change::Set { id, value } = &mut change {
+            if let Value::Text(text) = value {
+                if id.starts_with("alias.") {
+                    *text = text.trim().replace(' ', "_");
+                }
+                if self
+                    .snapshot
+                    .options
+                    .iter()
+                    .any(|s| s.id == *id && s.group == "WinLIRC" && s.label == "Server address")
+                    && !text.split_once(':').is_some_and(|(host, port)| {
+                        !host.trim().is_empty() && port.parse::<u16>().is_ok_and(|n| n > 0)
+                    })
+                {
+                    return Err("Enter a host and port, for example 127.0.0.1:8765.".into());
+                }
+            }
+        }
         (self.handler)(change.clone(), cx)?;
         self.snapshot.accept(change);
         cx.notify();

@@ -4036,10 +4036,12 @@ dependencies = [
  "anyhow",
  "gpui",
  "mpc-typography",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tempfile",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

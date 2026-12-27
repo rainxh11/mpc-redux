@@ -476,3 +476,59 @@ fn reusable_input_accepts_unicode_paste_and_tracks_grapheme_deletion() {
     cx.simulate_keystrokes("ctrl-a backspace");
     assert!(cx.update(|_, cx| input.read(cx).content.is_empty()));
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn hotkeys_media_and_winlirc_bindings_use_separate_controls() {
+    let mut data = Snapshot::default();
+    data.media_keys = vec!["Unbound".into(), "Play".into(), "Pause".into()];
+    for (id, group, label, value) in [
+        ("media.889", "Media keys", "Toggle", Value::Choice(0)),
+        ("media.890", "Media keys", "Stop", Value::Choice(2)),
+        ("alias.889", "WinLIRC", "Toggle", Value::Text(String::new())),
+        ("repeat.889", "WinLIRC", "Repeat", Value::Int(5)),
+    ] {
+        data.options.push(Setting {
+            id: id.into(),
+            group: group.into(),
+            label: label.into(),
+            value: value.clone(),
+            default: value,
+            page: Page::Hotkeys,
+            description: String::new(),
+            unavailable: None,
+            choices: vec![],
+        });
+    }
+    let (_dir, store, mut cx) = show(data);
+    click(&mut cx, "Hotkeys");
+    click(&mut cx, "Media keys");
+    click(&mut cx, "Toggle · Unbound");
+    assert!(cx.debug_bounds("Pause · Stop").is_some());
+    click(&mut cx, "Play");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+        Value::Choice(1)
+    );
+    click(&mut cx, "WinLIRC");
+    click(&mut cx, "Toggle · Empty");
+    cx.simulate_keystrokes("x space y enter");
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[2].value.clone()),
+        Value::Text("x_y".into())
+    );
+    click(&mut cx, "Repeat · 5");
+    cx.simulate_keystrokes("0 enter");
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[3].value.clone()),
+        Value::Int(0)
+    );
+    click(&mut cx, "Media keys");
+    click(&mut cx, "Reset Toggle");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+        Value::Choice(0)
+    );
+}

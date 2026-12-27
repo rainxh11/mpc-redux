@@ -2,6 +2,7 @@
 #include "mplayerc.h"
 #include "MainFrm.h"
 #include "bridge.h"
+#include "Misc.h"
 #include <deque>
 
 extern "C" int canopy_run();
@@ -20,6 +21,12 @@ int CMPlayerCApp::Run() {
 }
 
 static std::deque<UINT> pending;
+// MFC receives raw remote, global media and WinLIRC commands on this STA.
+BOOL canopy_queue(UINT command) {
+    pending.push_back(command);
+    return TRUE;
+}
+
 static bool editing = false;
 static HWND chrome = nullptr;
 
@@ -43,14 +50,64 @@ extern "C" int mpc_key(int index, int* active, int* original, wchar_t* name, siz
     return c.cmd;
 }
 
-extern "C" int mpc_bind(int id, int packed) {
+// Commit confirmed conflicts and the replacement as a single table.
+extern "C" int mpc_bind(int id, int packed, const int* clear, size_t count) {
     auto& settings = AfxGetAppSettings();
-    for (auto& c : settings.wmcmds) {
-        if (c.cmd == id) {
-            c.key = LOWORD(packed);
-            c.fVirt = FVIRTKEY | FNOINVERT | (HIWORD(packed) & (FALT | FSHIFT | FCONTROL));
-            return 1;
+    auto commands = settings.wmcmds;
+    auto set = [&](int command, int value) {
+        for (auto& c : commands) {
+            if (c.cmd != command) continue;
+            if (c.cmd == ID_VIEW_FULLSCREEN_2) return false;
+            c.key = LOWORD(value);
+            c.fVirt = FVIRTKEY | FNOINVERT | (HIWORD(value) & (FALT | FSHIFT | FCONTROL));
+            return true;
         }
+        return false;
+    };
+    if (count > commands.size() || !set(id, packed)) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (clear[i] == id || !set(clear[i], 0)) return 0;
+    }
+    std::vector<ACCEL> table(commands.begin(), commands.end());
+    HACCEL next = HandlerForCreateAcceleratorTable(table);
+    if (!next) return 0;
+    settings.wmcmds.swap(commands);
+    HACCEL old = settings.hAccel;
+    AfxGetMainFrame()->m_hAccelTable = settings.hAccel = next;
+    if (old) DestroyAcceleratorTable(old);
+    return 1;
+}
+
+extern "C" int mpc_remote(int index, int* media, int* original, int* repeat,
+                           wchar_t* alias, size_t size) {
+    const auto& commands = AfxGetAppSettings().wmcmds;
+    if (index < 0 || size_t(index) >= commands.size()) return 0;
+    auto c = commands[index];
+    *media = c.appcmd;
+    *repeat = c.rmrepcnt;
+    wcsncpy_s(alias, size, CStringW(c.rmcmd).GetString(), _TRUNCATE);
+    c.Restore();
+    *original = c.appcmd;
+    return 1;
+}
+
+extern "C" int mpc_set_remote(int id, int field, int value, const wchar_t* alias) {
+    for (auto& c : AfxGetAppSettings().wmcmds) {
+        if (c.cmd != id) continue;
+        if (field == 0) {
+            AfxGetMyApp()->UnregisterHotkeys();
+            c.appcmd = value;
+            AfxGetMyApp()->RegisterHotkeys();
+        } else if (field == 1 && alias) {
+            CStringA name(alias);
+            if (name.GetLength() > 125 || CStringW(name) != alias) return 0;
+            c.rmcmd = name;
+        } else if (field == 2) {
+            c.rmrepcnt = value;
+        } else {
+            return 0;
+        }
+        return 1;
     }
     return 0;
 }
@@ -112,7 +169,7 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
         const bool app = msg == WM_APPCOMMAND;
         const auto mods = ((GetKeyState(VK_CONTROL) < 0) ? FCONTROL : 0)
             | ((GetKeyState(VK_SHIFT) < 0) ? FSHIFT : 0)
-            | ((GetKeyState(VK_MENU) < 0) ? FALT : 0);
+            | ((GetKeyState(VK_MENU) < 0 || (msg == WM_SYSKEYDOWN && (l & (1LL<<29)))) ? FALT : 0);
         if (!app && w == VK_RETURN && mods == FALT) return 0;
         if (!app && w == VK_RETURN && !mods) {
             if (!(l & (1LL<<30))) pending.push_back(ID_VIEW_FULLSCREEN);
@@ -120,7 +177,7 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
         }
         for (auto& c : AfxGetAppSettings().wmcmds) {
             if (app ? c.appcmd && c.appcmd == GET_APPCOMMAND_LPARAM(l)
-                    : c.key && c.key == w && (c.fVirt & (FALT | FSHIFT | FCONTROL)) == mods) {
+                    : c.key && c.key == (w == VK_PROCESSKEY ? VK_SPACE : w) && (c.fVirt & (FALT | FSHIFT | FCONTROL)) == mods) {
                 pending.push_back(c.cmd);
                 return app ? TRUE : 0;
             }
@@ -135,13 +192,6 @@ extern "C" int mpc_attach(HWND ui) {
         auto icon = LoadImageW(AfxGetInstanceHandle(), MAKEINTRESOURCEW(IDR_MAINFRAME),
             IMAGE_ICON, size, size, LR_SHARED);
         if (icon) SendMessageW(ui, WM_SETICON, kind, reinterpret_cast<LPARAM>(icon));
-    }
-    auto& keys = AfxGetAppSettings().wmcmds;
-    for (auto& c : keys) {
-        if (c.cmd == ID_VIEW_FULLSCREEN_2 || (c.key == VK_RETURN && (c.fVirt & FALT))) {
-            c.key = VK_RETURN;
-            c.fVirt = FVIRTKEY | FNOINVERT;
-        }
     }
     return SetWindowSubclass(ui, input_proc, 1, 0);
 }
