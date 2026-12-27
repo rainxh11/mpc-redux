@@ -397,6 +397,10 @@ impl Backend {
             }
             let choice =
                 |key| Value::Choice(codes.iter().position(|v| *v == key).unwrap_or(usize::MAX));
+            let report = expanded
+                .then(|| std::env::var_os("MPC_REDUX_BINDINGS_REPORT"))
+                .flatten();
+            let mut bindings = String::new();
             for i in 0.. {
                 let (mut key, mut original, mut id) = (0, 0, 0);
                 let name = text(|b, n| {
@@ -408,6 +412,10 @@ impl Backend {
                 }
                 let (mut media, mut factory, mut repeat) = (0, 0, 0);
                 let alias = text(|b, n| mpc_remote(i, &mut media, &mut factory, &mut repeat, b, n));
+                if report.is_some() {
+                    use std::fmt::Write;
+                    let _ = writeln!(bindings, "{id}\t{key}\t{original}\t{media}\t{factory}");
+                }
                 let remote = |prefix: &str, group: &str, label: String, value, default| Setting {
                     id: format!("{prefix}.{id}"),
                     page: Page::Hotkeys,
@@ -448,6 +456,9 @@ impl Backend {
                     key: hotkeys::describe(key),
                     default: hotkeys::describe(original),
                 });
+            }
+            if let Some(path) = report {
+                let _ = std::fs::write(path, bindings);
             }
         }
         if self.state().load == 2 {

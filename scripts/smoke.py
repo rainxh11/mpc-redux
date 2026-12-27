@@ -10,6 +10,7 @@ import json
 import shutil
 import socket
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -113,6 +114,42 @@ def check_dialog_order(folder, clip):
     print("About and Settings open and reopen above pinned and unpinned playback")
 
 
+def verify_bindings(path):
+    """Compare all linked default keys and media buttons to the shipped source table."""
+    app = ROOT / "MPC-BE-1.9.3/src/apps/mplayerc"
+    symbols = dict(re.findall(r"^#define\s+(ID_\w+)\s+(\d+)", (app / "resource.h").read_text(encoding="utf-8-sig"), re.M))
+    source = (app / "AppSettings.cpp").read_text(encoding="utf-8-sig")
+    keys = {"0": 0, "VK_RETURN": 13, "VK_SPACE": 32, "VK_PRIOR": 33, "VK_NEXT": 34, "VK_HOME": 36,
+            "VK_LEFT": 37, "VK_UP": 38, "VK_RIGHT": 39, "VK_DOWN": 40, "VK_DELETE": 46, "VK_APPS": 93,
+            "VK_ADD": 107, "VK_SUBTRACT": 109, "VK_OEM_PERIOD": 190, "VK_OEM_4": 219, "VK_OEM_6": 221,
+            **{f"VK_F{i}": 111+i for i in range(1, 25)}, **{f"VK_NUMPAD{i}": 96+i for i in range(10)}}
+    mods = {"0": 0, "FCONTROL": 8, "FSHIFT": 4, "FALT": 16}
+    media = {"0": 0, "APPCOMMAND_BROWSER_BACKWARD": 1, "APPCOMMAND_BROWSER_FORWARD": 2,
+             "APPCOMMAND_MEDIA_NEXTTRACK": 11, "APPCOMMAND_MEDIA_PREVIOUSTRACK": 12,
+             "APPCOMMAND_MEDIA_STOP": 13, "APPCOMMAND_MEDIA_PLAY_PAUSE": 14,
+             "APPCOMMAND_MEDIA_PLAY": 46, "APPCOMMAND_MEDIA_PAUSE": 47}
+    expected = {}
+    for args in re.findall(r"^\s*addcmd\(([^)]+)\)", source, re.M):
+        name, _, key, flags, button, *_ = [s.strip() for s in args.split(",")] + ["0"]*3
+        code = ord(key[1]) if key.startswith("'") else keys[key]
+        mask = sum(mods[m] for m in flags.split("|"))
+        if name == "ID_VIEW_FULLSCREEN_2":
+            assert (code, mask) == (13, 16)
+            mask = 0
+        command = int(symbols[name])
+        assert command not in expected
+        expected[command] = (code | (mask << 16), media[button])
+    actual = {}
+    for line in path.read_text().splitlines():
+        command, key, original, button, default_button = map(int, line.split())
+        assert command not in actual
+        assert (key, button) == (original, default_button), (command, key, original, button, default_button)
+        actual[command] = (key, button)
+    assert len(expected) == 192
+    assert actual == expected, (expected.items() - actual.items(), actual.items() - expected.items())
+    print(f"Verified {len(actual)} default keyboard and media command assignments")
+
+
 def verify_settings(path):
     # Read actual descriptors from the statically linked Windows app, so source
     # encoding and native-side enumeration are covered as well as the UI.
@@ -150,6 +187,8 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False):
     report = folder / "settings.tsv"
     report.unlink(missing_ok=True)
     env["MPC_REDUX_SETTINGS_REPORT"] = str(report)
+    if mouse:
+        env["MPC_REDUX_BINDINGS_REPORT"] = str(folder / "bindings.tsv")
     proc = subprocess.Popen([str(folder / "MPC-REDUX.exe"), "/new", str(source)], cwd=folder, env=env)
     try:
         def playing():
@@ -284,6 +323,7 @@ def main():
         profile.write_text(initial + "[Settings]\nWindowModeStartup=2\nSpecifiedWindowSize=900;560\n"
                            "[Mouse]\nButtonMiddle=815;0;0;0\n", encoding="utf-16")
         run_player(folder, clip, mouse=True)
+        verify_bindings(folder / "bindings.tsv")
         print(f"Local video, Enter fullscreen and restore, mouse, {verify_settings(folder / 'settings.tsv')} settings and clean exit passed")
         profile.write_text(initial, encoding="utf-16")
         check_dialog_order(folder, clip)
