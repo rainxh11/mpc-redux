@@ -83,6 +83,10 @@ struct CanopyBridge {
         wmemcpy(out, s.GetString(), n); out[n] = 0;
         return n == static_cast<size_t>(s.GetLength());
     }
+    static int external_languages(int count, int embedded) {
+        // With embedded tracks, the last DVS slot selects the source filter.
+        return embedded > 0 && count > 0 ? count - 1 : count;
+    }
     static std::vector<Track> subtitles(CMainFrame* f) {
         std::vector<Track> tracks;
         if (!loaded(f) || f->GetPlaybackMode() != PM_FILE) return tracks;
@@ -90,7 +94,7 @@ struct CanopyBridge {
         if (f->m_pDVS) {
             int count = 0; f->m_pDVS->get_LanguageCount(&count);
             int internal_count = f->GetStreamCount(SUBTITLE_GROUP);
-            int external_count = internal_count && count > 1 ? count - 1 : count;
+            int external_count = external_languages(count, internal_count);
             for (int i = 0; i < external_count; ++i) {
                 WCHAR* name = nullptr;
                 if (SUCCEEDED(f->m_pDVS->get_LanguageName(i, &name))) tracks.push_back({name ? name : L"", true});
@@ -125,7 +129,7 @@ struct CanopyBridge {
         for (; it != f->m_pSubStreams.cend(); ++it) {
             ISubStream* stream = *it;
             if (!stream) continue;
-            const bool external = std::find(f->m_ExternalSubstreams.begin(), f->m_ExternalSubstreams.end(), stream) != f->m_ExternalSubstreams.end();
+            const bool external = f->canopySubtitlePaths.count(stream) != 0;
             for (int i = 0; i < stream->GetStreamCount(); ++i) {
                 WCHAR* name = nullptr;
                 if (SUCCEEDED(stream->GetStreamInfo(i, &name, nullptr))) tracks.push_back({name ? name : L"", external});
@@ -334,7 +338,7 @@ struct CanopyBridge {
                 f->m_pDVS->get_HideSubtitles(&hidden);
                 f->m_pDVS->get_SelectedLanguage(&lang); f->m_pDVS->get_LanguageCount(&langs);
                 int internal = f->GetStreamCount(SUBTITLE_GROUP);
-                int external_count = internal && langs > 1 ? langs - 1 : langs;
+                int external_count = external_languages(langs, internal);
                 int current = lang;
                 if (internal && lang == langs - 1) {
                     current = -1; CComQIPtr<IAMStreamSelect> ss = f->m_pMainSourceFilter.p; DWORD n = 0;
@@ -367,10 +371,11 @@ struct CanopyBridge {
             // A sibling may already have been auto-loaded by MPC-BE while opening the graph.
             // Reuse its track, including any edits made in the subtitle resync window.
             ISubStream* stream = nullptr;
-            for (auto external : f->m_ExternalSubstreams) {
-                auto text = dynamic_cast<CRenderedTextSubtitle*>(external);
-                if (text && !text->m_path.CompareNoCase(path)) {
-                    stream = text;
+            // LoadSubtitle selects the last stream added for an MKS file.
+            for (auto it = f->m_pSubStreams.rbegin(); it != f->m_pSubStreams.rend(); ++it) {
+                auto found = f->canopySubtitlePaths.find(it->p);
+                if (found != f->canopySubtitlePaths.end() && !found->second.CompareNoCase(path)) {
+                    stream = it->p;
                     AfxGetAppSettings().fEnableSubtitles = true;
                     break;
                 }

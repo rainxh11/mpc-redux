@@ -110,31 +110,9 @@ pub fn clipboard_paths(item: &gpui::ClipboardItem) -> Option<Vec<PathBuf>> {
 }
 
 fn is_subtitle(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .as_str(),
-        "ass"
-            | "ssa"
-            | "sub"
-            | "idx"
-            | "srt"
-            | "smi"
-            | "sami"
-            | "sup"
-            | "vtt"
-            | "usf"
-            | "ssf"
-            | "psb"
-            | "xss"
-            | "rt"
-            | "s2k"
-            | "mpl"
-            | "mks"
-            | "ttml"
-    )
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(mpc_stream::is_subtitle_extension)
 }
 
 pub fn subtitle_path(path: &Path) -> PathBuf {
@@ -279,6 +257,7 @@ mod subtitles {
             "movie.mkv",
             "another track.sub",
             "日本語.srt",
+            "timed.LRC",
         ]
         .map(|name| {
             let path = dir.path().join(name);
@@ -293,7 +272,10 @@ mod subtitles {
         let paths = clipboard_paths(&gpui::ClipboardItem::new_string(text)).unwrap();
         let (videos, tracks) = split_selection(&paths);
         assert_eq!(videos, files[2..3]);
-        assert_eq!(tracks, [&files[0], &files[3], &files[4]].map(Clone::clone));
+        assert_eq!(
+            tracks,
+            [&files[0], &files[3], &files[4], &files[5]].map(Clone::clone)
+        );
         let link = PathBuf::from("http://example.com/stream.srt");
         assert_eq!(split_selection(std::slice::from_ref(&link)).0, [link]);
     }
@@ -315,6 +297,7 @@ mod subtitles {
         for file in [
             "fox.en.SRT",
             "fox.ASS",
+            "fox.lrc",
             "also.vtt",
             "paired.idx",
             "paired.sub",
@@ -329,7 +312,7 @@ mod subtitles {
                 .iter()
                 .map(|p| p.file_name().unwrap().to_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["fox.ASS", "fox.en.SRT", "also.vtt", "paired.idx"]
+            ["fox.ASS", "fox.en.SRT", "fox.lrc", "also.vtt", "paired.idx"]
         );
     }
 }

@@ -279,6 +279,32 @@ fn error(events: &Events, e: impl std::fmt::Display) {
         message: e.to_string(),
     });
 }
+/// Subtitle formats offered for both local selections and torrent entries.
+pub fn is_subtitle_extension(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "srt"
+            | "ass"
+            | "ssa"
+            | "vtt"
+            | "sub"
+            | "smi"
+            | "sami"
+            | "sup"
+            | "usf"
+            | "ssf"
+            | "psb"
+            | "xss"
+            | "rt"
+            | "s2k"
+            | "mpl"
+            | "mks"
+            | "ttml"
+            | "idx"
+            | "lrc"
+    )
+}
+
 // Keep video formats aligned with MediaFormats.cpp. Script sources, disc
 // navigation files and playlists must never be executed from a torrent.
 fn media_kind(ext: &str) -> Option<EntryKind> {
@@ -291,8 +317,7 @@ fn media_kind(ext: &str) -> Option<EntryKind> {
         | "flic" | "roq" | "dsm" | "dsv" | "dsa" | "dss" | "y4m" | "h264" | "264" | "vc1"
         | "h265" | "265" | "hm10" | "hevc" | "obu" | "amv" | "wtv" | "dvr-ms" | "mxf" | "ivf"
         | "nut" | "dav" => Some(EntryKind::Video),
-        "srt" | "ass" | "ssa" | "vtt" | "sub" | "smi" | "sami" | "sup" | "usf" | "ssf" | "psb"
-        | "xss" | "rt" | "s2k" | "mpl" | "mks" | "ttml" | "idx" => Some(EntryKind::Subtitle),
+        _ if is_subtitle_extension(ext) => Some(EntryKind::Subtitle),
         _ => None,
     }
 }
@@ -333,7 +358,8 @@ fn magnet_input(source: &str) -> anyhow::Result<(String, Vec<SocketAddr>)> {
 async fn open(source: String) -> anyhow::Result<Active> {
     let dir = tempfile::Builder::new().prefix("mpc-stream-").tempdir()?;
     let session = Session::new_with_opts(
-        dir.path().to_path_buf(),
+        // Keep peer-provided filenames outside the completed caption cache.
+        dir.path().join("data"),
         librqbit::SessionOptions {
             dht: Some(librqbit::DhtSessionConfig {
                 persistence: None,
@@ -560,18 +586,21 @@ impl Active {
             .update_only_files(&self.torrent, &selected.into_iter().collect())
             .await?;
         let torrent = self.torrent.clone();
-        let folder = self
-            .dir
-            .path()
-            .join(format!("caption-{id}-{}", events.subtitle_revision));
+        let folder = self.dir.path().join(format!("caption-{id}"));
         let path = folder.join(format!("subtitle.{extension}"));
+        if folder.is_dir() {
+            events.send(Event::SubtitleReady { id, path });
+            return Ok(());
+        }
+        // Publish only complete files, including both halves of a VobSub pair.
+        // Reusing this path lets the native renderer recognize an existing track.
+        let staging = tempfile::tempdir_in(self.dir.path())?;
         let events = events.clone();
         self.subtitle_task = Some(tokio::spawn(async move {
             let result = async {
-                tokio::fs::create_dir_all(&folder).await?;
-                let mut files = vec![(id, path.clone())];
+                let mut files = vec![(id, staging.path().join(format!("subtitle.{extension}")))];
                 if let Some(sub) = companion {
-                    files.push((sub, folder.join("subtitle.sub")));
+                    files.push((sub, staging.path().join("subtitle.sub")));
                 }
                 for (file_id, destination) in files {
                     let mut src = torrent.clone().stream(file_id).await?;
@@ -579,6 +608,7 @@ impl Active {
                     tokio::io::copy(&mut src, &mut dst).await?;
                     dst.sync_all().await?;
                 }
+                std::fs::rename(staging.path(), &folder)?;
                 Ok::<(), anyhow::Error>(())
             }
             .await;
@@ -855,6 +885,23 @@ async fn serve_file(
 mod torrent {
     use super::*;
     #[test]
+    fn includes_every_native_sidecar_format() {
+        let header = include_str!("../../../MPC-BE-1.9.3/src/Subtitles/SubtitleHelpers.h");
+        let list = header
+            .split_once("s_SubFileExts[] = {")
+            .unwrap()
+            .1
+            .split_once("};")
+            .unwrap()
+            .0;
+        let formats: Vec<_> = list.split('"').skip(1).step_by(2).collect();
+        assert!(formats.len() >= 15);
+        for ext in formats {
+            assert_eq!(media_kind(ext), Some(EntryKind::Subtitle), "{ext}");
+        }
+    }
+
+    #[test]
     fn magnet_hints_decode_once_and_preserve_trackers_and_names() {
         let (magnet, peers) = magnet_input(concat!(
             "MAGNET:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
@@ -1050,7 +1097,7 @@ mod torrent {
         seed.wait_until_initialized().await?;
         let dir = tempfile::tempdir()?;
         let session = Session::new_with_opts(
-            dir.path().to_path_buf(),
+            dir.path().join("data"),
             SessionOptions {
                 dht: None,
                 disable_trackers: true,
@@ -1146,6 +1193,14 @@ mod torrent {
         .await??;
         assert_eq!(tokio::fs::read(&response).await?, idx);
         assert_eq!(tokio::fs::read(response.with_extension("sub")).await?, sub);
+        let again = Events {
+            subtitle_revision: 1,
+            ..events.clone()
+        };
+        active.subtitle(subtitle, &again).await?;
+        assert!(rx.try_iter().any(|(_, revision, event)| {
+            revision == Some(1) && matches!(event, Event::SubtitleReady { id, path } if id == subtitle && path == response)
+        }), "a complete pair should be reselected under its original path");
         let response = reqwest::Client::new()
             .get(url)
             .header("Range", "bytes=100-199")

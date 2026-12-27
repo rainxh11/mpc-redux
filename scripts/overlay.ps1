@@ -92,6 +92,10 @@ foreach ($page in 'PPageFileInfoDetails','PPageFileInfoClip','PPageFileInfoRes')
     Write-OverlayFile "$page.h" ($header.Replace($macro, "$macro`n    friend struct CanopyFileInfo;"))
 }
 $header = [IO.File]::ReadAllText("$original/MainFrm.h")
+$external = 'std::list<ISubStream*> m_ExternalSubstreams;'
+if (!$header.Contains($external)) { throw 'Missing external subtitle list' }
+$header = $header.Replace('#pragma once', "#pragma once`n#include <map>")
+$header = $header.Replace($external, "$external`n    std::map<ISubStream*, CStringW> canopySubtitlePaths;")
 $header = $header.Replace('void ShowTrayIcon(bool fShow);', 'void ShowTrayIcon(bool fShow); void OnPlayerSize(UINT nType);')
 $header = $header.Replace('DECLARE_DYNAMIC(CMainFrame)', 'DECLARE_DYNAMIC(CMainFrame) friend struct CanopyFileInfo; friend struct CanopyLibrary; friend struct CanopyTrackStyles; friend struct CanopyTuner; friend struct CanopyPanScan; friend struct ActiveFilters; friend struct CanopyThumbnails; friend struct CanopySaveCopy; friend struct CanopySaveSubtitle; friend struct CanopyOpenMedia; friend struct CanopyNavigation;')
 Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge; friend struct CanopyCues; friend struct CanopyShaders; friend struct CanopyCapture; friend struct CatalogGeneral; friend void catalog_general(struct Catalog&); friend struct CatalogAV; friend void catalog_av(struct Catalog&); friend void catalog_network(struct Catalog&);')
@@ -157,6 +161,27 @@ $cpp = $cpp.Replace('std::vector<ACCEL> Accel(wmcmds.size());', $reserve.Replace
 Write-OverlayFile 'AppSettings.cpp' $cpp
 # The GPUI surface owns fullscreen transitions, including launch preferences.
 $main = [IO.File]::ReadAllText("$original/MainFrm.cpp")
+# Native tracks can be reordered during autoload. Associate the file with
+# the live stream instead of its index, including bitmap and Matroska subs.
+$paths = @{
+    'm_ExternalSubstreams.emplace_back(r);' = 'canopySubtitlePaths[r] = fname;'
+    'if (m_pSubStreams.size() > c) {' = @'
+                    for (auto it = std::next(m_pSubStreams.begin(), c); it != m_pSubStreams.end(); ++it) {
+                        canopySubtitlePaths[it->p] = fname;
+                    }
+'@
+    'm_ExternalSubstreams.clear();' = 'canopySubtitlePaths.clear();'
+    'if (pSubStreamOld == pSubStream.p) {' = @'
+            if (auto node = canopySubtitlePaths.extract(pSubStreamOld); !node.empty()) {
+                node.key() = pSubStreamNew;
+                canopySubtitlePaths.insert(std::move(node));
+            }
+'@
+}
+foreach ($anchor in $paths.Keys) {
+    if (!$main.Contains($anchor)) { throw "Missing subtitle registration: $anchor" }
+    $main = $main.Replace($anchor, "$anchor`n" + $paths[$anchor])
+}
 # Only the visible GPUI window owns minimize and restore transitions. Move
 # the original pause/resume block intact so resizes of the clipped video
 # owner cannot consume the flag. MPC-BE clears it when it opens a new graph.

@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import time
 
-from smoke import ROOT, USER, wait_for, windows, dimensions
+from smoke import ROOT, USER, check_display, display_settings, wait_for, windows, dimensions
 
 capture_client = runpy.run_path(str(Path(__file__).with_name("check-startup.py")))["capture"]
 
@@ -82,6 +82,25 @@ def bitmap_fixture(media):
     media.with_suffix(".sub").write_bytes(sector + struct.pack(">IH", 0x1be, padding) + b"\xff"*padding)
 
 
+def pgs_fixture(media):
+    """Draw a cyan C using a Blu-ray presentation, palette and run-length bitmap."""
+    def segment(kind, data=b"", seconds=0):
+        return struct.pack(">2sIIBH", b"PG", 90000 * seconds, 0, kind, len(data)) + data
+
+    video = struct.pack(">HHB", 960, 540, 0x20)
+    position = struct.pack(">HBBHH", 0, 0, 0, 456, 410)
+    window = struct.pack(">BBHHHH", 1, 0, 456, 410, 48, 32)
+    palette = bytes([0, 0, 0, 16, 128, 128, 0, 1, 170, 16, 166, 255])
+    bitmap = b"".join((b"\x01" * 48 if y < 6 or y >= 26 else b"\x01" * 6 + b"\x00\x2a")
+                      + b"\x00\x00" for y in range(32))
+    obj = struct.pack(">HBB", 0, 0, 0xc0) + (len(bitmap) + 4).to_bytes(3, "big")
+    obj += struct.pack(">HH", 48, 32) + bitmap
+    media.with_suffix(".sup").write_bytes(
+        segment(0x16, video + bytes([0, 0, 0x80, 0, 0, 1]) + position)
+        + segment(0x17, window) + segment(0x14, palette) + segment(0x15, obj) + segment(0x80)
+        + segment(0x16, video + bytes([0, 1, 0, 0, 0, 0]), 58) + segment(0x80, seconds=58))
+
+
 def pixels(image):
     rgb = subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", str(image),
                                    "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
@@ -90,16 +109,16 @@ def pixels(image):
     return width, height, sha256(rgb).hexdigest()
 
 
-def capture(folder, binary, media, redux, profile="", commands=None):
+def capture(folder, binary, media, redux, profile="", commands=None, extra=()):
     folder.mkdir()
     exe = folder / binary.name
     shutil.copyfile(binary, exe)
-    ini = (f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\nSnapShotPath={folder}\\\nSnapShotExt=.png\n"
+    ini = (f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}SnapShotPath={folder}\\\nSnapShotExt=.png\n"
            "SnapShotSubtitles=1\nShowOSD=0\nEnableSubtitles=1\nKeepHistory=0\n"
            f"PrioritizeExternalSubtitles=1\n{profile}\n[Video]\nVideoRenderer=5\n")
     exe.with_suffix(".ini").write_text(ini, encoding="utf-16")
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
-    proc = subprocess.Popen([str(exe), "/new", str(media)], env=env, cwd=folder)
+    proc = subprocess.Popen([str(exe), "/new", str(media), *map(str, extra)], env=env, cwd=folder)
     try:
         def owned(cls):
             assert proc.poll() is None, f"{exe.name} exited with status {proc.returncode}"
@@ -115,7 +134,23 @@ def capture(folder, binary, media, redux, profile="", commands=None):
             USER.PostMessageW(ui, 0x100, vk, 1)
             USER.PostMessageW(ui, 0x101, vk, 0xc0000001)
 
+        def hide_controls():
+            # Pointer movement during capture can wake the controls again.
+            # H only hides them. Require a hidden transport before proceeding.
+            for attempt in range(2):
+                key(ord("H"))
+                try:
+                    wait_for(lambda: not controls_visible(ui), 3)
+                    time.sleep(.3)
+                    if not controls_visible(ui):
+                        return
+                except TimeoutError:
+                    if attempt:
+                        raise
+            raise AssertionError("Transport became visible again after H")
+
         def snapshot(name, displayed=False):
+            check_display(ui, frame)
             if displayed:
                 command(996)
             elif redux:
@@ -132,6 +167,7 @@ def capture(folder, binary, media, redux, profile="", commands=None):
             path.rename(folder / f"{name}.png")
 
         time.sleep(1.2)
+        check_display(ui, frame)
         command(888)
         time.sleep(.3)
         before = dimensions(ui)
@@ -166,6 +202,7 @@ def capture(folder, binary, media, redux, profile="", commands=None):
             snapshot("before")
             command(823)
             tool = wait_for(dialog)
+            check_display(tool)
             time.sleep(.6)
             editor_key(0x74)
             snapshot("anchored")
@@ -185,9 +222,7 @@ def capture(folder, binary, media, redux, profile="", commands=None):
         if redux:
             wait_for(lambda: controls_visible(ui), 3)
             snapshot("window-controls", True)
-            key(ord("H"))
-            wait_for(lambda: not controls_visible(ui), 3)
-            time.sleep(.3)
+            hide_controls()
             snapshot("window-hidden", True)
             assert pixels(folder / "window-controls.png") == pixels(folder / "window-hidden.png"), (
                 "Hiding the windowed transport moved the caption")
@@ -196,13 +231,12 @@ def capture(folder, binary, media, redux, profile="", commands=None):
             command(830)
         wait_for(lambda: dimensions(ui) != before)
         time.sleep(.65)
+        check_display(ui, frame)
         if redux:
             wait_for(lambda: controls_visible(ui), 3)
         snapshot("controls", True)
         if redux:
-            key(ord("H"))
-            wait_for(lambda: not controls_visible(ui), 3)
-            time.sleep(.3)
+            hide_controls()
         fullscreen = dimensions(ui)
         for name, action, vk in commands or [("active", 0, 0), ("off", 956, ord("W")), ("restored", 956, ord("W"))]:
             if action:
@@ -227,12 +261,12 @@ def capture(folder, binary, media, redux, profile="", commands=None):
             proc.wait()
 
 
-def compare(folder, reference, player, media, profile="", commands=None):
+def compare(folder, reference, player, media, profile="", commands=None, extra=()):
     folder.mkdir()
     original = folder / "reference"
     port = folder / "redux"
     capture(original, reference, media, False, profile, commands)
-    capture(port, player, media, True, profile, commands)
+    capture(port, player, media, True, profile, commands, extra)
     for image in sorted(original.glob("*.png")):
         expected = pixels(image)
         actual = pixels(port / image.name)
@@ -245,6 +279,37 @@ def compare(folder, reference, player, media, profile="", commands=None):
         off = pixels(original / f"off{suffix}.png")
         assert on != off, f"No subtitle pixels in reference {folder.name}/{suffix}"
         assert on == pixels(original / f"restored{suffix}.png"), "Toggling subtitles changed the image"
+
+
+def check_selection(root, reference, player, media):
+    # Stock auto-loads each sidecar. Select it explicitly as well in Redux.
+    # A duplicate would add a third stop when cycling with S.
+    cycle = [("active", 0, 0), ("embedded", 954, ord("S")), ("sidecar", 954, ord("S")),
+             ("embedded-again", 954, ord("S")), ("sidecar-again", 954, ord("S")),
+             ("off", 956, ord("W")), ("restored", 956, ord("W"))]
+    def cycle_file(name, ext):
+        caption = media.with_suffix(ext)
+        compare(root / name, reference, player, media, commands=cycle, extra=[caption])
+        source = root / name / "reference"
+        assert pixels(source / "active.png") != pixels(source / "embedded.png")
+        assert pixels(source / "embedded.png") == pixels(source / "embedded-again.png")
+        assert pixels(source / "active.png") == pixels(source / "sidecar-again.png")
+        caption.unlink()
+
+    bitmap_fixture(media)
+    cycle_file("bitmap", ".sub")
+    media.with_suffix(".idx").unlink()
+    pgs_fixture(media)
+    cycle_file("pgs", ".sup")
+    text = root / "source.srt"
+    text.write_text("1\n00:00:00,000 --> 00:00:58,000\nMatroska captions\n", encoding="ascii")
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(text), "-c:s", "copy",
+                    "-f", "matroska", str(media.with_suffix(".mks"))], check=True)
+    cycle_file("matroska", ".mks")
+    timed = media.with_suffix(".lrc")
+    timed.write_text("[00:00.00]Timed caption\n[00:58.00]End\n", encoding="utf-8-sig")
+    compare(root / "timed", reference, player, media, extra=[timed])
+    assert pixels(root / "timed/reference/active.png") != pixels(root / "bitmap/reference/embedded.png")
 
 
 def verify_editor(root, player, media):
@@ -318,9 +383,7 @@ def main():
         compare(root / "authored", args.reference, args.player, media)
         assert pixels(root / "authored/reference/active.png") != pixels(root / "embedded/reference/active.png")
         media.with_suffix(".ass").unlink()
-        bitmap_fixture(media)
-        compare(root / "bitmap", args.reference, args.player, media)
-        assert pixels(root / "bitmap/reference/active.png") != pixels(root / "embedded/reference/active.png")
+        check_selection(root, args.reference, args.player, media)
         print("All source and fullscreen pixel comparisons passed.")
 
 

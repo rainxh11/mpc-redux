@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from smoke import ROOT, USER, dimensions, wait_for, windows
+from smoke import ROOT, USER, check_display, display_settings, dimensions, wait_for, windows
 
 
 def bencode(value):
@@ -148,13 +148,13 @@ def fixture(root):
         videos.append(path.read_bytes())
     piece_length = 16384
     padding = bytes((-sum(map(len, videos))) % piece_length)
-    subtitle = b"1\n00:00:00,000 --> 00:00:58,000\nTorrent subtitle caption\n"
+    subtitle = b"[00:00.00]Torrent subtitle caption\n[00:58.00]End\n"
     data = b"".join(videos) + padding + subtitle
     sub_piece = (len(data) - len(subtitle)) // piece_length
     files = [(videos[0], ["first", "movie.mkv"]), (videos[1], ["second", "movie.mkv"])]
     if padding:
         files.append((padding, ["padding.dat"]))
-    files.append((subtitle, ["subtitles", "custom.srt"]))
+    files.append((subtitle, ["subtitles", "custom.LRC"]))
     info = {b"name": b"fixture", b"private": 1, b"piece length": piece_length,
             b"pieces": b"".join(hashlib.sha1(data[i:i + piece_length]).digest()
                                  for i in range(0, len(data), piece_length)),
@@ -209,6 +209,7 @@ def drop_files(ui, proc, paths):
 
 
 def snapshot(app, ui, name):
+    check_display(ui)
     USER.PostMessageW(ui, 0x100, 0x74, 1)  # F5, source frame including subtitles
     USER.PostMessageW(ui, 0x101, 0x74, 0xc0000001)
     path = wait_for(lambda: next(app.glob("*_snapshot_*.png"), None), 20)
@@ -263,7 +264,7 @@ def check_magnet(player, direct):
         exe = root / "MPC-REDUX.exe"
         shutil.copy2(player, exe)
         exe.with_suffix(".ini").write_text(
-            "; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nShowOSD=0\n"
+            f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nShowOSD=0\n"
             f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
             "[Video]\nVideoRenderer=5\n"
             '[Commands2]\nCommandMod0=800 3 7b "" 5 0 0 0\n', encoding="utf-16")
@@ -282,6 +283,7 @@ def check_magnet(player, direct):
                 time.sleep(.5)
                 USER.PostMessageW(ui, 0x100, 0x7b, 1)
                 dialog = wait_for(lambda: gpui("Open media"))
+                check_display(ui, dialog)
                 time.sleep(.5)
                 for ch in magnet:
                     USER.PostMessageW(dialog, 0x102, ord(ch), 1)
@@ -314,6 +316,7 @@ def check_magnet(player, direct):
                     time.sleep(.1)
             wait_for(lambda: seed.requests, 12)
             ui = wait_for(lambda: gpui("Magnet video.mp4"), 20)
+            check_display(ui)
             first = wait_for(lambda: position() or None)
             last = wait_for(lambda: (p if (p := position()) >= first + 750 else None))
             USER.PostMessageW(ui, 16, 0, 0)
@@ -351,7 +354,7 @@ def check_delayed_seek(player):
         exe = root / "MPC-REDUX.exe"
         shutil.copy2(player, exe)
         exe.with_suffix(".ini").write_text(
-            "; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nNetworkReceiveTimeout=2\n"
+            f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nNetworkReceiveTimeout=2\n"
             f"SnapShotPath={root}\\\nSnapShotExt=.png\nSnapShotSubtitles=1\nShowOSD=0\nEnableSubtitles=1\n"
             f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
             "[Video]\nVideoRenderer=5\n", encoding="utf-16")
@@ -379,6 +382,7 @@ def check_delayed_seek(player):
                 return next((h for h, c, _ in windows(proc.pid) if c == cls), None)
 
             ui = wait_for(lambda: window("Zed::Window"), 30)
+            check_display(ui)
             time.sleep(.5)
             drop_files(ui, proc, [torrent])
             try:
@@ -441,7 +445,7 @@ def main():
         exe = app / "MPC-REDUX.exe"
         shutil.copy2(ROOT / "target/player/MPC-REDUX.exe", exe)
         (app / "MPC-REDUX.ini").write_text(
-            "; MPC-BE\n[Audio]\nMute=1\n[Settings]\n"
+            f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}"
             f"SnapShotPath={app}\\\nSnapShotExt=.png\nSnapShotSubtitles=1\nShowOSD=0\n"
             "EnableSubtitles=1\nKeepHistory=0\n[Video]\nVideoRenderer=5\n"
             '[Commands2]\nCommandMod0=1001 3 7b "" 5 0 0 0\n'
@@ -455,6 +459,7 @@ def main():
                 return next((h for h, c, t in windows(proc.pid) if c == cls and title in t), None)
 
             ui = wait_for(lambda: find("Zed::Window"), 30)
+            check_display(ui)
             time.sleep(3)  # Metadata populates the two-row video chooser.
             def click(dx, dy):
                 width, height = dimensions(ui)
@@ -487,8 +492,18 @@ def main():
             key(0x7a)
             time.sleep(.5)
             assert snapshot(app, ui, "off") == before, "Disabling subtitles did not restore the original frame"
+            cached = list(root.glob("mpc-stream-*/caption-*/subtitle.lrc"))
+            assert len(cached) == 1, cached
+            key(0x7b)
+            time.sleep(.7)
+            # The added External tracks section can push the torrent row
+            # against the footer at 125% DPI. Click inside the filename.
+            click(0, 62)
+            time.sleep(.8)
+            assert snapshot(app, ui, "reselected") == loaded, "Reselecting the torrent caption changed its pixels"
+            assert list(root.glob("mpc-stream-*/caption-*/subtitle.lrc")) == cached
             assert tracker.announces and seed.requests
-            print("Local torrent: selected second video, downloaded subtitle piece, and verified caption pixels")
+            print("Local torrent: downloaded the LRC on demand and reused the same file and pixels")
 
             # While a new torrent awaits a choice, the current local graph can
             # still be open. A dropped caption must belong to the next video.
@@ -510,8 +525,6 @@ def main():
                 drop_files(ui, proc, [sub])
                 time.sleep(.5)
 
-            key(0x7a)  # Re-enable subtitles before opening the local file.
-            time.sleep(.3)
             previous = open_local("previous")
             queue_for_choice()
             assert snapshot(app, ui, "waiting") == previous, "Queued caption leaked onto the previous graph"

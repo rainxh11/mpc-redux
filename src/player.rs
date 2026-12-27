@@ -420,6 +420,9 @@ impl Player {
                     .into_owned(),
                 started,
             );
+            if started {
+                self.session.pending_subtitles = subtitles;
+            }
         }
     }
     fn open(&mut self, source: String) {

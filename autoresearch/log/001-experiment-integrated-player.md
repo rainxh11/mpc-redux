@@ -144,6 +144,14 @@ All 111 workspace tests and 37 overlapping native-feature tests passed. The eval
 
 GPUI now takes its initial display from the native player window, which MPC-BE positions before launching the Rust UI. On this Windows desktop the primary screen was 3840 × 2160. The non-primary display was 2560 × 1440 with origin (3840, 156). The appearance test checked the window against the non-primary monitor handle and measured the tagged episode filename above its smaller season title, with respective peak intensities of 255 and 190. Startup logo preferences, playlist scaling and toolbar sizing passed on that screen as well.
 
+### External subtitle selection and track cycling
+
+In the previous build, explicitly selecting an auto-loaded DVD subtitle pair added a duplicate. On the third S press the reference showed the embedded caption while MPC-REDUX still showed the bitmap. The bridge now looks up each loaded file by its live native stream. Torrent selections reuse the completed files, and both choosers recognize every extension listed in MPC-BE’s SubtitleHelpers.h.
+
+With `MPC_TEST_SECONDARY=1`, the test verified the actual monitor of the player and renderer before capturing frames. All 91 image pairs matched stock 1.9.3, including 960 × 540 source frames and 2560 × 1440 fullscreen output. The cases covered embedded SRT, CP1256 SRT, positioned ASS, VobSub, PGS, Matroska and LRC. Both subtitle timing editor cases passed. The local picker and two-video playlist rendered identical text from SRT and LRC. The private torrent test verified that selecting LRC after Off reused the same temporary file and restored identical pixels. The 125% DPI test needed a click inside the filename because the previous coordinate hit the section heading.
+
+All 112 workspace tests and 37 overlapping native-feature tests passed. The evaluation returned 8. The DirectVobSub single-language adjustment was checked against the source. Playback with that third-party filter still needs verification.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

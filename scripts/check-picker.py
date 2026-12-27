@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-from smoke import ROOT, USER, wait_for, windows
+from smoke import ROOT, USER, check_display, display_settings, wait_for, windows
 
 USER.GetDlgCtrlID.argtypes = [win.HWND]
 USER.GetDlgCtrlID.restype = ctypes.c_int
@@ -49,7 +49,7 @@ def main():
                         "color=c=0x203040:size=640x360:rate=24:duration=60", "-an",
                         "-c:v", "libx264", "-preset", "ultrafast", str(media)], check=True)
         (app / "MPC-REDUX.ini").write_text(
-            "; MPC-BE\n[Audio]\nMute=1\n[Settings]\n"
+            f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}"
             f"SnapShotPath={app}\\\nSnapShotExt=.png\nSnapShotSubtitles=1\nShowOSD=0\n"
             "EnableSubtitles=1\nKeepHistory=0\n[Video]\nVideoRenderer=5\n"
             '[Commands2]\nCommandMod0=809 3 7b "" 5 0 0 0\n'
@@ -69,6 +69,7 @@ def main():
                 USER.PostMessageW(ui, 0x101, code, 0xc0000001)
 
             def snapshot(name):
+                check_display(ui, frame)
                 key(0x74)
                 path = wait_for(lambda: next(app.glob("*_snapshot_*.png"), None))
                 def completed():
@@ -91,6 +92,7 @@ def main():
             time.sleep(.5)
             before = snapshot("before")
             dialog = picker()
+            check_display(dialog)
             all_children = children(dialog)
             edits = [h for h, cls, _, ident in all_children if cls == "Edit" and ident == 1148]
             assert len(edits) == 1, all_children
@@ -127,6 +129,22 @@ def main():
             USER.PostMessageW(ui, 0x10, 0, 0)
             assert proc.wait(15) == 0
             print("Mixed file list selected the video and rendered the external subtitle")
+            # An explicitly selected caption in another directory must also
+            # reach the first graph when opening a playlist of local files.
+            timed = subs / "timed.LRC"
+            timed.write_text("[00:00.00]Custom picker caption\n[00:58.00]End\n", encoding="utf-8-sig")
+            second = media_dir / "second.mkv"
+            shutil.copyfile(media, second)
+            proc = subprocess.Popen([str(exe), "/new", str(timed), str(media), str(second)], cwd=app, env=env)
+            frame = wait_for(lambda: owned("MPC-BE"))
+            ui = wait_for(lambda: owned("Zed::Window"))
+            time.sleep(1.5)
+            USER.PostMessageW(frame, 0x111, 888, 0)
+            time.sleep(.5)
+            assert snapshot("playlist") == loaded, "Opening multiple videos lost the explicit LRC caption"
+            USER.PostMessageW(ui, 0x10, 0, 0)
+            assert proc.wait(15) == 0
+            print("The first playlist item rendered the LRC text identically to the SRT")
             print("Native subtitle picker loaded an external SRT; cancel and visibility toggle preserved pixels")
         finally:
             if proc.poll() is None:
