@@ -102,9 +102,12 @@ fn open_page_for(
         return Ok(());
     }
 
+    // GPUI interprets explicit bounds using the target display's DPI.
+    let display_id = owner.and_then(|owner| owner.display_id);
     let options = WindowOptions {
+        display_id,
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
+            display_id,
             size(px(660.), px(680.)),
             cx,
         ))),

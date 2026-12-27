@@ -1,9 +1,12 @@
 use super::*;
 
+pub struct PlayerDialogs<'a>(&'a Window);
+
 /// Captured from the dispatching player, never from the active desktop window.
 /// Window creation is asynchronous, so keep no borrow across the callback.
 #[derive(Clone, Copy)]
 pub struct DialogOwner {
+    pub display_id: Option<DisplayId>,
     #[cfg(all(windows, not(test)))]
     player: AnyWindowHandle,
     #[cfg(all(windows, not(test)))]
@@ -11,17 +14,22 @@ pub struct DialogOwner {
 }
 
 impl Store {
-    pub fn dialog_owner(_player: &Window) -> DialogOwner {
-        DialogOwner {
-            #[cfg(all(windows, not(test)))]
-            player: _player.window_handle(),
-            #[cfg(all(windows, not(test)))]
-            hwnd: native_handle(_player),
-        }
+    pub fn dialog_owner(player: &Window) -> PlayerDialogs<'_> {
+        PlayerDialogs(player)
     }
 }
 
-impl DialogOwner {
+impl PlayerDialogs<'_> {
+    pub fn capture(self, cx: &App) -> DialogOwner {
+        DialogOwner {
+            display_id: self.0.display(cx).map(|display| display.id()),
+            #[cfg(all(windows, not(test)))]
+            player: self.0.window_handle(),
+            #[cfg(all(windows, not(test)))]
+            hwnd: native_handle(self.0),
+        }
+    }
+
     pub fn open_settings(
         self,
         store: Entity<Store>,
@@ -29,9 +37,11 @@ impl DialogOwner {
         cx: &mut App,
     ) -> anyhow::Result<()> {
         let page = page.unwrap_or_else(|| store.read(cx).prefs.page);
-        open_page_for(store, page, Some(self), cx)
+        open_page_for(store, page, Some(self.capture(cx)), cx)
     }
+}
 
+impl DialogOwner {
     pub fn attach(self, _dialog: &Window, _cx: &App) {
         #[cfg(all(windows, not(test)))]
         if _cx.windows().contains(&self.player)

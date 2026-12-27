@@ -38,7 +38,7 @@ impl Entry {
 }
 
 pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) {
-    let owner = Store::dialog_owner(player);
+    let owner = Store::dialog_owner(player).capture(cx);
     if let Some(handle) = cx.windows().iter().find_map(|w| w.downcast::<About>())
         && handle
             .update(cx, |_, window, cx| {
@@ -51,7 +51,11 @@ pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) {
     }
     // Leave room for 80-column licenses on desktop displays.
     let mut initial = size(px(960.), px(540.));
-    if let Some(display) = cx.primary_display() {
+    if let Some(display) = owner
+        .display_id
+        .and_then(|id| cx.find_display(id))
+        .or_else(|| cx.primary_display())
+    {
         let available = display.visible_bounds().size;
         initial.width = initial.width.min((available.width - px(32.)).max(px(520.)));
         initial.height = initial
@@ -59,7 +63,12 @@ pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) {
             .min((available.height - px(32.)).max(px(380.)));
     }
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, initial, cx))),
+        display_id: owner.display_id,
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            owner.display_id,
+            initial,
+            cx,
+        ))),
         window_min_size: Some(size(px(520.), px(380.))),
         titlebar: Some(TitlebarOptions {
             title: Some("About MPC-REDUX".into()),
