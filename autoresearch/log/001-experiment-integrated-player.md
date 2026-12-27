@@ -128,6 +128,10 @@ The Windows clipboard test reads links and Explorer file lists on a separate, no
 
 The previous default displayed only the media title, so episodes with a shared season title looked identical. The default playback header now leads with the filename. GPUI tests at 360, 640 and 1120 logical pixels checked both lines against the window buttons and flybar. The linked player rendered a tagged MKV with a 345 DIP filename above a 69 DIP season title. On black their peak intensities were 255 and 190 respectively. The appearance check passed, along with 111 workspace tests and 37 overlapping native-feature tests. The evaluation returned 8.
 
+### Explorer folder actions
+
+The GPUI Formats page still targeted MPC-BE’s folder verbs while the native registration page used MPC-REDUX. Both now use the same helper. The temporary registry test verified quoted play and enqueue commands, removal, repeated removal and preservation of both an MPC-BE entry and another copy’s command. It also checked the generated association icon lookup, including aliases and fallbacks. Windows extracted all 773 icon frames from the linked build. The playback smoke test passed with 192 command assignments, 1,263 settings, both HTTP modes and the supplied 4K sample. No live Explorer associations or defaults were changed.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

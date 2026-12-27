@@ -13,11 +13,7 @@
 #include <dmoreg.h>
 #include <wmcodecdsp.h>
 #include <moreuuids.h>
-#ifdef _WIN64
-#define CANOPY_PROGID L"mpc-be64"
-#else
-#define CANOPY_PROGID L"mpc-be"
-#endif
+#include "folder_actions.h"
 
 namespace {
 static const std::vector<GUID> s_MajorTypes = {
@@ -238,12 +234,9 @@ void catalog_formats(Catalog& c) {
    }
    CPPageFormats::UnRegisterShellExt(ShellExt); if (SysVersion::IsW64()) CPPageFormats::UnRegisterShellExt(ShellExt64);
    ok=CPPageFormats::RegisterShellExt(ShellExt) && ok; if (SysVersion::IsW64()) ok=CPPageFormats::RegisterShellExt(ShellExt64) && ok;
-  } else if (s.bSetContextDir) {
-   if (key.Create(HKEY_CLASSES_ROOT,L"Directory\\shell\\" CANOPY_PROGID L".enqueue")==ERROR_SUCCESS) { key.SetStringValue(nullptr,ResStr(IDS_ADD_TO_PLAYLIST)); key.SetStringValue(L"Icon",L"\""+GetProgramPath()+L"\",0"); key.Close(); } else ok=false;
-   if (key.Create(HKEY_CLASSES_ROOT,L"Directory\\shell\\" CANOPY_PROGID L".enqueue\\command")==ERROR_SUCCESS) { key.SetStringValue(nullptr,CPPageFormats::GetEnqueueCommand()); key.Close(); } else ok=false;
-   if (key.Create(HKEY_CLASSES_ROOT,L"Directory\\shell\\" CANOPY_PROGID L".play")==ERROR_SUCCESS) { key.SetStringValue(nullptr,ResStr(IDS_OPEN_WITH_MPC)); key.SetStringValue(L"Icon",L"\""+GetProgramPath()+L"\",0"); key.Close(); } else ok=false;
-   if (key.Create(HKEY_CLASSES_ROOT,L"Directory\\shell\\" CANOPY_PROGID L".play\\command")==ERROR_SUCCESS) { key.SetStringValue(nullptr,CPPageFormats::GetOpenCommand()); key.Close(); } else ok=false;
-  } else { key.Attach(HKEY_CLASSES_ROOT); key.RecurseDeleteKey(L"Directory\\shell\\" CANOPY_PROGID L".enqueue"); key.RecurseDeleteKey(L"Directory\\shell\\" CANOPY_PROGID L".play"); key.Detach(); }
+  } else {
+   ok = SetPlayerFolderActions(HKEY_CLASSES_ROOT, s.bSetContextDir) && ok;
+  }
   SHChangeNotify(SHCNE_ASSOCCHANGED,SHCNF_IDLIST,nullptr,nullptr);
   return ok ? CString() : CString(L"Some shell settings could not be applied. Administrator privileges may be required.");
  });

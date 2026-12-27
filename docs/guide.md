@@ -83,6 +83,7 @@ cargo test --workspace --locked --lib --tests
 cargo test --locked -p canopy --features native --lib
 cargo check --locked -p canopy --features native
 python scripts/verify-icons.py
+./scripts/check-folder-actions.ps1
 python scripts/smoke.py
 python -B scripts/check-dialogs.py
 python -B scripts/check-startup.py
@@ -90,6 +91,8 @@ python -B scripts/check-appearance.py
 python -B scripts/check-flybar.py
 python -B scripts/check-hotkeys.py
 ```
+
+The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes actions under a temporary registry key, leaving Windows file associations unchanged.
 
 Run `python scripts/compare-subtitles.py --reference PATH_TO_ORIGINAL_EXE` with an unmodified MPC-BE 1.9.3 executable to compare captured frames from both players. It generates a silent clip with embedded SRT, then tests a CP1256 sidecar, positioned ASS and a VobSub bitmap. It compares source and fullscreen frames, checks visibility, track selection, timing, size and position commands, and verifies that showing or hiding the controls leaves subtitle placement unchanged in both windowed and fullscreen playback. The timing test edits two cues on a disposable sidecar, verifies interpolation and undo from captured pixels, and checks both time and frame entry. Run just that test with `--editor-only`. Use `--output NEW_DIRECTORY` to retain the comparison images.
 

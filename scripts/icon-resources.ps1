@@ -126,4 +126,16 @@ $last = $source.IndexOf('if (ERROR_SUCCESS != key.Create(HKEY_CLASSES_ROOT, strP
 $replacement = 'AppIcon.Format(L"\"%s\",-%d", GetProgramPath().GetString(), CanopyIconId(ext, filetype));'
 $source = $source.Substring(0,$first) + $replacement + [Environment]::NewLine + "        " + $source.Substring($last)
 if ($source.Contains('mpciconlib')) { throw 'Unexpected external icon lookup' }
+# Keep the native format handler and the GPUI catalog on the same folder verbs.
+$first = $source.IndexOf('if (m_chContextDir.GetCheck() && !ShellExtExists())')
+if ($first -lt 0) { throw 'Missing folder action block' }
+$key = $source.LastIndexOf('CRegKey key;', $first)
+if ($key -lt 0 -or $source.Substring($key, $first - $key).Trim() -ne 'CRegKey key;') {
+    throw 'Unexpected registry code before folder actions'
+}
+$first = $key
+$last = $source.IndexOf('SetListItemState(m_list.GetSelectionMark());', $first)
+if ($last -lt $first) { throw 'Missing end of folder action block' }
+$source = $source.Substring(0,$first) + 'SetPlayerFolderActions(HKEY_CLASSES_ROOT, m_chContextDir.GetCheck() && !ShellExtExists());' + "`n`t" + $source.Substring($last)
+$source = $source.Replace('#include "PPageFormats.h"', "#include ""PPageFormats.h""`n#include ""folder_actions.h""")
 Write-OverlayFile 'PPageFormats.cpp' $source
