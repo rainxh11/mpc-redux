@@ -375,7 +375,7 @@ fn show(owner: usize, title: String, message: String, flags: u32) -> i32 {
             let theme = theme();
             let options = options(owner, &title, &message, cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
-            let open = cx.open_window(options, move |w, cx| {
+            let open = mpc_preferences::open_dialog(cx, options, move |w, cx| {
                 attach(w, owner, flags);
                 let focus = choices
                     .ids

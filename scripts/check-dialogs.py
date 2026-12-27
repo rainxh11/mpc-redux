@@ -1,5 +1,6 @@
 """Exercise GPUI tool windows and properties exports using an isolated Windows player."""
 import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
 import runpy
@@ -8,9 +9,29 @@ import subprocess
 import tempfile
 import time
 
-from smoke import ROOT, USER, wait_for, windows, dimensions
+from smoke import (ROOT, USER, check_display, dimensions, display_settings,
+                   secondary_display, wait_for, windows)
 
 children = runpy.run_path(str(ROOT / "scripts/check-picker.py"))["children"]
+capture_client = runpy.run_path(str(ROOT / "scripts/check-startup.py"))["capture"]
+
+
+def check_layout(h, width, height):
+    check_display(h)
+    target = secondary_display()
+    if not target:
+        return
+    work = target[1].work
+    scale = USER.GetDpiForWindow(h) / 96
+    if width * scale + 64 > work.right - work.left or height * scale + 64 > work.bottom - work.top:
+        return  # GPUI clamps the requested size on smaller work areas.
+    actual = dimensions(h)
+    expected = round(width * scale), round(height * scale)
+    assert all(abs(a - b) <= 2 for a, b in zip(actual, expected)), (actual, expected)
+    rect = wintypes.RECT()
+    assert USER.GetWindowRect(h, ctypes.byref(rect))
+    assert abs(rect.left + rect.right - work.left - work.right) <= 20, (rect.left, rect.right)
+    assert abs(rect.top + rect.bottom - work.top - work.bottom) <= 20, (rect.top, rect.bottom)
 
 
 def key(h, code):
@@ -30,24 +51,11 @@ def capture(h, name):
     directory = os.getenv("MPC_DIALOG_CAPTURES")
     if not directory:
         return
-    from PIL import Image
-    g = ctypes.windll.gdi32
     width, height = dimensions(h)
-    dc = USER.GetDC(h)
-    mem = g.CreateCompatibleDC(dc)
-    bmp = g.CreateCompatibleBitmap(dc, width, height)
-    old = g.SelectObject(mem, bmp)
-    try:
-        assert USER.PrintWindow(h, mem, 3)
-        buf = ctypes.create_string_buffer(width * height * 4)
-        g.GetBitmapBits(bmp, len(buf), buf)
-        image = Image.frombytes("RGB", (width, height), buf.raw, "raw", "BGRX")
-        image.save(Path(directory) / (name + ".png"))
-    finally:
-        g.SelectObject(mem, old)
-        g.DeleteObject(bmp)
-        g.DeleteDC(mem)
-        USER.ReleaseDC(h, dc)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra",
+                    "-s", f"{width}x{height}", "-i", "-", "-frames:v", "1", "-pix_fmt", "rgb24",
+                    "-update", "1", str(Path(directory) / (name + ".png"))],
+                   input=capture_client(h, width, height), check=True)
 
 
 def export(h, pid, destination):
@@ -59,6 +67,7 @@ def export(h, pid, destination):
 
 def save_as(pid, destination):
     dialog = wait_for(lambda: next((child for child, cls, _ in windows(pid) if cls == "#32770"), None), 5)
+    check_display(dialog)
     controls = wait_for(lambda: children(dialog) if any(c == "Edit" and i in (1001, 1148) for _, c, _, i in children(dialog)) else None)
     edit = next(child for child, cls, _, i in controls if cls == "Edit" and i in (1001, 1148))
     ok = next(child for child, cls, _, i in controls if cls == "Button" and i == 1)
@@ -88,6 +97,7 @@ def failed_pin_report(player, root, env):
                                         if cls == "Zed::Window" and t == "Failed pins"), None))
         main = next(h for h, cls, t in windows(proc.pid) if cls == "Zed::Window" and h != report)
         time.sleep(.4)
+        check_display(main, report)
         assert USER.GetWindow(report, 4) == main
         assert not any(cls == "#32770" for _, cls, _ in windows(proc.pid))
         capture(report, "failed-pins")
@@ -103,8 +113,17 @@ def failed_pin_report(player, root, env):
 
 
 def startup(player, root, env):
-    for switch in ["/help", "/invalid-redux-test"]:
-        proc = subprocess.Popen([str(player), "/new", switch], cwd=root, env=env)
+    profile = player.with_suffix(".ini")
+    original = profile.read_bytes()
+    cases = [("/help", []), ("/invalid-redux-test", [])]
+    if target := secondary_display():
+        cases.append(("/?", ["/monitor", str(target[1].ordinal)]))
+    for switch, extra in cases:
+        if extra:
+            # An unplugged display must not mask a valid /monitor choice.
+            profile.write_text("; MPC-BE\n[Settings]\nRememberWindowPos=1\n"
+                               "LastWindowPos=-200000;-200000\n", encoding="utf-16")
+        proc = subprocess.Popen([str(player), "/new", *extra, switch], cwd=root, env=env)
         try:
             def help_window():
                 assert proc.poll() is None, (switch, proc.returncode)
@@ -112,14 +131,17 @@ def startup(player, root, env):
                              if cls == "Zed::Window" and "Command line switches" in title), None)
             h = wait_for(help_window, 6)
             time.sleep(.55)
+            check_layout(h, 864, 614)
             assert not any(cls == "#32770" for _, cls, _ in windows(proc.pid))
-            capture(h, "startup-" + switch[1:])
+            capture(h, "startup-monitor" if extra else "startup-" + switch[1:])
             USER.PostMessageW(h, 16, 0, 0)
-            print(switch, "GPUI help", proc.wait(10))
+            assert proc.wait(10) == 0, (switch, proc.returncode)
+            print(*extra, switch, "GPUI help passed")
         finally:
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait()
+            profile.write_bytes(original)
 
 
 def cancel_confirmation(frame, ui, pid):
@@ -140,6 +162,7 @@ def cancel_confirmation(frame, ui, pid):
     dialog, child = wait_for(question, 7)
     assert any(h == dialog and cls == "Zed::Window" for h, cls, _ in windows(child))
     time.sleep(.4)
+    check_display(dialog)
     capture(dialog, "confirmation")
     USER.PostMessageW(dialog, 16, 0, 0)
     wait_for(lambda: not USER.IsWindow(dialog) and USER.IsWindowEnabled(ui))
@@ -161,8 +184,8 @@ def main():
                         "-metadata", "artist=MPC-REDUX", "-attach", str(attachment),
                         "-metadata:s:t:0", "mimetype=text/plain", str(media)], check=True)
         player.with_suffix(".ini").write_text(
-            '; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nShowZeroHours=0\nSnapShotExt=.png\nOnTop=1\n'
-            'EnableSubtitles=1\nPrioritizeExternalSubtitles=1\n[Video]\nVideoRenderer=5\n'
+            f'; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nShowZeroHours=0\nSnapShotExt=.png\nOnTop=1\n'
+            'EnableSubtitles=1\nPrioritizeExternalSubtitles=1\n'
             '[Commands2]\nCommandMod0=814 3 7c "" 5 0 0 0\n', encoding="utf-16")
         env = dict(os.environ, TEMP=temp, TMP=temp, LOCALAPPDATA=temp)
         startup(player, root, env)
@@ -176,6 +199,7 @@ def main():
             ui = wait_for(lambda: find("Zed::Window", media.name))
             frame = wait_for(lambda: find("MPC-BE"))
             time.sleep(1.1)
+            check_display(ui, frame)
             USER.PostMessageW(frame, 0x111, 888, 0)
 
             def show(command, title):
@@ -185,6 +209,10 @@ def main():
                     USER.PostMessageW(frame, 0x111, command, 0)
                 child = wait_for(lambda: find("Zed::Window", title), 5)
                 time.sleep(.55)
+                check_display(ui, frame, child)
+                expected = {814: (820, 590), 941: (864, 614), 50443: (640, 428), 815: (660, 680)}
+                if command in expected:
+                    check_layout(child, *expected[command])
                 assert USER.GetWindow(child, 4) == ui, (title, "owner")
                 assert USER.GetWindowLongW(child, -20) & 8, (title, "not pinned")
                 assert not find("#32770"), (title, windows(proc.pid))

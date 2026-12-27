@@ -76,7 +76,7 @@ pub(super) fn poll(store: &Entity<Store>, player: &Window, cx: &mut App) -> anyh
         ..Default::default()
     };
     let store = store.clone();
-    cx.open_window(options, move |w, cx| {
+    mpc_preferences::open_dialog(cx, options, move |w, cx| {
         owner.attach(w, cx);
         cx.new(|cx| {
             cx.observe(&store, |_, _, cx| cx.notify()).detach();

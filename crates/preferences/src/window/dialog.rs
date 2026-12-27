@@ -1,5 +1,68 @@
 use super::*;
 
+/// Open a centered tool window with its requested client size on the target display.
+pub fn open_dialog<V: Render + 'static>(
+    cx: &mut App,
+    options: WindowOptions,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<anyhow::Result<WindowHandle<V>>> {
+    #[cfg(all(windows, not(test)))]
+    let bounds = options.window_bounds;
+    cx.open_window(options, move |window, cx| {
+        #[cfg(all(windows, not(test)))]
+        if let Some(WindowBounds::Windowed(bounds)) = bounds
+            && let Some(hwnd) = native_handle(window)
+        {
+            // GPUI creates the HWND with CW_USEDEFAULT, then places it on the
+            // chosen display. WM_DPICHANGED can rescale the initial placement
+            // a second time. Reconcile once after GPUI registers the window.
+            let handle = window.window_handle();
+            let requested = bounds.to_device_pixels(window.scale_factor());
+            cx.defer(move |cx| {
+                if cx.windows().contains(&handle) {
+                    restore_dialog_bounds(hwnd, requested);
+                }
+            });
+        }
+        build(window, cx)
+    })
+}
+
+#[cfg(all(windows, not(test)))]
+fn restore_dialog_bounds(hwnd: isize, bounds: Bounds<DevicePixels>) {
+    use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
+    let hwnd = hwnd as _;
+    let mut outer = RECT::default();
+    let mut client = RECT::default();
+    // SAFETY: The deferred callback checked that the original GPUI window is
+    // still live on this thread. The RECT outputs are local to this call.
+    unsafe {
+        if IsIconic(hwnd) != 0
+            || IsZoomed(hwnd) != 0
+            || GetWindowRect(hwnd, &mut outer) == 0
+            || GetClientRect(hwnd, &mut client) == 0
+        {
+            return;
+        }
+        let dw = bounds.size.width.0 - client.right;
+        let dh = bounds.size.height.0 - client.bottom;
+        if dw.abs() <= 1 && dh.abs() <= 1 {
+            return;
+        }
+        let width = outer.right - outer.left + dw;
+        let height = outer.bottom - outer.top + dh;
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            bounds.origin.x.0 - (width - bounds.size.width.0) / 2,
+            bounds.origin.y.0 - (height - bounds.size.height.0) / 2,
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 pub struct PlayerDialogs<'a>(&'a Window);
 
 /// Captured from the dispatching GPUI window, never from the active desktop window.

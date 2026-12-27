@@ -93,7 +93,7 @@ For a new release, use matching versions in the player and installer Cargo manif
 
 ## Checks
 
-To run the appearance, picker, torrent, hotkey, GPU, click latency and subtitle comparison checks on a secondary monitor, set `$env:MPC_TEST_SECONDARY = "1"` in PowerShell before running them. Each uses a temporary player profile and verifies the selected display. The checks stop if no secondary monitor is available. Use `Remove-Item Env:MPC_TEST_SECONDARY` to restore default placement.
+To run the startup, dialog, smoke, appearance, picker, torrent, hotkey, GPU, click latency and subtitle comparison checks on a secondary monitor, set `$env:MPC_TEST_SECONDARY = "1"` in PowerShell before running them. Each uses a temporary player profile and verifies the selected display. The checks stop if no secondary monitor is available. Use `Remove-Item Env:MPC_TEST_SECONDARY` to restore default placement.
 
 ```powershell
 cargo test --workspace --locked --lib --tests

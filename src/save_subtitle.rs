@@ -198,7 +198,7 @@ pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) -> anyho
         }),
         ..Default::default()
     };
-    let task = cx.open_window(options, move |w, cx| {
+    let task = mpc_preferences::open_dialog(cx, options, move |w, cx| {
         owner.attach(w, cx);
         cx.new(|cx| {
             let focus = cx.focus_handle();

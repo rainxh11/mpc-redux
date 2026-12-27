@@ -78,7 +78,11 @@ impl Reference {
 /// copied before entering the GPUI loop.
 #[cfg_attr(not(test), unsafe(no_mangle))]
 #[cfg_attr(test, allow(dead_code))]
-pub unsafe extern "C" fn canopy_start_help(warning: *const u16, length: usize) -> i32 {
+pub unsafe extern "C" fn canopy_start_help(
+    warning: *const u16,
+    length: usize,
+    monitor: usize,
+) -> i32 {
     std::panic::catch_unwind(|| {
         let warning = if length == 0 || warning.is_null() {
             String::new()
@@ -96,7 +100,10 @@ pub unsafe extern "C" fn canopy_start_help(warning: *const u16, length: usize) -
                     .join(APP_NAME)
                     .join("appearance.json");
                 let store = cx.new(|_| Store::new(path, Default::default(), |_, _| Ok(())));
-                show(store, None, warning, Some(result), cx);
+                let display = cx
+                    .find_display(DisplayId::new(monitor as u64))
+                    .map(|d| d.id());
+                show(store, None, warning, Some((result, display)), cx);
             });
         status.get()
     })
@@ -111,7 +118,7 @@ fn show(
     store: Entity<Store>,
     player: Option<&Window>,
     warning: String,
-    startup: Option<Rc<Cell<i32>>>,
+    startup: Option<(Rc<Cell<i32>>, Option<DisplayId>)>,
     cx: &mut App,
 ) {
     let owner = player.map(|w| Store::dialog_owner(w).capture(cx));
@@ -127,7 +134,9 @@ fn show(
     {
         return;
     }
-    let display_id = owner.and_then(|o| o.display_id);
+    let display_id = owner
+        .and_then(|o| o.display_id)
+        .or_else(|| startup.as_ref().and_then(|(_, display)| *display));
     let min = size(px(480.), px(364.));
     let mut initial = size(px(864.), px(614.));
     if let Some(display) = display_id
@@ -151,13 +160,13 @@ fn show(
         }),
         ..Default::default()
     };
-    let window = cx.open_window(options, move |w, cx| {
+    let window = mpc_preferences::open_dialog(cx, options, move |w, cx| {
         if let Some(owner) = owner {
             owner.attach(w, cx);
         }
         cx.new(|cx| Help::new(store, warning, w, cx))
     });
-    if let Some(status) = startup {
+    if let Some((status, _)) = startup {
         cx.spawn(async move |cx| {
             let result = window.await;
             cx.update(|cx| {

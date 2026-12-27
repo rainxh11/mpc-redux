@@ -354,7 +354,7 @@ fn dialog(store: Entity<Store>, player: &Window, cx: &mut App, folder: bool) -> 
         }),
         ..Default::default()
     };
-    cx.open_window(window, move |w, cx| {
+    mpc_preferences::open_dialog(cx, window, move |w, cx| {
         owner.attach(w, cx);
         cx.new(|cx| OpenMedia::new(store, target, folder, w, cx))
     })

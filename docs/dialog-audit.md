@@ -25,8 +25,14 @@ The backend and frontend share a UI thread. `native/host.cpp` queues commands. `
 | Settings, About and Go to position | `crates/preferences`, `about.rs`, `jump.rs` and `panels.rs` | Options, licenses, keyboard bindings, time and frame input use GPUI. |
 | Flybar | `crates/transport`, `player.rs` and `panels.rs` | The original topmost popup and timer are disabled. GPUI reads the native profile and opens the same Settings and File properties windows as the corresponding keyboard commands. |
 
+## Window placement
+
+Player-owned tools open on the display of the window that launched them. Startup help has no player window. It uses the saved window position when it still intersects a connected display, then the one-based `/monitor` selection if supplied. GPUI falls back to its primary display if neither is available.
+
+On Windows with different display scaling factors, the initial DPI change can resize a dialog a second time. The shared `mpc_preferences::open_dialog` helper checks the client dimensions once after creation and restores the requested size and placement on that monitor. Reactivating an existing dialog preserves later resizing.
+
 ## Scope of the checks
 
-`scripts/check-dialogs.py` runs a disposable player profile and generates synthetic media. It checks window identity, ownership, topmost behavior, early startup, failure diagnostics and actual saved artifacts. Set `MPC_DIALOG_CAPTURES` to an existing directory and install Pillow to save optional window captures. The normal test has no Pillow dependency. `scripts/smoke.py` also exercises input, playback and the settings catalog. Run interactive checks serially so focus stays with the test window.
+`scripts/check-dialogs.py` runs a disposable player profile and generates synthetic media. It checks window identity, ownership, topmost behavior, early startup, failure diagnostics and actual saved artifacts. Set `$env:MPC_TEST_SECONDARY = "1"` to verify secondary placement, requested dimensions and centering, including help with a disconnected saved position. Set `MPC_DIALOG_CAPTURES` to an existing directory to save PNG captures with FFmpeg. `scripts/smoke.py` also exercises input, playback and the settings catalog. Run interactive checks serially so focus stays with the test window.
 
 Windows owns file and directory pickers, Default Apps and elevation prompts. Installed third-party filters, renderers, codecs and hardware drivers can supply their own COM or device pages. Old MPC bar objects still provide graph and playlist services. They must remain hidden, including when a profile previously saved a floating position. A successful desktop run on one machine cannot establish every installed provider, broadcast channel, capture device, or hardware failure path.

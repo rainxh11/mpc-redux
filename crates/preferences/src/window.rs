@@ -11,6 +11,7 @@ mod bulk;
 #[cfg(all(windows, not(test)))]
 mod capture;
 mod dialog;
+pub use dialog::open_dialog;
 pub(super) mod editor;
 mod groups;
 mod logo;
@@ -133,7 +134,7 @@ fn open_page_for(
         return Ok(());
     }
     let root = store.clone();
-    let task = cx.open_window(options, move |window, cx| {
+    let task = open_dialog(cx, options, move |window, cx| {
         if let Some(owner) = owner {
             owner.attach(window, cx);
         }

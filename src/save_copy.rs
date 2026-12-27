@@ -182,7 +182,7 @@ pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) -> anyho
         }),
         ..Default::default()
     };
-    cx.open_window(options, move |w, cx| {
+    mpc_preferences::open_dialog(cx, options, move |w, cx| {
         owner.attach(w, cx);
         cx.new(|cx| SaveCopy::new(store, job, w, cx))
     })

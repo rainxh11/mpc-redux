@@ -251,6 +251,14 @@ The comparison now snapshots each executable once per run. Both timing editor mo
 
 New profiles now use EVR Custom Presenter even if MPC Video Renderer is registered. In isolated profiles both the new default and an explicit MPC Video Renderer selection survived closing the player. Each passed H.264 and 4K HEVC hardware decoding, software fallback and restoration checks. Display HDR output was not measured. With no renderer override the rebuilt player passed an additional 16 of 16 pairs at 60 fps. Median visible resume was 11.44 ms and the maximum was 14.64 ms, with both subsequent frames in order. These results are specific to this system and display.
 
+### GPUI tool windows on a second monitor
+
+The startup command path had no owner and always used the primary display. It now passes the saved monitor or a valid `/monitor` selection to GPUI. Help, invalid arguments and `/monitor 1 /?` with a disconnected saved position all opened on the secondary 2560 × 1440 display at 125% scale.
+
+The first dialog run exposed a second DPI adjustment on initial placement. Help opened at 610 × 460 pixels and Settings at 535 × 530. The latter used its compact layout, so the test missed the search box and Escape closed the window. The shared dialog opener now restores the requested client area once at creation. Help measured 1080 × 768, File properties 1025 × 738, Playlist tabs 800 × 535 and Settings 825 × 850. All four passed the centering check. The same row click now toggled Show zero hours in global search, Escape cleared the query, and the change persisted.
+
+The linked player passed the secondary-display dialog, startup and smoke runs. Checks included the native save pickers, attachment and MediaInfo exports, video copy, subtitle, image, thumbnail and playlist output, diagnostic and confirmation windows, pinned and unpinned tool ownership, fullscreen, keyboard bindings and both HTTP transfer modes. The seekbar and play button aligned at initial size, actual size, restored size and 50% fit. Formatting, native-feature compilation, 112 workspace tests, 39 overlapping native-feature tests and all eight evaluation areas passed. Other monitor arrangements remain unverified.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

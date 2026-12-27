@@ -38,7 +38,7 @@ pub(super) fn toggle(store: Entity<Store>, engine: Rc<Backend>, player: &Window,
         }),
         ..Default::default()
     };
-    cx.open_window(options, move |window, cx| {
+    mpc_preferences::open_dialog(cx, options, move |window, cx| {
         owner.attach(window, cx);
         cx.new(|cx| Resync::new(store, engine, window, cx))
     })

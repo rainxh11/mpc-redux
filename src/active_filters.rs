@@ -290,7 +290,7 @@ pub(super) fn open(
         }),
         ..Default::default()
     };
-    let task = cx.open_window(options, move |w, cx| {
+    let task = mpc_preferences::open_dialog(cx, options, move |w, cx| {
         owner.attach(w, cx);
         let index = cx.default_global::<Opening>().target.take();
         cx.new(|cx| Manager::new(store, index, w, cx))

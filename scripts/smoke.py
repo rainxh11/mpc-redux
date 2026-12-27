@@ -37,12 +37,16 @@ def secondary_display():
                     ("flags", win.DWORD), ("device", win.WCHAR * 32)]
 
     displays = []
+    ordinal = 0
 
     @ctypes.WINFUNCTYPE(win.BOOL, win.HANDLE, win.HDC, ctypes.POINTER(win.RECT), win.LPARAM)
     def collect(handle, dc, rect, data):
+        nonlocal ordinal
+        ordinal += 1  # MPC-BE's /monitor counts every EnumDisplayMonitors entry.
         info = MonitorInfo()
         info.size = ctypes.sizeof(info)
         if USER.GetMonitorInfoW(win.HANDLE(handle), ctypes.byref(info)) and not info.flags & 1:
+            info.ordinal = ordinal
             displays.append((handle, info))
         return True
 

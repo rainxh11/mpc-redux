@@ -119,7 +119,7 @@ pub(super) fn open(command: u32, store: Entity<Store>, player: &Window, cx: &mut
         }),
         ..Default::default()
     };
-    cx.open_window(options, move |w, cx| {
+    mpc_preferences::open_dialog(cx, options, move |w, cx| {
         owner.attach(w, cx);
         cx.new(|cx| Manager::new(store, command, w, cx))
     })

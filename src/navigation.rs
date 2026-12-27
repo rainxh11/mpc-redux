@@ -238,7 +238,7 @@ pub(super) fn toggle(
         }),
         ..Default::default()
     };
-    cx.open_window(options, move |w, cx| {
+    mpc_preferences::open_dialog(cx, options, move |w, cx| {
         owner.attach(w, cx);
         cx.new(|cx| Navigation::new(store, engine, w, cx))
     })

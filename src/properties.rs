@@ -73,7 +73,7 @@ pub(super) fn open(
         }),
         ..Default::default()
     };
-    cx.open_window(options, move |w, cx| {
+    mpc_preferences::open_dialog(cx, options, move |w, cx| {
         owner.attach(w, cx);
         cx.new(|cx| Properties::new(info, store, w, cx))
     })

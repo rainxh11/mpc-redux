@@ -177,7 +177,7 @@ pub(super) fn toggle(store: Entity<Store>, engine: Rc<Backend>, player: &Window,
         }),
         ..Default::default()
     };
-    cx.open_window(options, move |w, cx| {
+    mpc_preferences::open_dialog(cx, options, move |w, cx| {
         owner.attach(w, cx);
         cx.new(|cx| Editor::new(store, engine, w, cx))
     })

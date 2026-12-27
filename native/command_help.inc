@@ -1,6 +1,6 @@
 // Inserted in mplayerc.cpp. InitInstance handles help before the playback frame
 // exists. A running player uses its existing GPUI loop via the command queue.
-extern "C" int canopy_start_help(LPCWSTR warning, size_t length);
+extern "C" int canopy_start_help(LPCWSTR warning, size_t length, uintptr_t monitor);
 static int commandHelpExit = -1;
 
 void CMPlayerCApp::ShowCmdlnSwitches() const
@@ -10,7 +10,20 @@ void CMPlayerCApp::ShowCmdlnSwitches() const
         warning = ResStr(IDS_UNKNOWN_SWITCH);
         warning += GetCommandLineW();
     }
-    commandHelpExit = canopy_start_help(warning.GetString(), warning.GetLength());
+    // No frame exists yet. Match SetDefaultWindowRect's preference for a
+    // restorable window over the one-based /monitor selection.
+    HMONITOR monitor = nullptr;
+    if (m_s.bRememberWindowPos) {
+        const CRect saved(m_s.ptLastWindowPos, m_s.szLastWindowSize);
+        monitor = MonitorFromRect(&saved, MONITOR_DEFAULTTONULL);
+        if (!monitor) monitor = MonitorFromPoint(m_s.ptLastWindowPos, MONITOR_DEFAULTTONULL);
+    }
+    if (!monitor && (m_s.nCLSwitches & CLSW_MONITOR) && m_s.iMonitor > 0) {
+        CMonitors monitors;
+        if (m_s.iMonitor <= monitors.GetCount()) monitor = monitors.GetMonitor(m_s.iMonitor - 1);
+    }
+    commandHelpExit = canopy_start_help(warning.GetString(), warning.GetLength(),
+                                       reinterpret_cast<uintptr_t>(monitor));
 }
 
 using CommandHelpVisitor = void (*)(void*, LPCWSTR, size_t);
