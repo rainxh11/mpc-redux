@@ -233,6 +233,24 @@ The isolated registry test registered and removed 142 extensions from 55 native 
 
 On the secondary display the smoke check found 1,343 settings, including the new format controls, and matched 192 default command assignments. Tool windows, pinned dialogs, playlist selection, WinLIRC and both HTTP transfers passed. The workspace suite passed 112 tests and the overlapping native suite passed 39. Formatting, the native-feature check and all eight evaluation areas passed.
 
+### Immediate presentation of the next EVR frame
+
+On the secondary display the previous one-refresh allowance produced a 13.58 ms median and 22.34 ms maximum visible resume at 60 fps. Ten of 16 resumes met the one-frame target. A 16.67 ms allowance passed all 40 pairs at 60 fps and all 14 at 24 fps. At 30 fps one of 14 resumes took 34.16 ms. The new `--require-one-frame` check flagged that individual result.
+
+The linked EVR presenter now allows up to one video frame, capped at 42 ms, for the first adjacent sample on the normal-speed external vsync path. The second frame follows the ordinary schedule. The tradeoff is a longer first frame, up to 82.95 ms in the 24 fps run. The presentation clock, audio and subtitle timestamps are unchanged.
+
+| Video rate with silent audio | Pause within one frame | Visible resume within one frame | Median resume | Maximum resume | Median first frame duration |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 24 fps | 16/16 | 16/16 | 6.21 ms | 10.20 ms | 56.02 ms |
+| 30 fps | 16/16 | 16/16 | 7.56 ms | 11.64 ms | 49.85 ms |
+| 60 fps | 24/24 | 24/24 | 7.04 ms | 10.88 ms | 24.67 ms |
+
+All 56 fullscreen GPUI pairs showed the next two frames in order. The uninterrupted two-second captures had no missing numbers. All 336 separate presses on the video, play button and fullscreen video changed native playback state before release. Their median handler times ranged from 2.27 to 2.60 ms with a maximum of 10.78 ms. The DXGI probe measures desktop presentation from a synthetic mouse-down. Physical input and panel latency are outside the measurement.
+
+The comparison now snapshots each executable once per run. Both timing editor modes and 95 source and displayed image pairs matched the reference behavior on EVR before changing the default. On the separately installed MPC Video Renderer, 13 of 16 pauses and 7 of 16 visible resumes met the 60 fps target. Direct native commands met it on 12 pauses and 2 resumes. The 4K sample passed all 36 mouse-down transitions, which measure graph state only.
+
+New profiles now use EVR Custom Presenter even if MPC Video Renderer is registered. In isolated profiles both the new default and an explicit MPC Video Renderer selection survived closing the player. Each passed H.264 and 4K HEVC hardware decoding, software fallback and restoration checks. Display HDR output was not measured. With no renderer override the rebuilt player passed an additional 16 of 16 pairs at 60 fps. Median visible resume was 11.44 ms and the maximum was 14.64 ms, with both subsequent frames in order. These results are specific to this system and display.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

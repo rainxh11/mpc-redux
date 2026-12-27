@@ -30,6 +30,18 @@ foreach ($rel in 'Subtitles/STS.cpp','filters/renderer/VideoRenderers/PixelShade
         [IO.File]::WriteAllText($target, $body, [Text.UTF8Encoding]::new($true))
     }
 }
+# Prefer the built-in low-latency presenter even when a third-party renderer
+# happens to be registered. Load() still honors an explicit profile choice.
+$videoSettings = [IO.File]::ReadAllText("$original/VideoSettings.cpp")
+$first = $videoSettings.IndexOf('HRESULT hr = CheckFilterCLSID(CLSID_MPCVR);')
+$last = $videoSettings.IndexOf('bExclusiveFullscreen = false;', $first)
+if ($first -lt 0 -or $last -le $first -or
+    !$videoSettings.Substring($first, $last - $first).Contains('iVideoRenderer = VIDRNDT_EVR_CP;') -or
+    !$videoSettings.Contains('profile.ReadInt(IDS_R_VIDEO, IDS_RS_VIDEORENDERER, iVideoRenderer);')) {
+    throw 'Unexpected video renderer defaults'
+}
+Write-OverlayFile 'VideoSettings.cpp' ($videoSettings.Remove($first, $last - $first).Insert($first,
+    "iVideoRenderer = VIDRNDT_EVR_CP;`n`t"))
 # The custom EVR presenter sleeps for almost a frame while paused. Let the
 # clock interrupt that wait without flushing queued samples.
 $evr = 'src/filters/renderer/VideoRenderers/EVRAllocatorPresenter'
@@ -53,7 +65,9 @@ foreach ($ext in 'h','cpp') {
             'eventCount, hEvts, FALSE, std::max(NextSleepTime')
         $body = $body -replace 'case WAIT_TIMEOUT :(?=\r?\n)', "case WAIT_OBJECT_0 + 3:`n`t`t`tcase WAIT_TIMEOUT :"
         # With external vsync, Paint queues a surface for the compositor.
-        # Allow one refresh for the compositor on the first adjacent sample.
+        # Submit the first adjacent sample as soon as playback resumes. Limit
+        # the lead to one video frame, capped at 42 ms for low-rate material.
+        # Rapid toggles must never advance a second frame ahead of the clock.
         # Keep the original sample timestamps, subtitle clock and drop checks.
         $body = $body.Replace('int NextSleepTime = 1;', "bool resuming = false;`n`tint NextSleepTime = 1;")
         $body = $body -replace '(dwObject = WaitForMultipleObjects\(eventCount,[^;]+;)', ('$1' + "`n`t`tif (dwObject != WAIT_TIMEOUT) resuming = dwObject == WAIT_OBJECT_0 + 3;")
@@ -64,9 +78,8 @@ const LONGLONG resumeLead =
                                     resuming && !bVSyncCorrection && !bForcePaint &&
                                     !m_bSignaledStarvation && !m_nStepCount && g_dRate == 1.0 &&
                                     m_LastSampleTime > 0 && nsSampleTime > m_LastSampleTime &&
-                                    nsSampleTime - m_LastSampleTime <= TimePerFrame + TimePerFrameMargin &&
-                                    DetectedRefreshTime > 0.0 && DetectedRefreshTime <= 0.05
-                                    ? std::min(TimePerFrame, LONGLONG(DetectedRefreshTime * 10000000.0)) : 0;
+                                    TimePerFrame > 0 && nsSampleTime - m_LastSampleTime <= TimePerFrame + TimePerFrameMargin
+                                    ? std::min(TimePerFrame, 420000LL) : 0;
                                 m_LastSampleOffset = SyncOffset;
 '@
         if (!$body.Contains($margin)) { throw 'Missing EVR presentation margin' }

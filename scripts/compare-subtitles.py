@@ -361,6 +361,17 @@ def main():
     args = parser.parse_args()
     renderer = {"mpcvr": 5, "evr-cp": 3}[args.renderer]
     with tempfile.TemporaryDirectory(prefix="redux-frames-") as tmp:
+        # Each case launches a separate player copy. Pin both executables at
+        # the start so a concurrent build cannot change the comparison.
+        for name in ("player", "reference"):
+            if name == "reference" and args.editor_only:
+                continue
+            source = getattr(args, name)
+            pinned = Path(tmp) / name / source.name
+            pinned.parent.mkdir()
+            shutil.copyfile(source, pinned)
+            print(name, sha256(pinned.read_bytes()).hexdigest(), flush=True)
+            setattr(args, name, pinned)
         root = Path(tmp)
         if args.output:
             root = args.output.resolve()

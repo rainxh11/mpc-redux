@@ -48,7 +48,7 @@ def inspect(ui, label, expected, output):
         assert fill < 10 * scale ** 2, f"{label}: stale GPU chip during software playback"
 
 
-def check(root, files, hardware, output):
+def check(root, files, hardware, output, renderer):
     app = root / ("accelerated" if hardware else "software")
     app.mkdir()
     exe = app / "MPC-REDUX.exe"
@@ -57,7 +57,7 @@ def check(root, files, hardware, output):
         f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nShowOSD=0\n"
         "WindowModeStartup=2\nSpecifiedWindowSize=1298;729\n"
         f"[Filters\\MPC Video Decoder]\nHw_H264={int(hardware)}\nHw_HEVC={int(hardware)}\n"
-        "[Video]\nVideoRenderer=5\n", encoding="utf-16")
+        + (f"[Video]\nVideoRenderer={renderer}\n" if renderer else ""), encoding="utf-16")
     env = dict(os.environ, TEMP=str(app), TMP=str(app), LOCALAPPDATA=str(app))
     proc = subprocess.Popen([exe, "/new", *files], cwd=app, env=env)
     try:
@@ -92,6 +92,8 @@ def check(root, files, hardware, output):
             verify("restored" if index == 0 else "fallback-back", index == 0)
         USER.PostMessageW(ui, 16, 0, 0)
         assert proc.wait(15) == 0
+        saved = exe.with_suffix(".ini").read_text(encoding="utf-8-sig").splitlines()
+        assert f"VideoRenderer={renderer or 3}" in saved, "Unexpected saved renderer"
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -101,8 +103,11 @@ def check(root, files, hardware, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sample", type=Path)
+    parser.add_argument("--renderer", choices=["evr-cp", "mpcvr"],
+                        help="Override the default renderer and verify that the choice is preserved")
     parser.add_argument("--output", type=Path, help="Optional new directory for control captures")
     args = parser.parse_args()
+    renderer = {"evr-cp": 3, "mpcvr": 5}.get(args.renderer)
     if args.output:
         args.output.mkdir()
     with tempfile.TemporaryDirectory(prefix="redux-decoder-") as tmp:
@@ -112,11 +117,11 @@ def main():
             subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                             "color=black:size=1280x720:rate=24:duration=20",
                             "-an", "-c:v", *encoder, str(file)], check=True)
-        check(root, [h264], False, args.output)
+        check(root, [h264], False, args.output, renderer)
         files = [h264, ffv1]
         if args.sample:
             files.append(args.sample.resolve(strict=True))
-        check(root, files, True, args.output)
+        check(root, files, True, args.output, renderer)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,8 @@ import time
 from smoke import ROOT, USER, check_display, dimensions, display_settings, wait_for, windows
 
 
-def run(folder, binary, clip, baseline, count, bindings="", marker=None, renderer=None, fps=60):
+def run(folder, binary, clip, baseline, count, bindings="", marker=None, renderer=None, fps=60,
+        require_one_frame=False):
     folder.mkdir()
     exe = folder / "MPC-REDUX.exe"
     shutil.copy2(binary, exe)
@@ -133,6 +134,7 @@ def run(folder, binary, clip, baseline, count, bindings="", marker=None, rendere
             assert steady == "steady" and int(changes) > 0, "Could not read the frame counter"
             print(f"Continuous playback (2 s at {fps} fps) observed {changes} frame changes, "
                   f"{gaps} missing frame numbers")
+            failures = []
             for path in ("GPUI", "native"):
                 rows = [line.split() for line in test.stdout.splitlines() if line.startswith(path)]
                 assert len(rows) == count // 2
@@ -140,6 +142,11 @@ def run(folder, binary, clip, baseline, count, bindings="", marker=None, rendere
                 interval = [float(row[3]) for row in rows]
                 sequential = sum(row[4:] == ["1", "1"] for row in rows)
                 advance = [int(row[1]) for row in rows]
+                if require_one_frame and path == "GPUI":
+                    for i, (frames, elapsed, row) in enumerate(zip(advance, delay, rows), 1):
+                        if frames > 1 or elapsed > 1000 / fps or row[4:] != ["1", "1"]:
+                            failures.append(f"pair {i}: pause +{frames}, resume {elapsed:.3f} ms, "
+                                            f"frame increments {row[4:]}")
                 print(f"{path} within one frame of {fps} fps (n={len(rows)}) "
                       f"pause={sum(n <= 1 for n in advance)} resume={sum(t <= 1000 / fps for t in delay)} "
                       f"max frames advanced after pause={max(advance)}")
@@ -147,6 +154,9 @@ def run(folder, binary, clip, baseline, count, bindings="", marker=None, rendere
                       f"median={statistics.median(delay):.2f} max={max(delay):.2f}")
                 print(f"{path} first two frames sequential={sequential}/{len(rows)} "
                       f"interval (ms) median={statistics.median(interval):.2f} max={max(interval):.2f}")
+            if failures:
+                raise AssertionError("GPUI exceeded the one-frame target or skipped a frame\n"
+                                     + "\n".join(failures))
     finally:
         if proc.poll() is None:
             if ui:
@@ -166,11 +176,15 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", action="store_true", help="Release immediately and poll legacy player")
     parser.add_argument("--sample", type=Path)
     parser.add_argument("--marker", action="store_true", help="Probe visible frames on an unobstructed display")
+    parser.add_argument("--require-one-frame", action="store_true",
+                        help="Fail if any visible GPUI pause or resume misses one frame or skips a frame")
     parser.add_argument("--pairs", type=int, default=10)
     parser.add_argument("--renderer", choices=["evr-cp", "mpcvr"], help="Override the default renderer")
     parser.add_argument("--audio", action="store_true", help="Include a silent audio stream in the fixture")
     parser.add_argument("--fps", type=int, choices=[24, 30, 60], default=60)
     args = parser.parse_args()
+    if args.require_one_frame:
+        args.marker = True
     if args.pairs < 1 or (args.marker and (args.sample or args.baseline)):
         parser.error("Use positive --pairs, and use --marker only with the generated test video")
     if args.sample and (args.audio or args.fps != 60):
@@ -198,7 +212,7 @@ if __name__ == "__main__":
                             "pad=1280:720:608:344:color=black", *audio,
                             "-c:v", "libx264", "-preset", "ultrafast", str(video)], check=True)
         run(root / "default", args.player, video, args.baseline, args.pairs * 2,
-            marker=marker, renderer=renderer, fps=args.fps)
+            marker=marker, renderer=renderer, fps=args.fps, require_one_frame=args.require_one_frame)
         if not args.baseline:
             run(root / "custom", args.player, video, False, 2, "ButtonLeft=0\nButtonLeftDblClick=889\n")
             run(root / "singles", args.player, video, False, 2, "ButtonLeftDblClick=0\n")
