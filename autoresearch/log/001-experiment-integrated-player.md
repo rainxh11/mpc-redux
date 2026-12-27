@@ -1,0 +1,27 @@
+# 001 · Integrated Windows player
+
+## Decision
+
+Keep the single candidate. The baseline had no Rust workspace and scored 0. The unchanged evaluation command returned 8. Each of timeline, appearance, hotkeys, settings, subtitles, torrent, playback and icons had at least one passing test. The original scoring contract gives no credit for a failing suite.
+
+## Build and validation
+
+Windows x64 build 26300.10251, Rust MSVC 1.100.0, GPUI 0.3.0 at 531fd5df2f7fb9c6f8406f885c5254dfa5755ba9. The native build uses the supplied MPC-BE 1.9.3 tree, VS 2022 MSVC 14.44.35207, and AMD Radeon RX 7900 GRE. The build copy is disposable. GPUI owns the application message loop and overlays the original native video view. The Rust static library is linked into the player.
+
+- The first evaluation stopped on a deadline in the isolated loopback torrent test. File selection was moved before requesting the range to match the production code. The test still checks the exact HTTP bytes, completed file and file progress. Four repeated focused runs passed, followed by the integrated score of 8.
+- The final locked workspace test run passed 46 tests across the app, preferences, transport, stream and typography. The native-feature Rust check and Windows Release link passed.
+- A generated silent MKV with an embedded text track and an external SRT played, paused, switched tracks and entered and exited fullscreen with Enter. Native video was checked at 3840 × 2160. An earlier clipped fullscreen frame was corrected by allowing room for the native frame outside the viewport. A seek preview showed 00:44 with the playhead at 00:02.
+- The user sample probed as HEVC 3840 × 2160 10-bit 4:2:0 BT.2020 PQ. It opened in MPC Video Renderer. HDR passthrough, display mode and luminance were not measured.
+- The supplied Sintel torrent opened as a local file, an HTTPS torrent URL and a magnet derived from the same metadata. Seeking to 10:56 worked. Nine subtitle files were listed and the English SRT was selected. The selected movie reached 123.3 MiB while paused. A separate two-video fixture showed entries of 9.7 MiB and 5.0 MiB. The test player removed temporary torrent data at exit.
+- Local HTTP origins verified eight simultaneous requests by default, three by configuration, and one request for an origin ignoring Range. The linked app displayed the sequential download warning. Completed file contents matched, and tests verified existing downloads were preserved.
+- Windows extracted all 109 supplied file icon groups and the ten-size app icon. Their 773 frame payloads matched the ICO data. No icon DLL was distributed. User file associations were left alone.
+- The player resolved Geist weights 400, 500 and 600 and JetBrainsMono Nerd Font Mono Regular. The advance of both 11:11 and 08:08 was 42.000004 DIP. The font licenses are included.
+- The native table contains 192 command definitions. GPUI has 214 native setting descriptors and the download and appearance controls. The original Options property sheet was opened and dismissed from Advanced.
+
+## Remaining checks
+
+Native settings still provide several specialist editors. Full command-by-command and subtitle-by-subtitle equivalence has not been established. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. The Windows smoke script exercises command-line inputs. Explorer drag-and-drop, clipboard paste, the file picker, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
+
+## Reproduction
+
+See [the repository guide](../../README.md) and the executable checks in [scripts](../../scripts). No media fixtures or fetched movie data are committed.

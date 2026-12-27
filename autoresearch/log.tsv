@@ -1,8 +1,10 @@
 NNN	timestamp	type	actor	metric	delta	status	description	linked_files
 000	2026-12-27T14:13:00.5663760Z	experiment	baseline	0	-	keep	Original archive	log/000-experiment-baseline.md
-002	2026-12-27T14:14:50.8914434Z	implementation	worker	-	-	running	Native preparation	-
-003	2026-12-27T14:14:50.9000758Z	implementation	worker	-	-	running	Torrent streaming	-
-004	2026-12-27T14:14:50.9016717Z	implementation	worker	-	-	running	Graph and subtitle bridge	-
-005	2026-12-27T14:14:50.9032994Z	implementation	worker	-	-	running	Transport overlay	-
-006	2026-12-27T14:14:50.9047225Z	implementation	worker	-	-	running	GPUI preferences	-
-007	2026-12-27T14:14:50.9061693Z	implementation	worker	-	-	running	Native options	-
+002	2026-12-27T14:14:50.8914434Z	implementation	worker	-	-	done	Native preparation	log/002-implementation-native-build.md
+003	2026-12-27T14:14:50.9000758Z	implementation	worker	-	-	done	Torrent streaming	log/003-implementation-streaming.md
+004	2026-12-27T14:14:50.9016717Z	implementation	worker	-	-	done	Graph and subtitle bridge	log/004-implementation-graph.md
+005	2026-12-27T14:14:50.9032994Z	implementation	worker	-	-	done	Transport overlay	log/005-implementation-transport.md
+006	2026-12-27T14:14:50.9047225Z	implementation	worker	-	-	done	GPUI preferences	log/006-implementation-preferences.md
+007	2026-12-27T14:14:50.9061693Z	implementation	worker	-	-	done	Native options	log/007-implementation-options.md
+008	2026-12-27T15:19:32Z	implementation	worker	-	-	done	Canopy FontPlan 1.1	log/008-implementation-fontplan.md
+001	2026-12-27T15:29:39.549751+00:00	experiment	main	8	+8	keep	Integrated GPUI player	log/001-experiment-integrated-player.md

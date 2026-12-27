@@ -1,0 +1,161 @@
+"""Run the linked Windows player against an isolated profile and local servers.
+
+Usage: python scripts/smoke.py [--sample PATH] [--torrent PATH_OR_MAGNET]
+Requires ffmpeg on PATH. Only messages to this process's own windows are sent.
+"""
+import argparse
+import ctypes
+import ctypes.wintypes as win
+import json
+import shutil
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+USER = ctypes.windll.user32
+USER.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+
+
+def wait_for(query, seconds=12):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        found = query()
+        if found:
+            return found
+        time.sleep(0.1)
+    raise TimeoutError(f"Timed out waiting for {query}")
+
+
+def windows(pid):
+    result = []
+
+    @ctypes.WINFUNCTYPE(win.BOOL, win.HWND, win.LPARAM)
+    def collect(hwnd, _):
+        owner = win.DWORD()
+        USER.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and USER.IsWindowVisible(hwnd):
+            title = ctypes.create_unicode_buffer(512)
+            name = ctypes.create_unicode_buffer(128)
+            USER.GetWindowTextW(hwnd, title, len(title))
+            USER.GetClassNameW(hwnd, name, len(name))
+            result.append((hwnd, name.value, title.value))
+        return True
+
+    USER.EnumWindows(collect, 0)
+    return result
+
+
+def dimensions(hwnd):
+    rect = win.RECT()
+    USER.GetClientRect(hwnd, ctypes.byref(rect))
+    return rect.right, rect.bottom
+
+
+def run_player(folder, source, timeout=20):
+    env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
+    proc = subprocess.Popen([str(folder / "Canopy.exe"), "/new", str(source)], cwd=folder, env=env)
+    try:
+        def playing():
+            assert proc.poll() is None, f"Player exited with {proc.returncode}"
+            found = windows(proc.pid)
+            if any(name == "MPC-BE" for _, name, _ in found):
+                return next((h for h, name, title in found if name == "Zed::Window" and title.endswith("MPC-BE") and title != "MPC-BE"), None)
+        hwnd = wait_for(playing, timeout)
+        for size in (0, 1):
+            assert USER.SendMessageW(hwnd, 0x7F, size, 0), "Missing window icon"
+        original = dimensions(hwnd)
+        USER.PostMessageW(hwnd, 0x100, 32, 1)  # Space
+        time.sleep(0.4)
+        USER.PostMessageW(hwnd, 0x100, 13, 1)
+        wait_for(lambda: dimensions(hwnd)[0] > original[0])
+        time.sleep(0.4)
+        USER.PostMessageW(hwnd, 0x100, 13, 1)
+        wait_for(lambda: dimensions(hwnd) == original)
+        USER.PostMessageW(hwnd, 0x100, 79, 1)  # O
+        settings = wait_for(lambda: next((h for h, _, title in windows(proc.pid) if title == "Settings"), None))
+        USER.PostMessageW(settings, 16, 0, 0)
+        wait_for(lambda: not USER.IsWindow(settings))
+        USER.PostMessageW(hwnd, 16, 0, 0)
+        assert proc.wait(15) == 0
+        assert not list(folder.glob("mpc-stream-*")), "Leftover torrent session"
+        assert not (folder / "Canopy.panic.log").exists()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait()
+
+
+def check_http(folder, clip, ranged):
+    data = clip.read_bytes()
+    requests = []
+
+    class Origin(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            first, last = 0, len(data) - 1
+            requests.append(self.headers.get("Range"))
+            if ranged and self.headers.get("Range"):
+                first, last = map(int, self.headers["Range"][6:].split("-"))
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {first}-{last}/{len(data)}")
+            else:
+                self.send_response(200)
+            self.send_header("Content-Type", "video/x-matroska")
+            self.send_header("Content-Length", str(last - first + 1))
+            self.end_headers()
+            self.wfile.write(data[first:last + 1])
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        name = "parallel.mkv" if ranged else "sequential.mkv"
+        try:
+            run_player(folder, f"http://127.0.0.1:{server.server_port}/{name}")
+        finally:
+            server.shutdown()
+        assert (folder / "downloads" / name).read_bytes() == data
+        assert len(requests) > 1 if ranged else len(requests) == 1
+        print(name, len(requests), "requests, saved bytes matched")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sample", type=Path)
+    parser.add_argument("--torrent")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="canopy-check-") as temp:
+        folder = Path(temp)
+        shutil.copy2(ROOT / "target/player/Canopy.exe", folder)
+        (folder / "Canopy.ini").write_text("; MPC-BE\n[Audio]\nMute=1\n", encoding="utf-16")
+        (folder / "Canopy").mkdir()
+        (folder / "Canopy/downloads.json").write_text(json.dumps({"connections": 3, "folder": str(folder / "downloads")}))
+        clip = folder / "clip.mkv"
+        subtitle = "1\n00:00:00,000 --> 00:00:29,000\nEmbedded\n"
+        (folder / "embedded.srt").write_text(subtitle)
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=640x360:rate=24:duration=30",
+                        "-i", "embedded.srt", "-c:v", "libx264", "-preset", "ultrafast", "-c:s", "srt", clip.name],
+                       cwd=folder, check=True)
+        (folder / "clip.en.srt").write_text(subtitle.replace("Embedded", "Sidecar"))
+        run_player(folder, clip)
+        print("Local video, Enter fullscreen and restore, Settings and clean exit passed")
+        for ranged in (True, False):
+            check_http(folder, clip, ranged)
+        if args.sample:
+            run_player(folder, args.sample.resolve())
+            print("Sample opened")
+        if args.torrent:
+            source = args.torrent
+            if not source.startswith(("magnet:", "http://", "https://")):
+                source = str(Path(source).resolve())
+            run_player(folder, source, 90)
+            print("Torrent opened and cleaned up")
+
+
+if __name__ == "__main__":
+    main()
