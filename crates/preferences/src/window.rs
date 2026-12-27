@@ -15,6 +15,7 @@ pub(super) mod editor;
 mod groups;
 mod palette;
 mod pickers;
+mod preview;
 mod scrollbar;
 use groups::{group_heading, group_panel};
 
@@ -184,6 +185,7 @@ pub(super) struct Settings {
     query: Entity<Input>,
     value: Entity<Input>,
     fonts: Option<Vec<String>>,
+    subtitle_sample: Option<preview::Sample>,
     font_scroll: UniformListScrollHandle,
     detail_scroll: ScrollHandle,
     slider: Slider,
@@ -243,8 +245,15 @@ impl Settings {
         window.focus(&focus, cx);
         let query = cx.new(Input::new);
         let value = cx.new(Input::new);
-        cx.observe(&store, |this, store, cx| {
+        cx.observe_in(&store, window, |this, store, window, cx| {
             let data = store.read(cx).snapshot();
+            if this
+                .subtitle_sample
+                .as_ref()
+                .is_some_and(|sample| sample.stale(data))
+            {
+                this.clear_sample(window);
+            }
             if let Some(selected) = &mut this.selected_commands {
                 selected.retain(|id| data.shortcuts.iter().any(|s| &s.id == id));
             }
@@ -322,6 +331,7 @@ impl Settings {
             query,
             value,
             fonts: None,
+            subtitle_sample: None,
             font_scroll: UniformListScrollHandle::default(),
             detail_scroll: ScrollHandle::new(),
             slider: Slider::new(cx),
@@ -596,8 +606,8 @@ impl Render for Settings {
             .map(|theme| Type::PaletteName.width(window, &theme.name))
             .fold(0_f32, f32::max)
             .ceil();
-        let single =
-            width - if compact { px(50.) } else { px(218.) } < px(2. * (105. + longest) + 10.);
+        let content_width = width - if compact { px(50.) } else { px(218.) };
+        let single = content_width < px(2. * (105. + longest) + 10.);
         let store = self.store.read(cx);
         let t = store.theme();
         let a = store.appearance();
@@ -685,7 +695,8 @@ impl Render for Settings {
             let content = if self.page == Page::Appearance {
                 content.child(self.appearance(t, a, single, cx))
             } else {
-                content.children(self.editor(t, &store.snapshot, cx))
+                let available = size(content_width, window.viewport_size().height);
+                content.children(self.editor(t, &store.snapshot, available, cx))
             };
             let mut travel = 0.;
             if let Some(start) = self.page_changed {

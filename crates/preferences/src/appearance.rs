@@ -245,6 +245,103 @@ fn picture_adjustments_stay_in_the_editor_until_saved() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn subtitle_preview_preserves_the_frame_and_refreshes_only_on_accepted_changes() {
+    use std::{cell::RefCell, rc::Rc};
+    let data = Snapshot {
+        options: vec![
+            option(
+                Page::Subtitles,
+                "Subtitle font",
+                "Italic",
+                Value::Bool(false),
+            ),
+            option(
+                Page::Subtitles,
+                "Subtitle font",
+                "Font family",
+                Value::Text("Arial".into()),
+            ),
+            option(
+                Page::Subtitles,
+                "Rendering",
+                "Override placement",
+                Value::Bool(false),
+            ),
+            option(Page::Video, "Video", "Zoom", Value::Int(0)),
+        ],
+        ..Snapshot::default()
+    };
+    let mut reject = true;
+    let (_dir, store, mut cx) = show_with(data, move |_, _| {
+        if std::mem::take(&mut reject) {
+            Err("Not applied".into())
+        } else {
+            Ok(())
+        }
+    });
+    let samples = Rc::new(RefCell::new(Vec::new()));
+    let rendered = samples.clone();
+    cx.update(|_, cx| {
+        store.update(cx, |s, cx| {
+            let renderer = cx.svg_renderer();
+            let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90">
+                <rect width="160" height="90"/></svg>"#;
+            let image = gpui::Image::from_bytes(gpui::ImageFormat::Svg, svg.to_vec());
+            s.subtitle_sample = Some(Box::new(move || {
+                let frame = image.to_image_data(renderer.clone()).unwrap();
+                rendered.borrow_mut().push(frame.clone());
+                Some(frame)
+            }));
+        })
+    });
+    draw(&mut cx);
+    assert!(samples.borrow().is_empty());
+    click(&mut cx, "Subtitles");
+    let normal = cx.debug_bounds("Subtitle preview").unwrap();
+    assert_eq!(normal.size, size(px(352.), px(198.)));
+    assert!(normal.bottom() < cx.debug_bounds("Italic").unwrap().top());
+    assert_eq!(samples.borrow().len(), 1);
+    assert!(cx.update(|w, _| w.has_image_atlas_entry(&samples.borrow()[0])));
+    click(&mut cx, "Italic");
+    assert_eq!(samples.borrow().len(), 1);
+    click(&mut cx, "Dismiss");
+    click(&mut cx, "Italic");
+    assert_eq!(samples.borrow().len(), 2);
+    draw(&mut cx);
+    assert!(!cx.update(|w, _| w.has_image_atlas_entry(&samples.borrow()[0])));
+    click(&mut cx, "Reset subtitle style");
+    click(&mut cx, "Reset subtitle style");
+    assert_eq!(samples.borrow().len(), 4);
+    for (index, value) in [(2, Value::Bool(true)), (3, Value::Int(1))] {
+        cx.update(|_, cx| {
+            store.update(cx, |s, cx| {
+                let mut next = s.snapshot.clone();
+                next.options[index].value = value;
+                s.replace(next, cx);
+            })
+        });
+        draw(&mut cx);
+        assert_eq!(samples.borrow().len(), 5);
+    }
+    click(&mut cx, "Choose section");
+    click(&mut cx, "Subtitle style");
+    cx.simulate_resize(size(px(420.), px(420.)));
+    draw(&mut cx);
+    let compact = cx.debug_bounds("Subtitle preview").unwrap();
+    assert_eq!(compact.size.width, px(200.));
+    assert!((compact.size.height - px(112.5)).abs() <= px(0.5));
+    assert!(compact.bottom() <= px(395.), "{compact:?}");
+    assert!(cx.debug_bounds("Reset subtitle style").unwrap().right() < compact.left());
+    click(&mut cx, "Search subtitle style");
+    cx.simulate_keystrokes("p r e v i e w");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Subtitle preview").is_some());
+    assert!(cx.debug_bounds("Italic").is_none());
+    assert_eq!(samples.borrow().len(), 5);
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn subtitle_style_swatches_validate_input_and_reset_all_style_groups() {
     let data = Snapshot {
         options: vec![

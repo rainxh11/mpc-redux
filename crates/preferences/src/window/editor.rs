@@ -2,7 +2,11 @@ use super::*;
 
 impl Settings {
     pub(super) fn send(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        let reset_style = matches!(change, Change::ResetSubtitleStyle);
         let result = self.store.update(cx, |s, cx| s.apply(change, cx));
+        if reset_style && result.is_ok() {
+            self.clear_sample(window);
+        }
         match result {
             Ok(()) if self.mode != Mode::Browse => {
                 if matches!(self.mode, Mode::ResetBindings(_)) {
@@ -600,26 +604,29 @@ impl Settings {
         })
     }
 
-    pub(super) fn editor(&self, t: &Theme, data: &Snapshot, cx: &Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn editor(
+        &mut self,
+        t: &Theme,
+        data: &Snapshot,
+        available: Size<Pixels>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
         if self.mode != Mode::Browse {
             return vec![self.detail(t, data, cx).into_any_element()];
         }
         let query = self.query.read(cx).content.trim().to_lowercase();
         let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
         let mut rows = Vec::new();
-        let style_group = |name: &str| {
-            matches!(
-                name,
-                "Subtitle font" | "Subtitle colors" | "Subtitle position" | "Subtitle outline"
-            )
-        };
-        let show_reset = self.page == Page::Subtitles
-            && matches("Reset subtitle style")
+        let style_section = self.page == Page::Subtitles
             && self
                 .section
                 .as_deref()
                 .is_none_or(|name| name == "Subtitle style")
-            && data.options.iter().any(|s| style_group(&s.group));
+            && data
+                .options
+                .iter()
+                .any(|s| groups::topic(s) == "Subtitle style");
+        let show_reset = style_section && matches("Reset subtitle style");
         let kind = match self.page {
             Page::Audio => Some(TrackKind::Audio),
             Page::Subtitles => Some(TrackKind::Subtitle),
@@ -761,6 +768,7 @@ impl Settings {
             .map(|s| s.group.as_str())
             .collect();
         let mut groups: Vec<(&str, Vec<AnyElement>)> = Vec::new();
+        let mut style_start = None;
         for (i, s) in data.options.iter().enumerate().filter(|(_, s)| {
             s.page == self.page
                 && (self.page != Page::Hotkeys || s.group == self.input_group)
@@ -792,6 +800,9 @@ impl Settings {
                     continue;
                 }
             }
+            if self.page == Page::Subtitles && groups::topic(s) == "Subtitle style" {
+                style_start.get_or_insert(rows.len() + groups.len());
+            }
             let element = self.setting(i, s, data, t, cx).into_any_element();
             if let Some((_, group)) = groups.iter_mut().find(|(name, _)| *name == group_name) {
                 group.push(element);
@@ -809,31 +820,7 @@ impl Settings {
         {
             groups[first..=global].rotate_right(1);
         }
-        if show_reset {
-            let before = groups
-                .iter()
-                .position(|(name, _)| style_group(name))
-                .unwrap_or(groups.len());
-            groups.insert(before, ("Reset subtitle style", vec![]));
-        }
         for (group, controls) in groups {
-            if controls.is_empty() {
-                rows.push(
-                    button("reset-subtitle-style", "Reset subtitle style", t)
-                        .min_h(px(40.))
-                        .flex_none()
-                        .gap(px(8.))
-                        .border_1()
-                        .border_color(rgb(t.edge))
-                        .child(icon("reset", 16., t.text))
-                        .child("Reset subtitle style")
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.send(Change::ResetSubtitleStyle, w, cx)
-                        }))
-                        .into_any_element(),
-                );
-                continue;
-            }
             rows.push(
                 group_panel(group, t)
                     .when(!rows.is_empty(), |d| d.mt(px(12.)))
@@ -851,6 +838,19 @@ impl Settings {
                         |d| d.child(self.filter_actions(group, t, cx)),
                     )
                     .children(controls)
+                    .into_any_element(),
+            );
+        }
+        let style_index = style_start.unwrap_or(rows.len());
+        if (style_start.is_some() || (style_section && matches("Subtitle preview")))
+            && let Some(panel) = self.style_preview(t, available, show_reset, cx)
+        {
+            rows.insert(style_index, panel.into_any_element());
+        } else if show_reset {
+            rows.insert(
+                style_index,
+                self.reset_style(t, cx)
+                    .child("Reset subtitle style")
                     .into_any_element(),
             );
         }
