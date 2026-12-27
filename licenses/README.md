@@ -17,7 +17,7 @@ After rebuilding the player, check that its embedded bytes match the catalog and
 python scripts/licenses.py --player target/player/MPC-REDUX.exe
 ```
 
-The generator enumerates Windows x64 normal and build dependencies for the native player and GUI installer. It includes the upstream Rust standard library's separate dependency notices, which cover multiple targets. The native list uses the MPC-BE 1.9.3 release and its prepared submodules, including licenses in source headers, shader files and the supplied font directories. The check flags new top-level ExtLib directories, unhandled package notices, stale catalog content and changes to linked lib64 archives.
+The UnRAR source license is embedded separately from the Rust binding notice. The generator reads it from `vendor/unrar/license.txt` in the locked `unrar_sys` crate. The generator enumerates Windows x64 normal and build dependencies for the native player and GUI installer. It includes the upstream Rust standard library's separate dependency notices, which cover multiple targets. The native list uses the MPC-BE 1.9.3 release and its prepared submodules, including licenses in source headers, shader files and the supplied font directories. The check flags new top-level ExtLib directories, unhandled package notices, stale catalog content and changes to linked lib64 archives.
 
 ## Supplemental text sources
 

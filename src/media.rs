@@ -18,6 +18,20 @@ pub fn direct_download(source: &str) -> bool {
             .any(|ext| path.ends_with(ext))
 }
 
+pub fn is_archive(source: &str) -> bool {
+    if source.contains("://") || is_torrent(source) {
+        return false;
+    }
+    let Some(ext) = Path::new(source).extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    ext.eq_ignore_ascii_case("zip")
+        || ext.eq_ignore_ascii_case("rar")
+        || (ext.len() == 3
+            && ext.as_bytes()[0].eq_ignore_ascii_case(&b'r')
+            && ext.as_bytes()[1..].iter().all(u8::is_ascii_digit))
+}
+
 pub fn is_torrent(source: &str) -> bool {
     let path = source
         .split(['?', '#'])
@@ -277,6 +291,22 @@ mod subtitles {
 #[cfg(test)]
 mod playback {
     use super::*;
+    #[test]
+    fn only_local_archive_members_route_to_the_ram_buffer() {
+        for s in ["movie.ZIp", "clip.rar", "clip.R10", "clip.part12.rar"] {
+            assert!(is_archive(s));
+        }
+        for s in [
+            "https://a/clip.rar",
+            "magnet:?dn=movie.rar",
+            "clip.rar.mkv",
+            "clip.r9",
+            "clip.rst",
+        ] {
+            assert!(!is_archive(s));
+        }
+    }
+
     #[test]
     fn transfer_readout_displays_verified_bytes() {
         assert_eq!(

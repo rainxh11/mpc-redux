@@ -2,6 +2,10 @@
 
 `StreamService::new()` starts background work. `send(&self, request: Request)` queues a request without waiting; `poll(&self) -> Option<Event>` retrieves one pending event without waiting. Dropping the service cancels active work. Requests and events are owned values and can be passed across threads.
 
+- `Request::Archive { path, seconds, cap_mib }` lists local videos through `Event::Opened`. Select one with `Request::SelectVideo` and open the returned `Event::PlaybackReady` endpoint. Members stay in memory.
+- `Request::ArchiveDuration { id, ms }` supplies the graph duration once available. The buffer targets the requested seconds at the member’s total average bitrate, subject to the hard cap.
+- `Event::Buffered { id, span, capacity }` reports the current archive window as a half-open byte range and the target byte count. Replace the previous range on each update.
+- `Event::SubtitleFailed { id, message }` reports a recoverable torrent subtitle failure. The active video stays open.
 - `Request::Http { source, folder, connections }` downloads into a partial file under the destination folder. The default is eight connections. The server must confirm byte ranges with HTTP 206 and the requested Content-Range. A full response is reused for sequential transfer.
 - `Event::HttpReady { url, name, total, ranged }` opens the seekable local endpoint. Show the fallback warning when `ranged` is false. HTTP progress uses file ID zero. The length may be unknown until EOF.
 - `Event::Saved { path }` reports the final path after a successful download. Existing files receive a numeric suffix on collision. `Event::NativeUrl` redirects web pages and adaptive playlists to the existing media engine.

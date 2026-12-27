@@ -69,7 +69,7 @@ def rust_notices(crate, apache, mit):
             source = "rqbit"
         if name.startswith("zune-"):
             source = "Zlib"
-        if name in ("seahash", "service-builder", "service-builder-macro", "mac"):
+        if name in ("seahash", "unrar_sys", "service-builder", "service-builder-macro", "mac"):
             docs.append(mit)
         else:
             docs.append(extra(source))
@@ -200,6 +200,8 @@ def generate():
         for crate in packages(manifest, package, features):
             crates[crate["id"]] = crate
     for crate in sorted(crates.values(), key=lambda c: (c["name"], c["version"])):
+        if crate["name"] == "unrar_sys":
+            add("UnRAR", "UnRAR source license", read(Path(crate["manifest_path"]).parent / "vendor/unrar/license.txt"))
         add(f"{crate['name']} {crate['version']}", crate["license"], *rust_notices(crate, apache, mit))
     # Rust ships its own notices for standard-library build dependencies.
     if not dependencies:

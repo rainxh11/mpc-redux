@@ -1,3 +1,6 @@
+mod archive;
+mod archive_buffer;
+mod archive_reader;
 mod http;
 use axum::{
     Router,
@@ -27,6 +30,15 @@ use tokio_util::io::ReaderStream;
 
 #[derive(Debug)]
 pub enum Request {
+    Archive {
+        path: PathBuf,
+        seconds: usize,
+        cap_mib: usize,
+    },
+    ArchiveDuration {
+        id: usize,
+        ms: u64,
+    },
     Http {
         source: String,
         folder: PathBuf,
@@ -79,6 +91,11 @@ pub enum Event {
         id: usize,
         url: String,
         bytes: u64,
+    },
+    Buffered {
+        id: usize,
+        span: Span,
+        capacity: usize,
     },
     VerifiedSpans {
         id: usize,
@@ -181,7 +198,10 @@ impl StreamService {
         if let Some((tx, _)) = worker.as_ref() {
             let generation = if matches!(
                 request,
-                Request::Cancel | Request::Http { .. } | Request::Open { .. }
+                Request::Cancel
+                    | Request::Http { .. }
+                    | Request::Archive { .. }
+                    | Request::Open { .. }
             ) {
                 self.generation.fetch_add(1, Ordering::AcqRel) + 1
             } else {
@@ -192,6 +212,7 @@ impl StreamService {
                 Request::SelectVideo { .. }
                     | Request::DownloadSubtitle { .. }
                     | Request::Cancel
+                    | Request::Archive { .. }
                     | Request::Open { .. }
                     | Request::Http { .. }
             ) {
@@ -535,12 +556,14 @@ fn verified_spans(
 
 async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Events) {
     let mut download: Option<JoinHandle<()>> = None;
+    let mut archive: Option<async_mpsc::UnboundedSender<Request>> = None;
     let mut active: Option<Active> = None;
     let mut opening: Option<JoinHandle<anyhow::Result<Active>>> = None;
     loop {
         tokio::select! {
             request=requests.recv()=>{
-                if matches!(request,None|Some((_,_,Request::Open{..}|Request::Http{..}|Request::Cancel))){
+                if matches!(request,None|Some((_,_,Request::Open{..}|Request::Http{..}|Request::Archive{..}|Request::Cancel))){
+                    archive = None;
                     if let Some(h)=download.take(){h.abort();let _=h.await;}
                     if let Some(h)=opening.take(){h.abort();let _=h.await;}
                     if let Some(a)=active.take(){a.close().await;}
@@ -549,6 +572,20 @@ async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Ev
                 events.generation=generation;
                 events.subtitle_revision=revision;
                 match request {
+                    Request::Archive {path,seconds,cap_mib} => {
+                        let (tx,rx) = async_mpsc::unbounded_channel();
+                        archive = Some(tx);
+                        let events = events.clone();
+                        download=Some(tokio::spawn(async move {
+                            if let Err(e) = archive::run(path, seconds, cap_mib, rx, &events).await {
+                                error(&events,format!("{e:#}"));
+                            }
+                        }));
+                    }
+                    request @ (Request::SelectVideo{..}|Request::ArchiveDuration{..}) if archive.is_some() => {
+                        if let Some(tx) = &archive { let _ = tx.send(request); }
+                    }
+                    Request::ArchiveDuration {..} => {}
                     Request::Http{source,folder,connections}=>{
                         let events=events.clone();
                         download=Some(tokio::spawn(async move{
@@ -596,8 +633,13 @@ async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Ev
 }
 
 #[derive(Clone)]
+enum HttpSource {
+    Torrent(Arc<ManagedTorrent>),
+    Archive(Arc<archive_buffer::ArchiveBuffer>),
+}
+#[derive(Clone)]
 struct HttpState {
-    torrent: Arc<ManagedTorrent>,
+    source: HttpSource,
     id: usize,
     len: u64,
     token: String,
@@ -607,13 +649,20 @@ async fn start_server(
     id: usize,
     len: u64,
 ) -> anyhow::Result<(String, JoinHandle<()>)> {
+    start_source(HttpSource::Torrent(torrent), id, len).await
+}
+async fn start_source(
+    source: HttpSource,
+    id: usize,
+    len: u64,
+) -> anyhow::Result<(String, JoinHandle<()>)> {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     let addr = listener.local_addr()?;
     let token: String = (0..32)
         .map(|_| format!("{:02x}", rand::random::<u8>()))
         .collect();
     let state = HttpState {
-        torrent,
+        source,
         id,
         len,
         token: token.clone(),
@@ -701,7 +750,31 @@ async fn serve_file(
     if method == Method::HEAD || count == 0 {
         return b.body(Body::empty()).unwrap();
     }
-    match s.torrent.stream(s.id).await {
+    let torrent = match s.source {
+        HttpSource::Torrent(torrent) => torrent,
+        HttpSource::Archive(buffer) => {
+            let stream = futures_util::stream::try_unfold(
+                (buffer, start),
+                move |(buffer, pos)| async move {
+                    let remaining = start + count - pos;
+                    if remaining == 0 {
+                        return Ok::<_, std::io::Error>(None);
+                    }
+                    let bytes = buffer
+                        .read(pos, remaining.min(65536) as usize)
+                        .await
+                        .map_err(std::io::Error::other)?;
+                    if bytes.is_empty() {
+                        return Err(std::io::ErrorKind::UnexpectedEof.into());
+                    }
+                    let next = pos + bytes.len() as u64;
+                    Ok(Some((bytes, (buffer, next))))
+                },
+            );
+            return b.body(Body::from_stream(stream)).unwrap();
+        }
+    };
+    match torrent.stream(s.id).await {
         Ok(mut file) => {
             if file.seek(std::io::SeekFrom::Start(start)).await.is_ok() {
                 b.body(Body::from_stream(ReaderStream::new(file.take(count))))

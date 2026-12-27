@@ -250,12 +250,13 @@ impl Player {
             if self.error.is_empty() {
                 self.pending_subtitles = subtitles;
             }
-        } else if paths
-            .iter()
-            .any(|p| media::is_torrent(&p.to_string_lossy()) || media::http(&p.to_string_lossy()))
-        {
+        } else if paths.iter().any(|p| {
+            media::is_torrent(&p.to_string_lossy())
+                || media::http(&p.to_string_lossy())
+                || media::is_archive(&p.to_string_lossy())
+        }) {
             self.notice = Some((
-                "Open a torrent or URL separately from local files.".into(),
+                "Open an archive, torrent or URL separately from other videos.".into(),
                 Instant::now() + Duration::from_secs(5),
             ));
         } else if append {
@@ -284,7 +285,15 @@ impl Player {
             return;
         }
         self.replace_source(source.clone());
-        if media::is_torrent(&source) {
+        if media::is_archive(&source) {
+            self.message = "Reading archive…".into();
+            let cfg = self.services.engine.downloads();
+            self.services.stream.send(Request::Archive {
+                path: PathBuf::from(source),
+                seconds: cfg.archive_seconds,
+                cap_mib: cfg.archive_cap_mib,
+            });
+        } else if media::is_torrent(&source) {
             self.message = "Reading torrent metadata…".into();
             self.services.stream.send(Request::Open { source });
         } else if media::direct_download(&source) {
@@ -386,6 +395,18 @@ impl Player {
                 }
                 self.transfer = media::transfer_label(downloaded, total, bytes_per_second);
             }
+            Event::Buffered { id, span, capacity } => {
+                if let Some((current, size)) = self.selected
+                    && current == id
+                {
+                    self.transfer = format!(
+                        "RAM buffer   {} / {}",
+                        media::size_label(span.end.saturating_sub(span.start)),
+                        media::size_label(capacity as u64)
+                    );
+                    self.availability = media::fractions(&[span], size);
+                }
+            }
             Event::VerifiedSpans { id, spans } => {
                 if let Some((current, size)) = self.selected
                     && current == id
@@ -414,7 +435,12 @@ impl Player {
         if self.selected.is_some() {
             self.pending_subtitles.clear();
         }
-        self.message = "Connecting to the stream…".into();
+        self.message = if media::is_archive(&self.source) {
+            "Buffering video from archive…"
+        } else {
+            "Connecting to the stream…"
+        }
+        .into();
         self.panel = Panel::None;
         self.services.stream.send(Request::SelectVideo { id });
     }
@@ -519,6 +545,17 @@ impl Player {
             .sync(loaded, self.panel.editing(), w.is_fullscreen());
         let changed = next.playlist_id != self.state.playlist_id;
         let opened = loaded && (self.state.load != 2 || self.awaiting.is_some() || changed);
+        if loaded
+            && next.duration > 0
+            && (opened || self.state.duration != next.duration)
+            && let Some((id, _)) = self.selected
+            && media::is_archive(&self.source)
+        {
+            self.services.stream.send(Request::ArchiveDuration {
+                id,
+                ms: next.duration as u64,
+            });
+        }
         if opened
             && self.selected.is_none()
             && !media::http(&self.source)
@@ -678,7 +715,9 @@ impl Player {
             self.tracks = self.services.engine.tracks();
             self.local = if let Some(path) = &self.saved {
                 media::subtitles_for(path)
-            } else if self.selected.is_none() && !self.source.contains("://") {
+            } else if (self.selected.is_none() || media::is_archive(&self.source))
+                && !self.source.contains("://")
+            {
                 media::subtitles_for(Path::new(&self.source))
             } else {
                 vec![]
@@ -696,7 +735,7 @@ impl Player {
                 } else if append {
                     "Add to playlist"
                 } else {
-                    "Open video or torrent"
+                    "Open video, archive or torrent"
                 }
                 .into(),
             ),

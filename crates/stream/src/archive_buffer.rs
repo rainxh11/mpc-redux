@@ -1,5 +1,4 @@
 use std::{
-    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
 };
@@ -9,8 +8,76 @@ const CHUNK: usize = 64 * 1024;
 type Decoder =
     dyn Fn(&Path, usize, &mut dyn FnMut(&[u8]) -> bool) -> anyhow::Result<()> + Send + Sync;
 
+// A growing contiguous deque can hold both its old and new allocations during a
+// resize. Reserve only page slots up front. The byte pages are allocated lazily,
+// and never total more than the configured cap, even when the ring wraps.
+struct Pages {
+    slots: Vec<Option<Box<[u8]>>>,
+    limit: usize,
+    head: usize,
+    len: usize,
+}
+impl Pages {
+    fn new(limit: usize) -> Self {
+        Self {
+            slots: vec![None; limit.div_ceil(CHUNK)],
+            limit,
+            head: 0,
+            len: 0,
+        }
+    }
+    fn push(&mut self, mut src: &[u8]) {
+        assert!(self.len + src.len() <= self.limit);
+        while !src.is_empty() {
+            let at = (self.head + self.len) % self.limit;
+            let page = at / CHUNK;
+            let size = (self.limit - page * CHUNK).min(CHUNK);
+            let slot = self.slots[page].get_or_insert_with(|| vec![0; size].into_boxed_slice());
+            let dst = &mut slot[at % CHUNK..];
+            let n = src.len().min(dst.len());
+            dst[..n].copy_from_slice(&src[..n]);
+            self.len += n;
+            src = &src[n..];
+        }
+    }
+    fn copy(&self, offset: usize, count: usize) -> Vec<u8> {
+        debug_assert!(offset + count <= self.len);
+        let mut out = Vec::with_capacity(count);
+        while out.len() < count {
+            let at = (self.head + offset + out.len()) % self.limit;
+            let src = &self.slots[at / CHUNK].as_ref().unwrap()[at % CHUNK..];
+            out.extend_from_slice(&src[..src.len().min(count - out.len())]);
+        }
+        out
+    }
+    fn discard(&mut self, mut n: usize) {
+        debug_assert!(n <= self.len);
+        while n > 0 {
+            let index = self.head / CHUNK;
+            let size = (self.limit - index * CHUNK).min(CHUNK);
+            let remaining = size - self.head % CHUNK;
+            let step = remaining.min(n);
+            self.head = (self.head + step) % self.limit;
+            self.len -= step;
+            n -= step;
+            // The wrapped tail can share the first page with the outgoing head.
+            if self.len == 0 || (step == remaining && self.len <= self.limit - size) {
+                self.slots[index] = None;
+            }
+        }
+    }
+    fn clear(&mut self) {
+        self.discard(self.len);
+        self.head = 0;
+    }
+    #[cfg(test)]
+    fn allocated(&self) -> usize {
+        self.slots.iter().flatten().map(|b| b.len()).sum()
+    }
+}
+
 struct State {
-    data: VecDeque<u8>,
+    data: Pages,
     start: u64,
     capacity: usize,
     demand: Option<u64>,
@@ -37,12 +104,14 @@ impl ArchiveBuffer {
         id: usize,
         bytes: u64,
         capacity: usize,
+        cap: usize,
     ) -> anyhow::Result<Self> {
         Self::with_decoder(
             path,
             id,
             bytes,
             capacity,
+            cap,
             Arc::new(|path, id, consume| crate::archive_reader::decompress(path, id, consume)),
         )
     }
@@ -52,11 +121,16 @@ impl ArchiveBuffer {
         id: usize,
         bytes: u64,
         capacity: usize,
+        cap: usize,
         decoder: Arc<Decoder>,
     ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            capacity > 0 && cap >= capacity && cap <= 4096 * 1024 * 1024usize,
+            "Invalid archive buffer limit"
+        );
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                data: VecDeque::new(),
+                data: Pages::new(cap),
                 start: 0,
                 capacity: capacity.max(1),
                 demand: None,
@@ -88,16 +162,16 @@ impl ArchiveBuffer {
             {
                 let mut s = self.shared.state.lock().unwrap();
                 anyhow::ensure!(!s.cancelled, "archive buffer cancelled");
-                let end = s.start + s.data.len() as u64;
+                let end = s.start + s.data.len as u64;
                 if offset >= s.start && offset < end {
                     let index = (offset - s.start) as usize;
                     let n = max
                         .min(CHUNK)
-                        .min(s.data.len() - index)
+                        .min(s.data.len - index)
                         .min((self.shared.bytes - offset) as usize);
-                    let result = s.data.iter().skip(index).take(n).copied().collect();
+                    let result = s.data.copy(index, n);
                     let discard = (index + n).saturating_sub(s.capacity / 4);
-                    s.data.drain(..discard);
+                    s.data.discard(discard);
                     s.start += discard as u64;
                     s.demand = None;
                     self.shared.changed.notify_all();
@@ -121,27 +195,30 @@ impl ArchiveBuffer {
         }
     }
 
+    pub(crate) fn failure(&self) -> Option<String> {
+        self.shared.state.lock().unwrap().error.clone()
+    }
+
     pub(crate) fn span(&self) -> crate::Span {
         let s = self.shared.state.lock().unwrap();
         crate::Span {
             start: s.start,
-            end: s.start + s.data.len() as u64,
+            end: s.start + s.data.len as u64,
         }
     }
     pub(crate) fn resize(&self, capacity: usize) {
         let mut s = self.shared.state.lock().unwrap();
-        s.capacity = capacity.max(1);
-        while s.data.len() > s.capacity {
-            s.data.pop_front();
-            s.start += 1;
-        }
-        s.data.shrink_to_fit();
+        s.capacity = capacity.clamp(1, s.data.limit);
+        let discard = s.data.len.saturating_sub(s.capacity);
+        s.data.discard(discard);
+        s.start += discard as u64;
         self.shared.changed.notify_all();
         self.shared.notify.notify_one();
     }
     pub(crate) fn cancel(&self) {
         let mut s = self.shared.state.lock().unwrap();
         s.cancelled = true;
+        s.data.clear();
         self.shared.changed.notify_all();
         self.shared.notify.notify_one();
     }
@@ -167,7 +244,7 @@ fn run(shared: Arc<Shared>, path: PathBuf, id: usize, decoder: Arc<Decoder>) {
                         return false;
                     }
                     if let Some(target) = s.demand {
-                        if cursor < target && s.data.is_empty() {
+                        if cursor < target && s.data.len == 0 {
                             let skip = (target - cursor).min((chunk.len() - pos) as u64) as usize;
                             cursor += skip as u64;
                             pos += skip;
@@ -177,19 +254,18 @@ fn run(shared: Arc<Shared>, path: PathBuf, id: usize, decoder: Arc<Decoder>) {
                             }
                         }
                     }
-                    if s.data.len() < s.capacity {
-                        let n = (s.capacity - s.data.len())
+                    if s.data.len < s.capacity {
+                        let n = (s.capacity - s.data.len)
                             .min(chunk.len() - pos)
                             .min((shared.bytes - cursor) as usize);
-                        s.data.reserve_exact(n);
-                        s.data.extend(&chunk[pos..pos + n]);
+                        s.data.push(&chunk[pos..pos + n]);
                         pos += n;
                         cursor += n as u64;
                         shared.notify.notify_one();
                         break;
                     }
                     if s.demand
-                        .is_some_and(|target| target >= s.start + s.data.len() as u64)
+                        .is_some_and(|target| target >= s.start + s.data.len as u64)
                     {
                         s.data.clear();
                         s.start = cursor;
@@ -212,6 +288,8 @@ fn run(shared: Arc<Shared>, path: PathBuf, id: usize, decoder: Arc<Decoder>) {
         }
         if let Err(error) = result {
             s.error = Some(format!("{error:#}"));
+        } else if cursor < shared.bytes {
+            s.error = Some("Archive member ended before its declared size".into());
         }
         s.finished = true;
         shared.notify.notify_one();
@@ -249,7 +327,15 @@ mod tests {
             Ok(())
         });
         (
-            ArchiveBuffer::with_decoder(PathBuf::new(), 0, size as u64, capacity, decoder).unwrap(),
+            ArchiveBuffer::with_decoder(
+                PathBuf::new(),
+                0,
+                size as u64,
+                capacity,
+                capacity,
+                decoder,
+            )
+            .unwrap(),
             starts,
         )
     }
@@ -265,6 +351,32 @@ mod tests {
                 .all(|(i, &v)| v == ((offset + i) % 251) as u8)
         );
     }
+    #[test]
+    fn wrapping_and_resizing_keep_page_allocations_within_the_hard_limit() {
+        use std::collections::VecDeque;
+        for limit in [17, CHUNK, CHUNK + 13, CHUNK * 5] {
+            let mut pages = Pages::new(limit);
+            let mut expected = VecDeque::new();
+            for i in 0..100 {
+                let discard = (i * 13337) % (expected.len() + 1);
+                expected.drain(..discard);
+                pages.discard(discard);
+                let n = if i % 3 == 0 {
+                    limit - expected.len()
+                } else {
+                    (i * 7381) % (limit - expected.len() + 1)
+                };
+                let input: Vec<_> = (0..n).map(|k| ((k + i) % 251) as u8).collect();
+                expected.extend(input.iter().copied());
+                pages.push(&input);
+                assert!(pages.allocated() <= limit);
+                assert_eq!(pages.copy(0, expected.len()), expected.make_contiguous());
+            }
+            pages.clear();
+            assert_eq!(pages.allocated(), 0);
+        }
+    }
+
     #[tokio::test]
     async fn seeks_and_resizes_remain_bounded() {
         let (b, starts) = fixture(10000, 80);
@@ -275,7 +387,7 @@ mod tests {
         check(&b, 700).await;
         let span = b.span();
         assert!(span.end - span.start <= 13);
-        assert!(b.shared.state.lock().unwrap().data.capacity() <= 13);
+        assert!(b.shared.state.lock().unwrap().data.allocated() <= 80);
         assert!(b.read(10000, 1).await.unwrap().is_empty());
     }
     #[tokio::test]
@@ -304,7 +416,7 @@ mod cancellation_tests {
             }
             Ok(())
         });
-        let buffer = ArchiveBuffer::with_decoder(PathBuf::new(), 0, 128, 16, decoder).unwrap();
+        let buffer = ArchiveBuffer::with_decoder(PathBuf::new(), 0, 128, 16, 16, decoder).unwrap();
         assert!(
             tokio::time::timeout(Duration::from_millis(5), buffer.read(120, 8))
                 .await

@@ -275,7 +275,7 @@ def verify_settings(path):
     assert all(row[1] != "catalog.retry" for row in rows)
     pages = {
         "Player": ["Player", "Formats", "Mouse", "Logo", "Interface", "On-screen display", "Window size", "History"],
-        "Playback": ["Playback", "DVD", "Downloads"],
+        "Playback": ["Playback", "DVD", "Downloads", "Archive playback"],
         "Network": ["Network", "Web server", "Online video"],
         "Video": ["Video", "Fullscreen", "Frame synchronization", "Color correction"],
         "Audio": ["Audio", "Processing"],
