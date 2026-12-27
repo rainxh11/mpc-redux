@@ -1,0 +1,218 @@
+"""Test torrent video selection and subtitle loading with a localhost-only seed.
+
+Requires Windows, ffmpeg, and the already-built target/player/MPC-REDUX.exe.
+The fixture, tracker, seed, profile and downloads are temporary. All desktop
+messages target windows owned by the child player; no global input is used.
+"""
+import hashlib
+import math
+import os
+from pathlib import Path
+import shutil
+import socket
+import socketserver
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from smoke import ROOT, USER, dimensions, wait_for, windows
+
+
+def bencode(value):
+    if isinstance(value, int):
+        return b"i" + str(value).encode() + b"e"
+    if isinstance(value, str):
+        value = value.encode()
+    if isinstance(value, bytes):
+        return str(len(value)).encode() + b":" + value
+    if isinstance(value, list):
+        return b"l" + b"".join(map(bencode, value)) + b"e"
+    return b"d" + b"".join(bencode(k) + bencode(value[k]) for k in sorted(value)) + b"e"
+
+
+def receive(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        part = sock.recv(size - len(data))
+        if not part:
+            raise EOFError
+        data.extend(part)
+    return bytes(data)
+
+
+class Seed(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, data, piece_length, info_hash):
+        self.data = data
+        self.piece_length = piece_length
+        self.info_hash = info_hash
+        self.requests = []
+        super().__init__(("127.0.0.1", 0), Peer)
+
+
+class Peer(socketserver.BaseRequestHandler):
+    def handle(self):
+        sock = self.request
+        sock.settimeout(30)
+        try:
+            hello = receive(sock, 68)
+            assert hello[:20] == b"\x13BitTorrent protocol" and hello[28:48] == self.server.info_hash
+            sock.sendall(b"\x13BitTorrent protocol" + bytes(8) + self.server.info_hash + b"-TEST00-012345678901")
+            count = math.ceil(len(self.server.data) / self.server.piece_length)
+            bits = bytearray([255] * math.ceil(count / 8))
+            if count % 8:
+                bits[-1] &= 0xff << (8 - count % 8)
+            sock.sendall(struct.pack(">I", len(bits) + 1) + b"\x05" + bits)
+            sock.sendall(b"\x00\x00\x00\x01\x01")  # unchoke
+            while True:
+                size = struct.unpack(">I", receive(sock, 4))[0]
+                if not size:
+                    continue
+                assert size <= 1024 * 1024
+                message = receive(sock, size)
+                if message[0] == 6:
+                    index, begin, length = struct.unpack(">III", message[1:])
+                    assert length <= 128 * 1024 and begin + length <= self.server.piece_length
+                    offset = index * self.server.piece_length + begin
+                    block = self.server.data[offset:offset + length]
+                    assert len(block) == length
+                    self.server.requests.append((index, begin, length))
+                    sock.sendall(struct.pack(">IBII", len(block) + 9, 7, index, begin) + block)
+        except (EOFError, ConnectionError, TimeoutError, OSError):
+            pass
+
+
+class Tracker(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.announces += 1
+        peer = socket.inet_aton("127.0.0.1") + struct.pack(">H", self.server.peer_port)
+        body = bencode({b"interval": 60, b"peers": peer})
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def fixture(root):
+    videos = []
+    for color in ("0x503020", "0x203040"):
+        path = root / (str(len(videos)) + ".mkv")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                        f"color=c={color}:size=640x360:rate=24:duration=60", "-an",
+                        "-c:v", "libx264", "-preset", "ultrafast", str(path)], check=True)
+        videos.append(path.read_bytes())
+    piece_length = 16384
+    padding = bytes((-sum(map(len, videos))) % piece_length)
+    subtitle = b"1\n00:00:00,000 --> 00:00:58,000\nTorrent subtitle caption\n"
+    data = b"".join(videos) + padding + subtitle
+    sub_piece = (len(data) - len(subtitle)) // piece_length
+    files = [(videos[0], ["first", "movie.mkv"]), (videos[1], ["second", "movie.mkv"])]
+    if padding:
+        files.append((padding, ["padding.dat"]))
+    files.append((subtitle, ["subtitles", "custom.srt"]))
+    info = {b"name": b"fixture", b"private": 1, b"piece length": piece_length,
+            b"pieces": b"".join(hashlib.sha1(data[i:i + piece_length]).digest()
+                                 for i in range(0, len(data), piece_length)),
+            b"files": [{b"length": len(content), b"path": path} for content, path in files]}
+    info_hash = hashlib.sha1(bencode(info)).digest()
+    seed = Seed(data, piece_length, info_hash)
+    tracker = ThreadingHTTPServer(("127.0.0.1", 0), Tracker)
+    tracker.peer_port = seed.server_address[1]
+    tracker.announces = 0
+    torrent = root / "fixture.torrent"
+    torrent.write_bytes(bencode({b"announce": f"http://127.0.0.1:{tracker.server_port}/announce", b"info": info}))
+    for server in (seed, tracker):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    return torrent, seed, tracker, sub_piece
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="redux-torrent-") as temp:
+        root = Path(temp)
+        torrent, seed, tracker, sub_piece = fixture(root)
+        app = root / "app"
+        app.mkdir()
+        exe = app / "MPC-REDUX.exe"
+        shutil.copy2(ROOT / "target/player/MPC-REDUX.exe", exe)
+        (app / "MPC-REDUX.ini").write_text(
+            "; MPC-BE\n[Audio]\nMute=1\n[Settings]\n"
+            f"SnapShotPath={app}\\\nSnapShotExt=.png\nSnapShotSubtitles=1\nShowOSD=0\n"
+            "EnableSubtitles=1\nKeepHistory=0\n[Video]\nVideoRenderer=5\n"
+            '[Commands2]\nCommandMod0=1001 3 7b "" 5 0 0 0\n'
+            'CommandMod1=956 3 7a "" 5 0 0 0\n', encoding="utf-16")
+        env = dict(os.environ, TEMP=str(root), TMP=str(root), LOCALAPPDATA=str(root))
+        proc = subprocess.Popen([str(exe), "/new", str(torrent)], cwd=app, env=env)
+        try:
+            def find(cls, title=""):
+                assert proc.poll() is None, f"Player exited: {proc.returncode}"
+                return next((h for h, c, t in windows(proc.pid) if c == cls and title in t), None)
+
+            ui = wait_for(lambda: find("Zed::Window"), 30)
+            time.sleep(3)  # Metadata populates the two-row video chooser.
+            def click(dx, dy):
+                width, height = dimensions(ui)
+                scale = USER.GetDpiForWindow(ui) / 96
+                point = int(width / 2 + dx * scale) | (int(height / 2 + dy * scale) << 16)
+                for msg in (0x200, 0x201, 0x202):
+                    USER.PostMessageW(ui, msg, int(msg == 0x201), point)
+                    time.sleep(.1)
+
+            def key(code):
+                USER.PostMessageW(ui, 0x100, code, 1)
+                USER.PostMessageW(ui, 0x101, code, 0xc0000001)
+
+            def snapshot(name):
+                key(0x74)
+                path = wait_for(lambda: next(app.glob("*_snapshot_*.png"), None), 20)
+                def complete():
+                    try:
+                        return path.read_bytes().endswith(b"IEND\xaeB\x60\x82")
+                    except PermissionError:
+                        return False
+                wait_for(complete)
+                path.rename(app / (name + ".png"))
+                return subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", str(app / (name + ".png")),
+                                                "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+
+            click(0, 40)  # second video in the centered chooser
+            wait_for(lambda: find("Zed::Window", "second/movie.mkv"), 60)
+            frame = wait_for(lambda: find("MPC-BE"), 30)
+            time.sleep(2)
+            USER.PostMessageW(frame, 0x111, 888, 0)
+            time.sleep(.5)
+            before = snapshot("before")
+            assert not any(index == sub_piece for index, _, _ in seed.requests), (
+                "Subtitle piece was downloaded before it was selected")
+            key(0x7b)  # GPUI subtitles chooser
+            time.sleep(.7)
+            click(0, 8)  # torrent subtitle row after Off and the section heading
+            wait_for(lambda: any(index == sub_piece for index, _, _ in seed.requests), 30)
+            time.sleep(1)
+            loaded = snapshot("loaded")
+            assert loaded != before, "Torrent subtitle did not change the frame"
+            key(0x7a)
+            time.sleep(.5)
+            assert snapshot("off") == before, "Disabling subtitles did not restore the original frame"
+            assert tracker.announces and seed.requests
+            USER.PostMessageW(ui, 0x10, 0, 0)
+            assert proc.wait(15) == 0
+            print("Local torrent: selected second video, downloaded subtitle piece, and verified caption pixels")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait()
+            for server in (tracker, seed):
+                server.shutdown()
+                server.server_close()
+
+
+if __name__ == "__main__":
+    main()
