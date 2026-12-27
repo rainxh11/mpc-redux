@@ -1,0 +1,213 @@
+#include "stdafx.h"
+#include "MainFrm.h"
+#include "catalog.h"
+#include "PPageFormats.h"
+#include "PPageInternalFilters.h"
+#include "PPageExternalFilters.h"
+#include "FakeFilterMapper2.h"
+#include "FGFilter.h"
+#include "ComPropertySheet.h"
+#include "DSUtil/DSUtil.h"
+#include "DSUtil/SysVersion.h"
+#include "filters/parser/AviSplitter/AviSplitter.h"
+#include "filters/parser/MpegSplitter/MpegSplitter.h"
+#include "filters/parser/MatroskaSplitter/MatroskaSplitter.h"
+#include "filters/reader/CDDAReader/CDDAReader.h"
+#include "filters/reader/VTSReader/VTSReader.h"
+#include "filters/transform/MPCVideoDec/MPCVideoDec.h"
+#include "filters/transform/DVDVideoDecoder/MpcDvdVideoDecoder.h"
+#include "filters/transform/MpaDecFilter/MpaDecFilter.h"
+#include <dmoreg.h>
+#include <moreuuids.h>
+#ifdef _WIN64
+#define CANOPY_PROGID L"mpc-be64"
+#else
+#define CANOPY_PROGID L"mpc-be"
+#endif
+
+namespace {
+CString guidText(const GUID& g) { wchar_t b[40] = {}; StringFromGUID2(g, b, _countof(b)); return b; }
+CString filterName(const FilterOverride& f) { return f.name.IsEmpty() ? CString(f.dispname) : f.name; }
+using Filters = std::list<std::unique_ptr<FilterOverride>>;
+Filters::iterator findFilter(Filters& fs, const FilterOverride* f) {
+ return std::find_if(fs.begin(), fs.end(), [f](const auto& p) { return p.get() == f; });
+}
+CString stale() { return L"The filter has changed; reopen this setting."; }
+CString internalProperties(CUnknown* (WINAPI *create)(LPUNKNOWN,HRESULT*), CWnd* owner) {
+ HRESULT hr; CUnknown* object=create(nullptr,&hr); if (!object) return L"Unable to create this filter.";
+ CComPtr<IUnknown> unknown=(IUnknown*)(INonDelegatingUnknown*)object;
+ if (FAILED(hr)) return L"Unable to create this filter.";
+ CComQIPtr<ISpecifyPropertyPages> pages=unknown.p; if (!pages) return L"This filter does not expose property pages.";
+ CComPropertySheet sheet(L"Filter properties",owner); if (!sheet.AddPages(pages)) return L"This filter does not expose property pages.";
+ sheet.DoModal(); return CString();
+}
+CString associate(CMediaFormatCategory& category, bool on, CAppSettings& s) {
+ if (on && !CPPageFormats::RegisterApp()) return L"Could not register the application. Administrator privileges may be required.";
+ CString exts = category.GetExtsWithPeriod(); int pos = 0; bool ok = true;
+ for (CString ext = exts.Tokenize(L" ", pos); !ext.IsEmpty(); ext = exts.Tokenize(L" ", pos)) {
+  if (on) ok = CPPageFormats::RegisterExt(ext, category.GetDescription(), category.GetFileType(), s.bSetContextFiles, s.bAssociatedWithIcons) && ok;
+  else ok = CPPageFormats::UnRegisterExt(ext) && ok;
+ }
+ SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+ return ok ? CString() : CString(L"Some file associations could not be changed. Administrator privileges may be required.");
+}
+bool associated(const CMediaFormatCategory& category) {
+ CString exts = category.GetExtsWithPeriod(); int pos = 0; bool found = false;
+ for (CString ext = exts.Tokenize(L" ", pos); !ext.IsEmpty(); ext = exts.Tokenize(L" ", pos)) {
+  found = true; if (!CPPageFormats::IsRegistered(ext)) return false;
+ }
+ return found;
+}
+CString changeExtensions(CMediaFormatCategory& category, CString value, CAppSettings& settings) {
+ CMediaFormatCategory old=category; bool wasAssociated=associated(old); category.SetExts(value);
+ bool ok=true; CString oldExts=old.GetExtsWithPeriod(); int pos=0;
+ for (CString ext=oldExts.Tokenize(L" ",pos); !ext.IsEmpty(); ext=oldExts.Tokenize(L" ",pos))
+  if (!category.FindExt(ext) && CPPageFormats::IsRegistered(ext)) ok=CPPageFormats::UnRegisterExt(ext) && ok;
+ if (wasAssociated) {
+  CString exts=category.GetExtsWithPeriod(); pos=0;
+  for (CString ext=exts.Tokenize(L" ",pos); !ext.IsEmpty(); ext=exts.Tokenize(L" ",pos))
+   if (!old.FindExt(ext)) ok=CPPageFormats::RegisterExt(ext,category.GetDescription(),category.GetFileType(),settings.bSetContextFiles,settings.bAssociatedWithIcons) && ok;
+ }
+ SHChangeNotify(SHCNE_ASSOCCHANGED,SHCNF_IDLIST,nullptr,nullptr);
+ return ok ? CString() : CString(L"Some file associations could not be updated. Administrator privileges may be required.");
+}
+CString prop(FilterOverride* f, CWnd* owner) {
+ CComPtr<IBaseFilter> bf;
+ if (f->type == FilterOverride::REGISTERED) { CStringW name; if (!CreateFilter(f->dispname, &bf, name)) return L"Unable to create this filter."; }
+ else if (FAILED(LoadExternalFilter(f->path, f->clsid, &bf))) return L"Unable to load this filter.";
+ CComQIPtr<ISpecifyPropertyPages> pages = bf.p;
+ if (!pages) return L"This filter does not expose property pages.";
+ CComPropertySheet sheet(filterName(*f), owner);
+ if (!sheet.AddPages(pages)) return L"This filter does not expose property pages.";
+ CComPtr<IFilterGraph> graph; if (SUCCEEDED(graph.CoCreateInstance(CLSID_FilterGraph))) graph->AddFilter(bf, L"");
+ sheet.DoModal(); return CString();
+}
+}
+
+void catalog_formats(Catalog& c) {
+ auto& s = c.s;
+ c.group = L"Formats";
+ for (size_t i = 0; i < s.m_Formats.size(); ++i) {
+  auto& fmt = s.m_Formats[i]; CString id; id.Format(L"formats.category.%zu", i);
+  c.group = L"Formats › " + fmt.GetDescription();
+  CString factory = i < c.defaults.m_Formats.size() ? c.defaults.m_Formats[i].GetExts() : fmt.GetBackupExts();
+  c.text(id + L".extensions", L"Extensions", fmt.GetExts(), factory, [&s, i](CString v) { return changeExtensions(s.m_Formats[i],v,s); });
+  c.action(id + L".reset", L"Restore default extensions", false, [&s, i]() { return changeExtensions(s.m_Formats[i],s.m_Formats[i].GetBackupExts(),s); });
+  c.toggle(id + L".association", L"Associate these extensions", associated(fmt), false, [&s, i](bool v) { return associate(s.m_Formats[i], v, s); });
+ }
+ c.group = L"Formats";
+ for (int mode = 0; mode < 4; ++mode) {
+  static const wchar_t* names[] = {L"Associate all formats",L"Associate video formats",L"Associate audio formats",L"Remove all associations"};
+  CString id; id.Format(L"formats.bulk.%d", mode);
+  c.action(id, names[mode], true, [&s, mode]() { CString error; for (auto& f : s.m_Formats) if (mode == 0 || mode == 3 || (mode == 1 && f.GetFileType() == TVideo) || (mode == 2 && f.GetFileType() == TAudio)) { CString e = associate(f, mode != 3, s); if (!e.IsEmpty()) error = e; } return error; });
+ }
+ c.toggle(L"formats.context.files",L"Show file context menu actions",s.bSetContextFiles,c.defaults.bSetContextFiles,[&s](bool v) { s.bSetContextFiles=v; return CString(); });
+ c.toggle(L"formats.context.directories",L"Show folder context menu actions",s.bSetContextDir,c.defaults.bSetContextDir,[&s](bool v) { s.bSetContextDir=v; return CString(); });
+ c.toggle(L"formats.icons",L"Use associated file icons",s.bAssociatedWithIcons,c.defaults.bAssociatedWithIcons,[&s](bool v) { s.bAssociatedWithIcons=v; return CString(); });
+ c.action(L"formats.apply_shell",L"Apply shell integration settings",true,[&s]() {
+  bool ok=true;
+  for (auto& fmt:s.m_Formats) if (associated(fmt) && !associate(fmt,true,s).IsEmpty()) ok=false;
+  CRegKey key;
+  if (CPPageFormats::ShellExtExists()) {
+   for (HKEY root : {HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE}) {
+    if (key.Create(root,shellExtKeyName)!=ERROR_SUCCESS) { ok=false; continue; }
+    key.SetStringValue(L"Play",ResStr(IDS_OPEN_WITH_MPC)); key.SetStringValue(L"Add",ResStr(IDS_ADD_TO_PLAYLIST));
+    key.SetDWORDValue(L"ShowFiles",s.bSetContextFiles); key.SetDWORDValue(L"ShowDir",s.bSetContextDir); key.SetDWORDValue(IDS_RS_MULTIINST,s.iMultipleInst); key.Close();
+   }
+   CPPageFormats::UnRegisterShellExt(ShellExt); if (SysVersion::IsW64()) CPPageFormats::UnRegisterShellExt(ShellExt64);
+   ok=CPPageFormats::RegisterShellExt(ShellExt) && ok; if (SysVersion::IsW64()) ok=CPPageFormats::RegisterShellExt(ShellExt64) && ok;
+  } else if (s.bSetContextDir) {
+   if (key.Create(HKEY_CLASSES_ROOT,L"Directory\\shell\\" CANOPY_PROGID L".enqueue")==ERROR_SUCCESS) { key.SetStringValue(nullptr,ResStr(IDS_ADD_TO_PLAYLIST)); key.SetStringValue(L"Icon",L"\""+GetProgramPath()+L"\",0"); key.Close(); } else ok=false;
+   if (key.Create(HKEY_CLASSES_ROOT,L"Directory\\shell\\" CANOPY_PROGID L".enqueue\\command")==ERROR_SUCCESS) { key.SetStringValue(nullptr,CPPageFormats::GetEnqueueCommand()); key.Close(); } else ok=false;
+   if (key.Create(HKEY_CLASSES_ROOT,L"Directory\\shell\\" CANOPY_PROGID L".play")==ERROR_SUCCESS) { key.SetStringValue(nullptr,ResStr(IDS_OPEN_WITH_MPC)); key.SetStringValue(L"Icon",L"\""+GetProgramPath()+L"\",0"); key.Close(); } else ok=false;
+   if (key.Create(HKEY_CLASSES_ROOT,L"Directory\\shell\\" CANOPY_PROGID L".play\\command")==ERROR_SUCCESS) { key.SetStringValue(nullptr,CPPageFormats::GetOpenCommand()); key.Close(); } else ok=false;
+  } else { key.Attach(HKEY_CLASSES_ROOT); key.RecurseDeleteKey(L"Directory\\shell\\" CANOPY_PROGID L".enqueue"); key.RecurseDeleteKey(L"Directory\\shell\\" CANOPY_PROGID L".play"); key.Detach(); }
+  SHChangeNotify(SHCNE_ASSOCCHANGED,SHCNF_IDLIST,nullptr,nullptr);
+  return ok ? CString() : CString(L"Some shell settings could not be applied. Administrator privileges may be required.");
+ });
+ const CPPageFormats::autoplay_t autoplay[] = {CPPageFormats::AP_VIDEO,CPPageFormats::AP_MUSIC,CPPageFormats::AP_AUDIOCD,CPPageFormats::AP_DVDMOVIE};
+ const wchar_t* autoplayNames[] = {L"Autoplay video",L"Autoplay music",L"Autoplay audio CDs",L"Autoplay DVD and Blu-ray movies"};
+ for (int i=0;i<4;++i) { auto kind=autoplay[i]; CString id; id.Format(L"formats.autoplay.%d",i);
+  c.toggle(id,autoplayNames[i],CPPageFormats::IsAutoPlayRegistered(kind),false,[kind](bool v) { CPPageFormats::AddAutoPlayToRegistry(kind,v); if(kind==CPPageFormats::AP_DVDMOVIE) CPPageFormats::AddAutoPlayToRegistry(CPPageFormats::AP_BDMOVIE,v); return CPPageFormats::IsAutoPlayRegistered(kind)==v ? CString() : CString(L"Unable to change autoplay registration."); });
+ }
+ c.group = L"Internal filters";
+ struct Internal { const wchar_t* id; const wchar_t* name; CUnknown* (WINAPI *fn)(LPUNKNOWN,HRESULT*); };
+ static const Internal internal[] = {
+  {L"avi",L"AVI splitter properties",CreateInstance<CAviSplitterFilter>}, {L"mpeg",L"MPEG splitter properties",CreateInstance<CMpegSplitterFilter>},
+  {L"matroska",L"Matroska splitter properties",CreateInstance<CMatroskaSplitterFilter>}, {L"cdda",L"Audio CD reader properties",CreateInstance<CCDDAReader>},
+  {L"vts",L"DVD title set reader properties",CreateInstance<CVTSReader>}, {L"video",L"Video decoder properties",CreateInstance<CMPCVideoDecFilter>},
+  {L"mpeg2",L"MPEG-2 decoder properties",CreateInstance<CMpeg2DecFilter>}, {L"audio",L"Audio decoder properties",CreateInstance<CMpaDecFilter>}
+ };
+ for (const auto& entry : internal) c.action(CString(L"formats.internal.") + entry.id, entry.name, false, [fn=entry.fn,owner=c.frame]() { return internalProperties(fn,owner); });
+ c.group = L"External filters";
+ c.action(L"formats.external.add_file", L"Add filters from file", false, [&s, owner=c.frame]() {
+  CFileDialog dlg(TRUE, nullptr, nullptr, OFN_EXPLORER|OFN_ENABLESIZING|OFN_HIDEREADONLY|OFN_NOCHANGEDIR, L"DirectShow filters (*.ax;*.dll)|*.ax;*.dll||", owner);
+  dlg.m_ofn.lpstrInitialDir = s.strLastOpenFilterDir;
+  if (dlg.DoModal() != IDOK) return CString();
+  CString path = dlg.GetPathName(); CFilterMapper2 mapper(false); mapper.Register(path);
+  if (mapper.m_filters.empty()) return CString(L"No DirectShow filters were found in this file.");
+  for (const auto& f : mapper.m_filters) if (IsSupportedExternalVideoRenderer(f->clsid)) return CString(L"Select video renderers in Video settings.");
+  s.strLastOpenFilterDir = GetAddSlash(GetFolderPath(path)); s.m_ExternalFilters.splice(s.m_ExternalFilters.end(), mapper.m_filters); return CString();
+ });
+ // Each registered filter is selectable directly, without opening the old filter chooser.
+ struct Registered { CString name; CStringW display; };
+ std::vector<Registered> registered;
+ const CLSID categories[] = { CLSID_LegacyAmFilterCategory, DMOCATEGORY_VIDEO_EFFECT, DMOCATEGORY_AUDIO_EFFECT };
+ CComPtr<ICreateDevEnum> devices;
+ if (SUCCEEDED(devices.CoCreateInstance(CLSID_SystemDeviceEnum))) for (const auto& category : categories) {
+  CComPtr<IEnumMoniker> enumerator; if (devices->CreateClassEnumerator(category, &enumerator, 0) != S_OK) continue;
+  CComPtr<IMoniker> moniker;
+  while (enumerator->Next(1, &moniker, nullptr) == S_OK) { CFGFilterRegistry fg(moniker); if (!fg.GetName().IsEmpty() && !IsSupportedExternalVideoRenderer(fg.GetCLSID())) registered.push_back({fg.GetName(), fg.GetDisplayName()}); moniker.Release(); }
+ }
+ if (!registered.empty()) {
+  Catalog::Labels labels = {L"Choose a registered filter"}; for (const auto& f : registered) labels.push_back(f.name);
+  c.choice(L"formats.external.add_registered", L"Add registered filter", 0, 0, labels, [&s, registered](int i) { if (i <= 0 || static_cast<size_t>(i) > registered.size()) return CString(); CFGFilterRegistry fg(registered[i-1].display); if (fg.GetName().IsEmpty()) return CString(L"The filter is no longer available."); auto f = std::make_unique<FilterOverride>(); f->type=FilterOverride::REGISTERED; f->name=fg.GetName(); f->dispname=fg.GetDisplayName(); f->clsid=fg.GetCLSID(); f->guids=fg.GetTypes(); f->dwMerit=fg.GetMeritForDirectShow(); f->iLoadType=FilterOverride::MERIT; s.m_ExternalFilters.emplace_back(std::move(f)); return CString(); });
+ }
+ size_t index = 0;
+ for (const auto& item : s.m_ExternalFilters) {
+  FilterOverride* f = item.get(); CString id; id.Format(L"formats.external.%zu", index++); c.group = L"External filters › " + filterName(*f);
+  auto exists = [&s,f]() { return findFilter(s.m_ExternalFilters,f) != s.m_ExternalFilters.end(); };
+  c.toggle(id+L".enabled",L"Enabled",!f->fDisabled,true,[exists,f](bool v) { if (!exists()) return stale(); f->fDisabled=!v; return CString(); });
+  Catalog::Labels loads = {L"Prefer",L"Block",L"Use merit"};
+  c.choice(id+L".load",L"Loading behavior",f->iLoadType,FilterOverride::PREFERRED,loads,[exists,f](int v) { if (!exists()) return stale(); if (v == FilterOverride::BLOCK && f->type == FilterOverride::EXTERNAL) return CString(L"External file filters cannot be blocked."); f->iLoadType=v; return CString(); });
+  CString merit; merit.Format(L"%08X",f->dwMerit);
+  c.text(id+L".merit",L"Merit (hexadecimal)",merit,merit,[exists,f](CString v) { if (!exists()) return stale(); v.Trim(); if (v.IsEmpty() || v.GetLength()>8 || v.SpanIncluding(L"0123456789abcdefABCDEF").GetLength()!=v.GetLength()) return CString(L"Enter up to eight hexadecimal digits."); f->dwMerit=wcstoul(v,nullptr,16); return CString(); });
+  c.action(id+L".properties",L"Filter properties",false,[exists,f,owner=c.frame]() { return exists() ? prop(f,owner) : stale(); });
+  c.action(id+L".remove",L"Remove filter",true,[&s,f]() { auto it=findFilter(s.m_ExternalFilters,f); if (it==s.m_ExternalFilters.end()) return stale(); s.m_ExternalFilters.erase(it); return CString(); });
+  c.action(id+L".up",L"Move up",false,[&s,f]() { auto& fs=s.m_ExternalFilters; auto it=findFilter(fs,f); if(it==fs.end()) return stale(); if(it!=fs.begin()) fs.splice(std::prev(it),fs,it); return CString(); });
+  c.action(id+L".down",L"Move down",false,[&s,f]() { auto& fs=s.m_ExternalFilters; auto it=findFilter(fs,f); if(it==fs.end()) return stale(); auto next=std::next(it); if(next!=fs.end()) fs.splice(std::next(next),fs,it); return CString(); });
+  c.action(id+L".reset_types",L"Reset media types",false,[exists,f]() { if(!exists()) return stale(); if(f->type==FilterOverride::REGISTERED) { CFGFilterRegistry fg(f->dispname); if(fg.GetName().IsEmpty()) return CString(L"Filter is unavailable."); f->guids=fg.GetTypes(); } else { CFilterMapper2 mapper(false); mapper.Register(f->path); for(const auto& p:mapper.m_filters) if(p->clsid==f->clsid) { f->guids=p->guids; return CString(); } return CString(L"Filter is unavailable."); } return CString(); });
+  CString types; for (const auto& g : f->guids) { if(!types.IsEmpty()) types += L" "; types += guidText(g); }
+  c.text(id+L".types",L"Media type GUID pairs",types,types,[exists,f](CString v) { if(!exists()) return stale(); std::list<GUID> parsed; int pos=0; for(CString part=v.Tokenize(L" ,;\r\n\t",pos); !part.IsEmpty(); part=v.Tokenize(L" ,;\r\n\t",pos)) { GUID g; if(FAILED(CLSIDFromString(part,&g))) return CString(L"Enter valid GUIDs in major type and subtype pairs."); parsed.push_back(g); } if(parsed.size()%2) return CString(L"Enter one subtype for each major type."); f->guids=std::move(parsed); return CString(); });
+ }
+ c.group = L"Filter priority";
+ struct Priority { const wchar_t* key; const wchar_t* label; const GUID* subtype; bool network; };
+ const Priority priorities[] = {
+  {L"http",L"HTTP",nullptr,true}, {L"udp",L"UDP",nullptr,true}, {L"avi",L"AVI",&MEDIASUBTYPE_Avi,false},
+  {L"mkv",L"Matroska",&MEDIASUBTYPE_Matroska,false}, {L"mpegts",L"MPEG transport stream",&MEDIASUBTYPE_MPEG2_TRANSPORT,false},
+  {L"mpeg",L"MPEG",&MEDIASUBTYPE_MPEG2_PROGRAM,false}, {L"mp4",L"MP4",&MEDIASUBTYPE_MP4,false},
+  {L"flv",L"FLV",&MEDIASUBTYPE_FLV,false}, {L"wmv",L"Windows Media",&MEDIASUBTYPE_Asf,false}
+ };
+ for (const auto& p : priorities) {
+  Catalog::Labels labels={L"Default"}; std::vector<CLSID> ids={CLSID_NULL};
+  for (const auto& f : s.m_ExternalFilters) {
+   if (f->iLoadType==FilterOverride::BLOCK || f->fTemporary) continue;
+   CString name;
+   if (f->type==FilterOverride::REGISTERED) name=CFGFilterRegistry(f->dispname).GetName();
+   else if (::PathFileExistsW(MakeFullPath(f->path))) name=f->name;
+   if (name.IsEmpty()) continue;
+   bool source=f->guids.empty(), match=source;
+   for (auto it=f->guids.begin(); it!=f->guids.end();) {
+    GUID major=*it++; if(it==f->guids.end()) break; GUID sub=*it++;
+    if (!p.network && major==MEDIATYPE_Stream && (sub==MEDIASUBTYPE_NULL || sub==*p.subtype ||
+        ((CString(p.key)==L"mpeg" || CString(p.key)==L"mpegts") && (sub==MEDIASUBTYPE_MPEG1System || sub==MEDIASUBTYPE_MPEG2_PROGRAM || sub==MEDIASUBTYPE_MPEG2_TRANSPORT || sub==MEDIASUBTYPE_MPEG2_PVA)))) match=true;
+   }
+   if ((p.network && !source) || !match) continue;
+   labels.push_back(name); ids.push_back(f->clsid);
+  }
+  CString key=p.key; CLSID current=s.FiltersPriority.values[key]; int selected=0;
+  for (size_t i=1;i<ids.size();++i) if (ids[i]==current) { selected=static_cast<int>(i); break; }
+  if (selected==0 && current!=CLSID_NULL) { selected=static_cast<int>(ids.size()); ids.push_back(current); labels.push_back(L"Unavailable filter " + guidText(current)); }
+  c.choice(CString(L"formats.priority.")+key,p.label,selected,0,labels,[&s,key,ids](int i) { if(i<0 || static_cast<size_t>(i)>=ids.size()) return CString(L"Invalid filter selection."); s.FiltersPriority.values[key]=ids[i]; return CString(); });
+ }
+}
