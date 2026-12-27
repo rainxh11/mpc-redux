@@ -15,7 +15,7 @@ function Write-OverlayFile($name, $value) {
 }
 & "$PSScriptRoot/identity.ps1" -Root $root -App $app -Original $original
 $catalog = @(Get-ChildItem "$root/native/catalog*.cpp" -File | ForEach-Object { $_.Name })
-$adapters = @('resync.cpp','capture.cpp','shaders.cpp')
+$adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp')
 foreach ($name in @('host.cpp','bridge.h','bridge.cpp','options.h','options.cpp','catalog.h') + $catalog + $adapters) {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
 }
@@ -46,7 +46,15 @@ $bar = $bar -replace '(void CPlayerSubresyncBar::(?:ResetSubtitle|UpdatePreview)
 $bar = $bar.Replace('m_sts.Empty();','m_sts.Empty(); m_subtimes.clear();')
 $bar = $bar -replace '(bool CPlayerSubresyncBar::ShiftSubtitle\([^\r\n]*\)\s*\{)', '$1 if (nItem < 0 || size_t(nItem) >= m_sts.GetCount()) return false;'
 Write-OverlayFile 'PlayerSubresyncBar.cpp' $bar
+# Reuse the graph metadata collectors without creating the MFC property sheet.
+foreach ($page in 'PPageFileInfoDetails','PPageFileInfoClip','PPageFileInfoRes') {
+    $header = [IO.File]::ReadAllText("$original/$page.h")
+    $macro = "DECLARE_DYNAMIC(C$page)"
+    if (!$header.Contains($macro)) { throw "Unexpected metadata collector: $page" }
+    Write-OverlayFile "$page.h" ($header.Replace($macro, "$macro`n    friend struct CanopyFileInfo;"))
+}
 $header = [IO.File]::ReadAllText("$original/MainFrm.h")
+$header = $header.Replace('DECLARE_DYNAMIC(CMainFrame)', 'DECLARE_DYNAMIC(CMainFrame) friend struct CanopyFileInfo; friend struct CanopyLibrary;')
 Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge; friend struct CanopyCues; friend struct CanopyShaders; friend struct CanopyCapture; friend struct CatalogGeneral; friend void catalog_general(struct Catalog&); friend struct CatalogAV; friend void catalog_av(struct Catalog&); friend void catalog_network(struct Catalog&);')
 $header = [IO.File]::ReadAllText("$original/mplayerc.h")
 Write-OverlayFile 'mplayerc.h' ($header.Replace('virtual BOOL InitInstance();','virtual BOOL InitInstance(); virtual int Run() override;'))
@@ -122,6 +130,35 @@ void CMainFrame::ShowOptions(int idPage)
 }
 '@
 if ($main.Contains('CPPageSheet options(')) { throw 'Unexpected legacy options entry point' }
+# The native command map also receives WM_COMMAND, web and remote inputs.
+# Use the same GPUI path as the configurable keyboard table.
+$routes = @{
+    OnFileProperties = 'ID_FILE_PROPERTIES'
+    OnMenuRecentFiles = 'ID_MENU_RECENT_FILES'
+    OnMenuFavorites = 'ID_MENU_FAVORITES'
+    OnFavoritesAdd = 'ID_FAVORITES_ADD'
+    OnFavoritesOrganize = 'ID_FAVORITES_ORGANIZE'
+    OnShowHistory = 'ID_SHOW_HISTORY'
+}
+foreach ($route in $routes.GetEnumerator()) {
+    $signature = "void CMainFrame::$($route.Key)()"
+    $pattern = '(?s)' + [regex]::Escape($signature) + '\s*\{.*?\r?\n\}'
+    if ($main -notmatch $pattern) { throw "Missing command handler $signature" }
+    $main = $main -replace $pattern, "$signature { extern BOOL canopy_queue(UINT); canopy_queue($($route.Value)); }"
+}
+# Do not persist the private HTTP endpoints used by downloads and archives.
+$main = $main.Replace('void CMainFrame::OnFavoritesQuickAdd()', "#include ""session_library.inc""`nvoid CMainFrame::OnFavoritesQuickAdd()")
+$main = $main.Replace('AddFavorite(true, false);','if (CanopyLibrary::supported(this)) AddFavorite(true, false);')
+$main = $main -replace '(?s)if \(bShowDialog\) \{\s*CFavoriteAddDlg dlg.*?\} else \{\s*sesInfo.Title = descList.front\(\);\s*\}', 'if (bShowDialog || descList.empty()) { canopy_queue(ID_FAVORITES_ADD); return; } sesInfo.Title = descList.front();'
+$main = $main -replace 'if \(s.bKeepHistory\) \{(\s*// read file position from history)', 'if (s.bKeepHistory && !CanopyLibrary::private_url(m_SessionInfo.Path)) {$1'
+$main = $main -replace '(void CMainFrame::SaveHistory\(\)\s*\{)', '$1 if (CanopyLibrary::private_url(m_SessionInfo.Path)) return;'
+# Preserve the selected item when MediaInfo is requested from the backing playlist.
+$playlist = [IO.File]::ReadAllText("$original/PlayerPlaylistBar.cpp")
+$playlist = $playlist.Replace('CString sCurrentPath;', 'CString sCurrentPath; UINT canopyItem = 0;')
+$playlist = $playlist.Replace('sCurrentPath = pli.m_fi.GetPath();','sCurrentPath = pli.m_fi.GetPath(); canopyItem = pli.m_id;')
+$playlist = $playlist -replace '(?s)case M_MEDIAINFO:\s*\{.*?\}\s*break;', 'case M_MEDIAINFO: { extern BOOL canopy_queue(UINT); if (canopyItem < 0x40000000) canopy_queue(0x40000000 | canopyItem); } break;'
+Write-OverlayFile 'PlayerPlaylistBar.cpp' $playlist
+Write-OverlayFile 'session_library.inc' ([IO.File]::ReadAllText("$root/native/session_library.inc"))
 Write-OverlayFile 'MainFrm.cpp' $main
 # Keep the original status messages below the GPUI title.
 $osd = [IO.File]::ReadAllText("$original/OSD.cpp")

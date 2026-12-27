@@ -710,7 +710,7 @@ impl Properties {
             (!selection.is_empty()).then_some((
                 selection,
                 HighlightStyle {
-                    background_color: Some(rgb(t.accent).opacity(0.32)),
+                    background_color: Some(rgb(t.accent).opacity(0.32).into()),
                     ..Default::default()
                 },
             )),
@@ -764,7 +764,7 @@ impl Properties {
     }
 }
 
-fn button(id: &'static str, label: &'static str, t: &Theme) -> Stateful<Div> {
+pub(super) fn button(id: &'static str, label: &'static str, t: &Theme) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)

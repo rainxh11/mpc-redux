@@ -28,7 +28,7 @@ mod icons {
 
     #[test]
     fn all_controls_have_embedded_single_color_vectors() {
-        for name in "play pause replay previous next back-10 forward-10 volume mute subtitles settings fullscreen exit-fullscreen more minimize maximize restore close appearance video chapters keyboard advanced check search chevron-down reset warning folder magnet download link off plus about playlist resync capture shaders goto".split_whitespace() {
+        for name in "play pause replay previous next back-10 forward-10 volume mute subtitles settings fullscreen exit-fullscreen more minimize maximize restore close appearance video chapters keyboard advanced check search chevron-down reset warning folder magnet download link off plus about playlist resync capture shaders goto properties history favorite trash arrow-up arrow-down edit".split_whitespace() {
             let path = format!("icons/{name}.svg");
             assert!(Assets.load(&path).unwrap().is_some(), "missing {path}");
         }

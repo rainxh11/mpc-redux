@@ -2,7 +2,7 @@ use crate::{
     APP_NAME,
     assets::Assets,
     backend::{Backend, State},
-    media,
+    file_info, media,
 };
 use gpui::{prelude::*, *};
 use mpc_preferences::{self as prefs, Change, Input, Page, Store, Theme, TrackKind};
@@ -18,10 +18,16 @@ use std::{
 mod about;
 #[path = "capture.rs"]
 mod capture;
+#[path = "library.rs"]
+mod library;
 #[path = "panels.rs"]
 mod panels;
+#[path = "properties.rs"]
+mod properties;
 #[path = "resync.rs"]
 mod resync;
+#[path = "sessions.rs"]
+mod sessions;
 #[path = "shaders.rs"]
 mod shaders;
 
@@ -67,6 +73,8 @@ enum Command {
     Track(TrackKind, i32),
     Page(Page),
     About,
+    Properties(Option<u32>),
+    Library(sessions::Tab),
     Resync,
     Capture,
     Shaders,
@@ -239,7 +247,7 @@ impl Player {
                     self.load_sub(path);
                 }
             } else if !subtitles.is_empty() {
-                self.subtitle_notice("Open a video before loading subtitles.".into());
+                self.show_notice("Open a video before loading subtitles.".into());
             }
             return;
         };
@@ -419,7 +427,7 @@ impl Player {
             }
             Event::SubtitleFailed { id, message } if self.subtitle_job == Some(id) => {
                 self.stop_subtitle_job();
-                self.subtitle_notice(format!("Could not download subtitles. {message}"));
+                self.show_notice(format!("Could not download subtitles. {message}"));
             }
             Event::Error { message } => {
                 self.pending_subtitles.clear();
@@ -449,7 +457,7 @@ impl Player {
             self.message.clear();
         }
     }
-    fn subtitle_notice(&mut self, message: String) {
+    fn show_notice(&mut self, message: String) {
         self.wake();
         self.notice = Some((message, Instant::now() + Duration::from_secs(6)));
     }
@@ -457,7 +465,7 @@ impl Player {
         self.stop_subtitle_job();
         let path = media::subtitle_path(&path);
         if !self.services.engine.subtitle(&path.to_string_lossy()) {
-            self.subtitle_notice(format!(
+            self.show_notice(format!(
                 "Could not load subtitles from {}.",
                 path.file_name().unwrap_or_default().to_string_lossy()
             ));
@@ -763,6 +771,30 @@ impl Player {
     }
     fn native_command(&mut self, id: i32, w: &mut Window, cx: &mut Context<Self>) {
         let cmd = match id {
+            0x10003 => {
+                // The library already replaced the graph. Only retire the previous stream.
+                let path = self.services.engine.path();
+                self.selected = None;
+                self.replace_source(path.clone());
+                self.started(
+                    Path::new(&path)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    true,
+                );
+                return;
+            }
+            0x40000000..=0x7fffffff => Command::Properties(Some(id as u32 & 0x3fffffff)),
+            814 => Command::Properties(None),
+            936 | 937 => Command::Library(sessions::Tab::Files),
+            938 => Command::Library(sessions::Tab::Add),
+            1006 | 1018 => Command::Library(sessions::Tab::History),
+            975 if self.selected.is_some() => {
+                self.show_notice("Open the saved file to add this stream to Favorites.".into());
+                return;
+            }
             0x10002 => {
                 let paths = self.services.engine.take_drop();
                 self.show(Panel::None, w, cx);
@@ -920,6 +952,31 @@ impl Player {
                 w,
                 cx,
             ),
+            Command::Properties(id) => {
+                let info = match id {
+                    Some(id) if id != self.state.playlist_id => {
+                        file_info::Info::playlist(self.services.engine.item_path(id).into())
+                    }
+                    _ => file_info::current(
+                        &self.source,
+                        self.selected.map(|(_, size)| (self.title.as_str(), size)),
+                        self.saved.as_deref(),
+                    ),
+                };
+                if let Err(e) = info.and_then(|info| {
+                    properties::open(info, self.services.prefs.clone(), w, cx)
+                        .map_err(|e| e.to_string())
+                }) {
+                    self.show_notice(e);
+                }
+            }
+            Command::Library(tab) => {
+                if tab == sessions::Tab::Add && self.selected.is_some() {
+                    self.show_notice("Open the saved file to add this stream to Favorites.".into());
+                } else if let Err(e) = library::open(tab, self.services.prefs.clone(), w, cx) {
+                    self.show_notice(e.to_string());
+                }
+            }
             Command::About => about::open(self.services.prefs.clone(), w, cx),
             Command::GoTo => self.services.engine.command(893),
             Command::Jump => {

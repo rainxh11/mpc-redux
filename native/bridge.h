@@ -41,6 +41,7 @@ int32_t mpc_set_mute(int32_t muted);
 int32_t mpc_command(uint32_t command_id);
 int32_t mpc_get_snapshot(mpc_snapshot *snapshot);
 int32_t mpc_get_title(wchar_t *buffer, size_t capacity);
+int32_t mpc_item_path(uint32_t id, wchar_t *buffer, size_t capacity);
 int32_t mpc_get_path(wchar_t *buffer, size_t capacity);
 int32_t mpc_get_error(wchar_t *buffer, size_t capacity);
 int32_t mpc_chapter_count(void);

@@ -160,6 +160,16 @@ struct CanopyBridge {
             visitor(context, item.m_id, item.GetLabel(), item.GetLabel(1));
         }
     }
+    static int item_path(uint32_t id, wchar_t* path, size_t count) {
+        auto f = frame();
+        if (!f || f->m_wndPlaylistBar.m_pls.empty()) return 0;
+        auto& list = f->m_wndPlaylistBar.GetCurPlayList();
+        for (POSITION pos = list.GetHeadPosition(); pos;) {
+            auto& item = list.GetNext(pos);
+            if (item.m_id == id) return copy(item.m_fi.GetPath(), path, count);
+        }
+        return 0;
+    }
     static int play_item(uint32_t id) {
         auto f = frame();
         if (!f || f->m_eMediaLoadState == MLS_LOADING || f->m_eMediaLoadState == MLS_CLOSING) return 0;
@@ -507,6 +517,7 @@ int32_t mpc_set_mute(int32_t v) { return CanopyBridge::mute(v); }
 int32_t mpc_command(uint32_t id) { return CanopyBridge::command(id); }
 int32_t mpc_get_snapshot(mpc_snapshot* s) { return CanopyBridge::snapshot(s); }
 int32_t mpc_get_title(wchar_t* b, size_t n) { return CanopyBridge::title(b,n); }
+int32_t mpc_item_path(uint32_t id, wchar_t* b, size_t n) { return CanopyBridge::item_path(id,b,n); }
 int32_t mpc_get_path(wchar_t* b, size_t n) { return CanopyBridge::path(b,n); }
 int32_t mpc_get_error(wchar_t* b, size_t n) { return CanopyBridge::error(b,n); }
 int32_t mpc_chapter_count(void) { return CanopyBridge::chapters(); }

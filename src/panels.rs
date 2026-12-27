@@ -262,6 +262,34 @@ impl Player {
                     ]);
                 }
                 if self.panel == Panel::More {
+                    if self.state.load == 2 {
+                        rows.push((
+                            "properties",
+                            "File properties".into(),
+                            hint("814"),
+                            Command::Properties(None),
+                        ));
+                        if self.selected.is_none() {
+                            rows.push((
+                                "favorite",
+                                "Add favorite".into(),
+                                hint("938"),
+                                Command::Library(sessions::Tab::Add),
+                            ));
+                        }
+                    }
+                    rows.push((
+                        "history",
+                        "History".into(),
+                        hint("1018"),
+                        Command::Library(sessions::Tab::History),
+                    ));
+                    rows.push((
+                        "favorite",
+                        "Favorites".into(),
+                        hint("936"),
+                        Command::Library(sessions::Tab::Files),
+                    ));
                     if self.state.load == 2 && self.state.duration > 0 {
                         rows.push(("goto", "Go to position".into(), hint("893"), Command::GoTo));
                     }
@@ -575,6 +603,25 @@ impl Player {
                             })
                             .text_color(rgb(t.muted))
                             .child(info),
+                    )
+                    .when_some(
+                        match &cmd {
+                            Command::PlayItem(id) => Some(*id),
+                            _ => None,
+                        },
+                        |row, id| {
+                            let action = div()
+                                .id(("item-info", index))
+                                .p(px(4.))
+                                .rounded(px(4.))
+                                .hover(move |s| s.bg(hover))
+                                .child(icon("properties", t.muted, 16.))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.dispatch(Command::Properties(Some(id)), w, cx);
+                                }));
+                            row.child(choice_hint(action, "File properties".into(), t.scrim))
+                        },
                     )
                     .on_click(cx.listener(move |this, _, w, cx| {
                         cx.stop_propagation();

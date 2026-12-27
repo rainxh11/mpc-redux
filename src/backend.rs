@@ -62,6 +62,7 @@ unsafe extern "C" {
         visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, *const u16),
     );
     fn mpc_play_item(id: u32) -> i32;
+    fn mpc_item_path(id: u32, b: *mut u16, n: usize) -> i32;
     fn mpc_get_path(b: *mut u16, n: usize) -> i32;
     fn mpc_open(path: *const u16) -> i32;
     fn mpc_reset_bindings(ids: *const i32, count: usize) -> i32;
@@ -137,7 +138,7 @@ fn text(f: impl FnOnce(*mut u16, usize) -> i32) -> String {
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
-unsafe fn label(s: *const u16) -> String {
+pub(crate) unsafe fn label(s: *const u16) -> String {
     if s.is_null() {
         return String::new();
     }
@@ -294,6 +295,9 @@ impl Backend {
     }
     pub fn play_item(&self, id: u32) -> bool {
         unsafe { mpc_play_item(id) != 0 }
+    }
+    pub fn item_path(&self, id: u32) -> String {
+        text(|b, n| unsafe { mpc_item_path(id, b, n) })
     }
     pub fn path(&self) -> String {
         text(|b, n| unsafe { mpc_get_path(b, n) })
