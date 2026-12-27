@@ -3,6 +3,7 @@
 #include "bridge.h"
 #include "filters/switcher/AudioSwitcher/IAudioSwitcherFilter.h"
 #include "Subtitles/RTS.h"
+#include "SubPic/MemSubPic.h"
 #include "DSUtil/DSUtil.h"
 #include <moreuuids.h>
 #include <clsids.h>
@@ -247,6 +248,53 @@ struct CanopyBridge {
             f->subChangeNotifyThread.join();
         }
     }
+    static int subtitle_sample(uint8_t* pixels, size_t size) {
+        constexpr int width = 800, height = 450;
+        constexpr size_t bytes = width * height * 4;
+        auto f = frame();
+        if (!f || !pixels || size != bytes) return 0;
+
+        // Use an independent cue with the player's actual STS style. The playback
+        // stream, renderer clock, selected track and delay are never changed.
+        CAutoLock lock(&f->m_csSubLock);
+        const auto& settings = AfxGetAppSettings();
+        CRenderedTextSubtitle cue(&f->m_csSubLock);
+        cue.m_dstScreenSize = DEFSCREENSIZE;
+        STSStyle style = settings.subdefstyle;
+        cue.SetDefaultStyle(style);
+        cue.SetAlignment(settings.fOverridePlacement, settings.nHorPos, settings.nVerPos);
+        cue.Add(L"Can you see the stars?", 0, 5000);
+
+        // Match CMainFrame::RenderCurrentSubtitles. CMemSubPic takes ownership
+        // of the source buffer. Only the opaque target belongs to GPUI.
+        SubPicDesc src = {};
+        src.w = width;
+        src.h = height;
+        src.bpp = 32;
+        src.pitch = width * 4;
+        src.vidrect = {0, 0, width, height};
+        src.bits = new BYTE[bytes];
+        CMemSubPic image(src);
+        image.ClearDirtyRect();
+        RECT bounds = {};
+        const auto rendered = cue.Render(src, 10000000, 24., bounds);
+        if (FAILED(rendered)) return 0;
+        for (int y = 0; y < height; ++y) {
+            int shade = 8 + (height-y) * 32 / height;
+            for (int x = 0; x < width; ++x) {
+                auto p = pixels + (y * width + x) * 4;
+                p[0] = shade + 8;
+                p[1] = shade + 11;
+                p[2] = shade;
+                p[3] = 255;
+            }
+        }
+        auto target = src;
+        target.bits = pixels;
+        if (rendered == S_OK && FAILED(image.AlphaBlt(&src.vidrect, &target.vidrect, &target))) return 0;
+        for (size_t i = 3; i < bytes; i += 4) pixels[i] = 255;
+        return 1;
+    }
     static void avoid_controls(int pixels) {
         static ISubStream* previous = nullptr;
         static int last = -1;
@@ -338,6 +386,12 @@ extern "C" void mpc_movie_size(int* x, int* y) {
     *x=size.cx; *y=size.cy;
 }
 extern "C" int mpc_bar(int seek, wchar_t* out, size_t cap) {return CanopyBridge::bar(seek != 0,out,cap);}
+extern "C" int mpc_subtitle_sample(uint8_t* out, size_t size) {
+    try { return CanopyBridge::subtitle_sample(out,size); }
+    catch (CException* e) { e->Delete(); }
+    catch (...) {}
+    return 0;
+}
 extern "C" int mpc_hold(int start, int flags) { return CanopyBridge::hold(start != 0, flags); }
 void canopy_apply_option(const wchar_t* id) { CanopyBridge::apply(id); }
 void canopy_watch_subtitles(bool enabled) { CanopyBridge::watch_subtitles(enabled); }

@@ -429,6 +429,7 @@ pub struct Store {
     snapshot: Snapshot,
     handler: Box<Handler>,
     reload: Option<Box<dyn Fn() -> Snapshot>>,
+    subtitle_sample: Option<Box<dyn Fn() -> Option<std::sync::Arc<gpui::RenderImage>>>>,
     window: Option<WindowHandle<window::Settings>>,
     opening: bool,
     save_task: Option<Task<()>>,
@@ -448,12 +449,27 @@ impl Store {
             snapshot,
             handler: Box::new(handler),
             reload: None,
+            subtitle_sample: None,
             window: None,
             opening: false,
             save_task: None,
             dirty: false,
             save_error: None,
         }
+    }
+
+    /// Keep the native provider on the GUI apartment. The settings window
+    /// requests a new sample only when its subtitle preferences change.
+    pub fn with_subtitle_preview(
+        mut self,
+        render: impl Fn() -> Option<std::sync::Arc<gpui::RenderImage>> + 'static,
+    ) -> Self {
+        self.subtitle_sample = Some(Box::new(render));
+        self
+    }
+
+    pub fn subtitle_preview(&self) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        self.subtitle_sample.as_ref()?()
     }
 
     pub fn with_reload(mut self, read: impl Fn() -> Snapshot + 'static) -> Self {

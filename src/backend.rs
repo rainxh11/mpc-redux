@@ -59,6 +59,7 @@ unsafe extern "C" {
     fn mpc_set_volume(v: i32) -> i32;
     fn mpc_set_mute(v: i32) -> i32;
     fn mpc_set_subtitle_delay(v: i32) -> i32;
+    fn mpc_subtitle_sample(out: *mut u8, bytes: usize) -> i32;
     fn mpc_preview_enabled(enabled: i32);
     fn mpc_preview_seek(ms: i64) -> i32;
     fn mpc_preview_frame(out: *mut u8, size: usize) -> i32;
@@ -141,6 +142,15 @@ impl Backend {
     }
     pub fn request_preview(&self, ms: u64) -> bool {
         unsafe { mpc_preview_seek(ms as i64) != 0 }
+    }
+    pub fn subtitle_sample() -> Option<std::sync::Arc<gpui::RenderImage>> {
+        let mut pixels = vec![0; 800 * 450 * 4];
+        // SAFETY: Synchronous STA call with the exact size of the BGRA target.
+        if unsafe { mpc_subtitle_sample(pixels.as_mut_ptr(), pixels.len()) } == 0 {
+            return None;
+        }
+        let frame = image::Frame::new(image::RgbaImage::from_raw(800, 450, pixels)?);
+        Some(std::sync::Arc::new(gpui::RenderImage::new(vec![frame])))
     }
     pub fn preview_frame(&self) -> Option<std::sync::Arc<gpui::RenderImage>> {
         // GPUI accepts premultiplied BGRA, including the transparent letterbox.

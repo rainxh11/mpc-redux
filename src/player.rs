@@ -749,6 +749,7 @@ pub extern "C" fn canopy_run() -> i32 {
                     Store::new(path, engine.settings(false), move |change, _| {
                         native.change(change)
                     })
+                    .with_subtitle_preview(Backend::subtitle_sample)
                     .with_reload(move || reload.settings(true))
                 });
                 let prefs = store.clone();
