@@ -3,6 +3,8 @@
 #include "stdafx.h"
 #include "MainFrm.h"
 #include "mplayerc.h"
+#include "DSUtil/FileHandle.h"
+#include <ShObjIdl.h>
 #include <list>
 #include <vector>
 
@@ -32,6 +34,26 @@ extern "C" int mpc_open_supports_tracks(LPCWSTR path) {
 }
 
 struct CanopyOpenMedia {
+    static int folder(LPCWSTR source, bool recursive) {
+        auto* frame = DYNAMIC_DOWNCAST(CMainFrame, AfxGetMainWnd());
+        if (!frame || !IsWindow(frame->m_wndPlaylistBar.GetSafeHwnd()) ||
+            frame->m_eMediaLoadState == MLS_LOADING || frame->m_eMediaLoadState == MLS_CLOSING) {
+            return -1;
+        }
+        if (!source || !*source || !::PathIsDirectoryW(source)) return -2;
+        const CString path = GetAddSlash(source);
+        std::list<CString> folders{path};
+        // ParseDirs uses MainFrm's file-local RecurseAddDir, including its
+        // DVD and Blu-ray handling. The root is always the first entry.
+        if (recursive) frame->ParseDirs(folders);
+        AfxGetAppSettings().strLastOpenDir = path;
+        frame->m_wndPlaylistBar.Open(folders, true);
+        if (!frame->OpenCurPlaylistItem()) return 0;
+        extern BOOL canopy_queue(UINT);
+        canopy_queue(0x10003);
+        return 1;
+    }
+
     static bool submit(LPCWSTR source, LPCWSTR const* tracks, size_t audio, size_t subtitles, bool append) {
         auto* frame = DYNAMIC_DOWNCAST(CMainFrame, AfxGetMainWnd());
         if (!frame || !IsWindow(frame->GetSafeHwnd()) || !source || !*source ||
@@ -63,4 +85,41 @@ struct CanopyOpenMedia {
 
 extern "C" int mpc_open_group(LPCWSTR source, LPCWSTR const* tracks, size_t audio, size_t subtitles, int append) {
     return CanopyOpenMedia::submit(source, tracks, audio, subtitles, append != 0);
+}
+
+extern "C" int mpc_open_folder(LPCWSTR source, int recursive) {
+    return CanopyOpenMedia::folder(source, recursive != 0);
+}
+
+using FolderVisitor = void (*)(void*, LPCWSTR, size_t);
+
+extern "C" void mpc_last_folder(void* context, FolderVisitor visit) {
+    const auto& path = AfxGetAppSettings().strLastOpenDir;
+    visit(context, path, path.GetLength());
+}
+
+// Run the shell dialog in its own STA with a copy of the current folder.
+// No player or GPUI state is touched from this worker.
+extern "C" int mpc_pick_folder(HWND owner, LPCWSTR initial, void* context, FolderVisitor visit) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return -1;
+    struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+    CComPtr<IFileOpenDialog> dialog;
+    if (!IsWindow(owner) || FAILED(dialog.CoCreateInstance(CLSID_FileOpenDialog))) return -1;
+    FILEOPENDIALOGOPTIONS options{};
+    if (FAILED(dialog->GetOptions(&options)) ||
+        FAILED(dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                                  FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR))) return -1;
+    CComPtr<IShellItem> start;
+    if (initial && *initial && SUCCEEDED(SHCreateItemFromParsingName(initial, nullptr, IID_PPV_ARGS(&start)))) {
+        dialog->SetFolder(start);
+    }
+    dialog->SetTitle(L"Choose a folder");
+    const HRESULT hr = dialog->Show(owner);
+    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return 0;
+    CComPtr<IShellItem> item;
+    CComHeapPtr<wchar_t> path;
+    if (FAILED(hr) || FAILED(dialog->GetResult(&item)) ||
+        FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return -1;
+    visit(context, path, wcslen(path));
+    return 1;
 }

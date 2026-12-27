@@ -2,8 +2,14 @@
 //! a playlist item, so companion tracks follow even asynchronous opens.
 use super::{Input, Panel, Player, Store, Theme, media, panels::icon, properties::button};
 use gpui::{prelude::*, *};
+use mpc_preferences::switch_row;
 use mpc_typography::{Type, Typeset};
-use std::{ffi::c_void, path::PathBuf};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{
+    ffi::c_void,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const SOURCE: usize = 0;
 const AUDIO: usize = 1;
@@ -16,7 +22,17 @@ const HINTS: [&str; 3] = [
     "Optional subtitle files",
 ];
 
+type FolderVisitor = extern "C" fn(*mut c_void, *const u16, usize);
+
 unsafe extern "C" {
+    fn mpc_last_folder(context: *mut c_void, visit: FolderVisitor);
+    fn mpc_pick_folder(
+        owner: isize,
+        initial: *const u16,
+        context: *mut c_void,
+        visit: FolderVisitor,
+    ) -> i32;
+    fn mpc_open_folder(source: *const u16, recursive: i32) -> i32;
     fn mpc_open_options(
         context: *mut c_void,
         visit: extern "C" fn(*mut c_void, i32, *const u16, usize),
@@ -214,8 +230,21 @@ impl Selection {
 }
 
 pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) -> anyhow::Result<()> {
+    dialog(store, player, cx, false)
+}
+
+pub(super) fn folder(store: Entity<Store>, player: &Window, cx: &mut App) -> anyhow::Result<()> {
+    dialog(store, player, cx, true)
+}
+
+fn dialog(store: Entity<Store>, player: &Window, cx: &mut App, folder: bool) -> anyhow::Result<()> {
     let owner = Store::dialog_owner(player).capture(cx);
-    if let Some(handle) = cx.windows().iter().find_map(|w| w.downcast::<OpenMedia>()) {
+    if let Some(handle) = cx
+        .windows()
+        .iter()
+        .filter_map(|w| w.downcast::<OpenMedia>())
+        .find(|h| h.read(cx).is_ok_and(|view| view.folder.is_some() == folder))
+    {
         handle.update(cx, |_, w, cx| {
             owner.attach(w, cx);
             w.activate_window();
@@ -226,8 +255,19 @@ pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) -> anyho
         .window_handle()
         .downcast::<Player>()
         .ok_or_else(|| anyhow::anyhow!("The player window is unavailable."))?;
-    let min = size(px(548.), px(408.));
-    let mut initial = size(px(680.), px(440.));
+    let (title, min, mut initial) = if folder {
+        (
+            "Open folder",
+            size(px(460.), px(262.)),
+            size(px(600.), px(276.)),
+        )
+    } else {
+        (
+            "Open media",
+            size(px(548.), px(408.)),
+            size(px(680.), px(440.)),
+        )
+    };
     if let Some(display) = player.display(cx).or_else(|| cx.primary_display()) {
         let area = display.visible_bounds().size;
         initial.width = initial.width.min((area.width - px(32.)).max(min.width));
@@ -242,7 +282,7 @@ pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) -> anyho
         ))),
         window_min_size: Some(min),
         titlebar: Some(TitlebarOptions {
-            title: Some("Open media".into()),
+            title: Some(title.into()),
             appears_transparent: true,
             ..Default::default()
         }),
@@ -250,15 +290,60 @@ pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) -> anyho
     };
     cx.open_window(window, move |w, cx| {
         owner.attach(w, cx);
-        cx.new(|cx| OpenMedia::new(store, target, w, cx))
+        cx.new(|cx| OpenMedia::new(store, target, folder, w, cx))
     })
     .detach_and_log_err(cx);
     Ok(())
 }
 
+struct Folder {
+    initial: String,
+    recursive: bool,
+    picking: bool,
+}
+
+extern "C" fn copy_folder(context: *mut c_void, path: *const u16, len: usize) {
+    // SAFETY: The adapter only calls back synchronously with a borrowed
+    // UTF-16 path and the calling thread's uniquely borrowed output.
+    let output = unsafe { &mut *context.cast::<String>() };
+    *output = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(path, len) });
+}
+
+fn folder_path(value: &str) -> Result<String, &'static str> {
+    let value = value.trim().trim_matches('"');
+    if value.is_empty() || value.contains(['|', '\r', '\n', '\0', '"']) || value.contains("://") {
+        return Err("Choose a single folder.");
+    }
+    Ok(value.replace('/', "\\"))
+}
+
+impl Folder {
+    fn new() -> Self {
+        let mut initial = String::new();
+        unsafe { mpc_last_folder((&mut initial as *mut String).cast(), copy_folder) };
+        Self {
+            initial,
+            recursive: true,
+            picking: false,
+        }
+    }
+
+    fn submit(&self, value: &str) -> Result<(), &'static str> {
+        let source = wide(&folder_path(value)?);
+        // The native adapter queues a graph refresh only after a successful open.
+        match unsafe { mpc_open_folder(source.as_ptr(), self.recursive.into()) } {
+            1 => Ok(()),
+            -1 => Err("Wait until the player finishes opening or closing media."),
+            -2 => Err("Choose an existing folder."),
+            _ => Err("No playable media found in this folder."),
+        }
+    }
+}
+
 struct OpenMedia {
     store: Entity<Store>,
     target: WindowHandle<Player>,
+    folder: Option<Folder>,
     focus: FocusHandle,
     fields: [Entity<Input>; 3],
     history: History,
@@ -273,12 +358,22 @@ impl OpenMedia {
     fn new(
         store: Entity<Store>,
         target: WindowHandle<Player>,
+        folder: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (history, paste) = options();
+        let (history, paste) = if folder {
+            (History::default(), false)
+        } else {
+            options()
+        };
+        let folder = folder.then(Folder::new);
         let theme = store.read(cx).theme().clone();
-        let fields = HINTS.map(|placeholder| {
+        let mut hints = HINTS;
+        if folder.is_some() {
+            hints[SOURCE] = "Enter a folder path or drop a folder here";
+        }
+        let fields = hints.map(|placeholder| {
             let field = cx.new(Input::new);
             field.update(cx, |i, cx| {
                 i.set_theme(&theme, cx);
@@ -293,7 +388,13 @@ impl OpenMedia {
         } else {
             None
         };
-        if let Some(source) = link.or_else(|| history[SOURCE].first().cloned()) {
+        // A drive root is the factory default. Seed Browse with it but avoid
+        // launching a recursive scan of the whole drive with one Enter press.
+        let last = folder
+            .as_ref()
+            .filter(|f| Path::new(&f.initial).parent().is_some())
+            .map(|f| f.initial.clone());
+        if let Some(source) = last.or(link).or_else(|| history[SOURCE].first().cloned()) {
             fields[SOURCE].update(cx, |i, cx| i.reset(source, cx));
         }
         w.focus(&fields[SOURCE].read(cx).focus.clone(), cx);
@@ -308,6 +409,7 @@ impl OpenMedia {
         Self {
             store,
             target,
+            folder,
             focus: cx.focus_handle(),
             fields,
             history,
@@ -329,6 +431,17 @@ impl OpenMedia {
 
     fn receive(&mut self, field: usize, files: &[PathBuf], w: &mut Window, cx: &mut Context<Self>) {
         if files.is_empty() {
+            return;
+        }
+        if self.folder.is_some() {
+            if let [path] = files
+                && path.is_dir()
+            {
+                self.put(SOURCE, path.to_string_lossy().into_owned(), w, cx);
+            } else {
+                self.error = "Drop a single folder.";
+                cx.notify();
+            }
             return;
         }
         let join = |paths: &[PathBuf]| {
@@ -353,6 +466,64 @@ impl OpenMedia {
     }
 
     fn pick(&mut self, field: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(folder) = &mut self.folder {
+            if folder.picking {
+                return;
+            }
+            let Ok(RawWindowHandle::Win32(hwnd)) =
+                HasWindowHandle::window_handle(w).map(|h| h.as_raw())
+            else {
+                self.error = "Could not open the folder picker.";
+                cx.notify();
+                return;
+            };
+            let owner = hwnd.hwnd.get();
+            let initial = folder_path(&self.fields[SOURCE].read(cx).content)
+                .unwrap_or_else(|_| folder.initial.clone());
+            // A fresh thread provides the shell dialog with its own COM STA.
+            let Ok(dialog) = std::thread::Builder::new().spawn(move || {
+                let mut path = String::new();
+                let result = unsafe {
+                    mpc_pick_folder(
+                        owner,
+                        wide(&initial).as_ptr(),
+                        (&mut path as *mut String).cast(),
+                        copy_folder,
+                    )
+                };
+                (result, path)
+            }) else {
+                self.error = "Could not start the folder picker.";
+                cx.notify();
+                return;
+            };
+            folder.picking = true;
+            self.error = "";
+            cx.notify();
+            cx.spawn_in(w, async move |weak, cx| {
+                while !dialog.is_finished() {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                }
+                let result = dialog.join();
+                let _ = cx.update(|w, cx| {
+                    weak.update(cx, |this, cx| {
+                        if let Some(folder) = &mut this.folder {
+                            folder.picking = false;
+                        }
+                        match result {
+                            Ok((1, path)) => this.put(SOURCE, path, w, cx),
+                            Ok((0, _)) => (),
+                            _ => this.error = "Could not open the folder picker.",
+                        }
+                        cx.notify();
+                    })
+                });
+            })
+            .detach();
+            return;
+        }
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -369,6 +540,19 @@ impl OpenMedia {
     }
 
     fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(folder) = &self.folder {
+            if folder.picking {
+                return;
+            }
+            match folder.submit(&self.fields[SOURCE].read(cx).content) {
+                Ok(()) => w.remove_window(),
+                Err(message) => {
+                    self.error = message;
+                    cx.notify();
+                }
+            }
+            return;
+        }
         let values = self
             .fields
             .each_ref()
@@ -458,6 +642,17 @@ impl OpenMedia {
                 let Some(item) = cx.read_from_clipboard() else {
                     return;
                 };
+                if self.folder.is_some()
+                    && let Some(files) = item.entries.iter().find_map(|entry| match entry {
+                        ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
+                        _ => None,
+                    })
+                {
+                    self.receive(SOURCE, files, w, cx);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if !item
                     .entries
                     .iter()
@@ -487,7 +682,21 @@ impl OpenMedia {
         let field = &self.fields[i];
         let focus = field.read(cx).focus.clone();
         let focused = focus.is_focused(w);
-        let label = LABELS[i];
+        let label = if self.folder.is_some() {
+            "Folder"
+        } else {
+            LABELS[i]
+        };
+        let glyph = if self.folder.is_some() {
+            "folder"
+        } else {
+            ["video", "volume", "subtitles"][i]
+        };
+        let prompt = if self.folder.is_some() {
+            "Choose a folder"
+        } else {
+            PROMPTS[i]
+        };
         let accent = t.accent;
         let history = ["recent-media", "recent-audio", "recent-subs"][i];
         let recent_label = ["Recent media", "Recent audio", "Recent subtitles"][i];
@@ -537,12 +746,12 @@ impl OpenMedia {
                 row()
                     .gap(px(7.))
                     .typeset(Type::Label)
-                    .child(icon(["video", "volume", "subtitles"][i], t.muted, 15.))
+                    .child(icon(glyph, t.muted, 15.))
                     .child(label),
             )
             .child(
                 row().gap(px(8.)).child(input).child(
-                    button(browse, PROMPTS[i], t)
+                    button(browse, prompt, t)
                         .bg(rgb(t.raised))
                         .child(icon("folder", t.text, 16.))
                         .child("Browse…")
@@ -552,38 +761,62 @@ impl OpenMedia {
     }
 
     fn form(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> Div {
-        let toggles = row().gap(px(14.)).children(
-            [
-                ("append", "Append to playlist", self.append),
-                ("paste", "Paste link from clipboard on open", self.paste),
-            ]
-            .into_iter()
-            .map(|(id, label, checked)| {
-                button(id, label, t)
-                    .px(px(3.))
-                    .aria_selected(checked)
-                    .child(
-                        div()
-                            .size(px(17.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(rgb(if checked { t.accent } else { t.muted }))
-                            .when(checked, |s| {
-                                s.bg(rgb(t.accent)).child(icon("check", t.on_accent, 15.))
-                            }),
-                    )
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if id == "append" {
-                            this.append = !this.append;
-                        } else {
-                            this.paste = !this.paste;
-                        }
+        let toggles = if let Some(folder) = &self.folder {
+            let reduce = self.store.read(cx).appearance().reduce_motion || cx.reduce_motion();
+            let label = "Include subfolders";
+            div().flex_none().child(
+                switch_row(
+                    "include-subfolders",
+                    label.into(),
+                    div().typeset(Type::Label).child(label),
+                    folder.recursive,
+                    false,
+                    reduce,
+                    t,
+                )
+                .w_full()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(folder) = &mut this.folder {
+                        folder.recursive = !folder.recursive;
                         this.error = "";
                         cx.notify();
-                    }))
-            }),
-        );
+                    }
+                })),
+            )
+        } else {
+            row().gap(px(14.)).children(
+                [
+                    ("append", "Append to playlist", self.append),
+                    ("paste", "Paste link from clipboard on open", self.paste),
+                ]
+                .into_iter()
+                .map(|(id, label, checked)| {
+                    button(id, label, t)
+                        .px(px(3.))
+                        .aria_selected(checked)
+                        .child(
+                            div()
+                                .size(px(17.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(rgb(if checked { t.accent } else { t.muted }))
+                                .when(checked, |s| {
+                                    s.bg(rgb(t.accent)).child(icon("check", t.on_accent, 15.))
+                                }),
+                        )
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if id == "append" {
+                                this.append = !this.append;
+                            } else {
+                                this.paste = !this.paste;
+                            }
+                            this.error = "";
+                            cx.notify();
+                        }))
+                }),
+            )
+        };
         let action = if self.append { "Append" } else { "Open" };
         let footer = row()
             .px(px(18.))
@@ -601,10 +834,12 @@ impl OpenMedia {
                     } else {
                         t.accent
                     }))
-                    .child(if self.error.is_empty() {
-                        "Drop files onto a field or use Browse."
-                    } else {
+                    .child(if !self.error.is_empty() {
                         self.error
+                    } else if self.folder.is_some() {
+                        "Open the folder as a playlist."
+                    } else {
+                        "Drop files onto a field or use Browse."
                     }),
             )
             .child(
@@ -638,7 +873,10 @@ impl OpenMedia {
                     .px(px(18.))
                     .pt(px(16.))
                     .pb(px(8.))
-                    .children((0..3).map(|i| self.field(i, t, w, cx)))
+                    .children(
+                        (0..if self.folder.is_some() { 1 } else { 3 })
+                            .map(|i| self.field(i, t, w, cx)),
+                    )
                     .child(toggles),
             )
             .child(footer)
@@ -727,16 +965,24 @@ impl Render for OpenMedia {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag)
                     .typeset(Type::WindowTitle)
-                    .child("Open media"),
+                    .child(if self.folder.is_some() {
+                        "Open folder"
+                    } else {
+                        "Open media"
+                    }),
             )
             .child(
-                button("close", "Close Open media", t)
+                button("close", "Close", t)
                     .hover(|s| s.bg(rgb(0xb42336)))
                     .child(icon("close", t.text, 17.))
                     .on_click(|_, w, _| w.remove_window()),
             );
         div()
-            .id("open-media")
+            .id(if self.folder.is_some() {
+                "open-folder"
+            } else {
+                "open-media"
+            })
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
             .on_drop(cx.listener(|this, files: &ExternalPaths, w, cx| {
@@ -761,6 +1007,18 @@ impl Render for OpenMedia {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn folder_accepts_one_quoted_directory_and_rejects_multiple_paths_or_links() {
+        assert_eq!(
+            folder_path(r#"  "D:/Music videos/"  "#).unwrap(),
+            r"D:\Music videos\"
+        );
+        assert_eq!(folder_path(r"\\server\Films").unwrap(), r"\\server\Films");
+        for invalid in ["", "https://host/folder", "A|B", "A\nB", "A\0B"] {
+            assert!(folder_path(invalid).is_err());
+        }
+    }
 
     #[test]
     fn selection_keeps_tracks_grouped_and_deduplicates_subtitles() {
