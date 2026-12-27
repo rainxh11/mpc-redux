@@ -1,0 +1,8 @@
+NNN	timestamp	type	actor	metric	delta	status	description	linked_files
+000	2026-12-27T14:13:00.5663760Z	experiment	baseline	0	-	keep	Original archive	log/000-experiment-baseline.md
+002	2026-12-27T14:14:50.8914434Z	implementation	worker	-	-	running	Native preparation	-
+003	2026-12-27T14:14:50.9000758Z	implementation	worker	-	-	running	Torrent streaming	-
+004	2026-12-27T14:14:50.9016717Z	implementation	worker	-	-	running	Graph and subtitle bridge	-
+005	2026-12-27T14:14:50.9032994Z	implementation	worker	-	-	running	Transport overlay	-
+006	2026-12-27T14:14:50.9047225Z	implementation	worker	-	-	running	GPUI preferences	-
+007	2026-12-27T14:14:50.9061693Z	implementation	worker	-	-	running	Native options	-
