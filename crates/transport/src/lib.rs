@@ -165,7 +165,9 @@ impl Interaction {
 impl Model {
     /// Height of visible controls in logical pixels, including wrapped status text.
     pub fn footer_height(&self, width: f32, height: f32) -> f32 {
-        Layout::new(width, height).for_model(self).footer_height(self)
+        Layout::new(width, height)
+            .for_model(self)
+            .footer_height(self)
     }
 }
 

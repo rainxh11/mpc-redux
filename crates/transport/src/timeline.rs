@@ -460,6 +460,12 @@ fn hidden_rows_shrink_the_scrim_and_preserve_compact_rail_bounds() {
         let layout = Layout::new(width, height);
         let mut m = Model::default();
         assert_eq!(layout.footer_height(&m), normal);
+        assert_eq!(m.footer_height(width, height), normal);
+        m.transfer = "1.5 MB/s".into();
+        assert_eq!(
+            m.footer_height(width, height),
+            normal + if width < 520. { 22. } else { 0. }
+        );
         m.hide_status = true;
         assert!(layout.footer_height(&m) < normal);
         m.hide_transport = true;
@@ -468,6 +474,7 @@ fn hidden_rows_shrink_the_scrim_and_preserve_compact_rail_bounds() {
         assert!(rail.footer_height(&m) < layout.footer_height(&m));
         m.hide_seekbar = true;
         assert_eq!(rail.footer_height(&m), 0.);
+        assert_eq!(m.footer_height(width, height), 0.);
         m.hide_status = false;
         assert_eq!(rail.status_bottom(&m), 8.);
     }

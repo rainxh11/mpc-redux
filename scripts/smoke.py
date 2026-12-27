@@ -105,6 +105,27 @@ def check_dialog_order(folder, clip):
             for dialog in dialogs.values():
                 USER.PostMessageW(dialog, 16, 0, 0)
                 wait_for(lambda: not USER.IsWindow(dialog))
+            if pinned:
+                before = dimensions(player)
+                USER.PostMessageW(player, 0x100, 13, 1)
+                wait_for(lambda: dimensions(player) != before)
+                time.sleep(.5)
+                monitor = lambda handle: USER.MonitorFromWindow(handle, 2)
+                for cmd, name in [(815, "Settings"), (943, "About MPC-REDUX")]:
+                    USER.PostMessageW(frame, 0x111, cmd, 0)
+                    dialog = wait_for(lambda: find(lambda cls, title: cls == "Zed::Window" and title == name))
+                    wait_for(lambda: windows(proc.pid)[0][0] == dialog)
+                    assert monitor(dialog) == monitor(player)
+                    assert USER.GetWindow(dialog, 4) == player and topmost(dialog)
+                    USER.ShowWindowAsync(dialog, 6)  # SW_MINIMIZE
+                    wait_for(lambda: USER.IsIconic(dialog))
+                    USER.PostMessageW(frame, 0x111, cmd, 0)
+                    wait_for(lambda: not USER.IsIconic(dialog) and windows(proc.pid)[0][0] == dialog)
+                    USER.PostMessageW(dialog, 16, 0, 0)
+                    wait_for(lambda: not USER.IsWindow(dialog))
+                USER.PostMessageW(player, 0x100, 13, 1)
+                wait_for(lambda: dimensions(player) == before)
+                print("Pinned fullscreen dialog ownership, display and restore passed")
             USER.PostMessageW(player, 16, 0, 0)
             assert proc.wait(15) == 0
         finally:
