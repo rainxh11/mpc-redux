@@ -1,0 +1,29 @@
+# MPC-REDUX Setup
+
+On Windows x64, build the player first with the toolchain in the [project README](../README.md). Run these commands in PowerShell 7 from the repository root.
+
+```powershell
+./scripts/build.ps1 -Jobs 4
+./installer/Build-Setup.ps1 -Jobs 4
+```
+
+Distribute **target/setup/MPC-REDUX-Setup.exe**. This unsigned, self-contained installer runs as the current user. The same directory contains an SHA-256 sidecar and a release manifest for verification. Setup needs neither of these files at runtime.
+
+The installer uses its own Cargo workspace and lockfile. It uses the player’s generated Windows icon, supplied PNG logo, project SVG controls, Canopy palette from `ui-design-system/tokens/themes.json` and both embedded FontPlan faces. Its single-window interface is adapted from the ElDjawda installer. GPUI Kit provides the window and renderer. Setup and the player share the vendored [GPUiKit input](../crates/preferences/src/gpuikit/input.rs). The button, switch and progress controls in [gpuikit.rs](src/gpuikit.rs) are customized GPUiKit 0.9.0 excerpts under its [MIT license](../crates/preferences/src/gpuikit/LICENSE-MIT).
+
+## Installation
+
+Use the default `%LOCALAPPDATA%\Programs\MPC-REDUX`, type a full destination or browse for a parent folder. Setup creates missing directories and requires a new or empty destination. Both the desktop shortcut and launch options default to on. An existing shortcut is preserved and setup shows a warning if it cannot create the new link.
+
+Setup verifies the embedded archive, extracts to a private staging folder on the destination volume, checks each file’s size and SHA-256 digest, then renames the completed folder into place. Cancel or close during extraction to discard staging. There is no automatic upgrade, system registration, file association change or uninstaller. To remove a copy, close the player and remove its installation folder and shortcut. Keep any personal files you have put there.
+
+## Package and checks
+
+The only payload files are `MPC-REDUX.exe`, `MPC-BE-LICENSE.txt`, both font families’ `OFL.txt` and `fonts/JetBrainsMono/Nerd-Fonts-LICENSE.txt`. The packer checks the source and tests extraction of the zstd-compressed tar. The build then runs the compiled setup’s `--verify` mode against the expected manifest. This extracts into a disposable temporary folder and checks hashes without launching the player or creating a shortcut.
+
+```powershell
+cargo test --manifest-path installer/Cargo.toml --locked --release
+./installer/Build-Setup.ps1 -Fixture -CheckUI
+```
+
+The fixture command needs the icon produced by the player build. It uses an inert placeholder for the player and keeps all output under `installer/target/test-package`. The separate UI test build renders four GPUI frames, exercises the installation worker with a temporary desktop folder, checks both shortcut states and cancels an installation. It never launches the player. Omit `-Fixture` to perform the same checks using the linked player. The test build stays out of `target/setup`.
