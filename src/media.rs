@@ -27,61 +27,124 @@ pub fn is_torrent(source: &str) -> bool {
     path == "magnet:" || path.ends_with(".torrent")
 }
 
+/// Explorer offers a file list. Copy as path produces one quoted path per line.
+pub fn clipboard_paths(item: &gpui::ClipboardItem) -> Option<Vec<PathBuf>> {
+    for entry in &item.entries {
+        if let gpui::ClipboardEntry::ExternalPaths(files) = entry
+            && !files.paths().is_empty()
+        {
+            return Some(files.paths().to_vec());
+        }
+    }
+    let text = item.text()?;
+    let lines = text
+        .lines()
+        .map(|s| s.trim().trim_matches('"'))
+        .filter(|s| !s.is_empty());
+    let paths: Vec<_> = lines.map(PathBuf::from).collect();
+    (!paths.is_empty()
+        && paths.iter().all(|p| {
+            let s = p.to_string_lossy();
+            http(&s) || is_torrent(&s) || p.is_file()
+        }))
+    .then_some(paths)
+}
+
+fn is_subtitle(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .as_str(),
+        "ass"
+            | "ssa"
+            | "sub"
+            | "idx"
+            | "srt"
+            | "smi"
+            | "sami"
+            | "sup"
+            | "vtt"
+            | "usf"
+            | "ssf"
+            | "psb"
+            | "xss"
+            | "rt"
+            | "s2k"
+            | "mpl"
+            | "mks"
+            | "ttml"
+    )
+}
+
+pub fn subtitle_path(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("sub"))
+    {
+        let index = path.with_extension("idx");
+        if index.is_file() {
+            return index;
+        }
+    }
+    path.to_owned()
+}
+
+pub fn split_selection(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut sources = Vec::new();
+    let mut subtitles = Vec::new();
+    for path in paths {
+        if is_subtitle(path)
+            && !http(&path.to_string_lossy())
+            && !is_torrent(&path.to_string_lossy())
+            && !path.is_dir()
+        {
+            let path = subtitle_path(path);
+            if !subtitles
+                .iter()
+                .any(|p: &PathBuf| p.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+            {
+                subtitles.push(path);
+            }
+        } else {
+            sources.push(path.clone());
+        }
+    }
+    (sources, subtitles)
+}
+
 pub fn subtitles_for(video: &Path) -> Vec<PathBuf> {
     let Some(parent) = video.parent() else {
         return vec![];
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
     };
     let mut files: Vec<_> = std::fs::read_dir(parent)
         .into_iter()
         .flatten()
         .flatten()
         .map(|d| d.path())
-        .filter(|p| {
-            let ext = p
-                .extension()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            matches!(
-                ext.as_str(),
-                "ass"
-                    | "ssa"
-                    | "sub"
-                    | "idx"
-                    | "srt"
-                    | "smi"
-                    | "sami"
-                    | "sup"
-                    | "vtt"
-                    | "usf"
-                    | "ssf"
-                    | "psb"
-                    | "xss"
-                    | "rt"
-                    | "s2k"
-                    | "mpl"
-                    | "mks"
-                    | "ttml"
-            ) && p.is_file()
-                && !(ext == "sub" && p.with_extension("idx").is_file())
-        })
+        .filter(|p| is_subtitle(p) && p.is_file() && subtitle_path(p) == *p)
         .collect();
+    let stem = video
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
     files.sort_by_cached_key(|p| {
         let name = p
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .to_lowercase();
-        (
-            !name.starts_with(
-                &video
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_lowercase(),
-            ),
-            name,
-        )
+        let sibling = name
+            .strip_prefix(&stem)
+            .is_some_and(|suffix| suffix.starts_with(['.', ' ', '-', '_', '[', '(']));
+        (!sibling, name)
     });
     files
 }
@@ -122,6 +185,71 @@ pub fn fractions(spans: &[mpc_stream::Span], size: u64) -> Vec<(f64, f64)> {
 #[cfg(test)]
 mod subtitles {
     use super::*;
+    #[test]
+    fn paste_keeps_links_and_prefers_explorer_files() {
+        use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths};
+        let link = "https://host/video.TORRENT?signature=123#part";
+        let mut item = ClipboardItem::new_string(format!(" \"{link}\" \r\n"));
+        assert_eq!(clipboard_paths(&item).unwrap()[0].to_str(), Some(link));
+        let files = vec![
+            PathBuf::from("Season A/Part 2.torrent"),
+            PathBuf::from("movie.srt"),
+        ];
+        item.entries
+            .push(ClipboardEntry::ExternalPaths(ExternalPaths(
+                files.clone().into(),
+            )));
+        assert_eq!(clipboard_paths(&item), Some(files));
+        assert_eq!(
+            clipboard_paths(&ClipboardItem::new_string("random text".into())),
+            None
+        );
+        let magnet = "magnet:?xt=urn:btih:123&dn=Movie%20A";
+        assert_eq!(
+            clipboard_paths(&ClipboardItem::new_string(magnet.into())).unwrap()[0].to_str(),
+            Some(magnet)
+        );
+    }
+
+    #[test]
+    fn copied_movie_with_multiple_captions_keeps_one_vobsub_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [
+            "movie.idx",
+            "movie.sub",
+            "movie.mkv",
+            "another track.sub",
+            "日本語.srt",
+        ]
+        .map(|name| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, []).unwrap();
+            path
+        });
+        let text = files
+            .iter()
+            .map(|p| format!("\"{}\"", p.display()))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let paths = clipboard_paths(&gpui::ClipboardItem::new_string(text)).unwrap();
+        let (videos, tracks) = split_selection(&paths);
+        assert_eq!(videos, files[2..3]);
+        assert_eq!(tracks, [&files[0], &files[3], &files[4]].map(Clone::clone));
+        let link = PathBuf::from("http://example.com/stream.srt");
+        assert_eq!(split_selection(std::slice::from_ref(&link)).0, [link]);
+    }
+
+    #[test]
+    fn adjacent_episode_numbers_are_not_a_match() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["episode 10.srt", "episode 1.fr.srt", "aaa.srt"] {
+            std::fs::write(dir.path().join(file), []).unwrap();
+        }
+        let files = subtitles_for(&dir.path().join("Episode 1.mkv"));
+        assert!(files[0].ends_with("episode 1.fr.srt"));
+        assert!(files[1].ends_with("aaa.srt"));
+    }
+
     #[test]
     fn offers_other_titles_but_prioritizes_siblings_and_groups_vobsub() {
         let dir = tempfile::tempdir().unwrap();

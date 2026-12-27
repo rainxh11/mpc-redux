@@ -4,6 +4,9 @@
 #include "bridge.h"
 #include "Misc.h"
 #include <deque>
+#include <shellapi.h>
+#include <string>
+#include <vector>
 #include <algorithm>
 extern "C" void mpc_movie_size(int*, int*);
 static CRect startup, lastNormal;
@@ -353,7 +356,46 @@ extern "C" void mpc_align(HWND ui, int visible, int fullscreen) {
     }
 }
 
+// GPUI handles OLE drops. Older shell clients can also send WM_DROPFILES.
+// Copy each batch on the STA and keep its place in the command queue.
+static std::deque<std::vector<std::wstring>> drops;
+static void queue_drop(HDROP drop) {
+    struct Guard {
+        HDROP handle;
+        ~Guard() { DragFinish(handle); }
+    } guard{drop};
+    std::vector<std::wstring> paths;
+    const UINT count = DragQueryFileW(drop, 0xffffffff, nullptr, 0);
+    for (UINT i = 0; i < count; ++i) {
+        UINT n = DragQueryFileW(drop, i, nullptr, 0);
+        if (!n) continue;
+        std::wstring path(n + 1, L'\0');
+        if (DragQueryFileW(drop, i, path.data(), n + 1) != n) continue;
+        path.resize(n);
+        paths.push_back(std::move(path));
+    }
+    if (!paths.empty()) {
+        drops.push_back(std::move(paths));
+        pending.push_back(0x10002);
+    }
+}
+
+extern "C" void mpc_take_drop(void* context, mpc_path_visitor visitor) {
+    if (drops.empty()) return;
+    auto batch = std::move(drops.front());
+    drops.pop_front();
+    for (const auto& path : batch) visitor(context, path.data(), path.size());
+}
+
 static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_DROPFILES) {
+        queue_drop(reinterpret_cast<HDROP>(w));
+        return 0;
+    }
+    if (msg == WM_PASTE && !editing) {
+        pending.push_back(ID_ADDTOPLAYLISTROMCLIPBOARD);
+        return 0;
+    }
     if ((msg == WM_MOVING || msg == WM_SIZING) && adjust_drag(hwnd,msg,w,l)) return TRUE;
     if (msg == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, input_proc, id);
@@ -387,5 +429,7 @@ extern "C" int mpc_attach(HWND ui) {
             IMAGE_ICON, size, size, LR_SHARED);
         if (icon) SendMessageW(ui, WM_SETICON, kind, reinterpret_cast<LPARAM>(icon));
     }
-    return SetWindowSubclass(ui, input_proc, 1, 0);
+    if (!SetWindowSubclass(ui, input_proc, 1, 0)) return 0;
+    DragAcceptFiles(ui, TRUE);
+    return 1;
 }

@@ -303,7 +303,22 @@ struct CanopyBridge {
     static int load_sub(const wchar_t* path) {
         auto f = frame(); if (!loaded(f) || !path || !*path) return 0;
         if (f->m_pDVS) { if (FAILED(f->m_pDVS->put_FileName(const_cast<LPWSTR>(path)))) return 0; f->m_pDVS->put_SelectedLanguage(0); f->m_pDVS->put_HideSubtitles(true); f->m_pDVS->put_HideSubtitles(false); }
-        else { ISubStream* stream = nullptr; if (!f->LoadSubtitle(CExtraFileItem(path), &stream, false)) return 0; f->SetSubtitle(stream); f->AddSubtitlePathsAddons(path); }
+        else {
+            // A sibling may already have been auto-loaded by MPC-BE while opening the graph.
+            // Reuse its track, including any edits made in the subtitle resync window.
+            ISubStream* stream = nullptr;
+            for (auto external : f->m_ExternalSubstreams) {
+                auto text = dynamic_cast<CRenderedTextSubtitle*>(external);
+                if (text && !text->m_path.CompareNoCase(path)) {
+                    stream = text;
+                    AfxGetAppSettings().fEnableSubtitles = true;
+                    break;
+                }
+            }
+            if (!stream && !f->LoadSubtitle(CExtraFileItem(path), &stream, false)) return 0;
+            f->SetSubtitle(stream);
+            f->AddSubtitlePathsAddons(path);
+        }
         f->SetToolBarSubtitleButton(); return 1;
     }
     static int delay(int ms) {

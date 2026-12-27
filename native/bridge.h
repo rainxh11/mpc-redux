@@ -25,6 +25,8 @@ typedef struct mpc_snapshot {
 void mpc_preview_enabled(int enabled);
 int mpc_preview_seek(int64_t ms);
 int mpc_preview_frame(uint8_t* out, size_t size);
+typedef void (*mpc_path_visitor)(void*, const wchar_t*, size_t);
+void mpc_take_drop(void* context, mpc_path_visitor visitor);
 int32_t mpc_open(const wchar_t *path_or_url);
 int32_t mpc_files(const wchar_t* const* paths, size_t count, int32_t append);
 typedef void (*mpc_playlist_visitor)(void*, uint32_t, const wchar_t*, const wchar_t*);

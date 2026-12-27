@@ -116,6 +116,17 @@ def main():
             assert snapshot("restored") == loaded, "Turning subtitles back on changed the caption"
             USER.PostMessageW(ui, 0x10, 0, 0)
             assert proc.wait(15) == 0
+            # CLI arguments, Explorer paste and GPUI drops share the file list handler.
+            proc = subprocess.Popen([str(exe), "/new", str(sub), str(media)], cwd=app, env=env)
+            frame = wait_for(lambda: owned("MPC-BE"))
+            ui = wait_for(lambda: owned("Zed::Window"))
+            time.sleep(1.5)
+            USER.PostMessageW(frame, 0x111, 888, 0)
+            time.sleep(.5)
+            assert snapshot("mixed") == loaded, "Mixed file list lost the explicit subtitle"
+            USER.PostMessageW(ui, 0x10, 0, 0)
+            assert proc.wait(15) == 0
+            print("Mixed file list selected the video and rendered the external subtitle")
             print("Native subtitle picker loaded an external SRT; cancel and visibility toggle preserved pixels")
         finally:
             if proc.poll() is None:

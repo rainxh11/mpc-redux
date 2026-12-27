@@ -91,6 +91,7 @@ struct Player {
     playlist: Vec<(u32, String, String)>,
     selected: Option<(usize, u64)>,
     subtitle_job: Option<usize>,
+    pending_subtitles: Vec<PathBuf>,
     availability: Vec<(f64, f64)>,
     transfer: String,
     notice: Option<(String, Instant)>,
@@ -154,6 +155,7 @@ impl Player {
             playlist: vec![],
             selected: None,
             subtitle_job: None,
+            pending_subtitles: vec![],
             availability: vec![],
             transfer: String::new(),
             notice: None,
@@ -218,6 +220,7 @@ impl Player {
         self.notice = None;
         self.saved = None;
         self.subtitle_job = None;
+        self.pending_subtitles.clear();
         self.panel = Panel::None;
         self.error.clear();
         self.message.clear();
@@ -226,11 +229,27 @@ impl Player {
         self.awaiting = None;
     }
     fn open_paths(&mut self, paths: &[PathBuf], append: bool) {
-        let Some(first) = paths.first() else { return };
+        let (videos, subtitles) = media::split_selection(paths);
+        let paths = videos.as_slice();
+        let Some(first) = paths.first() else {
+            if self.awaiting.is_some() {
+                self.pending_subtitles.extend(subtitles);
+            } else if self.state.load == 2 {
+                for path in subtitles {
+                    self.load_sub(path);
+                }
+            } else if !subtitles.is_empty() {
+                self.subtitle_notice("Open a video before loading subtitles.".into());
+            }
+            return;
+        };
         let source = first.to_string_lossy().into_owned();
         let append = append && self.state.load == 2 && self.selected.is_none();
         if paths.len() == 1 && !append {
             self.open(source);
+            if self.error.is_empty() {
+                self.pending_subtitles = subtitles;
+            }
         } else if paths
             .iter()
             .any(|p| media::is_torrent(&p.to_string_lossy()) || media::http(&p.to_string_lossy()))
@@ -375,10 +394,15 @@ impl Player {
                 }
             }
             Event::SubtitleReady { id, path } if self.subtitle_job == Some(id) => {
-                self.subtitle_job = None;
                 self.load_sub(path);
             }
+            Event::SubtitleFailed { id, message } if self.subtitle_job == Some(id) => {
+                self.stop_subtitle_job();
+                self.subtitle_notice(format!("Could not download subtitles. {message}"));
+            }
             Event::Error { message } => {
+                self.pending_subtitles.clear();
+                self.subtitle_job = None;
                 self.message.clear();
                 self.error = message;
             }
@@ -386,14 +410,31 @@ impl Player {
         }
     }
     fn choose(&mut self, id: usize) {
+        self.stop_subtitle_job();
+        if self.selected.is_some() {
+            self.pending_subtitles.clear();
+        }
         self.message = "Connecting to the stream…".into();
         self.panel = Panel::None;
         self.services.stream.send(Request::SelectVideo { id });
     }
+    fn stop_subtitle_job(&mut self) {
+        if self.subtitle_job.take().is_some() {
+            self.message.clear();
+        }
+    }
+    fn subtitle_notice(&mut self, message: String) {
+        self.wake();
+        self.notice = Some((message, Instant::now() + Duration::from_secs(6)));
+    }
     fn load_sub(&mut self, path: PathBuf) {
-        self.message.clear();
+        self.stop_subtitle_job();
+        let path = media::subtitle_path(&path);
         if !self.services.engine.subtitle(&path.to_string_lossy()) {
-            self.error = "MPC-REDUX could not load this subtitle file.".into()
+            self.subtitle_notice(format!(
+                "Could not load subtitles from {}.",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ));
         }
     }
     fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -526,6 +567,9 @@ impl Player {
             }
             self.awaiting = None;
             self.message.clear();
+            for path in std::mem::take(&mut self.pending_subtitles) {
+                self.load_sub(path);
+            }
             self.chapters = self
                 .services
                 .engine
@@ -539,6 +583,7 @@ impl Player {
         } else if let Some(since) = self.awaiting {
             if next.load == 0 && since.elapsed() > Duration::from_millis(800) {
                 self.awaiting = None;
+                self.pending_subtitles.clear();
                 self.message.clear();
                 self.error = self.services.engine.status();
                 if self.error.is_empty() {
@@ -644,7 +689,7 @@ impl Player {
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: !sub,
+            multiple: true,
             prompt: Some(
                 if sub {
                     "Load subtitles"
@@ -659,12 +704,14 @@ impl Player {
         let generation = self.generation;
         cx.spawn(async move |weak, cx| {
             if let Ok(Ok(Some(paths))) = picker.await
-                && let Some(path) = paths.first()
+                && !paths.is_empty()
             {
                 let _ = weak.update(cx, |this, cx| {
                     if sub {
                         if this.generation == generation {
-                            this.load_sub(path.clone())
+                            for path in paths {
+                                this.load_sub(path);
+                            }
                         }
                     } else {
                         this.open_paths(&paths, append)
@@ -677,17 +724,21 @@ impl Player {
     }
     fn native_command(&mut self, id: i32, w: &mut Window, cx: &mut Context<Self>) {
         let cmd = match id {
+            0x10002 => {
+                let paths = self.services.engine.take_drop();
+                self.show(Panel::None, w, cx);
+                self.open_paths(&paths, false);
+                return;
+            }
             1210 => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let source = text.trim().trim_matches('"');
-                    if media::is_torrent(source)
-                        || media::http(source)
-                        || Path::new(source).is_file()
-                    {
-                        self.show(Panel::None, w, cx);
-                        self.open(source.to_owned());
-                        return;
-                    }
+                if let Some(paths) = cx
+                    .read_from_clipboard()
+                    .as_ref()
+                    .and_then(media::clipboard_paths)
+                {
+                    self.show(Panel::None, w, cx);
+                    self.open_paths(&paths, false);
+                    return;
                 }
                 self.services.engine.command(1210);
                 return;
@@ -858,6 +909,9 @@ impl Player {
             }
             Command::Sidecar(path) => self.load_sub(path),
             Command::Track(kind, id) => {
+                if kind == TrackKind::Subtitle {
+                    self.stop_subtitle_job();
+                }
                 if let Err(e) = self
                     .services
                     .engine
@@ -883,6 +937,7 @@ impl Player {
                 self.source.clear();
                 self.awaiting = None;
                 self.subtitle_job = None;
+                self.pending_subtitles.clear();
                 self.availability.clear();
                 self.transfer.clear();
                 self.notice = None;

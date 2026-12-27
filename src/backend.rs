@@ -99,6 +99,7 @@ unsafe extern "C" {
     fn mpc_align(hwnd: *mut c_void, visible: i32, fullscreen: i32);
     fn mpc_bar(seek: i32, out: *mut u16, size: usize) -> i32;
     fn mpc_editing(active: i32);
+    fn mpc_take_drop(ctx: *mut c_void, visit: unsafe extern "C" fn(*mut c_void, *const u16, usize));
     fn mpc_next_command() -> i32;
     fn mpc_key(i: i32, key: *mut i32, original: *mut i32, name: *mut u16, n: usize) -> i32;
     fn mpc_bind(id: i32, key: i32, clear: *const i32, count: usize) -> i32;
@@ -240,6 +241,17 @@ impl Backend {
             mpc_editing(editing.into());
             mpc_align(self.0, visible.into(), fullscreen.into())
         }
+    }
+    pub fn take_drop(&self) -> Vec<std::path::PathBuf> {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+        unsafe extern "C" fn visit(ctx: *mut c_void, path: *const u16, len: usize) {
+            // SAFETY: The STA owns the batch until this synchronous visitor returns.
+            let path = OsString::from_wide(unsafe { std::slice::from_raw_parts(path, len) });
+            unsafe { (*ctx.cast::<Vec<PathBuf>>()).push(path.into()) }
+        }
+        let mut paths = Vec::new();
+        unsafe { mpc_take_drop(ptr::from_mut(&mut paths).cast(), visit) };
+        paths
     }
     pub fn next(&self) -> i32 {
         unsafe { mpc_next_command() }
