@@ -323,8 +323,38 @@ static bool adjust_drag(HWND hwnd, UINT msg, WPARAM edge, LPARAM param) {
     return true;
 }
 
-extern "C" void mpc_align(HWND ui, int visible, int fullscreen) {
-    position_player(ui, visible != 0, fullscreen != 0);
+// Window regions are relative to each HWND's outer rectangle. Both surfaces
+// must end at the GPUI client edge, even when its controls are transparent.
+static constexpr int playerRadius = 12; // DIP, matches the border in panels.rs
+struct PlayerClip {
+    HWND window = nullptr;
+    CRect bounds{0, 0, 0, 0};
+    int radius = -1;
+
+    void apply(HWND hwnd, const CRect& rect, int r, bool video) {
+        if (window == hwnd && bounds == rect && radius == r) return;
+        HRGN region = nullptr;
+        if (r) {
+            // GDI's rounded rectangle omits the last column and row.
+            region = CreateRoundRectRgn(rect.left, rect.top, rect.right + 1, rect.bottom + 1,
+                                        2 * r - 1, 2 * r - 1);
+        } else if (video) {
+            region = CreateRectRgnIndirect(&rect);
+        }
+        // A null region restores the full GPUI window when maximized/fullscreen.
+        if (!region && (r || video)) return;
+        if (!SetWindowRgn(hwnd, region, TRUE)) {
+            if (region) DeleteObject(region);
+            return;
+        }
+        window = hwnd;
+        bounds = rect;
+        radius = r;
+    }
+};
+static PlayerClip uiClip, videoClip;
+
+static void align_surfaces(HWND ui, bool visible, bool fullscreen) {
     HWND frame = static_cast<HWND>(mpc_frame_hwnd());
     HWND video = static_cast<HWND>(mpc_video_hwnd());
     if (!frame || !video || !IsWindow(ui)) return;
@@ -336,24 +366,54 @@ extern "C" void mpc_align(HWND ui, int visible, int fullscreen) {
         SetWindowLongPtr(ui, GWL_EXSTYLE, GetWindowLongPtr(ui, GWL_EXSTYLE) | WS_EX_APPWINDOW);
         SetWindowLongPtr(ui, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(frame));
     }
-    if (!visible || IsIconic(ui) || !IsWindowVisible(ui)) {
+    if (IsIconic(ui) || !IsWindowVisible(ui)) {
         if (IsWindowVisible(frame)) ShowWindow(frame, SW_HIDE);
         return;
     }
-    RECT target, outer, view;
-    GetClientRect(ui, &target);
+    CRect target, window, outer, view;
+    if (!GetClientRect(ui, &target) || target.IsRectEmpty() || !GetWindowRect(ui, &window)) return;
     MapWindowPoints(ui, nullptr, reinterpret_cast<POINT*>(&target), 2);
+    const int radius = fullscreen || IsZoomed(ui) ? 0 : MulDiv(playerRadius, GetDpiForWindow(ui), 96);
+    uiClip.apply(ui, target - window.TopLeft(), radius, false);
+    if (!visible) {
+        if (IsWindowVisible(frame)) ShowWindow(frame, SW_HIDE);
+        return;
+    }
     GetWindowRect(frame, &outer);
     GetWindowRect(video, &view);
     const int l = view.left - outer.left, t = view.top - outer.top;
     const int w = target.right - target.left, h = target.bottom - target.top;
+    videoClip.apply(frame, CRect(l, t, l+w, t+h), radius, true);
     if (!EqualRect(&target, &view) || !IsWindowVisible(frame)) {
-        HRGN clip = CreateRectRgn(l, t, l+w, t+h);
-        if (!SetWindowRgn(frame, clip, FALSE)) DeleteObject(clip);
         SetWindowPos(frame, ui, target.left-l, target.top-t,
             w+l+outer.right-view.right, h+t+outer.bottom-view.bottom,
             SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
     }
+}
+
+extern "C" void mpc_align(HWND ui, int visible, int fullscreen) {
+    position_player(ui, visible != 0, fullscreen != 0);
+    align_surfaces(ui, visible != 0, fullscreen != 0);
+}
+
+// Clipping away the invisible non-client margin also removes its resize
+// handles. Keep the native sizing loop reachable just inside the painted edge.
+static int resize_hit(HWND hwnd, LPARAM point) {
+    CPoint p(static_cast<short>(LOWORD(point)), static_cast<short>(HIWORD(point)));
+    CRect client;
+    if (!ScreenToClient(hwnd, &p) || !GetClientRect(hwnd, &client) || !client.PtInRect(p)) return 0;
+    const UINT dpi = GetDpiForWindow(hwnd);
+    const int edge = MulDiv(5, dpi, 96), corner = MulDiv(playerRadius, dpi, 96);
+    const int right = client.right - 1 - p.x, bottom = client.bottom - 1 - p.y;
+    if (p.y < corner && p.x < corner) return HTTOPLEFT;
+    if (p.y < corner && right < corner) return HTTOPRIGHT;
+    if (bottom < corner && p.x < corner) return HTBOTTOMLEFT;
+    if (bottom < corner && right < corner) return HTBOTTOMRIGHT;
+    if (p.x < edge) return HTLEFT;
+    if (right < edge) return HTRIGHT;
+    if (bottom < edge) return HTBOTTOM;
+    // GPUI already supplies HTTOP and the caption controls.
+    return 0;
 }
 
 // GPUI handles OLE drops. Older shell clients can also send WM_DROPFILES.
@@ -388,6 +448,19 @@ extern "C" void mpc_take_drop(void* context, mpc_path_visitor visitor) {
 }
 
 static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCHITTEST && !IsZoomed(hwnd) && (GetWindowLongPtr(hwnd, GWL_STYLE) & WS_THICKFRAME)) {
+        if (int hit = resize_hit(hwnd, l)) return hit;
+    }
+    if (msg == WM_WINDOWPOSCHANGED && hwnd == chrome) {
+        const auto flags = reinterpret_cast<WINDOWPOS*>(l)->flags;
+        const auto result = DefSubclassProc(hwnd, msg, w, l);
+        // Stay in sync during the modal move/resize loop. Region changes also
+        // send WM_WINDOWPOSCHANGED, but with both NOMOVE and NOSIZE set.
+        if ((flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE)) {
+            align_surfaces(hwnd, wasPlaying, !(GetWindowLongPtr(hwnd, GWL_STYLE) & WS_THICKFRAME));
+        }
+        return result;
+    }
     if (msg == WM_DROPFILES) {
         queue_drop(reinterpret_cast<HDROP>(w));
         return 0;
@@ -400,6 +473,8 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
     if (msg == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, input_proc, id);
         chrome = nullptr;
+        uiClip = {};
+        videoClip = {};
     }
     if (!editing && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_APPCOMMAND)) {
         const bool app = msg == WM_APPCOMMAND;
