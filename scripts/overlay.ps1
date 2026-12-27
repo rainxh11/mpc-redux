@@ -18,12 +18,24 @@ function Write-OverlayFile($name, $value) {
         [IO.File]::WriteAllText($path, $value, [Text.UTF8Encoding]::new($bom))
     }
 }
+# These two static libraries can report a malformed subtitle, shader compiler
+# or renderer initialization failure before the graph is available.
+foreach ($rel in 'Subtitles/STS.cpp','filters/renderer/VideoRenderers/PixelShaderCompiler.cpp','filters/renderer/VideoRenderers/AllocatorCommon.cpp') {
+    $target = Join-Path $Source "src/$rel"
+    $include = [IO.Path]::GetRelativePath((Split-Path -Parent $target), "$app/alerts.h").Replace('\','/')
+    $body = [IO.File]::ReadAllText("$root/MPC-BE-1.9.3/src/$rel")
+    $body = $body.Replace('#include "stdafx.h"', "#include ""stdafx.h""`n#include ""$include""")
+    $body = $body.Replace('AfxMessageBox(', 'canopy_notice(').Replace('MessageBoxW(', 'canopy_message(')
+    if ([IO.File]::ReadAllText($target) -cne $body) {
+        [IO.File]::WriteAllText($target, $body, [Text.UTF8Encoding]::new($true))
+    }
+}
 foreach ($name in 'PlayerCaptureDialog.cpp','PlayerYtDlp.cpp','UpdateChecker.cpp','FGManager.cpp') {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$original/$name"))
 }
 & "$PSScriptRoot/identity.ps1" -Root $root -App $app -Original $original
 $catalog = @(Get-ChildItem "$root/native/catalog*.cpp" -File | ForEach-Object { $_.Name })
-$adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp','track_styles.cpp','pan_scan.cpp','tuner.cpp','graph_reports.cpp','active_filters.cpp','alerts.cpp','save_copy.cpp','open_media.cpp')
+$adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp','track_styles.cpp','pan_scan.cpp','tuner.cpp','graph_reports.cpp','active_filters.cpp','alerts.cpp','save_copy.cpp','open_media.cpp','navigation.cpp')
 Write-OverlayFile 'active_filters.h' ([IO.File]::ReadAllText("$root/native/active_filters.h"))
 foreach ($name in @('host.cpp','alerts.h','bridge.h','bridge.cpp','options.h','options.cpp','catalog.h') + $catalog + $adapters) {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
@@ -65,7 +77,7 @@ foreach ($page in 'PPageFileInfoDetails','PPageFileInfoClip','PPageFileInfoRes')
     Write-OverlayFile "$page.h" ($header.Replace($macro, "$macro`n    friend struct CanopyFileInfo;"))
 }
 $header = [IO.File]::ReadAllText("$original/MainFrm.h")
-$header = $header.Replace('DECLARE_DYNAMIC(CMainFrame)', 'DECLARE_DYNAMIC(CMainFrame) friend struct CanopyFileInfo; friend struct CanopyLibrary; friend struct CanopyTrackStyles; friend struct CanopyTuner; friend struct CanopyPanScan; friend struct ActiveFilters; friend struct CanopyThumbnails; friend struct CanopySaveCopy; friend struct CanopySaveSubtitle; friend struct CanopyOpenMedia;')
+$header = $header.Replace('DECLARE_DYNAMIC(CMainFrame)', 'DECLARE_DYNAMIC(CMainFrame) friend struct CanopyFileInfo; friend struct CanopyLibrary; friend struct CanopyTrackStyles; friend struct CanopyTuner; friend struct CanopyPanScan; friend struct ActiveFilters; friend struct CanopyThumbnails; friend struct CanopySaveCopy; friend struct CanopySaveSubtitle; friend struct CanopyOpenMedia; friend struct CanopyNavigation;')
 Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge; friend struct CanopyCues; friend struct CanopyShaders; friend struct CanopyCapture; friend struct CatalogGeneral; friend void catalog_general(struct Catalog&); friend struct CatalogAV; friend void catalog_av(struct Catalog&); friend void catalog_network(struct Catalog&);')
 $header = [IO.File]::ReadAllText("$original/mplayerc.h")
 Write-OverlayFile 'mplayerc.h' ($header.Replace('virtual BOOL InitInstance();','virtual BOOL InitInstance(); virtual int Run() override;'))
@@ -92,6 +104,11 @@ $cpp = $cpp -replace '(BOOL CMPlayerCApp::InitInstance\(\)\s*\{)', '$1 canopy_ch
 Write-OverlayFile 'mplayerc.cpp' $cpp
 $video = [IO.File]::ReadAllText("$original/PPageVideo.cpp")
 Write-OverlayFile 'PPageVideo.cpp' ($video + "`nHRESULT canopy_renderer(int type) { return IsRendererAvailable(type); }`n")
+# The hidden dock still provides shader data. Forward any nested edit commands.
+$editor = [IO.File]::ReadAllText("$original/ShaderEditorDlg.cpp")
+$editor = $editor.Replace('#include "ShaderNewDlg.h"', '')
+$editor = $editor -replace '(?s)(void CShaderEditorDlg::(?:NewShader|DeleteShader)\(\))\s*\{.*?\r?\n\}', '$1 { extern BOOL canopy_queue(UINT); canopy_queue(ID_VIEW_SHADEREDITOR); }'
+Write-OverlayFile 'ShaderEditorDlg.cpp' $editor
 # Use the actual Windows and Media Center choices from the linked page.
 $accel = [IO.File]::ReadAllText("$original/PPageAccelTbl.cpp")
 $accel += @'
@@ -149,12 +166,16 @@ foreach ($name in 'save-copy','thumbnails','save-subtitle') {
     $main = & "$PSScriptRoot/overlay-$name.ps1" -Main $main -Original $original -App $app -Root $root
 }
 $routes = @{
+    OnViewNavigation = 'ID_VIEW_NAVIGATION'
+    OnFileOpenDirectory = 'ID_FILE_OPENDIRECTORY'
     OnFileSaveImage = 'ID_FILE_SAVE_IMAGE'
     OnFileSaveThumbnails = 'ID_FILE_SAVE_THUMBNAILS'
     OnMenuAfterPlayback = 'ID_MENU_AFTERPLAYBACK'
     OnMenuFilters = 'ID_MENU_FILTERS'
     OnMenuPlayerShort = 'ID_MENU_PLAYER_SHORT'
     OnMenuPlayerLong = 'ID_MENU_PLAYER_LONG'
+    OnMenuNavAudioOptions = 'ID_AUDIO_OPTIONS'
+    OnMenuNavSubtitleOptions = 'ID_SUBTITLES_OPTIONS'
     OnMenuNavAudio = 'ID_MENU_AUDIOLANG'
     OnMenuNavSubtitle = 'ID_MENU_SUBTITLELANG'
     OnMenuNavJumpTo = 'ID_MENU_JUMPTO'
@@ -203,9 +224,20 @@ void CMainFrame::OnPlayFilters(UINT nID)
     canopy_queue(ID_MENU_FILTERS);
 }
 '@
+# Tray activation must raise the GPUI window, including its menu, without
+# bringing the untrimmed backend frame to the foreground.
+$main = $main -replace '(?s)(LRESULT CMainFrame::OnNotifyIcon\(.*?case WM_RBUTTONDOWN: \{).*?break;\s*\}', '$1 extern BOOL canopy_queue(UINT); canopy_queue(0x10008); canopy_queue(ID_MENU_PLAYER_LONG); break; }'
+$main = $main -replace '(?s)(LRESULT CMainFrame::OnRestore\(WPARAM wParam, LPARAM lParam\))\s*\{.*?\r?\n\}', '$1 { extern BOOL canopy_queue(UINT); canopy_queue(0x10008); return 0; }'
+# Persisted floating docks must not appear when the hidden frame is restored.
+$main = $main.Replace('pBar->LoadState(this);','pBar->ShowWindow(SW_HIDE);')
+$main = $main.Replace('pBar->SaveState();','/* GPUI tool windows do not change the legacy dock profile. */')
+$main = $main -replace '(void CMainFrame::ShowControlBarInternal\(CControlBar\* pBar, BOOL bShow\)\s*\{)', '$1 if (bShow && dynamic_cast<CPlayerBar*>(pBar)) return;'
+$main = $main.Replace('ResStr(IDS_RECENT_FILES_QUESTION)', 'L"Clear the playback history? Your media files will be kept."')
+# Drop live COM references before the player tears down the graph.
+$main = $main.Replace('CanopyThumbnails::closing(this);', 'CanopyThumbnails::closing(this); mpc_active_close();')
 # Preserve the native preset math. The item after the final preset opens the editor.
 $main = $main -replace '(?s)CPnSPresetsDlg dlg;.*?s\.SaveSettings\(\);\s*\}\s*return;\s*\}', 'extern BOOL canopy_queue(UINT); canopy_queue(0x10004); return; } if ((INT_PTR)nID >= s.m_pnspresets.GetCount()) return;'
-$main = $main.Replace('#include "MediaTypesDlg.h"', "#include ""BaseGraph.h""`nvoid canopy_graph_report(IGraphBuilderDeadEnd*);")
+$main = $main.Replace('#include "MediaTypesDlg.h"', "#include ""BaseGraph.h""`n#include ""active_filters.h""`nvoid canopy_graph_report(IGraphBuilderDeadEnd*);")
 $main = $main.Replace('CMediaTypesDlg(pGBDE, GetModalParent()).DoModal();','canopy_graph_report(pGBDE);')
 if ([regex]::Matches($main,'canopy_graph_report\(pGBDE\)').Count -ne 3) { throw 'Unrecognized graph error paths' }
 $main = $main -replace '(?s)(void CMainFrame::DoTunerScan\(TunerScanData\* pTSD\))\s*\{.*?\r?\n\}', '$1 { extern void canopy_scan(TunerScanData*); canopy_scan(pTSD); }'
@@ -223,12 +255,22 @@ $playlist = [IO.File]::ReadAllText("$original/PlayerPlaylistBar.cpp")
 $playlist = $playlist.Replace('CString sCurrentPath;', 'CString sCurrentPath; UINT canopyItem = 0;')
 $playlist = $playlist.Replace('sCurrentPath = pli.m_fi.GetPath();','sCurrentPath = pli.m_fi.GetPath(); canopyItem = pli.m_id;')
 $playlist = $playlist -replace '(?s)case M_MEDIAINFO:\s*\{.*?\}\s*break;', 'case M_MEDIAINFO: { extern BOOL canopy_queue(UINT); if (canopyItem < 0x40000000) canopy_queue(0x40000000 | canopyItem); } break;'
+$playlist = & "$PSScriptRoot/overlay-save-playlist.ps1" -Playlist $playlist -Original $original -App $app -Root $root
+$playlist = & "$PSScriptRoot/overlay-playlist-tabs.ps1" -Playlist $playlist -Original $original -App $app -Root $root
 Write-OverlayFile 'PlayerPlaylistBar.cpp' $playlist
 Write-OverlayFile 'session_library.inc' ([IO.File]::ReadAllText("$root/native/session_library.inc"))
 # Reuse MPC's checked-state logic for both groups of After playback actions.
 $after = [regex]::Match($main, '(?s)void CMainFrame::OnUpdateAfterplayback\(CCmdUI\* pCmdUI\)\s*\{.*?\r?\n\}').Value
 if (!$after.Contains('SetMenuRadioCheck(pCmdUI, bChecked);')) { throw 'Missing native playback completion checks' }
 $main += "`n" + $after.Replace('void CMainFrame::OnUpdateAfterplayback(CCmdUI* pCmdUI)', 'extern "C" int mpc_after_playback_checked(UINT id)').Replace('pCmdUI->m_nID','id').Replace('SetMenuRadioCheck(pCmdUI, bChecked);','return bChecked;')
+# In these routes only Windows shell pickers may still be modal. Throw if
+# a source refresh reintroduces an application-owned dialog or message box.
+foreach ($name in 'MainFrm.cpp','PlayerPlaylistBar.cpp','PlayerSubresyncBar.cpp','ShaderEditorDlg.cpp','mplayerc.cpp') {
+    $body = if ($name -eq 'MainFrm.cpp') { $main } else { [IO.File]::ReadAllText("$app/$name") }
+    if ($body -match '(?m)(?<!\bfd)(?<!\bfileSaveDialog)\.DoModal\(|\b(?:CPPageSheet|CComPropertySheet|CDarkPropertySheet|CPlaylistNameDlg|CShaderNewDlg)\s+\w+') {
+        throw "Unported dialog in $name near $($Matches[0])"
+    }
+}
 Write-OverlayFile 'MainFrm.cpp' $main
 # Keep the original status messages below the GPUI title.
 $osd = [IO.File]::ReadAllText("$original/OSD.cpp")
@@ -237,7 +279,7 @@ $osd = $osd.Replace('m_MainWndRect.top + 10, rectMessages.Width()', 'm_MainWndRe
 Write-OverlayFile 'OSD.cpp' $osd
 $project = [IO.File]::ReadAllText("$original/mpc-be.vcxproj")
 $project = $project.Replace('<ClCompile Include="AboutDlg.cpp" />','<ClCompile Include="host.cpp" /><ClCompile Include="bridge.cpp" /><ClCompile Include="options.cpp" /><ClCompile Include="AboutDlg.cpp" />')
-foreach ($dialog in 'MediaTypesDlg','TunerScanDlg','ShaderCombineDlg','PnSPresetsDlg','FavoriteAddDlg','HistoryDlg','PPageFileInfoSheet','CmdLineHelpDlg','SaveTaskDlg','SaveFFmpegDialog','ThumbsTaskDlg','SaveImageDialog','OpenDlg') {
+foreach ($dialog in 'PlaylistNameDlg','ShaderNewDlg','AboutDlg','GoToDlg','FavoriteOrganizeDlg','PPageSheet','PPageFileMediaInfo','MediaTypesDlg','TunerScanDlg','ShaderCombineDlg','PnSPresetsDlg','FavoriteAddDlg','HistoryDlg','PPageFileInfoSheet','CmdLineHelpDlg','SaveTaskDlg','SaveFFmpegDialog','ThumbsTaskDlg','SaveImageDialog','SaveTextFileDialog','OpenDlg') {
     $project = $project.Replace('<ClCompile Include="' + $dialog + '.cpp" />','')
 }
 $entries = ($catalog + $adapters | ForEach-Object { '<ClCompile Include="' + $_ + '" />' }) -join ''

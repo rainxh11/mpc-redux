@@ -387,7 +387,7 @@ impl Manager {
                                     .w(px(16.))
                                     .when(active, |d| d.child(icon("check", t.accent, 16.))),
                             )
-                            .on_click(cx.listener(move |this, e, w, cx| {
+                            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                                 this.change(SELECT, id, "", w, cx);
                                 if e.click_count() == 2 && this.error.is_none() {
                                     w.remove_window();

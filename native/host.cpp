@@ -4,6 +4,7 @@
 #include "bridge.h"
 #include "Misc.h"
 #include <deque>
+#include <atomic>
 #include <shellapi.h>
 #include <string>
 #include <vector>
@@ -44,7 +45,7 @@ extern "C" void mpc_hide_cursor(HWND ui) {
     POINT point;
     if (GetCursorPos(&point) && WindowFromPoint(point)==ui && GetForegroundWindow()==ui) SetCursor(nullptr);
 }
-static HWND chrome = nullptr;
+static std::atomic<HWND> chrome{nullptr};
 HWND canopy_player_window() { return chrome; }
 
 extern "C" int mpc_next_command() {
@@ -161,10 +162,13 @@ static LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
     // MFC rejects disabled dock commands before invoking their handlers.
     // The GPUI windows can show an empty state even without a capture source.
     if (msg == WM_COMMAND && !l) {
+        // Private command for the GPUI playlist header and automation clients.
+        if (LOWORD(w) == 50442) return canopy_queue(0x10007);
+        if (LOWORD(w) == 50443) return canopy_queue(0x10009);
         switch (LOWORD(w)) {
             case ID_VIEW_SUBRESYNC: case ID_VIEW_PLAYLIST:
             case ID_VIEW_CAPTURE: case ID_VIEW_SHADEREDITOR:
-            case ID_NAVIGATE_TUNERSCAN: case ID_SHADERS_SELECT:
+            case ID_VIEW_NAVIGATION: case ID_NAVIGATE_TUNERSCAN: case ID_SHADERS_SELECT:
             case ID_MENU_FILTERS: case ID_SUBTITLES_STYLES:
                 return canopy_queue(LOWORD(w));
         }

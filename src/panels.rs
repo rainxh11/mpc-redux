@@ -221,6 +221,14 @@ impl Player {
                         Command::SaveSubtitle,
                     ),
                 ]);
+                if self.selected.is_none() {
+                    rows.push((
+                        "playlist",
+                        "Save playlist".into(),
+                        String::new(),
+                        Command::SavePlaylist,
+                    ));
+                }
                 "Save media"
             }
             Panel::AfterPlayback => {
@@ -327,8 +335,20 @@ impl Player {
                         Command::Resync,
                     ),
                     ("capture", "Capture".into(), hint("825"), Command::Capture),
+                    (
+                        "waveform",
+                        "Channels".into(),
+                        hint("1009"),
+                        Command::Navigation,
+                    ),
                     ("network", "Tuner scan".into(), hint("974"), Command::Tuner),
                 ]);
+                rows.push((
+                    "playlist",
+                    "Playlist tabs".into(),
+                    String::new(),
+                    Command::PlaylistTabs(0x10009),
+                ));
                 rows.push((
                     "clock",
                     "After playback".into(),
@@ -362,6 +382,12 @@ impl Player {
                         "Open media…".into(),
                         hint("800"),
                         Command::OpenMedia,
+                    ));
+                    rows.push((
+                        "folder",
+                        "Open folder…".into(),
+                        hint("1016"),
+                        Command::OpenFolder,
                     ));
                     if self.state.load == 2 {
                         rows.push((
@@ -497,9 +523,11 @@ impl Player {
                 "Player"
             }
             Panel::Playlist => {
-                for (id, name, duration) in &self.playlist {
+                for (id, name, duration, folder) in &self.playlist {
                     rows.push((
-                        if *id == self.state.playlist_id {
+                        if *folder {
+                            "folder"
+                        } else if *id == self.state.playlist_id {
                             "play"
                         } else {
                             "video"
@@ -774,7 +802,7 @@ impl Player {
                     )
                     .when_some(
                         match &cmd {
-                            Command::PlayItem(id) => Some(*id),
+                            Command::PlayItem(id) if img != "folder" => Some(*id),
                             _ => None,
                         },
                         |row, id| {
@@ -908,6 +936,34 @@ impl Player {
                             .pl(px(10.))
                             .gap(px(8.))
                             .child(div().flex_1().typeset(Type::GroupHeading).child(title))
+                            .when(playlist && self.selected.is_none(), |header| {
+                                header.child(button(
+                                    cx,
+                                    "playlist-tabs",
+                                    "layers",
+                                    "Tabs",
+                                    Command::PlaylistTabs(0x10009),
+                                    t,
+                                    false,
+                                ))
+                            })
+                            .when(
+                                playlist
+                                    && !self.playlist.is_empty()
+                                    && self.selected.is_none()
+                                    && w.viewport_size().width > px(465.),
+                                |header| {
+                                    header.child(button(
+                                        cx,
+                                        "playlist-save",
+                                        "download",
+                                        "Save",
+                                        Command::SavePlaylist,
+                                        t,
+                                        false,
+                                    ))
+                                },
+                            )
                             .when(playlist, |header| {
                                 header.child(button(
                                     cx,

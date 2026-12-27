@@ -157,7 +157,14 @@ struct CanopyBridge {
         auto& list = f->m_wndPlaylistBar.GetCurPlayList();
         for (POSITION pos = list.GetHeadPosition(); pos;) {
             auto& item = list.GetNext(pos);
-            visitor(context, item.m_id, item.GetLabel(), item.GetLabel(1));
+            CStringW label = item.GetLabel();
+            if (item.m_bDirectory) {
+                const CStringW path = item.m_fi.GetPath();
+                if (path.Right(1) == L"<") label = L"Parent folder";
+                else if (path.Right(1) == L":") label = path;
+                else label.TrimRight(L'>');
+            }
+            visitor(context, item.m_id, label, item.GetLabel(1), item.m_bDirectory);
         }
     }
     static int item_path(uint32_t id, wchar_t* path, size_t count) {

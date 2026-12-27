@@ -26,18 +26,24 @@ mod command_help;
 mod graph_reports;
 #[path = "library.rs"]
 mod library;
+#[path = "navigation.rs"]
+mod navigation;
 #[path = "open_media.rs"]
 mod open_media;
 #[path = "pan_scan.rs"]
 mod pan_scan;
 #[path = "panels.rs"]
 mod panels;
+#[path = "playlist_tabs.rs"]
+mod playlist_tabs;
 #[path = "properties.rs"]
 mod properties;
 #[path = "resync.rs"]
 mod resync;
 #[path = "save_copy.rs"]
 mod save_copy;
+#[path = "save_playlist.rs"]
+mod save_playlist;
 #[path = "save_subtitle.rs"]
 mod save_subtitle;
 #[path = "sessions.rs"]
@@ -107,7 +113,11 @@ enum Command {
     ShaderSelector,
     Help,
     OpenMedia,
+    OpenFolder,
+    Navigation,
+    PlaylistTabs(u32),
     SaveCopy,
+    SavePlaylist,
     SaveSubtitle,
     SaveImage(bool),
     AfterPlayback(u32),
@@ -134,7 +144,7 @@ struct Player {
     generation: u64,
     chapters: Vec<(u64, String)>,
     entries: Vec<Entry>,
-    playlist: Vec<(u32, String, String)>,
+    playlist: Vec<(u32, String, String, bool)>,
     selected: Option<(usize, u64)>,
     subtitle_job: Option<usize>,
     pending_subtitles: Vec<PathBuf>,
@@ -749,7 +759,12 @@ impl Player {
         };
         if panel == Panel::Playlist {
             self.playlist = if self.selected.is_some() {
-                vec![(self.state.playlist_id, self.title.clone(), String::new())]
+                vec![(
+                    self.state.playlist_id,
+                    self.title.clone(),
+                    String::new(),
+                    false,
+                )]
             } else {
                 self.services.engine.playlist()
             };
@@ -911,7 +926,16 @@ impl Player {
             }
             969 => Command::File(false),
             800 => Command::OpenMedia,
+            1016 => Command::OpenFolder,
+            1009 => Command::Navigation,
+            0x10009..=0x1000d => Command::PlaylistTabs(id as u32),
             805 => Command::SaveCopy,
+            0x10007 => Command::SavePlaylist,
+            0x10008 => {
+                w.activate_window();
+                self.wake();
+                return;
+            }
             806 | 808 => Command::SaveImage(id == 808),
             810 => Command::SaveSubtitle,
             941 => Command::Help,
@@ -1085,6 +1109,13 @@ impl Player {
                     self.show_notice(e.to_string())
                 }
             }
+            Command::SavePlaylist => {
+                if self.selected.is_some() {
+                    self.show_notice("Open a saved file to export a playlist.".into());
+                } else {
+                    save_playlist::open(self.services.prefs.clone(), w, cx);
+                }
+            }
             Command::SaveCopy => {
                 if let Err(e) = save_copy::open(self.services.prefs.clone(), w, cx) {
                     self.show_notice(e.to_string())
@@ -1094,6 +1125,24 @@ impl Player {
                 if let Err(e) = save_subtitle::open(self.services.prefs.clone(), w, cx) {
                     self.show_notice(e.to_string())
                 }
+            }
+            Command::OpenFolder => {
+                if let Err(e) = open_media::folder(self.services.prefs.clone(), w, cx) {
+                    self.show_notice(e.to_string());
+                }
+            }
+            Command::Navigation => {
+                if let Err(e) = navigation::toggle(
+                    self.services.prefs.clone(),
+                    self.services.engine.clone(),
+                    w,
+                    cx,
+                ) {
+                    self.show_notice(e.to_string());
+                }
+            }
+            Command::PlaylistTabs(command) => {
+                playlist_tabs::open(command, self.services.prefs.clone(), w, cx)
             }
             Command::OpenMedia => {
                 if let Err(e) = open_media::open(self.services.prefs.clone(), w, cx) {
@@ -1117,6 +1166,10 @@ impl Player {
             Command::File(sub) => self.pick(sub, false, cx),
             Command::AddFiles => self.pick(false, self.selected.is_none(), cx),
             Command::PlayItem(id) => {
+                if self.selected.is_none() && playlist_tabs::navigate(id) {
+                    self.show(Panel::Playlist, w, cx);
+                    return;
+                }
                 if self.selected.is_some() {
                     self.services.engine.seek(0);
                     self.services.engine.command(887);

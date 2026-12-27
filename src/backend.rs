@@ -59,7 +59,7 @@ unsafe extern "C" {
     fn mpc_files(paths: *const *const u16, count: usize, append: i32) -> i32;
     fn mpc_playlist(
         context: *mut c_void,
-        visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, *const u16),
+        visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, *const u16, i32),
     );
     fn mpc_play_item(id: u32) -> i32;
     fn mpc_after_playback_checked(id: u32) -> i32;
@@ -279,16 +279,17 @@ impl Backend {
         // SAFETY: the native call copies path strings before returning.
         unsafe { mpc_files(ptrs.as_ptr(), ptrs.len(), append.into()) != 0 }
     }
-    pub fn playlist(&self) -> Vec<(u32, String, String)> {
-        type Rows = Vec<(u32, String, String)>;
+    pub fn playlist(&self) -> Vec<(u32, String, String, bool)> {
+        type Rows = Vec<(u32, String, String, bool)>;
         unsafe extern "C" fn visit(
             ctx: *mut c_void,
             id: u32,
             name: *const u16,
             duration: *const u16,
+            folder: i32,
         ) {
             // SAFETY: synchronous visitor receives two temporary UTF-16 strings.
-            unsafe { (*ctx.cast::<Rows>()).push((id, label(name), label(duration))) }
+            unsafe { (*ctx.cast::<Rows>()).push((id, label(name), label(duration), folder != 0)) }
         }
         let mut rows = Rows::new();
         unsafe { mpc_playlist(ptr::from_mut(&mut rows).cast(), visit) };
