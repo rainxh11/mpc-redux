@@ -94,6 +94,12 @@ At `ae6be82` the two-line embedded SRT occupied rows 1025–1189 with the contro
 
 Removed the temporary vertical adjustment in the GPUI render path. All 46 RGB frame comparisons matched MPC-BE at source size (960 × 540) or fullscreen (2560 × 1440) on the same renderer. The cases cover two-line embedded SRT, an Arabic CP1256 sidecar with manual placement, styled and rotated ASS, and a generated DVD VobSub bitmap. The bitmap affected source pixels at x=443–515 and y=419–459. Windowed renderer output also stayed identical across overlay changes in all four cases. Native position, reset, font size, delay and track selection commands passed, as did both timing editor scenarios. All 98 workspace tests and 32 overlapping native-feature tests passed. The evaluation returned 8.
 
+## Subtitle input during streaming startup, 2026-12-27
+
+A Windows file drop after the local tracker announcement and before the delayed first piece produced no change in subtitle pixels at `f3bfb5d`. The player only queued captions once the native graph started opening. The new source session tracks metadata, file choice, buffering and native loading separately. A subtitle arriving while an earlier graph is still loaded belongs to the incoming video. The selected video ID filters stale readiness events.
+
+The linked player jumped from 549 ms to 100,000 ms and advanced to 100,577 ms while downloading. The dropped caption changed the paused frame, turning it off removed those pixels, and turning it back on restored the same image. The two-video test confirmed a separate drop left the preceding local video unchanged, rendered on the chosen second movie, and did not carry into a later file after cancellation. The existing on-demand torrent subtitle, file picker, HTTP, playlist, ZIP and split RAR checks passed. The 98 workspace tests and 35 overlapping native-feature tests passed. The evaluation returned 8.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

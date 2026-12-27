@@ -89,6 +89,60 @@ impl Panel {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Opening {
+    #[default]
+    Idle,
+    Resolving,
+    Choosing,
+    Waiting(usize),
+    Native(Instant),
+}
+
+impl Opening {
+    fn opened(self, previous: &State, next: &State) -> bool {
+        // Until the new graph is submitted, even a load transition or playlist
+        // advance belongs to the previous source.
+        next.load == 2
+            && match self {
+                Self::Idle => previous.load != 2 || previous.playlist_id != next.playlist_id,
+                Self::Native(_) => true,
+                Self::Resolving | Self::Choosing | Self::Waiting(_) => false,
+            }
+    }
+}
+
+#[derive(Default)]
+struct SourceSession {
+    generation: u64,
+    opening: Opening,
+    subtitle_job: Option<usize>,
+    pending_subtitles: Vec<PathBuf>,
+    pending_tracks: Option<open_media::Tracks>,
+}
+
+impl SourceSession {
+    // A picker belongs to the source and its first choice, even when the
+    // native graph starts or finishes opening while the dialog is visible.
+    fn reset(&mut self) {
+        *self = Self {
+            generation: self.generation + 1,
+            ..Self::default()
+        };
+    }
+
+    fn select(&mut self, id: usize) -> bool {
+        if self.opening == Opening::Waiting(id) {
+            return false;
+        }
+        if !matches!(self.opening, Opening::Resolving | Opening::Choosing) {
+            self.reset();
+        }
+        self.opening = Opening::Waiting(id);
+        true
+    }
+}
+
 #[derive(Clone)]
 enum Command {
     Ui(Action),
@@ -141,14 +195,11 @@ struct Player {
     source: String,
     title: String,
     display_title: String,
-    generation: u64,
+    session: SourceSession,
     chapters: Vec<(u64, String)>,
     entries: Vec<Entry>,
     playlist: Vec<(u32, String, String, bool)>,
     selected: Option<(usize, u64)>,
-    subtitle_job: Option<usize>,
-    pending_subtitles: Vec<PathBuf>,
-    pending_tracks: Option<open_media::Tracks>,
     availability: Vec<(f64, f64)>,
     transfer: String,
     notice: Option<(String, Instant)>,
@@ -165,7 +216,6 @@ struct Player {
     press: Option<Point<Pixels>>,
     right_button: bool,
     right_menu: bool,
-    awaiting: Option<Instant>,
     preview: Option<(u64, std::sync::Arc<RenderImage>)>,
     preview_request: Option<(u64, u64, Instant)>,
     force_hide: bool,
@@ -206,14 +256,11 @@ impl Player {
             source: String::new(),
             title: APP_NAME.into(),
             display_title: APP_NAME.into(),
-            generation: 0,
+            session: SourceSession::default(),
             chapters: vec![],
             entries: vec![],
             playlist: vec![],
             selected: None,
-            subtitle_job: None,
-            pending_subtitles: vec![],
-            pending_tracks: None,
             availability: vec![],
             transfer: String::new(),
             notice: None,
@@ -230,7 +277,6 @@ impl Player {
             press: None,
             right_button: false,
             right_menu: false,
-            awaiting: None,
             preview: None,
             preview_request: None,
             force_hide: false,
@@ -266,6 +312,10 @@ impl Player {
         self.last_input = Instant::now();
         self.hidden = false;
     }
+    fn reset_opening(&mut self) {
+        self.session.reset();
+        self.message.clear();
+    }
     fn replace_source(&mut self, source: String) {
         if self.selected.is_some() {
             self.services.engine.command(804)
@@ -277,28 +327,18 @@ impl Player {
         self.transfer.clear();
         self.notice = None;
         self.saved = None;
-        self.subtitle_job = None;
-        self.pending_subtitles.clear();
-        self.pending_tracks = None;
+        self.reset_opening();
         self.panel = Panel::None;
         self.error.clear();
-        self.message.clear();
         self.pending_click = None;
         self.source = source;
-        self.awaiting = None;
     }
     fn open_paths(&mut self, paths: &[PathBuf], append: bool) {
         let (videos, subtitles) = media::split_selection(paths);
         let paths = videos.as_slice();
         let Some(first) = paths.first() else {
-            if self.awaiting.is_some() {
-                self.pending_subtitles.extend(subtitles);
-            } else if self.state.load == 2 {
-                for path in subtitles {
-                    self.load_sub(path);
-                }
-            } else if !subtitles.is_empty() {
-                self.show_notice("Open a video before loading subtitles.".into());
+            for path in subtitles {
+                self.load_sub(path);
             }
             return;
         };
@@ -307,7 +347,7 @@ impl Player {
         if paths.len() == 1 && !append {
             self.open(source);
             if self.error.is_empty() {
-                self.pending_subtitles = subtitles;
+                self.session.pending_subtitles = subtitles;
             }
         } else if paths.iter().any(|p| {
             media::is_torrent(&p.to_string_lossy())
@@ -347,7 +387,8 @@ impl Player {
             return;
         }
         self.replace_source(source.clone());
-        self.pending_tracks = tracks;
+        self.session.pending_tracks = tracks;
+        self.session.opening = Opening::Resolving;
         if media::is_archive(&source) {
             self.message = "Reading archive…".into();
             let cfg = self.services.engine.downloads();
@@ -377,14 +418,13 @@ impl Player {
         }
     }
     fn start(&mut self, path: &str, title: String) {
-        let started = match self.pending_tracks.take() {
+        let started = match self.session.pending_tracks.take() {
             Some(tracks) => tracks.open(path),
             None => self.services.engine.open(path),
         };
         self.started(title, started);
     }
     fn started(&mut self, title: String, started: bool) {
-        self.generation += 1;
         self.chapters.clear();
         self.tracks.clear();
         self.local.clear();
@@ -394,8 +434,9 @@ impl Player {
         self.error.clear();
         self.wake();
         if started {
-            self.awaiting = Some(Instant::now())
+            self.session.opening = Opening::Native(Instant::now())
         } else {
+            self.reset_opening();
             self.error = "MPC-REDUX could not open this source.".into();
         }
     }
@@ -406,14 +447,14 @@ impl Player {
                 name,
                 total,
                 ranged,
-            } => {
+            } if self.session.opening == Opening::Resolving => {
                 self.selected = Some((0, total.unwrap_or(0)));
                 if !ranged {
                     self.notice=Some(("This link does not support range downloads. Downloading from the beginning with one connection.".into(),Instant::now()+Duration::from_secs(10)));
                 }
                 self.start(&url, name);
             }
-            Event::NativeUrl => {
+            Event::NativeUrl if self.session.opening == Opening::Resolving => {
                 self.start(&self.source.clone(), "Online video".into());
             }
             Event::Saved { path } => {
@@ -425,22 +466,25 @@ impl Player {
                 }
                 self.saved = Some(path);
             }
-            Event::Opened { entries } => {
+            Event::Opened { entries } if self.session.opening == Opening::Resolving => {
                 self.entries = entries;
                 let mut videos = self.entries.iter().filter(|e| e.kind == EntryKind::Video);
                 match (videos.next(), videos.next()) {
                     (Some(entry), None) => self.choose(entry.id),
                     (Some(_), Some(_)) => {
+                        self.session.opening = Opening::Choosing;
                         self.message.clear();
                         self.panel = Panel::Files;
                     }
                     _ => {
-                        self.message.clear();
+                        self.reset_opening();
                         self.error = "No supported video files in this torrent.".into();
                     }
                 }
             }
-            Event::PlaybackReady { id, url, bytes } => {
+            Event::PlaybackReady { id, url, bytes }
+                if self.session.opening == Opening::Waiting(id) =>
+            {
                 if let Some(entry) = self.entries.iter().find(|e| e.id == id) {
                     self.selected = Some((id, bytes));
                     self.availability.clear();
@@ -480,28 +524,24 @@ impl Player {
                     self.availability = media::fractions(&spans, size);
                 }
             }
-            Event::SubtitleReady { id, path } if self.subtitle_job == Some(id) => {
+            Event::SubtitleReady { id, path } if self.session.subtitle_job == Some(id) => {
+                self.stop_subtitle_job();
                 self.load_sub(path);
             }
-            Event::SubtitleFailed { id, message } if self.subtitle_job == Some(id) => {
+            Event::SubtitleFailed { id, message } if self.session.subtitle_job == Some(id) => {
                 self.stop_subtitle_job();
                 self.show_notice(format!("Could not download subtitles. {message}"));
             }
             Event::Error { message } => {
-                self.pending_subtitles.clear();
-                self.pending_tracks = None;
-                self.subtitle_job = None;
-                self.message.clear();
+                self.reset_opening();
                 self.error = message;
             }
             _ => {}
         }
     }
     fn choose(&mut self, id: usize) {
-        self.stop_subtitle_job();
-        if self.selected.is_some() {
-            self.pending_subtitles.clear();
-            self.pending_tracks = None;
+        if !self.session.select(id) {
+            return;
         }
         self.message = if media::is_archive(&self.source) {
             "Buffering video from archive…"
@@ -511,9 +551,14 @@ impl Player {
         .into();
         self.panel = Panel::None;
         self.services.stream.send(Request::SelectVideo { id });
+        // SelectVideo cancels the worker's previous subtitle request, including
+        // one made in the chooser before the first video was selected.
+        if let Some(id) = self.session.subtitle_job {
+            self.services.stream.send(Request::DownloadSubtitle { id });
+        }
     }
     fn stop_subtitle_job(&mut self) {
-        if self.subtitle_job.take().is_some() {
+        if self.session.subtitle_job.take().is_some() && self.session.opening == Opening::Idle {
             self.message.clear();
         }
     }
@@ -522,7 +567,19 @@ impl Player {
         self.notice = Some((message, Instant::now() + Duration::from_secs(6)));
     }
     fn load_sub(&mut self, path: PathBuf) {
-        self.stop_subtitle_job();
+        if self.session.opening != Opening::Idle {
+            self.session.pending_subtitles.push(path);
+            if self.session.opening == Opening::Choosing && self.panel == Panel::None {
+                self.panel = Panel::Files;
+            }
+        } else if self.state.load == 2 && self.error.is_empty() {
+            self.stop_subtitle_job();
+            self.attach_sub(path);
+        } else {
+            self.show_notice("Open a video before loading subtitles.".into());
+        }
+    }
+    fn attach_sub(&mut self, path: PathBuf) {
         let path = media::subtitle_path(&path);
         if !self.services.engine.subtitle(&path.to_string_lossy()) {
             self.show_notice(format!(
@@ -570,7 +627,8 @@ impl Player {
             dirty = true;
         }
         if let Some((generation, ms, start)) = self.preview_request {
-            if self.generation != generation || start.elapsed() > Duration::from_millis(850) {
+            if self.session.generation != generation || start.elapsed() > Duration::from_millis(850)
+            {
                 self.preview_request = None;
             } else if start.elapsed() >= Duration::from_millis(75)
                 && let Some(image) = self.services.engine.preview_frame()
@@ -614,8 +672,7 @@ impl Player {
         self.services
             .engine
             .sync(loaded, self.panel.editing(), w, cx);
-        let changed = next.playlist_id != self.state.playlist_id;
-        let opened = loaded && (self.state.load != 2 || self.awaiting.is_some() || changed);
+        let opened = self.session.opening.opened(&self.state, &next);
         if loaded
             && next.duration > 0
             && (opened || self.state.duration != next.duration)
@@ -633,9 +690,14 @@ impl Player {
             && !media::is_torrent(&self.source)
         {
             let path = self.services.engine.path();
-            if !path.is_empty() && path != self.source {
-                self.source = path;
-                self.generation += 1;
+            let path_changed = !path.is_empty() && path != self.source;
+            if path_changed || self.state.playlist_id != next.playlist_id {
+                if path_changed {
+                    self.source = path;
+                }
+                if self.session.opening == Opening::Idle {
+                    self.reset_opening();
+                }
                 self.local.clear();
                 self.tracks.clear();
             }
@@ -673,10 +735,10 @@ impl Player {
             if next.launch_fullscreen != 0 && !w.is_fullscreen() {
                 w.toggle_fullscreen()
             }
-            self.awaiting = None;
+            self.session.opening = Opening::Idle;
             self.message.clear();
-            for path in std::mem::take(&mut self.pending_subtitles) {
-                self.load_sub(path);
+            for path in std::mem::take(&mut self.session.pending_subtitles) {
+                self.attach_sub(path);
             }
             self.chapters = self
                 .services
@@ -688,12 +750,9 @@ impl Player {
             self.refresh(false, cx);
 
             dirty = true;
-        } else if let Some(since) = self.awaiting {
+        } else if let Opening::Native(since) = self.session.opening {
             if next.load == 0 && since.elapsed() > Duration::from_millis(800) {
-                self.awaiting = None;
-                self.pending_subtitles.clear();
-                self.pending_tracks = None;
-                self.message.clear();
+                self.reset_opening();
                 self.error = self.services.engine.status();
                 if self.error.is_empty() {
                     self.error = "Playback could not start.".into()
@@ -789,7 +848,11 @@ impl Player {
             w.focus(&self.focus, cx);
         }
         if matches!(panel, Panel::Captions | Panel::Audio) {
-            self.tracks = self.services.engine.tracks();
+            self.tracks = if self.session.opening == Opening::Idle {
+                self.services.engine.tracks()
+            } else {
+                Vec::new()
+            };
             self.local = if let Some(path) = &self.saved {
                 media::subtitles_for(path)
             } else if (self.selected.is_none() || media::is_archive(&self.source))
@@ -802,6 +865,9 @@ impl Player {
         }
     }
     fn pick(&mut self, sub: bool, append: bool, cx: &mut Context<Self>) {
+        if sub && self.session.opening == Opening::Choosing {
+            self.panel = Panel::Files;
+        }
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -817,17 +883,18 @@ impl Player {
                 .into(),
             ),
         });
-        let generation = self.generation;
+        let generation = self.session.generation;
         cx.spawn(async move |weak, cx| {
             if let Ok(Ok(Some(paths))) = picker.await
                 && !paths.is_empty()
             {
                 let _ = weak.update(cx, |this, cx| {
+                    if this.session.generation != generation {
+                        return;
+                    }
                     if sub {
-                        if this.generation == generation {
-                            for path in paths {
-                                this.load_sub(path);
-                            }
+                        for path in paths {
+                            this.load_sub(path);
                         }
                     } else {
                         this.open_paths(&paths, append)
@@ -969,7 +1036,7 @@ impl Player {
             }
             self.preview_request = target
                 .filter(|&ms| self.services.engine.request_preview(ms))
-                .map(|ms| (self.generation, ms, Instant::now()));
+                .map(|ms| (self.session.generation, ms, Instant::now()));
             return;
         }
         self.wake();
@@ -1174,6 +1241,7 @@ impl Player {
                     self.services.engine.seek(0);
                     self.services.engine.command(887);
                 } else if self.services.engine.play_item(id) {
+                    self.replace_source(self.services.engine.path());
                     self.started(self.title.clone(), true);
                 } else {
                     self.error = "Could not play this playlist item.".into();
@@ -1194,31 +1262,22 @@ impl Player {
             }
             Command::Video(id) => self.choose(id),
             Command::TorrentSub(id) => {
-                self.message = "Downloading subtitles…".into();
-                self.subtitle_job = Some(id);
+                if self.session.opening == Opening::Idle {
+                    self.message = "Downloading subtitles…".into();
+                } else if self.session.opening == Opening::Choosing {
+                    self.panel = Panel::Files;
+                }
+                self.session.subtitle_job = Some(id);
                 self.services.stream.send(Request::DownloadSubtitle { id })
             }
             Command::Retry => self.open(self.source.clone()),
             Command::CloseFile | Command::Cancel => {
                 self.services.engine.command(804);
-                self.services.stream.send(Request::Cancel);
                 self.selected = None;
-                self.entries.clear();
-                self.message.clear();
-                self.error.clear();
-                self.source.clear();
-                self.awaiting = None;
-                self.subtitle_job = None;
-                self.pending_subtitles.clear();
-                self.pending_tracks = None;
-                self.availability.clear();
-                self.transfer.clear();
-                self.notice = None;
-                self.saved = None;
+                self.replace_source(String::new());
                 self.title = APP_NAME.into();
                 self.display_title = APP_NAME.into();
                 w.set_window_title(APP_NAME);
-                self.generation += 1;
             }
         }
         cx.notify();
@@ -1313,4 +1372,80 @@ pub extern "C" fn canopy_run() -> i32 {
         });
     })
     .map_or(1, |_| 0)
+}
+
+#[cfg(test)]
+mod opening_tests {
+    use super::{Instant, Opening, PathBuf, SourceSession, State};
+
+    #[test]
+    fn previous_graph_cannot_complete_a_pending_stream() {
+        let loaded = State {
+            load: 2,
+            playlist_id: 7,
+            ..State::default()
+        };
+        let advanced = State {
+            playlist_id: 8,
+            ..loaded
+        };
+        for phase in [Opening::Resolving, Opening::Choosing, Opening::Waiting(4)] {
+            assert!(!phase.opened(&State::default(), &loaded));
+            assert!(!phase.opened(&loaded, &loaded));
+            assert!(!phase.opened(&loaded, &advanced));
+        }
+        let native = Opening::Native(Instant::now());
+        assert!(!native.opened(&loaded, &State::default()));
+        assert!(native.opened(&loaded, &loaded));
+        assert!(!Opening::Idle.opened(&loaded, &loaded));
+        assert!(Opening::Idle.opened(&loaded, &advanced));
+    }
+
+    #[test]
+    fn first_video_inherits_captions_but_switching_during_buffering_discards_them() {
+        for opening in [Opening::Resolving, Opening::Choosing] {
+            let mut session = SourceSession {
+                opening,
+                pending_subtitles: vec![PathBuf::from("first.srt")],
+                subtitle_job: Some(17),
+                ..SourceSession::default()
+            };
+            let picker = session.generation;
+            assert!(session.select(3));
+            assert!(!session.select(3));
+            assert_eq!(session.generation, picker);
+            assert_eq!(session.pending_subtitles, [PathBuf::from("first.srt")]);
+            assert_eq!(session.subtitle_job, Some(17));
+
+            assert!(session.select(8));
+            assert_eq!(session.opening, Opening::Waiting(8));
+            assert_ne!(session.generation, picker);
+            assert!(session.pending_subtitles.is_empty());
+            assert_eq!(session.subtitle_job, None);
+        }
+    }
+
+    #[test]
+    fn reset_invalidates_picker_and_pending_captions_at_every_phase() {
+        for opening in [
+            Opening::Resolving,
+            Opening::Choosing,
+            Opening::Waiting(2),
+            Opening::Native(Instant::now()),
+            Opening::Idle,
+        ] {
+            let mut session = SourceSession {
+                opening,
+                subtitle_job: Some(7),
+                pending_subtitles: vec![PathBuf::from("old.srt")],
+                ..SourceSession::default()
+            };
+            let picker = session.generation;
+            session.reset();
+            assert_ne!(session.generation, picker);
+            assert_eq!(session.opening, Opening::Idle);
+            assert!(session.pending_subtitles.is_empty());
+            assert_eq!(session.subtitle_job, None);
+        }
+    }
 }

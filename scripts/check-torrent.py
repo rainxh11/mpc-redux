@@ -181,6 +181,23 @@ def drop_files(ui, proc, paths):
         kernel.GlobalFree(handle)
 
 
+def snapshot(app, ui, name):
+    USER.PostMessageW(ui, 0x100, 0x74, 1)  # F5, source frame including subtitles
+    USER.PostMessageW(ui, 0x101, 0x74, 0xc0000001)
+    path = wait_for(lambda: next(app.glob("*_snapshot_*.png"), None), 20)
+
+    def complete():
+        try:
+            return path.read_bytes().endswith(b"IEND\xaeB\x60\x82")
+        except PermissionError:
+            return False
+
+    wait_for(complete)
+    dest = path.rename(app / (name + ".png"))
+    return subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", str(dest),
+                                    "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+
+
 def check_delayed_seek(player):
     with tempfile.TemporaryDirectory(prefix="redux-slow-peer-") as temp:
         root = Path(temp)
@@ -202,6 +219,7 @@ def check_delayed_seek(player):
         shutil.copy2(player, exe)
         exe.with_suffix(".ini").write_text(
             "; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nNetworkReceiveTimeout=2\n"
+            f"SnapShotPath={root}\\\nSnapShotExt=.png\nSnapShotSubtitles=1\nShowOSD=0\nEnableSubtitles=1\n"
             f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
             "[Video]\nVideoRenderer=5\n", encoding="utf-16")
         torrent, seed, tracker = serve(root, data, info)
@@ -234,6 +252,13 @@ def check_delayed_seek(player):
                 wait_for(lambda: tracker.announces, 12)
             except TimeoutError as e:
                 raise AssertionError("Dropped torrent never reached the local tracker") from e
+            # Use a separate directory and unrelated name to rule out automatic sibling loading.
+            sub = root / "external" / "delayed caption.srt"
+            sub.parent.mkdir()
+            sub.write_text("1\n00:00:00,000 --> 00:02:58,000\nDropped while connecting\n", encoding="utf-8-sig")
+            drop_files(ui, proc, [sub])
+            time.sleep(.4)
+            assert not seed.requests, "Test subtitle arrived after the first video bytes"
             frame = wait_for(lambda: window("MPC-BE"), 60)
             start = wait_for(lambda: (p if (p := position()) > 500 else None), 30)
             assert start < 10000
@@ -251,9 +276,20 @@ def check_delayed_seek(player):
                 raise AssertionError(f"Seek to 100000 ms failed at {position()} ms") from e
             assert advanced < 110000
             assert sum(block[2] for block in seed.requests) < len(data)
+            USER.PostMessageW(frame, 0x111, 888, 0)  # Pause on the same frame for each comparison.
+            time.sleep(.6)
+            visible = snapshot(root, ui, "delayed")
+            USER.PostMessageW(frame, 0x111, 956, 0)
+            time.sleep(.4)
+            hidden = snapshot(root, ui, "hidden")
+            assert visible != hidden, "Subtitle dropped during startup was missing from the video"
+            USER.PostMessageW(frame, 0x111, 956, 0)
+            time.sleep(.4)
+            assert snapshot(root, ui, "restored") == visible, "Subtitle did not toggle back on"
             USER.PostMessageW(ui, 0x10, 0, 0)
             assert proc.wait(15) == 0
             print(f"Delayed peer: jumped from {start} to {at} ms and advanced to {advanced} ms during download")
+            print("The caption dropped before the first piece was visible after the seek and toggled correctly")
         finally:
             if proc and proc.poll() is None:
                 proc.terminate()
@@ -276,7 +312,8 @@ def main():
             f"SnapShotPath={app}\\\nSnapShotExt=.png\nSnapShotSubtitles=1\nShowOSD=0\n"
             "EnableSubtitles=1\nKeepHistory=0\n[Video]\nVideoRenderer=5\n"
             '[Commands2]\nCommandMod0=1001 3 7b "" 5 0 0 0\n'
-            'CommandMod1=956 3 7a "" 5 0 0 0\n', encoding="utf-16")
+            'CommandMod1=956 3 7a "" 5 0 0 0\n'
+            'CommandMod2=804 3 79 "" 5 0 0 0\n', encoding="utf-16")
         env = dict(os.environ, TEMP=str(root), TMP=str(root), LOCALAPPDATA=str(root))
         proc = subprocess.Popen([str(exe), "/new", str(torrent)], cwd=app, env=env)
         try:
@@ -298,26 +335,13 @@ def main():
                 USER.PostMessageW(ui, 0x100, code, 1)
                 USER.PostMessageW(ui, 0x101, code, 0xc0000001)
 
-            def snapshot(name):
-                key(0x74)
-                path = wait_for(lambda: next(app.glob("*_snapshot_*.png"), None), 20)
-                def complete():
-                    try:
-                        return path.read_bytes().endswith(b"IEND\xaeB\x60\x82")
-                    except PermissionError:
-                        return False
-                wait_for(complete)
-                path.rename(app / (name + ".png"))
-                return subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", str(app / (name + ".png")),
-                                                "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
-
             click(0, 40)  # second video in the centered chooser
             wait_for(lambda: find("Zed::Window", "second/movie.mkv"), 60)
             frame = wait_for(lambda: find("MPC-BE"), 30)
             time.sleep(2)
             USER.PostMessageW(frame, 0x111, 888, 0)
             time.sleep(.5)
-            before = snapshot("before")
+            before = snapshot(app, ui, "before")
             assert not any(index == sub_piece for index, _, _ in seed.requests), (
                 "Subtitle piece was downloaded before it was selected")
             key(0x7b)  # GPUI subtitles chooser
@@ -325,15 +349,58 @@ def main():
             click(0, 8)  # torrent subtitle row after Off and the section heading
             wait_for(lambda: any(index == sub_piece for index, _, _ in seed.requests), 30)
             time.sleep(1)
-            loaded = snapshot("loaded")
+            loaded = snapshot(app, ui, "loaded")
             assert loaded != before, "Torrent subtitle did not change the frame"
             key(0x7a)
             time.sleep(.5)
-            assert snapshot("off") == before, "Disabling subtitles did not restore the original frame"
+            assert snapshot(app, ui, "off") == before, "Disabling subtitles did not restore the original frame"
             assert tracker.announces and seed.requests
+            print("Local torrent: selected second video, downloaded subtitle piece, and verified caption pixels")
+
+            # While a new torrent awaits a choice, the current local graph can
+            # still be open. A dropped caption must belong to the next video.
+            sub = app / "choose.srt"
+            sub.write_text("1\n00:00:00,000 --> 00:00:58,000\nFor the next film\n", encoding="utf-8-sig")
+            local = root / "0.mkv"
+
+            def open_local(label):
+                drop_files(ui, proc, [local])
+                wait_for(lambda: find("Zed::Window", local.name), 15)
+                time.sleep(.5)
+                USER.PostMessageW(frame, 0x111, 888, 0)
+                time.sleep(.5)
+                return snapshot(app, ui, label)
+
+            def queue_for_choice():
+                drop_files(ui, proc, [torrent])
+                time.sleep(3)
+                drop_files(ui, proc, [sub])
+                time.sleep(.5)
+
+            key(0x7a)  # Re-enable subtitles before opening the local file.
+            time.sleep(.3)
+            previous = open_local("previous")
+            queue_for_choice()
+            assert snapshot(app, ui, "waiting") == previous, "Queued caption leaked onto the previous graph"
+            click(0, 40)
+            wait_for(lambda: find("Zed::Window", "second/movie.mkv"), 20)
+            time.sleep(1)
+            USER.PostMessageW(frame, 0x111, 888, 0)
+            time.sleep(.5)
+            queued = snapshot(app, ui, "queued")
+            assert queued != before and queued != loaded, "Expected the separately dropped subtitle"
+            key(0x7a)
+            time.sleep(.5)
+            assert snapshot(app, ui, "queued-off") == before, "Caption attached to the wrong video"
+            key(0x7a)
+            time.sleep(.3)
+            queue_for_choice()
+            key(0x79)  # Close the pending source before picking a video.
+            wait_for(lambda: any(h == ui and t == "MPC-REDUX" for h, _, t in windows(proc.pid)), 8)
+            assert open_local("after-cancel") == previous, "Cancelled request leaked onto the next graph"
+            print("Video chooser retained the caption, protected the old graph and cleared it on cancellation")
             USER.PostMessageW(ui, 0x10, 0, 0)
             assert proc.wait(15) == 0
-            print("Local torrent: selected second video, downloaded subtitle piece, and verified caption pixels")
         finally:
             if proc.poll() is None:
                 proc.terminate()

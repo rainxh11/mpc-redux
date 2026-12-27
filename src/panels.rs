@@ -1168,7 +1168,7 @@ impl Render for Player {
         let archive = media::is_archive(&self.source);
         let model = Model {
             title: self.display_title.clone(),
-            generation: self.generation,
+            generation: self.session.generation,
             visible: !self.hidden,
             loaded,
             fullscreen,
