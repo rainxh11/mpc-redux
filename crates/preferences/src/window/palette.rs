@@ -19,8 +19,14 @@ impl Settings {
         });
     }
 
-    pub(crate) fn set_opacity(&mut self, percent: u8, cx: &mut Context<Self>) {
-        self.change_appearance(|a| a.acrylic_opacity = percent as f32 / 100., cx);
+    pub(crate) fn set_slider(&mut self, value: i32, cx: &mut Context<Self>) {
+        if self.page == Page::Appearance {
+            self.change_appearance(|a| a.acrylic_opacity = value as f32 / 100., cx);
+        } else if matches!(self.mode, Mode::Edit(_)) {
+            self.value
+                .update(cx, |v, cx| v.reset(value.to_string(), cx));
+            self.error = None;
+        }
     }
 
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -127,7 +133,7 @@ impl Settings {
                             .on_click(cx.listener(move |this, _, w, cx| this.choose(index, w, cx)))
                     }))
             }));
-        let percent = (a.acrylic_opacity * 100.).round() as u8;
+        let percent = (a.acrylic_opacity * 100.).round() as i32;
         let toggle = |key, label: &'static str, hint, on| {
             gpuikit::switch_row(
                 label,
@@ -168,7 +174,7 @@ impl Settings {
                 .child(toggle(Toggle::Previews, "Seek previews", "Preview a frame when hovering over the seek bar.", a.seek_previews)))
             .child(group_panel("Control background", t)
                 .child(column().p(px(12.)).gap(px(10.))
-                    .child(super::editor::support("Show the gradient behind playback controls. Windowed only hides it in fullscreen.", t))
+                    .child(super::editor::support("Show a soft gradient behind playback controls. Choose Windowed only to hide it in fullscreen.", t))
                     .child(row().gap(px(4.)).children([
                         (OverlayMode::Windowed, "Windowed only"),
                         (OverlayMode::Always, "Always"),
@@ -197,7 +203,7 @@ impl Settings {
                             .child(
                                 div()
                                     .w(relative(0.44))
-                                    .child(self.slider.render(percent, t, cx)),
+                                    .child(self.slider.render("Acrylic opacity", percent,(60,100), t, cx)),
                             )
                             .child(
                                 div()

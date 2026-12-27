@@ -4,6 +4,21 @@ use super::*;
 /// original identifier and search terms for each backend setting.
 pub(super) fn section_for(s: &Setting) -> &str {
     match (s.group.as_str(), s.label.as_str()) {
+        ("Interface", label)
+            if label.starts_with("Theme ")
+                || label.starts_with("Dark ")
+                || label == "Use dark theme" =>
+        {
+            "Interface colors"
+        }
+        ("Interface", label)
+            if label.starts_with("Seek preview")
+                || label.contains("tooltip")
+                || label == "Show chapter markers" =>
+        {
+            "Timeline"
+        }
+        ("On-screen display", label) if label.starts_with("OSD ") => "Message appearance",
         ("Playback", "Play count" | "Loop forever" | "Rewind after playback") => {
             "Repeat and finish"
         }
@@ -21,10 +36,37 @@ pub(super) fn section_for(s: &Setting) -> &str {
         (
             "Video",
             "Keep aspect ratio"
+            | "Default video frame"
+            | "Upscaling"
+            | "Downscaling"
             | "Avoid small upscales"
             | "Avoid small downscales"
             | "Compensate for monitor aspect ratio",
         ) => "Aspect ratio and scaling",
+        (
+            "Video",
+            "Reset Direct3D device"
+            | "Direct3D device"
+            | "EVR buffers"
+            | "Output range"
+            | "Presentation mode"
+            | "Surface format",
+        ) => "Presentation",
+        (
+            "Color correction",
+            "Color management" | "Input type" | "Ambient light" | "Rendering intent",
+        ) => "Color management",
+        (
+            "Web server",
+            "Web root"
+            | "Default index"
+            | "CGI settings"
+            | "Browse for web root"
+            | "Deploy web interface"
+            | "Use custom web root",
+        ) => "Web content",
+        ("Capture", label) if label.starts_with("Digital ") => "Digital capture",
+        ("Capture", label) if label.starts_with("Analog ") => "Analog capture",
         ("Video", _) => "Video output",
         (
             "Audio",
@@ -39,6 +81,14 @@ pub(super) fn section_for(s: &Setting) -> &str {
             | "Release time",
         ) => "Volume normalization",
         ("Processing", "Enable audio time shift" | "Audio time shift (ms)") => "Audio timing",
+        (
+            "Processing",
+            "Audio filters" | "Audio filter and arguments" | "Do not apply filters to stereo",
+        ) => "Audio filters",
+        (
+            "Processing",
+            "16-bit integer" | "24-bit integer" | "32-bit integer" | "Floating point",
+        ) => "Sample formats",
         ("Processing", _) => "Channel mixing",
         (
             "Subtitles",
@@ -62,6 +112,7 @@ pub(super) fn section_for(s: &Setting) -> &str {
             | "Vertical scale (%)",
         ) => "Spacing and scale",
         ("Subtitle colors", label) if label.contains("opacity") => "Subtitle opacity",
+        ("Advanced", "Reset settings and playlists on exit") => "Reset",
         (
             "Online video",
             "Preferred video codec"
@@ -96,8 +147,129 @@ pub(super) fn section_for(s: &Setting) -> &str {
     }
 }
 
+pub(super) fn topic(s: &Setting) -> &str {
+    match s.group.split(" › ").next().unwrap_or_default() {
+        "Subtitle colors" | "Subtitle font" | "Subtitle outline" | "Subtitle position" => {
+            "Subtitle style"
+        }
+        "Playback" | "Advanced" | "Processing" => section_for(s),
+        name => name,
+    }
+}
+
+impl Settings {
+    fn topics<'a>(&self, data: &'a Snapshot) -> Vec<(&'a str, usize)> {
+        let mut topics = Vec::new();
+        if matches!(self.page, Page::Hotkeys | Page::Appearance | Page::Chapters) {
+            return topics;
+        }
+        for s in data.options.iter().filter(|s| s.page == self.page) {
+            let name = topic(s);
+            if let Some((_, count)) = topics.iter_mut().find(|(n, _)| *n == name) {
+                *count += 1;
+            } else if !name.is_empty() {
+                topics.push((name, 1));
+            }
+        }
+        topics
+    }
+
+    pub(super) fn page_heading(&self, t: &Theme, data: &Snapshot, cx: &Context<Self>) -> Div {
+        let mut heading = row()
+            .gap(px(10.))
+            .flex_none()
+            .child(div().typeset(Type::PageHeading).child(self.page.name()));
+        if self.mode != Mode::Browse {
+            heading = heading.justify_between().child(
+                button("back", "Back to settings", t)
+                    .gap(px(6.))
+                    .h(px(34.))
+                    .px(px(8.))
+                    .child(icon("chevron-left", 16., t.text))
+                    .child("Back")
+                    .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
+            );
+        } else if self.section.is_some() || self.topics(data).len() > 1 {
+            let name = self.section.as_deref().unwrap_or("All sections");
+            heading = heading.justify_between().child(
+                button("sections", "Choose section", t)
+                    .gap(px(8.))
+                    .h(px(34.))
+                    .min_w_0()
+                    .px(px(10.))
+                    .bg(rgb(t.raised))
+                    .border_1()
+                    .border_color(rgb(t.edge))
+                    .aria_value(name.to_owned())
+                    .child(icon(
+                        if self.section.is_some() {
+                            symbol(name)
+                        } else {
+                            "tracks"
+                        },
+                        16.,
+                        t.accent,
+                    ))
+                    .child(div().min_w_0().truncate().child(name.to_owned()))
+                    .child(icon("chevron-down", 14., t.muted))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.mode = Mode::Sections;
+                        this.detail_scroll = ScrollHandle::new();
+                        w.focus(&this.focus, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        heading
+    }
+
+    pub(super) fn sections(&self, t: &Theme, data: &Snapshot, cx: &Context<Self>) -> Div {
+        let topics = self.topics(data);
+        let all = std::iter::once(("All sections", topics.iter().map(|(_, count)| count).sum()));
+        column()
+            .gap(px(4.))
+            .children(all.chain(topics).enumerate().map(|(i, (name, count))| {
+                let target = (i > 0).then(|| name.to_owned());
+                let selected = self.section == target;
+                button(("topic", i), name.to_owned(), t)
+                    .aria_selected(selected)
+                    .min_h(px(44.))
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .when(selected, |d| d.bg(rgb(t.accent).opacity(0.16)))
+                    .child(icon(
+                        if i == 0 { "tracks" } else { symbol(name) },
+                        18.,
+                        t.accent,
+                    ))
+                    .child(div().flex_1().min_w_0().child(name.to_owned()))
+                    .child(editor::support(&count.to_string(), t))
+                    .when(selected, |d| d.child(icon("check", 16., t.accent)))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.section = target.clone();
+                        this.scroll = ScrollHandle::new();
+                        this.query.update(cx, |q, cx| q.reset(String::new(), cx));
+                        this.cancel(w, cx);
+                    }))
+            }))
+    }
+}
+
 fn symbol(name: &str) -> &'static str {
-    match name {
+    match name.split(" › ").next().unwrap_or_default() {
+        "Interface colors" | "Color correction" | "Color management" | "Message appearance" => {
+            "appearance"
+        }
+        "Capture" | "Digital capture" | "Analog capture" => "camera",
+        "Web server" | "Web content" => "network",
+        "Logo" | "Player" | "Interface" => "window",
+        "Frame synchronization" => "clock",
+        "Audio" | "Sample formats" => "waveform",
+        "Subtitles" | "Subtitle style" | "Rendering" => "subtitles",
+        "Video" | "Presentation" => "video",
+        "Internal filters" | "External filters" | "Audio filters" | "Filter priority" => "chip",
+        "Reset" => "reset",
+        "Formats" => "folder",
         "Timeline" | "Seek distances" | "Speed and seeking" => "timeline",
         "Control background" | "On-screen display" => "layers",
         "Color palette" | "Subtitle colors" | "Subtitle opacity" => "appearance",

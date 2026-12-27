@@ -34,21 +34,21 @@ impl Settings {
     }
 
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Mode::Edit(id) = &self.mode else { return };
-        let Some(setting) = self
-            .store
-            .read(cx)
-            .snapshot()
-            .options
-            .iter()
-            .find(|s| s.id == *id)
-        else {
+        let Mode::Edit(setting) = &self.mode else {
             return;
         };
-        match setting.value.parse(&self.value.read(cx).content) {
+        let content = &self.value.read(cx).content;
+        let parsed = if setting.color_picker() {
+            pickers::parse_rgb(content)
+                .map(|n| Value::Text(format!("#{n:06X}")))
+                .ok_or_else(|| "Enter a six-digit color, for example #FFCC80.".to_owned())
+        } else {
+            setting.value.parse(content)
+        };
+        match parsed {
             Ok(value) => self.send(
                 Change::Set {
-                    id: id.clone(),
+                    id: setting.id.clone(),
                     value,
                 },
                 window,
@@ -88,7 +88,8 @@ impl Settings {
     }
 
     pub(super) fn search(&self, t: &Theme, cx: &Context<Self>) -> Stateful<Div> {
-        let hint = format!("Search {}", self.page.name().to_lowercase());
+        let target = self.section.as_deref().unwrap_or(self.page.name());
+        let hint = format!("Search {}", target.to_lowercase());
         let empty = self.query.read(cx).content.is_empty();
         self.field(&self.query, &hint, t, cx)
             .child(icon("search", 16., t.muted))
@@ -103,6 +104,8 @@ impl Settings {
                             div()
                                 .absolute()
                                 .left(px(2.))
+                                .right_0()
+                                .truncate()
                                 .text_color(rgb(t.muted))
                                 .child(hint),
                         )
@@ -125,48 +128,125 @@ impl Settings {
     fn detail(&self, t: &Theme, data: &Snapshot, cx: &Context<Self>) -> Div {
         let mut detail = column().gap(px(12.)).flex_none();
         match &self.mode {
-            Mode::Edit(id) | Mode::Choices(id) => {
-                if let Some(s) = data.options.iter().find(|s| &s.id == id) {
-                    detail = detail.child(section(&s.label));
-                    if !s.description.is_empty() {
-                        detail = detail.child(support(&s.description, t));
-                    }
-                    if matches!(self.mode, Mode::Edit(_)) {
-                        detail = detail
-                            .child(
-                                self.field(&self.value, &s.label, t, cx)
-                                    .child(div().w_full().h(px(20.)).child(self.value.clone())),
-                            )
-                            .child(
-                                primary("Save", t)
-                                    .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
-                            );
-                    } else {
-                        detail = detail.children(data.choices(s).iter().enumerate().map(
-                            |(i, choice)| {
-                                let id = s.id.clone();
-                                let selected = s.value == Value::Choice(i);
-                                let used = data.collision(&id, &Value::Choice(i));
-                                let label = used.map_or_else(
-                                    || choice.clone(),
-                                    |other| format!("{choice} · {other}"),
-                                );
-                                selection(("choice", i), &label, selected, t).on_click(cx.listener(
-                                    move |this, _, w, cx| {
-                                        this.send(
-                                            Change::Set {
-                                                id: id.clone(),
-                                                value: Value::Choice(i),
-                                            },
-                                            w,
-                                            cx,
-                                        )
-                                    },
-                                ))
-                            },
-                        ));
-                    }
+            Mode::Edit(s) | Mode::Choices(s) => {
+                detail = detail
+                    .child(group_heading(groups::section_for(s), t))
+                    .child(section(&s.label));
+                if !s.description.is_empty() {
+                    detail = detail.child(support(&s.description, t));
                 }
+                if matches!(self.mode, Mode::Edit(_)) {
+                    detail = detail
+                        .child(
+                            self.field(&self.value, &s.label, t, cx)
+                                .when(s.color_picker(), |d| {
+                                    d.when_some(
+                                        pickers::parse_rgb(&self.value.read(cx).content),
+                                        |d, color| d.child(pickers::swatch(color, t)),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(px(20.))
+                                        .child(self.value.clone()),
+                                ),
+                        )
+                        .when(s.color_picker(), |d| d.child(self.colors(t, cx)))
+                        .when(s.font_picker(), |d| d.child(self.families(t, cx)))
+                        .when_some(s.slider_range(), |d, (min, max)| {
+                            let current = self.value.read(cx).content.trim().parse().unwrap_or(min);
+                            d.child(
+                                row()
+                                    .gap(px(10.))
+                                    .child(support(&min.to_string(), t))
+                                    .child(div().flex_1().child(self.slider.render(
+                                        &s.label,
+                                        current,
+                                        (min, max),
+                                        t,
+                                        cx,
+                                    )))
+                                    .child(support(&max.to_string(), t)),
+                            )
+                        })
+                        .child(
+                            primary("Save", t)
+                                .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
+                        );
+                } else {
+                    let choices = data.choices(s);
+                    let filter = self.value.read(cx).content.trim().to_lowercase();
+                    if choices.len() > 10 {
+                        detail = detail.child(
+                            self.field(&self.value, "Filter choices", t, cx)
+                                .child(icon("search", 16., t.muted))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(px(20.))
+                                        .child(self.value.clone()),
+                                ),
+                        );
+                    }
+                    let mut visible = choices
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, name)| {
+                            filter.is_empty() || name.to_lowercase().contains(&filter)
+                        })
+                        .peekable();
+                    if visible.peek().is_none() {
+                        detail = detail.child(support("No matching choices.", t));
+                    }
+                    detail = detail.children(visible.map(|(i, choice)| {
+                        let id = s.id.clone();
+                        let selected = s.value == Value::Choice(i);
+                        let used = data.collision(&id, &Value::Choice(i));
+                        let label = used
+                            .map_or_else(|| choice.clone(), |other| format!("{choice} · {other}"));
+                        selection(("choice", i), &label, selected, t).on_click(cx.listener(
+                            move |this, _, w, cx| {
+                                this.send(
+                                    Change::Set {
+                                        id: id.clone(),
+                                        value: Value::Choice(i),
+                                    },
+                                    w,
+                                    cx,
+                                )
+                            },
+                        ))
+                    }));
+                }
+            }
+            Mode::Confirm(s) => {
+                let id = s.id.clone();
+                detail = detail
+                    .child(group_heading(groups::section_for(s), t))
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(icon("warning", 18., t.accent))
+                            .child(section(&format!("{}?", s.label))),
+                    )
+                    .when(!s.description.is_empty(), |d| {
+                        d.child(support(&s.description, t))
+                    })
+                    .child(
+                        primary("Confirm", t).on_click(cx.listener(move |this, _, w, cx| {
+                            this.send(
+                                Change::Set {
+                                    id: id.clone(),
+                                    value: Value::Action { confirm: true },
+                                },
+                                w,
+                                cx,
+                            )
+                        })),
+                    );
             }
             Mode::Capture(id) => {
                 if let Some(s) = data.shortcuts.iter().find(|s| &s.id == id) {
@@ -217,6 +297,7 @@ impl Settings {
                         move |this, _, w, cx| this.bind(id.clone(), key.clone(), w, cx),
                     )));
             }
+            Mode::Sections => detail = detail.child(self.sections(t, data, cx)),
             Mode::Browse => {}
         }
         detail.child(
@@ -256,6 +337,56 @@ impl Settings {
             });
         let setting = row().id(("setting", i)).flex_none();
         let setting = match &s.value {
+            Value::Action { confirm } => {
+                let confirm = *confirm;
+                return setting.child(
+                    button(("action", i), s.label.clone(), t)
+                        .min_h(px(46.))
+                        .flex_1()
+                        .gap(px(10.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .child(caption.flex_1().min_w_0())
+                        .child(icon(
+                            if confirm { "warning" } else { "chevron-right" },
+                            16.,
+                            t.accent,
+                        ))
+                        .when(disabled, |d| d.cursor_not_allowed().tab_stop(false))
+                        .when(!disabled, |d| {
+                            d.on_click(cx.listener(move |this, _, w, cx| {
+                                if confirm {
+                                    let Some(row) =
+                                        this.store.read(cx).snapshot().options.get(i).filter(|s| {
+                                            s.id == id
+                                                && matches!(
+                                                    s.value,
+                                                    Value::Action { confirm: true }
+                                                )
+                                                && s.unavailable.is_none()
+                                        })
+                                    else {
+                                        return;
+                                    };
+                                    this.mode = Mode::Confirm(Box::new(row.clone()));
+                                    this.detail_scroll = ScrollHandle::new();
+                                    this.error = None;
+                                    w.focus(&this.focus, cx);
+                                    cx.notify();
+                                } else {
+                                    this.send(
+                                        Change::Set {
+                                            id: id.clone(),
+                                            value: Value::Action { confirm },
+                                        },
+                                        w,
+                                        cx,
+                                    );
+                                }
+                            }))
+                        }),
+                );
+            }
             Value::Bool(on) => {
                 let next = !on;
                 let toggle = gpuikit::switch_row(
@@ -297,9 +428,11 @@ impl Settings {
                             .unwrap_or_else(|| "Unavailable".into()),
                         true,
                     ),
-                    Value::Bool(_) => unreachable!(),
+                    Value::Bool(_) | Value::Action { .. } => unreachable!(),
                 };
                 let display = if label.is_empty() { "Empty" } else { &label };
+                let font = s.font_picker();
+                let searchable = choice && choices.len() > 10;
                 let control = button(("value", i), format!("{} · {display}", s.label), t)
                     .h(px(34.))
                     .px(px(8.))
@@ -310,6 +443,11 @@ impl Settings {
                     .bg(rgb(t.raised))
                     .border_1()
                     .border_color(rgb(t.edge))
+                    .when(s.color_picker(), |d| {
+                        d.when_some(pickers::parse_rgb(display), |d, color| {
+                            d.child(pickers::swatch(color, t))
+                        })
+                    })
                     .child(div().min_w_0().truncate().child(display.to_owned()))
                     .when(choice, |d| d.child(icon("chevron-down", 14., t.muted)))
                     .when(disabled, |d| {
@@ -317,13 +455,40 @@ impl Settings {
                     })
                     .when(!disabled, |d| {
                         d.on_click(cx.listener(move |this, _, w, cx| {
+                            let Some(row) = this
+                                .store
+                                .read(cx)
+                                .snapshot()
+                                .options
+                                .get(i)
+                                .filter(|s| s.id == id && s.unavailable.is_none())
+                            else {
+                                return;
+                            };
+                            let row = Box::new(row.clone());
                             this.error = None;
+                            this.detail_scroll = ScrollHandle::new();
                             if choice {
-                                this.mode = Mode::Choices(id.clone());
-                                w.focus(&this.focus, cx);
+                                this.mode = Mode::Choices(row);
+                                this.value.update(cx, |v, cx| {
+                                    v.reset(String::new(), cx);
+                                    v.set_placeholder("Filter choices", cx);
+                                });
+                                if searchable {
+                                    w.focus(&this.value.read(cx).focus.clone(), cx);
+                                } else {
+                                    w.focus(&this.focus, cx);
+                                }
                             } else {
-                                this.mode = Mode::Edit(id.clone());
-                                this.value.update(cx, |v, cx| v.reset(label.clone(), cx));
+                                this.mode = Mode::Edit(row);
+                                if font {
+                                    this.fonts
+                                        .get_or_insert_with(|| w.text_system().all_font_names());
+                                }
+                                this.value.update(cx, |v, cx| {
+                                    v.set_placeholder("", cx);
+                                    v.reset(label.clone(), cx);
+                                });
                                 w.focus(&this.value.read(cx).focus.clone(), cx);
                             }
                             cx.notify();
@@ -363,31 +528,27 @@ impl Settings {
         let query = self.query.read(cx).content.trim().to_lowercase();
         let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
         let mut rows = Vec::new();
-        if self.page == Page::Advanced && matches("All player options") {
-            rows.push(
-                button("native-options", "All player options", t)
-                    .h(px(42.))
-                    .px(px(12.))
-                    .gap(px(8.))
-                    .flex_none()
-                    .bg(rgb(t.raised))
-                    .child(icon("advanced", 18., t.accent))
-                    .child("All player options")
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.send(Change::OriginalOptions, w, cx);
-                        if this.error.is_none() {
-                            w.remove_window();
-                        }
-                    }))
-                    .into_any_element(),
-            );
-        }
+        let style_group = |name: &str| {
+            matches!(
+                name,
+                "Subtitle font" | "Subtitle colors" | "Subtitle position" | "Subtitle outline"
+            )
+        };
+        let show_reset = self.page == Page::Subtitles
+            && matches("Reset subtitle style")
+            && self
+                .section
+                .as_deref()
+                .is_none_or(|name| name == "Subtitle style")
+            && data.options.iter().any(|s| style_group(&s.group));
         let kind = match self.page {
             Page::Audio => Some(TrackKind::Audio),
             Page::Subtitles => Some(TrackKind::Subtitle),
             _ => None,
         };
-        if let Some(kind) = kind {
+        if let Some(kind) = kind
+            && self.section.is_none()
+        {
             let mut tracks = data
                 .tracks
                 .iter()
@@ -500,7 +661,12 @@ impl Settings {
         }
         let mut groups: Vec<(&str, Vec<AnyElement>)> = Vec::new();
         for (i, s) in data.options.iter().enumerate().filter(|(_, s)| {
-            s.page == self.page && (self.page != Page::Hotkeys || s.group == self.input_group)
+            s.page == self.page
+                && (self.page != Page::Hotkeys || s.group == self.input_group)
+                && self
+                    .section
+                    .as_deref()
+                    .is_none_or(|name| name == groups::topic(s))
         }) {
             let selected = match &s.value {
                 Value::Choice(i) => data.choices(s).get(*i).map_or("", String::as_str),
@@ -509,6 +675,7 @@ impl Settings {
             };
             let group_name = groups::section_for(s);
             if !matches(group_name)
+                && !matches(groups::topic(s))
                 && !matches(selected)
                 && ![&s.group, &s.label, &s.description, &s.id]
                     .into_iter()
@@ -523,7 +690,31 @@ impl Settings {
                 groups.push((group_name, vec![element]));
             }
         }
+        if show_reset {
+            let before = groups
+                .iter()
+                .position(|(name, _)| style_group(name))
+                .unwrap_or(groups.len());
+            groups.insert(before, ("Reset subtitle style", vec![]));
+        }
         for (group, controls) in groups {
+            if controls.is_empty() {
+                rows.push(
+                    button("reset-subtitle-style", "Reset subtitle style", t)
+                        .min_h(px(40.))
+                        .flex_none()
+                        .gap(px(8.))
+                        .border_1()
+                        .border_color(rgb(t.edge))
+                        .child(icon("reset", 16., t.text))
+                        .child("Reset subtitle style")
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.send(Change::ResetSubtitleStyle, w, cx)
+                        }))
+                        .into_any_element(),
+                );
+                continue;
+            }
             rows.push(
                 group_panel(group, t)
                     .when(!rows.is_empty(), |d| d.mt(px(12.)))

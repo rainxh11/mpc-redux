@@ -84,16 +84,25 @@ pub(crate) fn switch_row(
         )
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub(crate) struct Slider {
     track_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     dragging: Rc<Cell<bool>>,
+    pub(crate) focus: FocusHandle,
 }
 
 impl Slider {
     const THUMB: f32 = 16.;
 
-    pub(crate) fn value_from_position(&self, position: Point<Pixels>) -> Option<u8> {
+    pub(crate) fn new(cx: &mut App) -> Self {
+        Self {
+            track_bounds: Default::default(),
+            dragging: Default::default(),
+            focus: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    fn value_from_position(&self, position: Point<Pixels>, min: i32, max: i32) -> Option<i32> {
         let bounds = self.track_bounds.get()?;
         let thumb_radius = px(Self::THUMB / 2.);
         let usable_width = bounds.size.width - thumb_radius * 2.;
@@ -102,29 +111,47 @@ impl Slider {
         }
         let relative_x = (position.x - bounds.origin.x - thumb_radius).max(px(0.));
         let percentage = (relative_x / usable_width).clamp(0., 1.);
-        Some(60 + (percentage * 40.).round() as u8)
+        Some(min + (percentage * (max - min) as f32).round() as i32)
     }
 
     pub(crate) fn stop(&self) {
         self.dragging.set(false);
     }
 
-    pub(crate) fn render(&self, value: u8, theme: &Theme, cx: &Context<Settings>) -> Stateful<Div> {
-        let percentage = (value as f32 - 60.) / 40.;
+    pub(crate) fn render(
+        &self,
+        label: &str,
+        value: i32,
+        (min, max): (i32, i32),
+        theme: &Theme,
+        cx: &Context<Settings>,
+    ) -> Stateful<Div> {
+        let value = value.clamp(min, max);
+        let percentage = (value - min) as f32 / (max - min) as f32;
         let radius = px(Self::THUMB / 2.);
         let slider = self.clone();
         let start = self.clone();
         let entity = cx.entity();
         div()
-            .id("opacity")
-            .debug_selector(|| "opacity".into())
-            .tab_index(0)
+            .id("range-slider")
+            .debug_selector(|| {
+                if label == "Acrylic opacity" {
+                    "opacity".into()
+                } else {
+                    format!("Adjust {label}")
+                }
+            })
+            .track_focus(&self.focus)
             .role(Role::Slider)
-            .aria_label("Acrylic opacity")
+            .aria_label(label.to_owned())
             .aria_numeric_value(value as f64)
-            .aria_min_numeric_value(60.)
-            .aria_max_numeric_value(100.)
-            .aria_value(format!("{value}%"))
+            .aria_min_numeric_value(min as f64)
+            .aria_max_numeric_value(max as f64)
+            .aria_value(if label == "Acrylic opacity" {
+                format!("{value}%")
+            } else {
+                value.to_string()
+            })
             .aria_numeric_value_step(1.)
             .relative()
             .h(px(34.))
@@ -142,19 +169,19 @@ impl Slider {
                     "right" | "up" => value + 1,
                     "pageup" => value + 5,
                     "pagedown" => value - 5,
-                    "home" => 60,
-                    "end" => 100,
+                    "home" => min,
+                    "end" => max,
                     _ => return,
                 };
-                this.set_opacity(v.clamp(60, 100), cx);
+                this.set_slider(v.clamp(min, max), cx);
                 cx.stop_propagation();
             }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     start.dragging.set(true);
-                    if let Some(v) = start.value_from_position(e.position) {
-                        this.set_opacity(v, cx);
+                    if let Some(v) = start.value_from_position(e.position, min, max) {
+                        this.set_slider(v, cx);
                     }
                 }),
             )
@@ -199,8 +226,8 @@ impl Slider {
                                 drag.stop();
                                 return;
                             }
-                            if let Some(value) = drag.value_from_position(e.position) {
-                                entity.update(cx, |this, cx| this.set_opacity(value, cx));
+                            if let Some(value) = drag.value_from_position(e.position, min, max) {
+                                entity.update(cx, |this, cx| this.set_slider(value, cx));
                             }
                         });
                         window.on_mouse_event(move |e: &MouseUpEvent, phase, _, _| {

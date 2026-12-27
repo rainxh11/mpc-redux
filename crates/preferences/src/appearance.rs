@@ -192,6 +192,210 @@ fn show(data: Snapshot) -> (tempfile::TempDir, Entity<Store>, VisualTestContext)
 }
 
 #[cfg(debug_assertions)]
+fn option(page: Page, group: &str, label: &str, value: Value) -> Setting {
+    Setting {
+        page,
+        id: label.into(),
+        group: group.into(),
+        label: label.into(),
+        description: String::new(),
+        value: value.clone(),
+        default: value,
+        choices: vec![],
+        unavailable: None,
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn picture_adjustments_stay_in_the_editor_until_saved() {
+    let data = Snapshot {
+        options: vec![option(
+            Page::Video,
+            "Color correction",
+            "Hue",
+            Value::Int(0),
+        )],
+        ..Snapshot::default()
+    };
+    let (_dir, store, mut cx) = show(data);
+    click(&mut cx, "Video");
+    click(&mut cx, "Hue · 0");
+    click(&mut cx, "Adjust Hue");
+    cx.simulate_keystrokes("home pageup");
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+        Value::Int(0)
+    );
+    click(&mut cx, "Save");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+        Value::Int(-175)
+    );
+    click(&mut cx, "Hue · -175");
+    click(&mut cx, "Adjust Hue");
+    cx.simulate_keystrokes("end");
+    click(&mut cx, "Cancel");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+        Value::Int(-175)
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn subtitle_style_swatches_validate_input_and_reset_all_style_groups() {
+    let data = Snapshot {
+        options: vec![
+            option(
+                Page::Subtitles,
+                "Subtitle colors",
+                "Primary color",
+                Value::Text("#FFFFFF".into()),
+            ),
+            option(
+                Page::Subtitles,
+                "Subtitle font",
+                "Font family",
+                Value::Text("Arial".into()),
+            ),
+        ],
+        ..Snapshot::default()
+    };
+    let (_dir, store, mut cx) = show(data);
+    click(&mut cx, "Subtitles");
+    click(&mut cx, "Primary color · #FFFFFF");
+    cx.simulate_keystrokes("x enter");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Dismiss").is_some());
+    click(&mut cx, "#FF8800");
+    click(&mut cx, "Save");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+        Value::Text("#FF8800".into())
+    );
+    click(&mut cx, "Font family · Arial");
+    cx.simulate_keystrokes("c u s t o m enter");
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[1].value.clone()),
+        Value::Text("custom".into())
+    );
+    click(&mut cx, "Reset subtitle style");
+    assert!(cx.update(|_, cx| {
+        store
+            .read(cx)
+            .snapshot
+            .options
+            .iter()
+            .all(|s| s.value == s.default)
+    }));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn section_filter_and_choice_search_preserve_dynamic_option_indices() {
+    let mut item = option(
+        Page::Player,
+        "Formats › Video",
+        "File handler",
+        Value::Choice(0),
+    );
+    item.choices = (0..300).map(|n| format!("Handler {n}")).collect();
+    let data = Snapshot {
+        options: vec![
+            option(
+                Page::Player,
+                "Interface",
+                "Dark dialogs",
+                Value::Bool(false),
+            ),
+            item,
+        ],
+        ..Snapshot::default()
+    };
+    let (_dir, store, mut cx) = show(data);
+    click(&mut cx, "Player");
+    click(&mut cx, "Choose section");
+    click(&mut cx, "Formats");
+    assert!(cx.debug_bounds("Dark dialogs").is_none());
+    click(&mut cx, "File handler · Handler 0");
+    cx.simulate_keystrokes("2 9 7");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Handler 0").is_none());
+    click(&mut cx, "Handler 297");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[1].value.clone()),
+        Value::Choice(297)
+    );
+    click(&mut cx, "Choose section");
+    click(&mut cx, "All sections");
+    assert!(cx.debug_bounds("Dark dialogs").is_some());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn native_actions_require_confirmation_when_marked_and_reject_recycled_rows() {
+    use std::{cell::RefCell, rc::Rc};
+    let data = Snapshot {
+        options: vec![
+            option(
+                Page::Filters,
+                "External filters › One",
+                "Move up",
+                Value::Action { confirm: false },
+            ),
+            option(
+                Page::Filters,
+                "External filters › One",
+                "Remove filter",
+                Value::Action { confirm: true },
+            ),
+        ],
+        ..Snapshot::default()
+    };
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let log = changes.clone();
+    let (_dir, store, mut cx) = show_with(data, move |change, _| {
+        log.borrow_mut().push(change);
+        Ok(())
+    });
+    click(&mut cx, "Filters");
+    click(&mut cx, "Remove filter");
+    click(&mut cx, "Cancel");
+    click(&mut cx, "Remove filter");
+    cx.update(|_, cx| {
+        store.update(cx, |s, cx| {
+            let mut next = s.snapshot.clone();
+            next.options[1].group = "External filters › Two".into();
+            s.replace(next, cx);
+        })
+    });
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Confirm").is_none());
+    assert!(changes.borrow().is_empty());
+    click(&mut cx, "Move up");
+    click(&mut cx, "Remove filter");
+    click(&mut cx, "Confirm");
+    assert_eq!(
+        changes.take(),
+        [
+            Change::Set {
+                id: "Move up".into(),
+                value: Value::Action { confirm: false }
+            },
+            Change::Set {
+                id: "Remove filter".into(),
+                value: Value::Action { confirm: true }
+            },
+        ]
+    );
+    click(&mut cx, "Advanced");
+    assert!(cx.debug_bounds("All player options").is_none());
+}
+
+#[cfg(debug_assertions)]
 fn show_with(
     data: Snapshot,
     handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static,

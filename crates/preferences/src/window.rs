@@ -12,16 +12,21 @@ mod capture;
 pub(super) mod editor;
 mod groups;
 mod palette;
+mod pickers;
 use groups::{group_heading, group_panel};
 
-const PAGES: [Page; 8] = [
+const PAGES: [Page; 12] = [
     Page::Appearance,
+    Page::Player,
     Page::Playback,
     Page::Video,
     Page::Audio,
     Page::Subtitles,
     Page::Chapters,
     Page::Hotkeys,
+    Page::Filters,
+    Page::Network,
+    Page::Devices,
     Page::Advanced,
 ];
 
@@ -29,6 +34,10 @@ impl Page {
     fn name(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
+            Self::Player => "Player",
+            Self::Filters => "Filters",
+            Self::Network => "Network",
+            Self::Devices => "Devices",
             Self::Playback => "Playback",
             Self::Video => "Video",
             Self::Audio => "Audio",
@@ -42,6 +51,10 @@ impl Page {
     fn icon(self) -> &'static str {
         match self {
             Self::Appearance => "appearance",
+            Self::Player => "window",
+            Self::Filters => "chip",
+            Self::Network => "network",
+            Self::Devices => "camera",
             Self::Playback => "play",
             Self::Video => "video",
             Self::Audio => "volume",
@@ -121,8 +134,10 @@ pub fn open_page(store: Entity<Store>, page: Page, cx: &mut App) -> anyhow::Resu
 #[derive(Clone, PartialEq)]
 enum Mode {
     Browse,
-    Edit(String),
-    Choices(String),
+    Sections,
+    Edit(Box<Setting>),
+    Confirm(Box<Setting>),
+    Choices(Box<Setting>),
     Capture(String),
     Conflict {
         id: String,
@@ -135,6 +150,7 @@ pub(super) struct Settings {
     store: Entity<Store>,
     page: Page,
     input_group: &'static str,
+    section: Option<String>,
     menu: bool,
     mode: Mode,
     #[cfg(all(windows, not(test)))]
@@ -143,6 +159,9 @@ pub(super) struct Settings {
     palette: FocusHandle,
     query: Entity<Input>,
     value: Entity<Input>,
+    fonts: Option<Vec<String>>,
+    font_scroll: UniformListScrollHandle,
+    detail_scroll: ScrollHandle,
     slider: Slider,
     scroll: ScrollHandle,
     surface: Option<Surface>,
@@ -202,10 +221,11 @@ impl Settings {
         cx.observe(&store, |this, store, cx| {
             let data = store.read(cx).snapshot();
             let stale = match &this.mode {
-                Mode::Edit(id) | Mode::Choices(id) => !data
-                    .options
-                    .iter()
-                    .any(|s| s.id == *id && s.unavailable.is_none()),
+                // Dynamic rules and filters reuse numeric slots. Never let a
+                // pending edit or confirmation move to a replacement row.
+                Mode::Edit(row) | Mode::Choices(row) | Mode::Confirm(row) => {
+                    !data.options.contains(row)
+                }
                 Mode::Capture(id) | Mode::Conflict { id, .. } => {
                     !data.shortcuts.iter().any(|s| s.id == *id)
                 }
@@ -213,6 +233,14 @@ impl Settings {
             };
             if stale {
                 this.mode = Mode::Browse;
+            }
+            if let Some(section) = this.section.as_deref()
+                && !data
+                    .options
+                    .iter()
+                    .any(|s| s.page == this.page && groups::topic(s) == section)
+            {
+                this.section = None;
             }
             cx.notify();
         })
@@ -222,7 +250,14 @@ impl Settings {
             cx.notify();
         })
         .detach();
-        cx.observe(&value, |_, _, cx| cx.notify()).detach();
+        cx.observe(&value, |this, _, cx| {
+            this.font_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            if matches!(this.mode, Mode::Choices(_)) {
+                this.detail_scroll.set_offset(point(px(0.), px(0.)));
+            }
+            cx.notify()
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.slider.stop();
@@ -242,6 +277,7 @@ impl Settings {
             store,
             page,
             input_group: "Keyboard",
+            section: None,
             menu: false,
             mode: Mode::Browse,
             #[cfg(all(windows, not(test)))]
@@ -250,7 +286,10 @@ impl Settings {
             palette: cx.focus_handle().tab_stop(true),
             query,
             value,
-            slider: Slider::default(),
+            fonts: None,
+            font_scroll: UniformListScrollHandle::default(),
+            detail_scroll: ScrollHandle::new(),
+            slider: Slider::new(cx),
             scroll: ScrollHandle::new(),
             surface: None,
             page_changed: None,
@@ -261,6 +300,7 @@ impl Settings {
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = false;
         self.page = page;
+        self.section = None;
         self.page_changed = Some(Instant::now());
         self.mode = Mode::Browse;
         self.error = None;
@@ -278,7 +318,9 @@ impl Settings {
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.slider.stop();
         self.mode = Mode::Browse;
+        self.detail_scroll = ScrollHandle::new();
         self.menu = false;
         self.error = None;
         window.focus(&self.focus, cx);
@@ -336,7 +378,8 @@ impl Settings {
     fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
-        if let Mode::Capture(id) = self.mode.clone() {
+        if let Mode::Capture(id) = &self.mode {
+            let id = id.clone();
             // GPUI translates shortcuts before DispatchMessage. Let the armed
             // window subclass receive the original virtual key and scan code.
             #[cfg(all(windows, not(test)))]
@@ -364,6 +407,9 @@ impl Settings {
                     self.cancel(window, cx);
                 } else if !self.query.read(cx).content.is_empty() {
                     self.query.update(cx, |q, cx| q.reset(String::new(), cx));
+                } else if self.section.take().is_some() {
+                    self.scroll = ScrollHandle::new();
+                    cx.notify();
                 } else {
                     window.remove_window();
                 }
@@ -375,11 +421,12 @@ impl Settings {
                     window.focus_next(cx);
                 }
             }
-            "pageup" | "pagedown" if self.page != Page::Appearance && !self.menu => {
-                let page = (self.scroll.bounds().size.height - px(44.)).max(px(44.));
+            "pageup" | "pagedown" if !self.slider.focus.is_focused(window) && !self.menu => {
+                let scroll = self.active_scroll();
+                let page = (scroll.bounds().size.height - px(44.)).max(px(44.));
                 let dy = if key == "pageup" { page } else { -page };
-                let y = (self.scroll.offset().y + dy).clamp(-self.scroll.max_offset().y, px(0.));
-                self.scroll.set_offset(point(px(0.), y));
+                let y = (scroll.offset().y + dy).clamp(-scroll.max_offset().y, px(0.));
+                scroll.set_offset(point(px(0.), y));
                 cx.notify();
             }
             "enter" if self.value.read(cx).focus.is_focused(window) => self.submit(window, cx),
@@ -394,6 +441,14 @@ impl Settings {
         }
         window.prevent_default();
         cx.stop_propagation();
+    }
+
+    fn active_scroll(&self) -> &ScrollHandle {
+        if self.mode == Mode::Browse {
+            &self.scroll
+        } else {
+            &self.detail_scroll
+        }
     }
 
     fn header(&self, t: &Theme, cx: &Context<Self>) -> Div {
@@ -539,12 +594,7 @@ impl Render for Settings {
         if self.menu && compact {
             body = body.child(self.navigation(t, cx).flex_1().min_h_0());
         } else {
-            body = body.child(
-                div()
-                    .flex_none()
-                    .typeset(Type::PageHeading)
-                    .child(self.page.name()),
-            );
+            body = body.child(self.page_heading(t, &store.snapshot, cx));
             if self.page != Page::Appearance && self.mode == Mode::Browse {
                 if self.page == Page::Hotkeys {
                     body = body.child(
@@ -578,7 +628,7 @@ impl Render for Settings {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .track_scroll(&self.scroll)
+                .track_scroll(self.active_scroll())
                 .gap(px(12.))
                 .pb(px(8.));
             let content = if self.page == Page::Appearance {
