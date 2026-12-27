@@ -34,6 +34,17 @@ Get-ChildItem MPC-REDUX-0.1.1-*.zip, MPC-REDUX-0.1.1-*.exe |
 
 Press **Ctrl+Q** to open a file, **Space** to pause, **Enter** to toggle fullscreen and **Ctrl+G** to jump to a time or frame. Right-click the video for playback tools. **Alt+Enter** is disabled.
 
+### Install with Scoop
+
+Add the project bucket once, then install MPC-REDUX on Windows x64.
+
+```powershell
+scoop bucket add mpc-redux https://github.com/rainxh11/mpc-redux
+scoop install mpc-redux/mpc-redux
+```
+
+The [Scoop manifest](bucket/mpc-redux.json) downloads the portable ZIP from GitHub Releases and verifies its SHA-256 checksum. Launch **MPC-REDUX** from the Start menu or run `mpc-redux "C:\Videos\movie.mkv"`. Use `scoop update mpc-redux` to upgrade and `scoop uninstall mpc-redux` to remove the player.
+
 ## Added features
 
 - **Torrent streaming.** Drop a `.torrent` or paste a magnet with **Ctrl+V**. A single video starts automatically. For a collection, choose a file by name and size. The player shows transfer speed, verified bytes, total size and available ranges. [rqbit](https://github.com/ikatson/rqbit) shares pieces with peers while the session is active.

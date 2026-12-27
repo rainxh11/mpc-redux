@@ -1,0 +1,38 @@
+name: Scoop bucket CI
+
+on:
+  push:
+    branches: [master]
+    paths: ['bucket/**', 'bin/**', 'Scoop-Bucket.Tests.ps1', '.github/workflows/scoop-ci.yml']
+  pull_request:
+    paths: ['bucket/**', 'bin/**', 'Scoop-Bucket.Tests.ps1', '.github/workflows/scoop-ci.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: my_bucket
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ScoopInstaller/Scoop
+          path: scoop_core
+      - uses: potatoqualitee/psmodulecache@9e4b63833c22c1768d648e115a9c849afdda22a5 # v6.3
+        with:
+          modules-to-cache: BuildHelpers, Pester
+          shell: ${{ matrix.shell }}
+      - name: Test bucket
+        run: |
+          $env:SCOOP_HOME = "$(Convert-Path '.\scoop_core')"
+          .\my_bucket\bin\test.ps1

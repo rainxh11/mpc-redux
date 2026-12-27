@@ -1,0 +1,4 @@
+# Scoop's Windows bucket tests require CRLF in checked-out files.
+/bucket/*.json text eol=crlf
+/bin/*.ps1 text eol=crlf
+/Scoop-Bucket.Tests.ps1 text eol=crlf
