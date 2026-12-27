@@ -997,6 +997,13 @@ impl Player {
     }
     fn native_command(&mut self, id: i32, w: &mut Window, cx: &mut Context<Self>) {
         let cmd = match id {
+            0x10013 => {
+                // The native input handler already changed playback. The
+                // snapshot after draining commands supplies the button state.
+                self.click_restore = None;
+                self.wake();
+                return;
+            }
             0x10012 => {
                 if w.is_fullscreen() && exit_on_app_switch(&self.services.engine.state()) {
                     w.toggle_fullscreen();

@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import statistics
 import subprocess
 import tempfile
 import time
@@ -84,6 +85,30 @@ def check(folder, binary, clip, redux, case):
 
         def media(command, oem=False):
             USER.PostMessageW(ui, 0x319, ui, (command | (0x1000 if oem else 0)) << 16)
+
+        def immediate_playback():
+            # Start paused. Check every transition before releasing the key or
+            # posting another application command. Do not poll for the next tick.
+            timings = []
+            for _ in range(3):
+                for vk, expected in ((32, 2), (0xe5, 1)):
+                    scan = USER.MapVirtualKeyW(vk, 0) << 16
+                    start = time.perf_counter_ns()
+                    USER.SendMessageW(ui, 0x100, vk, 1 | scan)
+                    timings.append((time.perf_counter_ns() - start) / 1e6)
+                    actual = state()
+                    USER.SendMessageW(ui, 0x101, vk, 0xc0000001 | scan)
+                    assert actual == (expected, 1), ("key down", vk, actual, expected)
+                for command, expected in ((14, 2), (14, 1), (46, 2), (47, 1)):
+                    start = time.perf_counter_ns()
+                    USER.SendMessageW(ui, 0x319, ui, command << 16)
+                    timings.append((time.perf_counter_ns() - start) / 1e6)
+                    actual = state()
+                    assert actual == (expected, 1), ("media button", command, actual, expected)
+            time.sleep(.2)
+            assert state() == (1, 1), "Unexpected queued playback command"
+            print(exe.name, f"{len(timings)} synchronous keyboard/media commands "
+                  f"median={statistics.median(timings):.2f} ms max={max(timings):.2f} ms")
 
         def fullscreen():
             if redux:
@@ -169,10 +194,17 @@ def check(folder, binary, clip, redux, case):
             if case == "near-end":
                 # The UI used to treat a pause within 500 ms of the duration
                 # as completion. Allow a poll cycle in that interval first.
-                wait_for(lambda: (state(b"position") or (0,))[0] >= 4600, 8)
+                def in_final_interval():
+                    current = state(b"state", b"position", b"duration")
+                    return current if current and current[1] >= 4600 else None
+
+                before = wait_for(in_final_interval, 8)
+                assert before[0] == 2, ("Already at EOF before key down", before)
                 key(32)
                 wait_for(lambda: state() == (1, 1))
-                assert 4500 <= state(b"position")[0] < 4990
+                paused = state(b"state", b"position", b"duration")
+                assert paused[0] == 1 and 4500 <= paused[1] < 4990, (before, paused)
+                print(exe.name, "paused near end", before, paused)
             elif case == "close-minimize":
                 wait_for(lambda: USER.IsIconic(ui), 12)
                 USER.PostMessageW(ui, 0x112, 0xf120, 0)
@@ -231,6 +263,8 @@ def check(folder, binary, clip, redux, case):
             wait_for(lambda: state() == (2, 1))
             media(14)
             wait_for(lambda: state() == (1, 1))
+            if redux:
+                immediate_playback()
             print(exe.name, "Escape exits and pauses, paused exit, Space and media toggle passed")
         elif case not in (*FINISH, *MANUAL, *FOCUS):
             def minimize():
@@ -289,12 +323,12 @@ def main():
                         "-c", "copy", str(short)], check=True)
         for player, redux in [(args.reference, False), (args.player, True)]:
             if player:
-                for case in args.case or cases:
+                for index, case in enumerate(args.case or cases):
                     # Stock looks up the actual desktop foreground window.
                     # Only Redux accepts the incoming activation thread ID.
                     if not redux and case.startswith("switch"):
                         continue
-                    check(root / f"test-{redux}-{case}", player, short if case in FINISH else clip, redux, case)
+                    check(root / f"test-{redux}-{index}-{case}", player, short if case in FINISH else clip, redux, case)
 
 
 if __name__ == "__main__":

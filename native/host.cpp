@@ -35,8 +35,19 @@ int CMPlayerCApp::Run() {
 }
 
 static std::deque<UINT> pending;
+static std::atomic<HWND> chrome{nullptr};
+static bool playbackChanged = false;
 // MFC receives raw remote, global media and WinLIRC commands on this STA.
 BOOL canopy_queue(UINT command) {
+    // Execute transport commands on the input message itself. Never overtake
+    // earlier work (e.g. opening another item or a multi-command binding).
+    if (pending.empty() && chrome &&
+        (command == ID_PLAY_PLAYPAUSE || command == ID_PLAY_PLAY || command == ID_PLAY_PAUSE)) {
+        if (command == ID_PLAY_PLAYPAUSE) mpc_toggle_playback();
+        else mpc_command(command);
+        playbackChanged = true;
+        return TRUE;
+    }
     pending.push_back(command);
     return TRUE;
 }
@@ -46,7 +57,6 @@ extern "C" void mpc_hide_cursor(HWND ui) {
     POINT point;
     if (GetCursorPos(&point) && WindowFromPoint(point)==ui && GetForegroundWindow()==ui) SetCursor(nullptr);
 }
-static std::atomic<HWND> chrome{nullptr};
 HWND canopy_player_window() { return chrome; }
 
 // WM_ACTIVATEAPP describes a switch between applications. A GPUI tool
@@ -70,6 +80,10 @@ static bool switched_on_player_display() {
 }
 
 extern "C" int mpc_next_command() {
+    if (playbackChanged) {
+        playbackChanged = false;
+        return 0x10013; // Refresh the overlay without replaying the command.
+    }
     if (pending.empty()) return switched_on_player_display() ? 0x10012 : 0;
     int id = pending.front();
     pending.pop_front();
@@ -565,7 +579,7 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
         };
         for (const auto& c : commands) {
             if (c.key && c.key == w && matches(c)) {
-                pending.push_back(c.cmd);
+                canopy_queue(c.cmd);
                 return 0;
             }
         }
@@ -573,7 +587,7 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
             auto space = std::find_if(commands.begin(), commands.end(),
                 [](const auto& c) { return c.key == VK_SPACE; });
             if (space != commands.end() && matches(*space)) {
-                pending.push_back(space->cmd);
+                canopy_queue(space->cmd);
                 return 0;
             }
         }

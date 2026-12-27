@@ -185,6 +185,14 @@ The default renderer on this machine is the separately installed MPC Video Rende
 
 On both renderers the first cue timing anchor, interpolation, reset, undo and original subtitle file checks passed in time and frame modes. All 91 MPC Video Renderer and 95 EVR image pairs matched stock MPC-BE 1.9.3. The first EVR run exposed a mistaken assumption in the test. Both players kept the original timestamp while repainting a paused frame after a delay change. The new test compares those repaints and checks the caption again after playback resumes. It confirms the displayed caption disappears with a ten-second delay and returns after undoing it.
 
+### Playback shortcuts
+
+The previous player still reported paused immediately after a Space key-down. Keyboard, IME and media-button playback commands now run on the input thread without waiting for the overlay poll, unless queued work must run first. The poll updates the overlay without replaying the command.
+
+On the secondary monitor, all 18 direct shortcut transitions passed with a median handler time of 2.44 ms and a maximum of 3.46 ms. Custom assignment order, OEM filtering, IME overrides, minimize, focus and normal end-of-file checks passed. One early near-end test left fullscreen unexpectedly. Three diagnostic repetitions and three final repetitions passed. The final pauses were at 4,649, 4,674 and 4,619 ms of a 4,999 ms file. The initial failure remains unexplained.
+
+All 36 mouse presses on the 4K HDR sample changed playback before release, including fullscreen and the play button. Median handling times were 2.62–3.22 ms and the maximum was 8.02 ms. All 112 workspace and 38 overlapping native-feature tests passed. The native-feature check and formatting passed and the evaluation returned 8.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
