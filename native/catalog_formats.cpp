@@ -7,6 +7,7 @@
 #include "FakeFilterMapper2.h"
 #include "FGFilter.h"
 #include "ComPropertySheet.h"
+#include "SelectMediaType.h"
 #include "DSUtil/DSUtil.h"
 #include "DSUtil/SysVersion.h"
 #include "filters/parser/AviSplitter/AviSplitter.h"
@@ -18,6 +19,7 @@
 #include "filters/transform/DVDVideoDecoder/MpcDvdVideoDecoder.h"
 #include "filters/transform/MpaDecFilter/MpaDecFilter.h"
 #include <dmoreg.h>
+#include <wmcodecdsp.h>
 #include <moreuuids.h>
 #ifdef _WIN64
 #define CANOPY_PROGID L"mpc-be64"
@@ -26,6 +28,126 @@
 #endif
 
 namespace {
+static const std::vector<GUID> s_MajorTypes = {
+	MEDIATYPE_NULL,
+	MEDIATYPE_Video,
+	MEDIATYPE_Audio,
+	MEDIATYPE_Text,
+	MEDIATYPE_Midi,
+	MEDIATYPE_Stream,
+	MEDIATYPE_Interleaved,
+	MEDIATYPE_File,
+	MEDIATYPE_ScriptCommand,
+	MEDIATYPE_AUXLine21Data,
+	MEDIATYPE_VBI,
+	MEDIATYPE_Timecode,
+	MEDIATYPE_LMRT,
+	MEDIATYPE_URL_STREAM,
+	MEDIATYPE_MPEG1SystemStream,
+	MEDIATYPE_AnalogVideo,
+	MEDIATYPE_AnalogAudio,
+	MEDIATYPE_MPEG2_PACK,
+	MEDIATYPE_MPEG2_PES,
+	MEDIATYPE_MPEG2_SECTIONS,
+	MEDIATYPE_DVD_ENCRYPTED_PACK,
+	MEDIATYPE_DVD_NAVIGATION,
+};
+
+static const std::vector<GUID> s_SubTypes = {
+	MEDIASUBTYPE_None,
+	MEDIASUBTYPE_YUY2,
+	MEDIASUBTYPE_MJPG,
+	MEDIASUBTYPE_MJPA,
+	MEDIASUBTYPE_MJPB,
+	MEDIASUBTYPE_TVMJ,
+	MEDIASUBTYPE_WAKE,
+	MEDIASUBTYPE_CFCC,
+	MEDIASUBTYPE_IJPG,
+	MEDIASUBTYPE_Plum,
+	MEDIASUBTYPE_DVCS,
+	MEDIASUBTYPE_DVSD,
+	MEDIASUBTYPE_MDVF,
+	MEDIASUBTYPE_RGB1,
+	MEDIASUBTYPE_RGB4,
+	MEDIASUBTYPE_RGB8,
+	MEDIASUBTYPE_RGB565,
+	MEDIASUBTYPE_RGB555,
+	MEDIASUBTYPE_RGB24,
+	MEDIASUBTYPE_RGB32,
+	MEDIASUBTYPE_ARGB1555,
+	MEDIASUBTYPE_ARGB4444,
+	MEDIASUBTYPE_ARGB32,
+	MEDIASUBTYPE_A2R10G10B10,
+	MEDIASUBTYPE_A2B10G10R10,
+	MEDIASUBTYPE_AYUV,
+	MEDIASUBTYPE_AI44,
+	MEDIASUBTYPE_IA44,
+	MEDIASUBTYPE_YV12,
+	MEDIASUBTYPE_NV12,
+	MEDIASUBTYPE_IMC1,
+	MEDIASUBTYPE_IMC2,
+	MEDIASUBTYPE_IMC3,
+	MEDIASUBTYPE_IMC4,
+	MEDIASUBTYPE_Overlay,
+	MEDIASUBTYPE_MPEG1Packet,
+	MEDIASUBTYPE_MPEG1Payload,
+	MEDIASUBTYPE_MPEG1AudioPayload,
+	MEDIASUBTYPE_MPEG1System,
+	MEDIASUBTYPE_MPEG1VideoCD,
+	MEDIASUBTYPE_MPEG1Video,
+	MEDIASUBTYPE_MPEG1Audio,
+	MEDIASUBTYPE_Avi,
+	MEDIASUBTYPE_Asf,
+	MEDIASUBTYPE_QTMovie,
+	MEDIASUBTYPE_QTRpza,
+	MEDIASUBTYPE_QTSmc,
+	MEDIASUBTYPE_QTRle,
+	MEDIASUBTYPE_QTJpeg,
+	MEDIASUBTYPE_PCMAudio_Obsolete,
+	MEDIASUBTYPE_PCM,
+	MEDIASUBTYPE_WAVE,
+	MEDIASUBTYPE_AU,
+	MEDIASUBTYPE_AIFF,
+	MEDIASUBTYPE_dvsd,
+	MEDIASUBTYPE_dvhd,
+	MEDIASUBTYPE_dvsl,
+	MEDIASUBTYPE_dv25,
+	MEDIASUBTYPE_dv50,
+	MEDIASUBTYPE_dvh1,
+	MEDIASUBTYPE_Line21_BytePair,
+	MEDIASUBTYPE_Line21_GOPPacket,
+	MEDIASUBTYPE_Line21_VBIRawData,
+	MEDIASUBTYPE_TELETEXT,
+	MEDIASUBTYPE_DRM_Audio,
+	MEDIASUBTYPE_IEEE_FLOAT,
+	MEDIASUBTYPE_DOLBY_AC3_SPDIF,
+	MEDIASUBTYPE_RAW_SPORT,
+	MEDIASUBTYPE_SPDIF_TAG_241h,
+	MEDIASUBTYPE_DssVideo,
+	MEDIASUBTYPE_DssAudio,
+	MEDIASUBTYPE_VPVideo,
+	MEDIASUBTYPE_VPVBI,
+	MEDIASUBTYPE_ATSC_SI,
+	MEDIASUBTYPE_DVB_SI,
+	MEDIASUBTYPE_MPEG2DATA,
+	MEDIASUBTYPE_MPEG2_VIDEO,
+	MEDIASUBTYPE_MPEG2_PROGRAM,
+	MEDIASUBTYPE_MPEG2_TRANSPORT,
+	MEDIASUBTYPE_MPEG2_TRANSPORT_STRIDE,
+	MEDIASUBTYPE_MPEG2_AUDIO,
+	MEDIASUBTYPE_DOLBY_AC3,
+	MEDIASUBTYPE_DVD_SUBPICTURE,
+	MEDIASUBTYPE_DVD_LPCM_AUDIO,
+	MEDIASUBTYPE_DTS,
+	MEDIASUBTYPE_SDDS,
+	MEDIASUBTYPE_DVD_NAVIGATION_PCI,
+	MEDIASUBTYPE_DVD_NAVIGATION_DSI,
+	MEDIASUBTYPE_DVD_NAVIGATION_PROVIDER,
+	MEDIASUBTYPE_I420,
+	MEDIASUBTYPE_WAVE_DOLBY_AC3,
+	MEDIASUBTYPE_DTS2,
+};
+
 CString guidText(const GUID& g) { wchar_t b[40] = {}; StringFromGUID2(g, b, _countof(b)); return b; }
 CString filterName(const FilterOverride& f) { return f.name.IsEmpty() ? CString(f.dispname) : f.name; }
 using Filters = std::list<std::unique_ptr<FilterOverride>>;
@@ -96,6 +218,7 @@ void catalog_formats(Catalog& c) {
   c.toggle(id + L".association", L"Associate these extensions", associated(fmt), false, [&s, i](bool v) { return associate(s.m_Formats[i], v, s); });
  }
  c.group = L"Formats";
+ c.action(L"formats.default_apps",L"Open Windows default app settings",false,[]() { HRESULT hr=CPPageFormats::RegisterUI(); return SUCCEEDED(hr) && hr!=S_FALSE ? CString() : CString(L"Register at least one format before opening Windows default app settings."); });
  for (int mode = 0; mode < 4; ++mode) {
   static const wchar_t* names[] = {L"Associate all formats",L"Associate video formats",L"Associate audio formats",L"Remove all associations"};
   CString id; id.Format(L"formats.bulk.%d", mode);
@@ -163,9 +286,14 @@ void catalog_formats(Catalog& c) {
   Catalog::Labels labels = {L"Choose a registered filter"}; for (const auto& f : registered) labels.push_back(f.name);
   c.choice(L"formats.external.add_registered", L"Add registered filter", 0, 0, labels, [&s, registered](int i) { if (i <= 0 || static_cast<size_t>(i) > registered.size()) return CString(); CFGFilterRegistry fg(registered[i-1].display); if (fg.GetName().IsEmpty()) return CString(L"The filter is no longer available."); auto f = std::make_unique<FilterOverride>(); f->type=FilterOverride::REGISTERED; f->name=fg.GetName(); f->dispname=fg.GetDisplayName(); f->clsid=fg.GetCLSID(); f->guids=fg.GetTypes(); f->dwMerit=fg.GetMeritForDirectShow(); f->iLoadType=FilterOverride::MERIT; s.m_ExternalFilters.emplace_back(std::move(f)); return CString(); });
  }
- size_t index = 0;
+ std::map<CString, int> occurrences;
  for (const auto& item : s.m_ExternalFilters) {
-  FilterOverride* f = item.get(); CString id; id.Format(L"formats.external.%zu", index++); c.group = L"External filters › " + filterName(*f);
+  FilterOverride* f = item.get();
+  CString identity = guidText(f->clsid) + L"|" + CString(f->dispname) + L"|" + f->path;
+  unsigned long long hash=14695981039346656037ULL;
+  for (int j=0;j<identity.GetLength();++j) { hash ^= static_cast<unsigned short>(identity[j]); hash *= 1099511628211ULL; }
+  CString base; base.Format(L"formats.external.%016llx",hash); int occurrence=occurrences[base]++;
+  CString id=base; if (occurrence) { CString suffix; suffix.Format(L".%d",occurrence); id+=suffix; } c.group = L"External filters › " + filterName(*f);
   auto exists = [&s,f]() { return findFilter(s.m_ExternalFilters,f) != s.m_ExternalFilters.end(); };
   c.toggle(id+L".enabled",L"Enabled",!f->fDisabled,true,[exists,f](bool v) { if (!exists()) return stale(); f->fDisabled=!v; return CString(); });
   Catalog::Labels loads = {L"Prefer",L"Block",L"Use merit"};
@@ -177,6 +305,31 @@ void catalog_formats(Catalog& c) {
   c.action(id+L".up",L"Move up",false,[&s,f]() { auto& fs=s.m_ExternalFilters; auto it=findFilter(fs,f); if(it==fs.end()) return stale(); if(it!=fs.begin()) fs.splice(std::prev(it),fs,it); return CString(); });
   c.action(id+L".down",L"Move down",false,[&s,f]() { auto& fs=s.m_ExternalFilters; auto it=findFilter(fs,f); if(it==fs.end()) return stale(); auto next=std::next(it); if(next!=fs.end()) fs.splice(std::next(next),fs,it); return CString(); });
   c.action(id+L".reset_types",L"Reset media types",false,[exists,f]() { if(!exists()) return stale(); if(f->type==FilterOverride::REGISTERED) { CFGFilterRegistry fg(f->dispname); if(fg.GetName().IsEmpty()) return CString(L"Filter is unavailable."); f->guids=fg.GetTypes(); } else { CFilterMapper2 mapper(false); mapper.Register(f->path); for(const auto& p:mapper.m_filters) if(p->clsid==f->clsid) { f->guids=p->guids; return CString(); } return CString(L"Filter is unavailable."); } return CString(); });
+  Catalog::Labels majorLabels={L"Choose a major type"}; for(const auto& g:s_MajorTypes) majorLabels.push_back(GetMediaTypeName(g));
+  c.choice(id+L".add_major",L"Add major type",0,0,majorLabels,[exists,f](int n) {
+   if(!exists()) return stale(); if(n<=0 || static_cast<size_t>(n)>s_MajorTypes.size()) return CString(); GUID major=s_MajorTypes[n-1];
+   for(auto it=f->guids.begin();it!=f->guids.end();) { GUID m=*it++; if(it==f->guids.end()) break; ++it; if(m==major) return CString(L"This major type already exists."); }
+   f->guids.push_back(major); f->guids.push_back(GUID_NULL); return CString();
+  });
+  std::vector<GUID> majors; for(auto it=f->guids.begin();it!=f->guids.end();) { GUID m=*it++; if(it==f->guids.end()) break; ++it; if(std::find(majors.begin(),majors.end(),m)==majors.end()) majors.push_back(m); }
+  for(const auto& major:majors) {
+   CString majorId=id+L".major."+guidText(major); CString label=GetMediaTypeName(major);
+   Catalog::Labels subs={L"Choose a subtype"}; for(const auto& sub:s_SubTypes) subs.push_back(GetMediaTypeName(sub));
+   c.choice(majorId+L".add",L"Add subtype to "+label,0,0,subs,[exists,f,major](int n) {
+    if(!exists()) return stale(); if(n<=0 || static_cast<size_t>(n)>s_SubTypes.size()) return CString(); GUID sub=s_SubTypes[n-1]; bool found=false;
+    for(auto it=f->guids.begin();it!=f->guids.end();) { GUID m=*it++; if(it==f->guids.end()) break; GUID t=*it++; if(m==major) { found=true; if(t==sub) return CString(L"This subtype already exists."); } }
+    if(!found) return stale(); f->guids.push_back(major); f->guids.push_back(sub); return CString();
+   });
+   c.action(majorId+L".delete",L"Remove major type "+label,true,[exists,f,major]() {
+    if(!exists()) return stale(); for(auto it=f->guids.begin();it!=f->guids.end();) { auto first=it++; if(it==f->guids.end()) break; auto second=it++; if(*first==major) { f->guids.erase(first); f->guids.erase(second); } } return CString();
+   });
+   std::vector<GUID> seen; for(auto it=f->guids.begin();it!=f->guids.end();) { GUID m=*it++; if(it==f->guids.end()) break; GUID sub=*it++; if(m!=major || std::find(seen.begin(),seen.end(),sub)!=seen.end()) continue; seen.push_back(sub);
+    c.action(majorId+L".sub."+guidText(sub),L"Remove "+label+L" / "+GetMediaTypeName(sub),true,[exists,f,major,sub]() {
+     if(!exists()) return stale(); int count=0; for(auto p=f->guids.begin();p!=f->guids.end();) { GUID m=*p++; if(p==f->guids.end()) break; ++p; if(m==major) ++count; }
+     for(auto p=f->guids.begin();p!=f->guids.end();) { auto a=p++; if(p==f->guids.end()) break; auto b=p++; if(*a==major && *b==sub) { if(count==1) *b=GUID_NULL; else { f->guids.erase(a); f->guids.erase(b); } break; } } return CString();
+    });
+   }
+  }
   CString types; for (const auto& g : f->guids) { if(!types.IsEmpty()) types += L" "; types += guidText(g); }
   c.text(id+L".types",L"Media type GUID pairs",types,types,[exists,f](CString v) { if(!exists()) return stale(); std::list<GUID> parsed; int pos=0; for(CString part=v.Tokenize(L" ,;\r\n\t",pos); !part.IsEmpty(); part=v.Tokenize(L" ,;\r\n\t",pos)) { GUID g; if(FAILED(CLSIDFromString(part,&g))) return CString(L"Enter valid GUIDs in major type and subtype pairs."); parsed.push_back(g); } if(parsed.size()%2) return CString(L"Enter one subtype for each major type."); f->guids=std::move(parsed); return CString(); });
  }
