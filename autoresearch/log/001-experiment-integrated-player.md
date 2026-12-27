@@ -42,6 +42,14 @@ A private loopback torrent delivered the chosen subtitle only on request. Turnin
 
 Before `86eed2e`, a solid test video showed through all four corners outside the GPUI border. The linked fix applied matching regions to both windows. At 125% display scaling, the backdrop appeared through all four corners while the video stayed visible just inside each curve. All eight resize hit targets passed, along with the idle, resized, maximized, fullscreen and restored window states.
 
+## Player-owned dialogs on Windows x64, 2026-12-27
+
+The linked player at `04084c3` passed 92 locked workspace tests and 32 native-feature tests with overlapping coverage. The desktop smoke test enumerated 1,263 options and checked 192 default bindings. The 4K sample and Sintel opened. The two HTTP transfers matched the source bytes with eight range requests and one sequential request.
+
+The [dialog inventory](../../docs/dialog-audit.md) maps commands to their GPUI implementations. The desktop test entered the command-line reference before playback, triggered a failed-pin report with an unsupported AVI, and checked ownership of the tool windows during pinned playback. It saved a byte-identical attachment, a UTF-16LE MediaInfo report, a media copy, a subtitle, a PNG still, a thumbnail sheet and a playlist. It also cancelled an owned confirmation, opened a nested file through Open folder and verified the new playlist name in the disposable profile after shutdown.
+
+The original player left fullscreen during the first embedded-caption comparison. The repeat passed all 26 source and fullscreen comparisons and both timing-editor scenarios.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Explorer drag-and-drop, system clipboard paste, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

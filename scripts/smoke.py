@@ -309,7 +309,7 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False, link_field=
     if link_field:
         profile = folder / "MPC-REDUX.ini"
         backup = profile.read_bytes()
-        profile.write_text('; MPC-BE\n[Audio]\nMute=1\n[Commands2]\nCommandMod0=800 3 7b "" 5 0 0 0\n',
+        profile.write_text('; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\n[Commands2]\nCommandMod0=800 3 7b "" 5 0 0 0\n',
                            encoding="utf-16")
     else:
         args.append(str(source))
@@ -322,11 +322,16 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False, link_field=
             time.sleep(.4)
             before = dimensions(ui)
             USER.PostMessageW(ui, 0x100, 0x7B, 1)
-            time.sleep(.5)
+            dialog = wait_for(lambda: next((h for h, cls, title in windows(proc.pid)
+                                            if cls == "Zed::Window" and title == "Open media"), None))
+            assert USER.GetWindow(dialog, 4) == ui
+            time.sleep(.4)
             for ch in source:
-                USER.PostMessageW(ui, 0x102, ord(ch), 1)
+                USER.PostMessageW(dialog, 0x102, ord(ch), 1)
             time.sleep(.2)
-            USER.PostMessageW(ui, 0x100, 13, 1)
+            USER.PostMessageW(dialog, 0x100, 13, 1)
+            USER.PostMessageW(dialog, 0x101, 13, 0xc0000001)
+            wait_for(lambda: not USER.IsWindow(dialog))
         def playing():
             assert proc.poll() is None, f"Player exited with {proc.returncode}"
             found = windows(proc.pid)

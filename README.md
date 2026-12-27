@@ -4,7 +4,7 @@ MPC-REDUX is an English Windows x64 GPUI frontend for the supplied MPC-BE 1.9.3 
 
 ## Launch
 
-Run [MPC-REDUX.exe](target/player/MPC-REDUX.exe) after building. Use Ctrl+Q for a file, Ctrl+O for a link, or drop a video, ZIP, RAR or torrent onto the player. Ctrl+V opens a copied HTTP link, magnet URI, Explorer file selection or quoted path list. Drop a subtitle onto an open video to switch tracks, or select a video and its subtitles together. Command-line media arguments also work.
+Run [MPC-REDUX.exe](target/player/MPC-REDUX.exe) after building. Use Ctrl+Q for a file, Ctrl+O for **Open media** with optional audio and subtitle files, or drop a video, ZIP, RAR or torrent onto the player. Ctrl+V opens a copied HTTP link, magnet URI, Explorer file selection or quoted path list. Drop a subtitle onto an open video to switch tracks, or select a video and its subtitles together. Command-line media arguments also work.
 
 - Enter toggles fullscreen. Alt+Enter is disabled. Ctrl+Enter retains the original fullscreen command. Space toggles playback. H hides the overlays for baked-in captions unless H is already assigned. Move the pointer to restore them.
 - Ctrl+G opens **Go to position**. Enter a time such as `01:23.500` or choose **Frame** and enter a frame number. A comma followed by a rate such as `240, 24` overrides the detected frame rate. Enter submits the field and Escape cancels.
@@ -20,6 +20,16 @@ Run [MPC-REDUX.exe](target/player/MPC-REDUX.exe) after building. Use Ctrl+Q for 
 - The native hotkey table drives command dispatch. GPUI appearance and download options are stored under `%LOCALAPPDATA%\MPC-REDUX`. MPC-BE settings still use its profile and portable INI support.
 
 See [settings storage and TOML migration](docs/config-toml.md) for the application-directory profile options and migration considerations.
+
+## Media and playback tools
+
+- Shift+F10 opens **File properties** for the current video. The tabs show file details, clip metadata, embedded resources when available, and a MediaInfo report for a file on disk. Select the document icon beside a playlist item to inspect it without starting playback. **Save as** exports attachment bytes or a UTF-16LE report.
+- Use the player menu for **Open folder**, **History**, **Favorites** and **Add favorite**. Only local playlist items and stable media addresses can be saved for later. The temporary addresses used by the streaming server expire with the session.
+- **Playback tools** includes **Select shaders**, **Shader editor**, **Active filters**, **Pan and scan**, **Subtitle styles**, **Subtitle timing**, capture and tuner controls. A shader draft previews on the active renderer. Cancel restores the previous chain. Subtitle styles edit the playing text track. Use Settings for global subtitle defaults.
+- **Save media** offers a copy of the media, a still image, a sheet of thumbnails, the current subtitle track, or a playlist. The destination picker belongs to Windows. Use **Tabs** in the playlist to create or rename playlists and Explorer tabs.
+- Run `MPC-REDUX.exe /help` to browse command-line switches without opening a video. The same reference is available under **Playback tools**.
+
+For implementation and coverage details see the [dialog inventory](docs/dialog-audit.md).
 
 ## ZIP and RAR playback
 
@@ -53,9 +63,11 @@ Run `./installer/Build-Setup.ps1 -CheckUI` after building. The [setup project](i
 
 ```powershell
 cargo test --workspace --locked --lib --tests
+cargo test --locked -p canopy --features native --lib
 cargo check --locked -p canopy --features native
 python scripts/verify-icons.py
 python scripts/smoke.py
+python -B scripts/check-dialogs.py
 ```
 
 Run `python scripts/compare-subtitles.py --reference PATH_TO_ORIGINAL_EXE` with an unmodified MPC-BE 1.9.3 executable to compare captured frames from both players. It generates a silent clip, embedded subtitles, an encoded sidecar and positioned ASS cues, then checks rendering, track selection, delay and visibility. The timing test edits two cues on a disposable sidecar, verifies interpolation and undo from captured pixels, and checks both time and frame entry. Run just that test with `--editor-only`. Use `--output NEW_DIRECTORY` to retain the comparison images.
