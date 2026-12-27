@@ -7,7 +7,7 @@
 </p>
 <p align="center">
   <a href="https://github.com/rainxh11/mpc-redux/releases">Releases</a> ·
-  <a href="docs/releases/v0.1.0.md">What's new in 0.1.0</a> ·
+  <a href="docs/releases/v0.1.1.md">What's new in 0.1.1</a> ·
   <a href="docs/guide.md">Player and build guide</a> ·
   <a href="#screenshots">Screenshots</a>
 </p>
@@ -22,13 +22,13 @@ Choose a Windows x64 package from [Releases](https://github.com/rainxh11/mpc-red
 
 | Package | How to use it |
 | --- | --- |
-| `MPC-REDUX-0.1.0-portable.zip` | Extract the whole ZIP and run `MPC-REDUX.exe`. Preferences can still be saved in your Windows profile. |
-| `MPC-REDUX-0.1.0-setup.exe` | Run the per-user installer and choose an empty folder. You can add a desktop shortcut during setup. |
+| `MPC-REDUX-0.1.1-portable.zip` | Extract the whole ZIP and run `MPC-REDUX.exe`. Preferences can still be saved in your Windows profile. |
+| `MPC-REDUX-0.1.1-setup.exe` | Run the per-user installer and choose an empty folder. You can add a desktop shortcut during setup. |
 
 The builds are unsigned. To check a download, run the following in PowerShell from your download folder and compare the hash with the matching entry in `SHA256SUMS.txt`.
 
 ```powershell
-Get-ChildItem MPC-REDUX-0.1.0-*.zip, MPC-REDUX-0.1.0-*.exe |
+Get-ChildItem MPC-REDUX-0.1.1-*.zip, MPC-REDUX-0.1.1-*.exe |
     Get-FileHash -Algorithm SHA256 | Format-List Path, Hash
 ```
 
@@ -49,7 +49,7 @@ Press **Ctrl+Q** to open a file, **Space** to pause, **Enter** to toggle fullscr
 
 ## Screenshots
 
-These player captures show *Princess Mononoke* at different points in the film. Select any screenshot for the full 1600 × 900 view.
+These screenshots from MPC-REDUX 0.1.0 show *Princess Mononoke* at different points in the film. Select any screenshot for the full 1600 × 900 view.
 
 | Canopy · Seek preview | Signal · Playlist |
 | --- | --- |

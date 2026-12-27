@@ -56,6 +56,9 @@ try {
     New-Item -ItemType Directory -Force -Path $output | Out-Null
     $version = (Get-Content -Raw -LiteralPath $env:SETUP_MANIFEST | ConvertFrom-Json).version
     if ($version -notmatch '^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?$') { throw 'Invalid release version.' }
+    if (!$Fixture -and $player.VersionInfo.ProductVersion -ne $version) {
+        throw "Player version $($player.VersionInfo.ProductVersion) differs from setup $version. Rebuild the player before packaging."
+    }
     $name = if ($Fixture) { 'MPC-REDUX-Fixture.exe' } else { "MPC-REDUX-$version-setup.exe" }
     $setup = Join-Path $output $name
     Copy-Item -LiteralPath $binary -Destination $setup -Force

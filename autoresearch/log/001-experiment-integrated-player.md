@@ -74,6 +74,8 @@ With default timeouts and the tracker delayed 16 seconds, playback began within 
 
 All 21 stream tests passed, including reselecting and shutting down without a peer. The Windows two-video chooser test also verified on-demand subtitle loading and removal by comparing captured pixels. This covers the initial probe timeout. Availability of later pieces still depends on peers.
 
+The 0.1.1 portable executable, extracted from the release ZIP, jumped from 537 ms to 100,000 ms and advanced to 100,550 ms during the delayed-peer test. Both packages matched all five manifest files and passed SHA-256 verification. The workspace passed 96 tests, the native-feature run passed 32 overlapping tests and the installer passed 14 tests. Setup UI, startup sizing and 773 icon frames passed. The eight-area evaluation remained at 8.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. The port temporarily moves ordinary captions to clear visible controls, with manual, bitmap and authored ASS/SSA positioning taking precedence. Explorer drag-and-drop, system clipboard paste, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
