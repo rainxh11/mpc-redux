@@ -100,6 +100,14 @@ A Windows file drop after the local tracker announcement and before the delayed 
 
 The linked player jumped from 549 ms to 100,000 ms and advanced to 100,577 ms while downloading. The dropped caption changed the paused frame, turning it off removed those pixels, and turning it back on restored the same image. The two-video test confirmed a separate drop left the preceding local video unchanged, rendered on the chosen second movie, and did not carry into a later file after cancellation. The existing on-demand torrent subtitle, file picker, HTTP, playlist, ZIP and split RAR checks passed. The 98 workspace tests and 35 overlapping native-feature tests passed. The evaluation returned 8.
 
+## Visible player preferences, 2026-12-27
+
+The settings catalog updated the original playback window while the GPUI surface kept fixed sizes and a fixed logo. At `0d38612`, `scripts/check-appearance.py` measured identical pixels for the five startup logo profiles. Changing toolbar size from 24 to 48 and playlist font size from 100% to 200% left the Play glyph at 44 pixels wide and the second filename at 28 pixels tall.
+
+The linked player now uses the bitmap selected by MPC-BE and the saved sizing values. At 216 DPI the same test measured 44 and 82 pixels for Play, and 28 and 55 pixels for the filename. Disabling the logo cleared the image. An unavailable file fell back to the built-in logo or a program-folder image when present. A valid external image took precedence over the folder image. The embedded logo matched the supplied PNG byte for byte.
+
+The 102 workspace tests and 35 overlapping native-feature tests passed. The evaluation returned 8. Startup, zoom, restart, auto-fit, icon extraction and hardware-to-software decoder transitions passed, including the local HEVC sample.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

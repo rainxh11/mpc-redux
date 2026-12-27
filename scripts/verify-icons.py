@@ -49,6 +49,7 @@ def main():
         app = ROOT / ".cache/native/MPC-BE-1.9.3/src/apps/mplayerc"
         frames = verify(module, 128, app / "res/canopy.ico")
         assert (app / "res/canopy.png").read_bytes() == (ROOT / "assets/logo.png").read_bytes()
+        assert resource(module, 210, c.c_wchar_p("FILE")) == (ROOT / "assets/logo.png").read_bytes()
         table = (app / "PPageFormats.cpp").read_text(encoding="utf8")
         assert "mpciconlib" not in table
         assert "GetProgramPath().GetString(), CanopyIconId(ext, filetype)" in table

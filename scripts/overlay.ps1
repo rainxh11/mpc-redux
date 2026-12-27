@@ -63,6 +63,21 @@ public:
     unsigned canopyEditors = 0;
     unsigned long long canopyRevision = 1;')
 Write-OverlayFile 'PlayerSubresyncBar.h' $bar
+# Share the WIC image chosen by MPC-BE, including its program-directory fallback.
+$view = [IO.File]::ReadAllText("$original/PlayerChildView.h")
+$view = $view.Replace('DECLARE_DYNAMIC(CChildView)', 'DECLARE_DYNAMIC(CChildView)
+    friend struct CanopyBridge;
+    unsigned canopyLogoRevision = 0;
+    bool canopyBlankLogo = false;')
+Write-OverlayFile 'PlayerChildView.h' $view
+$view = [IO.File]::ReadAllText("$original/PlayerChildView.cpp")
+$view = $view.Replace('// load internal logo', '// load internal logo
+        canopyBlankLogo = (s.nLogoId == IDF_LOGO0);')
+$view = $view -replace '(void CChildView::LoadLogo\(\)\s*\{[^}]+?CAutoLock cAutoLock\(&m_csLogo\);)', '$1
+    ++canopyLogoRevision;
+    canopyBlankLogo = false;'
+if (!$view.Contains('++canopyLogoRevision') -or !$view.Contains('canopyBlankLogo = (')) { throw 'Missing native logo selection' }
+Write-OverlayFile 'PlayerChildView.cpp' $view
 $bar = [IO.File]::ReadAllText("$original/PlayerSubresyncBar.cpp")
 $bar = $bar -replace '(void CPlayerSubresyncBar::(?:ResetSubtitle|UpdatePreview)\(\)\s*\{)', '$1 ++canopyRevision;'
 $bar = $bar.Replace('m_sts.Empty();','m_sts.Empty(); m_subtimes.clear();')

@@ -22,7 +22,11 @@ typedef struct mpc_snapshot {
     uint32_t playlist_id;
     int32_t timeout, title_style, seek_style, tooltip, tooltip_position, preview_size, online_preview, hide_cursor;
     int32_t gpu_decoding; /* active hardware video decoder, independent of the renderer */
+    int32_t playlist_font_percent, toolbar_size;
+    uint32_t logo_revision;
 } mpc_snapshot;
+/* A null path reads the effective player logo. A path previews a file without applying it. */
+int32_t mpc_logo(const wchar_t* path, uint8_t* bgra, size_t capacity, uint32_t* width, uint32_t* height);
 void mpc_preview_enabled(int enabled);
 int mpc_preview_seek(int64_t ms);
 int mpc_preview_frame(uint8_t* out, size_t size);

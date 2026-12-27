@@ -245,6 +245,111 @@ fn picture_adjustments_stay_in_the_editor_until_saved() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn playlist_font_slider_matches_native_bounds() {
+    let data = Snapshot {
+        options: vec![Setting {
+            id: "catalog.general.playlistfont".into(),
+            ..option(
+                Page::Player,
+                "Interface",
+                "Playlist font size (%)",
+                Value::Int(125),
+            )
+        }],
+        ..Snapshot::default()
+    };
+    let (_dir, store, mut cx) = show(data);
+    click(&mut cx, "Player");
+    for (label, key, expected) in [
+        ("Playlist font size (%) · 125", "end", 200),
+        ("Playlist font size (%) · 200", "home", 100),
+    ] {
+        click(&mut cx, label);
+        click(&mut cx, "Adjust Playlist font size (%)");
+        cx.simulate_keystrokes(key);
+        click(&mut cx, "Save");
+        assert_eq!(
+            cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+            Value::Int(expected)
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn external_logo_preview_stays_local_until_saved() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+    fn preview(path: &str) -> Option<Arc<gpui::RenderImage>> {
+        REQUESTS.fetch_add(1, Ordering::Relaxed);
+        if path == "bad" {
+            return None;
+        }
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="20"><rect width="48" height="20"/></svg>"#;
+        gpui::Image::from_bytes(gpui::ImageFormat::Svg, svg.to_vec())
+            .to_image_data(gpui::SvgRenderer::new(Arc::new(())))
+            .ok()
+    }
+    let data = Snapshot {
+        options: vec![Setting {
+            id: "catalog.general.logopath".into(),
+            ..option(
+                Page::Player,
+                "Logo",
+                "External logo file",
+                Value::Text("first.png".into()),
+            )
+        }],
+        ..Snapshot::default()
+    };
+    let (_dir, store, mut cx) = show_with(data, |change, _| {
+        if matches!(change, Change::Set { value: Value::Text(path), .. } if path == "bad") {
+            Err("Invalid image".into())
+        } else {
+            Ok(())
+        }
+    });
+    cx.update(|_, cx| store.update(cx, |s, _| s.logo_preview = Some(preview)));
+    let saved = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone())
+    };
+    click(&mut cx, "Player");
+    click(&mut cx, "External logo file · first.png");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Logo preview").is_some());
+    cx.simulate_keystrokes("ctrl-a b a d");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Logo preview").is_none());
+    assert_eq!(REQUESTS.load(Ordering::Relaxed), 1);
+    click(&mut cx, "Preview logo");
+    assert_eq!(REQUESTS.load(Ordering::Relaxed), 2);
+    assert!(cx.debug_bounds("Logo preview").is_none());
+    click(&mut cx, "Save");
+    assert_eq!(saved(&mut cx), Value::Text("first.png".into()));
+    click(&mut cx, "Choose logo image");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        Some(vec!["new logo.png".into()])
+    });
+    cx.run_until_parked();
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Logo preview").is_some());
+    click(&mut cx, "Choose logo image");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    draw(&mut cx);
+    assert_eq!(REQUESTS.load(Ordering::Relaxed), 3);
+    assert!(cx.debug_bounds("Logo preview").is_some());
+    assert_eq!(saved(&mut cx), Value::Text("first.png".into()));
+    click(&mut cx, "Save");
+    assert_eq!(saved(&mut cx), Value::Text("new logo.png".into()));
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn subtitle_preview_preserves_the_frame_and_refreshes_only_on_accepted_changes() {
     use std::{cell::RefCell, rc::Rc};
     let data = Snapshot {

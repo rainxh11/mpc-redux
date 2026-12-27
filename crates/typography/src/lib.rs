@@ -39,6 +39,10 @@ impl Type {
             Tooltip => (12., 16., FontWeight::MEDIUM),
         }
     }
+    fn scaled_size(self, scale: f32) -> (f32, f32) {
+        let (size, line, _) = self.metrics();
+        (size * scale, line * scale)
+    }
     fn numeric(self) -> bool {
         matches!(
             self,
@@ -76,7 +80,10 @@ impl Type {
 }
 pub trait Typeset: Styled {
     fn typeset(self, role: Type) -> Self {
-        let (size, line, _) = role.metrics();
+        self.typeset_scaled(role, 1.)
+    }
+    fn typeset_scaled(self, role: Type, scale: f32) -> Self {
+        let (size, line) = role.scaled_size(scale);
         self.font(role.font())
             .text_size(px(size))
             .line_height(px(line))
@@ -126,6 +133,13 @@ pub fn status_time(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn playlist_sizes_scale_font_and_line_height() {
+        assert_eq!(Type::Label.scaled_size(1.), (14., 20.));
+        assert_eq!(Type::Label.scaled_size(1.5), (21., 30.));
+        assert_eq!(Type::ChapterTime.scaled_size(1.5), (19.5, 27.));
+        assert_eq!(Type::ChapterTime.scaled_size(2.), (26., 36.));
+    }
     #[test]
     fn timeline_fontplan_fixtures() {
         for (elapsed, duration, expected) in [

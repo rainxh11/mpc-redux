@@ -34,6 +34,7 @@ pub struct Model {
     pub hide_caption: bool, // omit title, buttons, drag region and backdrop
     pub hide_seekbar: bool, // cancels active seek and preview
     pub hide_transport: bool, // omits playback, audio and window buttons
+    pub toolbar_size: i32, // native 24..=48 in steps of four, zero uses 24
     pub hide_status: bool, // omit time and transfer labels
     pub zero_hours: bool, // pad the current time on hour-long files
     pub remaining_time: bool, // countdown for known-duration media
@@ -41,7 +42,7 @@ pub struct Model {
     pub fullscreen: bool,
     pub maximized: bool,
     pub playing: bool,
-    pub gpu_decoding: bool, // active hardware video decoder, shown beside Subtitles at widths >= 640
+    pub gpu_decoding: bool, // active hardware video decoder, shown beside Subtitles or More at widths >= 640
     pub ended: bool,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
@@ -79,7 +80,9 @@ impl Overlay {
 }
 ```
 
-Handle TogglePlay as replay when ended. Previous/Next select chapter or playlist depending on chapter availability. More must include Previous, Next and Subtitles below 640, plus Settings and Fullscreen below 480. Preview can be ignored without a separate thumbnail decoder. Never seek to generate previews. Supply the same generation's matching frame only. Use `..Default::default()` for optional fields.
+Handle TogglePlay as replay when ended. Previous/Next select chapter or playlist depending on chapter availability. More must include Previous, Next, Subtitles, Settings and Fullscreen. Preview can be ignored without a separate thumbnail decoder. Never seek to generate previews. Supply the same generation's matching frame only. Use `..Default::default()` for optional fields.
+
+Toolbar size is clamped to 24–48 and rounded down to a multiple of four. Each step adds four logical pixels to playback glyphs and hit targets. Caption buttons stay fixed. At 24, Previous, Next and Subtitles move into More below 640 DIP, followed by Settings and Fullscreen below 480 DIP. Each larger step raises those thresholds by 56 and 48 DIP respectively. Volume uses a flyout below 800 DIP at every size. Use `model.footer_height(width, height)` to reserve space for the visible rows.
 
 Use the normal GPUI bubble phase for film clicks and dispatch Tab / Shift+Tab to `window.focus_next(cx)` / `window.focus_prev(cx)`. Focused buttons handle Space and Enter through GPUI. The keyboard binding for fullscreen is Enter. Do not treat captions or the draggable header as a film click.
 

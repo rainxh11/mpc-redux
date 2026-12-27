@@ -5,6 +5,9 @@ impl Setting {
         if !matches!(self.value, Value::Int(_)) {
             return None;
         }
+        if self.id == "catalog.general.playlistfont" {
+            return Some((100, 200));
+        }
         match (self.group.as_str(), self.label.as_str()) {
             ("Mouse › Buttons", "Hold speed multiplier") => Some((2, 8)),
             ("Color correction", "Brightness" | "Contrast" | "Saturation")

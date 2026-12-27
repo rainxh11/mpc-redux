@@ -3,6 +3,7 @@
 #include "catalog.h"
 #include "mplayerc.h"
 #include "PPageFormats.h"
+#include "WicUtils.h"
 
 struct CatalogGeneral {
     static void logo(CMainFrame* f) { if (f) f->m_wndView.LoadLogo(); }
@@ -106,15 +107,18 @@ void catalog_general(Catalog& c)
     c.choice(L"general.smartvr", L"Seek preview renderer", s.iSmartSeekVR, d.iSmartSeekVR, {L"EVR", L"EVR Custom Presenter"}, [&s](int v) { s.iSmartSeekVR = v; return CString(); });
 
     c.toggle(L"general.flybar", L"Show flybar", s.fFlybar, d.fFlybar, [&s, f](bool v) { s.fFlybar = v; CatalogGeneral::flybar(f, v); return CString(); });
-    c.number(L"general.playlistfont", L"Playlist font size (%)", s.iPlsFontPercent, d.iPlsFontPercent, 100, 200, [&s, f](int v) { s.iPlsFontPercent = v; CatalogGeneral::font(f); return CString(); }).help = L"Restart the player to update playlist row height.";
+    c.number(L"general.playlistfont", L"Playlist font size (%)", s.iPlsFontPercent, d.iPlsFontPercent, 100, 200, [&s, f](int v) { s.iPlsFontPercent = v; CatalogGeneral::font(f); return CString(); }).help = L"Scales playlist titles, durations and row height together.";
     c.choice(L"general.toolbarsize", L"Toolbar size", (s.iToolbarSize - 24) / 4, (d.iToolbarSize - 24) / 4, {L"24", L"28", L"32", L"36", L"40", L"44", L"48"}, [&s, f](int v) { s.iToolbarSize = 24 + v * 4; CatalogGeneral::toolbar(f); return CString(); });
     c.group = L"Logo";
     c.toggle(L"general.logoexternal", L"Use external logo", s.bLogoExternal, d.bLogoExternal, [&s, f](bool v) { s.bLogoExternal = v; CatalogGeneral::logo(f); return CString(); });
-    c.choice(L"general.logoid", L"Built-in logo", s.nLogoId == IDF_LOGO1 ? 1 : 0, d.nLogoId == IDF_LOGO1 ? 1 : 0, {L"Logo 1", L"Logo 2"}, [&s, f](int v) { s.nLogoId = v ? IDF_LOGO1 : IDF_LOGO0; CatalogGeneral::logo(f); return CString(); });
+    c.choice(L"general.logoid", L"Built-in logo", s.nLogoId == IDF_LOGO1 ? 1 : 0, d.nLogoId == IDF_LOGO1 ? 1 : 0, {L"None", L"MPC-REDUX"}, [&s, f](int v) { s.nLogoId = v ? IDF_LOGO1 : IDF_LOGO0; CatalogGeneral::logo(f); return CString(); }).help = L"Used on the Open media screen when no external or program folder logo is available.";
     c.text(L"general.logopath", L"External logo file", s.strLogoFileName, d.strLogoFileName, [&s, f](CString v) {
-        if (!v.IsEmpty() && (GetFileAttributesW(v) == INVALID_FILE_ATTRIBUTES || (GetFileAttributesW(v) & FILE_ATTRIBUTE_DIRECTORY))) return CString(L"Enter an existing image file path.");
+        if (!v.IsEmpty()) {
+            CComPtr<IWICBitmap> image;
+            if (FAILED(WicLoadImage(&image, true, v.GetString()))) return CString(L"Choose an image that Windows can open.");
+        }
         s.strLogoFileName = v; CatalogGeneral::logo(f); return CString();
-    });
+    }).help = L"Choose an image and turn on Use external logo to show it on the Open media screen.";
     c.group = L"On-screen display";
     c.number(L"general.osdopacity", L"OSD transparency", s.nOSDTransparent, d.nOSDTransparent, 0, 255, [&s, f](int v) { s.nOSDTransparent = v; CatalogGeneral::osdOpacity(f, v); return CString(); });
     NUM_ROW(L"osdborder", "OSD border width", nOSDBorder, 0, 5);

@@ -430,6 +430,7 @@ pub struct Store {
     handler: Box<Handler>,
     reload: Option<Box<dyn Fn() -> Snapshot>>,
     subtitle_sample: Option<Box<dyn Fn() -> Option<std::sync::Arc<gpui::RenderImage>>>>,
+    logo_preview: Option<fn(&str) -> Option<std::sync::Arc<gpui::RenderImage>>>,
     window: Option<WindowHandle<window::Settings>>,
     opening: bool,
     save_task: Option<Task<()>>,
@@ -450,6 +451,7 @@ impl Store {
             handler: Box::new(handler),
             reload: None,
             subtitle_sample: None,
+            logo_preview: None,
             window: None,
             opening: false,
             save_task: None,
@@ -470,6 +472,15 @@ impl Store {
 
     pub fn subtitle_preview(&self) -> Option<std::sync::Arc<gpui::RenderImage>> {
         self.subtitle_sample.as_ref()?()
+    }
+
+    /// Decode a draft path without changing the player's active logo.
+    pub fn with_logo_preview(
+        mut self,
+        render: fn(&str) -> Option<std::sync::Arc<gpui::RenderImage>>,
+    ) -> Self {
+        self.logo_preview = Some(render);
+        self
     }
 
     pub fn with_reload(mut self, read: impl Fn() -> Snapshot + 'static) -> Self {

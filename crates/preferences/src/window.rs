@@ -13,6 +13,7 @@ mod capture;
 mod dialog;
 pub(super) mod editor;
 mod groups;
+mod logo;
 mod palette;
 mod pickers;
 mod preview;
@@ -192,6 +193,7 @@ pub(super) struct Settings {
     value: Entity<Input>,
     fonts: Option<Vec<String>>,
     subtitle_sample: Option<preview::Sample>,
+    logo: Option<logo::Draft>,
     font_scroll: UniformListScrollHandle,
     detail_scroll: ScrollHandle,
     slider: Slider,
@@ -290,6 +292,7 @@ impl Settings {
                 _ => false,
             };
             if stale {
+                this.clear_logo(window);
                 this.mode = Mode::Browse;
             }
             if let Some(section) = this.section.as_deref()
@@ -308,7 +311,13 @@ impl Settings {
             cx.notify();
         })
         .detach();
-        cx.observe(&value, |this, _, cx| {
+        cx.observe_in(&value, window, |this, value, window, cx| {
+            if let Some(draft) = &this.logo
+                && draft.path != value.read(cx).content
+            {
+                this.clear_logo(window);
+                this.error = None;
+            }
             this.font_scroll.scroll_to_item(0, ScrollStrategy::Top);
             if matches!(this.mode, Mode::Choices(_)) {
                 this.detail_scroll.set_offset(point(px(0.), px(0.)));
@@ -350,6 +359,7 @@ impl Settings {
             value,
             fonts: None,
             subtitle_sample: None,
+            logo: None,
             font_scroll: UniformListScrollHandle::default(),
             detail_scroll: ScrollHandle::new(),
             slider: Slider::new(cx),
@@ -362,6 +372,7 @@ impl Settings {
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_logo(window);
         self.menu = false;
         self.page = page;
         self.selected_commands = None;
@@ -385,6 +396,7 @@ impl Settings {
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_logo(window);
         self.slider.stop();
         self.scrollbar.stop();
         self.mode = Mode::Browse;

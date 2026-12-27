@@ -8,6 +8,7 @@ pub fn open_page(store: Entity<Store>, page: Page, cx: &mut App) -> anyhow::Resu
 impl Store {
     pub fn new(path: PathBuf, snapshot: Snapshot, handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static) -> Self
     pub fn with_reload(self, read: impl Fn() -> Snapshot + 'static) -> Self
+    pub fn with_logo_preview(self, render: fn(&str) -> Option<std::sync::Arc<gpui::RenderImage>>) -> Self
     pub fn theme(&self) -> &Theme
     pub fn appearance(&self) -> &Appearance
     pub fn snapshot(&self) -> &Snapshot
@@ -59,9 +60,11 @@ pub enum Change {
 
 The player passes a reload callback to refresh dependent controls after dynamic edits. Native group paths use a spaced chevron (for example, `Mouse › Wheel up`) to nest repeated controls beneath a single section. The GPUI window owns all top-level settings navigation.
 
+The external logo editor calls the preview provider for nonempty paths on entry, file selection and explicit preview. The provider should return a thumbnail or `None` without changing player settings. Save sends the draft through `Change::Set` for native validation.
+
 All data types are Clone + Debug + PartialEq. Page and TrackKind are Copy + Eq. IDs must be unique in each collection (track IDs per kind). Shortcut keys use GPUI keystroke strings such as `ctrl-o`, `space`, `alt-shift-f2`, or empty for unbound. Bind applies the new key and clears conflicting command IDs in the same operation. Parent validates numeric ranges, persists runtime changes and supplies a subtitle off track if supported. Appearance writes are internal.
 
-The parent AssetSource should supply monochrome SVGs in `icons/{name}.svg` for `settings`, `close`, `appearance`, `play`, `video`, `volume`, `subtitles`, `chapters`, `keyboard`, `advanced`, `check`, `search`, `chevron-down`, `reset` and `warning`. Register the supplied JetBrainsMono Nerd Font Mono before layout.
+The parent AssetSource should supply monochrome SVGs in `icons/{name}.svg` for `settings`, `close`, `appearance`, `play`, `video`, `volume`, `subtitles`, `chapters`, `keyboard`, `advanced`, `check`, `search`, `chevron-down`, `folder`, `reset` and `warning`. Register the supplied JetBrainsMono Nerd Font Mono before layout.
 
 ## Single-line text input
 

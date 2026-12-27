@@ -19,6 +19,8 @@ from threading import Thread
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+# Actual-size zoom must clear the 360 by 216 DIP minimum on high-DPI displays.
+CLIP_SIZE = (960, 540)
 USER = ctypes.windll.user32
 USER.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
@@ -386,7 +388,7 @@ def run_player(folder, source, timeout=20, remote=None, mouse=False, link_field=
         wait_for(lambda: not USER.IsWindow(settings))
         if mouse:
             USER.PostMessageW(hwnd, 0x104, ord("2"), (1 << 29) | 1)  # Alt+2, actual size
-            wait_for(lambda: dimensions(hwnd) == (640, 360))
+            wait_for(lambda: dimensions(hwnd) == CLIP_SIZE)
             USER.PostMessageW(hwnd, 0x100, ord("2"), 1)  # Compact view
             time.sleep(0.4)
         USER.PostMessageW(hwnd, 16, 0, 0)
@@ -449,7 +451,8 @@ def main():
         clip = folder / "clip.mkv"
         subtitle = "1\n00:00:00,000 --> 00:00:29,000\nEmbedded\n"
         (folder / "embedded.srt").write_text(subtitle)
-        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=640x360:rate=24:duration=30",
+        video = f"testsrc2={CLIP_SIZE[0]}x{CLIP_SIZE[1]}:rate=24:duration=30"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", video,
                         "-i", "embedded.srt", "-c:v", "libx264", "-preset", "ultrafast", "-c:s", "srt", clip.name],
                        cwd=folder, check=True)
         (folder / "clip.en.srt").write_text(subtitle.replace("Embedded", "Sidecar"))

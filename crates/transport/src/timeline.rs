@@ -263,6 +263,100 @@ fn actual_window_routes_only_control_clicks_to_the_overlay() {
 }
 
 #[test]
+fn toolbar_steps_preserve_center_and_side_clearance() {
+    for toolbar_size in [0, 24, 27, 28, 32, 36, 40, 44, 48, 64] {
+        let model = Model {
+            toolbar_size,
+            ..Default::default()
+        };
+        for width in 360..=1120 {
+            let l = Layout::new(width as f32, 216.).for_model(&model);
+            let side = (l.width - l.group_width()) / 2. - l.inset;
+            let audio = l.button + if width >= 800 { l.gap + 104. } else { 0. };
+            let gpu = if width >= 640 { 52. + l.gap } else { 0. };
+            let right = gpu
+                + l.button
+                + if l.settings {
+                    2. * (l.button + l.gap)
+                } else {
+                    0.
+                };
+            assert!(
+                side >= audio.max(right) + l.gap,
+                "{toolbar_size} at {width}"
+            );
+            if toolbar_size < 28 {
+                assert_eq!(l.button, 36.);
+                assert_eq!(l.track, 54.);
+                assert_eq!(l.full, width >= 640);
+                assert_eq!(l.settings, width >= 480);
+            } else {
+                assert_eq!(l.button, toolbar_size.min(48) as f32 + 12.);
+                assert!(l.track - 14. >= l.controls + l.play_size() / 2.);
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn large_toolbar_keeps_play_centered_and_volume_operable() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.toolbar_size = 48;
+    player.model.gpu_decoding = true;
+    let actions = player.commands.clone();
+    let state = player.overlay.state.clone();
+    let (_, cx) = app.add_window_view(move |_, _| player);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let mods = Modifiers::default();
+    for (width, height) in [(1120., 630.), (800., 450.), (640., 360.), (360., 216.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(cx);
+        let play = cx.debug_bounds("transport-play").unwrap();
+        let mute = cx.debug_bounds("transport-mute").unwrap();
+        let seek = cx.debug_bounds("transport-seek").unwrap();
+        assert_eq!(play.size, size(px(68.), px(68.)));
+        assert_eq!(mute.size, size(px(60.), px(60.)));
+        assert_eq!(play.center().x, px(width / 2.));
+        assert!(seek.bottom() <= play.top() && play.bottom() <= px(height));
+        assert_eq!(
+            cx.debug_bounds("transport-close").unwrap().size,
+            size(px(46.), px(40.))
+        );
+        let last = cx
+            .debug_bounds("transport-next")
+            .or_else(|| cx.debug_bounds("transport-forward-10"))
+            .unwrap();
+        let first = cx
+            .debug_bounds("transport-gpu")
+            .or_else(|| cx.debug_bounds("transport-more"))
+            .unwrap();
+        assert!(first.left() > last.right());
+        assert_eq!(cx.debug_bounds("transport-gpu").is_some(), width >= 640.);
+        cx.simulate_click(point(play.left() + px(2.), play.center().y), mods);
+        assert_eq!(actions.take(), [Action::TogglePlay]);
+        if width < 800. {
+            cx.simulate_mouse_move(mute.center(), None, mods);
+            draw(cx);
+            assert!(state.borrow().flyout);
+        }
+        let volume = cx.debug_bounds("transport-volume").unwrap();
+        if width < 800. {
+            assert!(volume.bottom() < mute.top());
+        } else {
+            assert_eq!(volume.center().y, mute.center().y);
+        }
+        cx.simulate_mouse_move(volume.center(), None, mods);
+        cx.simulate_click(volume.center(), mods);
+        assert_eq!(actions.take(), [Action::SetVolume(50)]);
+        cx.simulate_mouse_move(pos(width / 2., 60.), None, mods);
+        assert!(!state.borrow().flyout);
+    }
+}
+
+#[test]
 #[cfg(debug_assertions)]
 fn gpu_chip_tracks_active_decoding_without_moving_subtitles() {
     let mut app = TestAppContext::single();

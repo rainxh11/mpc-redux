@@ -116,9 +116,9 @@ impl Player {
             .justify_center()
             .gap(px(16.))
             .bg(rgb(t.base))
-            .when(!short, |el| {
+            .when_some(self.logo.as_ref().filter(|_| !short), |el, logo| {
                 el.child(
-                    img("logo.png")
+                    img(logo.clone())
                         .size(px(100.))
                         .object_fit(ObjectFit::Contain),
                 )
@@ -705,6 +705,11 @@ impl Player {
             .flex_col()
             .gap(px(2.));
         let playlist = self.panel == Panel::Playlist;
+        let row_scale = if playlist {
+            self.state.playlist_font_percent.clamp(100, 200) as f32 / 100.
+        } else {
+            1.
+        };
         if playlist && self.playlist.is_empty() {
             content = content.child(
                 div()
@@ -778,7 +783,7 @@ impl Player {
                     .items_center()
                     .gap(px(10.))
                     .flex_shrink_0()
-                    .min_h(px(40.))
+                    .min_h(px(40. * row_scale))
                     .py(px(8.))
                     .px(px(10.))
                     .rounded(px(7.))
@@ -792,7 +797,7 @@ impl Player {
                             .when(folder.is_some(), |el| el.flex().flex_col().gap(px(2.)))
                             .child(
                                 div()
-                                    .typeset(Type::Label)
+                                    .typeset_scaled(Type::Label, row_scale)
                                     .when(playlist || chooser, |text| {
                                         text.truncate().text_ellipsis_middle()
                                     })
@@ -811,11 +816,14 @@ impl Player {
                     )
                     .child(
                         div()
-                            .typeset(if playlist || chooser {
-                                Type::ChapterTime
-                            } else {
-                                Type::Help
-                            })
+                            .typeset_scaled(
+                                if playlist || chooser {
+                                    Type::ChapterTime
+                                } else {
+                                    Type::Help
+                                },
+                                row_scale,
+                            )
                             .when(playlist || chooser, |time| {
                                 time.flex_none().whitespace_nowrap()
                             })
@@ -1223,6 +1231,7 @@ impl Render for Player {
             hide_caption: loaded && self.state.caption_mode >= 2,
             hide_seekbar: self.state.control_bars & 1 == 0,
             hide_transport: self.state.control_bars & 2 == 0,
+            toolbar_size: self.state.toolbar_size,
             hide_status: self.state.control_bars & 16 == 0,
             zero_hours: self.state.zero_hours != 0,
             remaining_time: self.state.remaining_time != 0,

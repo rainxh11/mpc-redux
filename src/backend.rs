@@ -43,6 +43,9 @@ pub struct State {
     pub online_preview: i32,
     pub hide_cursor: i32,
     pub gpu_decoding: i32,
+    pub playlist_font_percent: i32,
+    pub toolbar_size: i32,
+    pub logo_revision: u32,
 }
 #[derive(Default)]
 #[repr(C)]
@@ -73,6 +76,13 @@ unsafe extern "C" {
     fn mpc_hold(start: i32, flags: i32) -> i32;
     fn mpc_command(id: u32) -> i32;
     fn mpc_get_snapshot(s: *mut State) -> i32;
+    fn mpc_logo(
+        path: *const u16,
+        bgra: *mut u8,
+        capacity: usize,
+        width: *mut u32,
+        height: *mut u32,
+    ) -> i32;
     fn mpc_get_error(b: *mut u16, n: usize) -> i32;
     fn mpc_goto_info(position: *mut i64, duration: *mut i64, fps: *mut f64) -> i32;
     fn mpc_goto_seek(ticks: i64, by_frame: i32) -> i32;
@@ -160,6 +170,33 @@ fn checked(ok: i32) -> Result<(), String> {
 }
 
 impl Backend {
+    pub fn player_logo(&self) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        Self::logo(None)
+    }
+    pub fn logo_preview(path: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        Self::logo(Some(path))
+    }
+    fn logo(path: Option<&str>) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        let path = path.map(wide);
+        let mut pixels = vec![0; 512 * 512 * 4];
+        let (mut width, mut height) = (0, 0);
+        // SAFETY: the path and output buffers stay live for this synchronous STA call.
+        let ok = unsafe {
+            mpc_logo(
+                path.as_ref().map_or(ptr::null(), |path| path.as_ptr()),
+                pixels.as_mut_ptr(),
+                pixels.len(),
+                &mut width,
+                &mut height,
+            )
+        };
+        if ok == 0 || !(1..=512).contains(&width) || !(1..=512).contains(&height) {
+            return None;
+        }
+        pixels.truncate((width * height * 4) as usize);
+        let frame = image::Frame::new(image::RgbaImage::from_raw(width, height, pixels)?);
+        Some(std::sync::Arc::new(gpui::RenderImage::new(vec![frame])))
+    }
     pub fn previews(&self, enabled: bool) {
         unsafe { mpc_preview_enabled(enabled.into()) }
     }

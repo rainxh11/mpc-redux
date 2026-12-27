@@ -71,6 +71,12 @@ def check(root, files, hardware, output):
         def verify(label, accelerated):
             time.sleep(1)
             USER.PostMessageW(frame, 0x111, 888, 0)  # pause to keep the controls visible
+            # A fixed physical startup size can select the compact toolbar at
+            # high DPI. Measure the GPU chip only where CC is also visible.
+            scale = USER.GetDpiForWindow(ui) / 96
+            width, height = dimensions(ui)
+            if width / scale < 640 or height / scale < 320:
+                assert USER.SetWindowPos(ui, 0, 0, 0, round(720 * scale), round(405 * scale), 0x16)
             time.sleep(.6)
             inspect(ui, label, accelerated, output)
 

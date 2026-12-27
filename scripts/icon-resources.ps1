@@ -93,6 +93,7 @@ foreach ($file in Get-ChildItem -LiteralPath $icons -File -Filter '*.ico') {
 }
 $resources = Set-PlayerVersion ([IO.File]::ReadAllText("$Original/res/mplayerc.rc2"))
 $resources = $resources.Replace('res\\icon.ico','res\\canopy.ico').Replace('res\\main.png','res\\canopy.png')
+$resources = $resources.Replace('res\\logo.1.png','res\\canopy.png')
 $resources = $resources.Replace('res\\Icon_41.ico','res\\file_icons\\cda.ico').Replace('res\\Icon_114.ico','res\\file_icons\\ifo.ico').Replace('res\\Icon_116.ico','res\\file_icons\\icon.ico')
 if (!$resources.Contains('res\\canopy.ico')) {throw 'Missing main icon resource'}
 Write-OverlayFile 'res/mplayerc.rc2' ($resources + [Environment]::NewLine + ($rc -join [Environment]::NewLine) + [Environment]::NewLine)

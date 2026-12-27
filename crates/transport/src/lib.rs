@@ -58,6 +58,7 @@ pub struct Model {
     pub hide_caption: bool,
     pub hide_seekbar: bool,
     pub hide_transport: bool,
+    pub toolbar_size: i32, // native 24..=48 in steps of 4, zero uses 24
     pub hide_status: bool,
     pub zero_hours: bool,
     pub remaining_time: bool,
@@ -181,6 +182,9 @@ struct Layout {
     gap: f32,
     track: f32,
     controls: f32,
+    button: f32,
+    full: bool,
+    settings: bool,
     compact: bool,
 }
 
@@ -195,12 +199,30 @@ impl Layout {
             gap: if width < 640. { 4. } else { 8. },
             track: if compact { 54. } else { 76. },
             controls: if compact { 22. } else { 36. },
+            button: 36.,
+            full: width >= 640.,
+            settings: width >= 480.,
         }
     }
 
     fn for_model(mut self, m: &Model) -> Self {
         if m.hide_transport {
             self.track = if self.compact { 14. } else { 20. };
+        } else if m.toolbar_size >= 28 {
+            let extra = (m.toolbar_size.min(48) / 4 * 4 - 24) as f32;
+            self.button += extra;
+            // A centered group needs room for the wider side on BOTH ends.
+            // Budget five center buttons and two sets of three, plus growing
+            // gaps and the wider inset. The middle layout drops two buttons.
+            self.full = self.width >= 640. + 14. * extra;
+            self.settings = self.width >= 480. + 12. * extra;
+            self.gap = if self.full { 8. } else { 4. };
+            if self.settings {
+                self.gap += extra / 8.;
+            }
+            // Keep the bottom edge fixed and clear the 28 DIP seek hit area.
+            self.controls += extra / 2.;
+            self.track = (self.track + extra).max(self.controls + self.play_size() / 2. + 14.);
         }
         self
     }
@@ -209,7 +231,7 @@ impl Layout {
         if !m.hide_seekbar {
             self.track + 15.
         } else if !m.hide_transport {
-            self.controls + 24.
+            self.controls + self.play_size() / 2. + 2.
         } else {
             8.
         }
@@ -226,7 +248,7 @@ impl Layout {
         } else if !m.hide_seekbar {
             self.track + 16.
         } else if !m.hide_transport {
-            self.controls + 22.
+            self.controls + self.play_size() / 2.
         } else {
             0.
         }
@@ -236,8 +258,12 @@ impl Layout {
         (self.width - 2. * self.inset).max(0.)
     }
 
+    fn play_size(self) -> f32 {
+        self.button + 8.
+    }
+
     fn group_width(self) -> f32 {
-        44. + (36. + self.gap) * if self.width < 640. { 2. } else { 4. }
+        self.play_size() + (self.button + self.gap) * if self.full { 4. } else { 2. }
     }
 }
 
@@ -477,7 +503,7 @@ fn header(m: &Model, l: Layout, offset: f32, scrubbing: bool, dispatch: &Dispatc
     row = row.child(name);
     if !m.fullscreen {
         for action in [Action::Minimize, Action::Maximize, Action::Close] {
-            row = row.child(button(action, m, dispatch));
+            row = row.child(button(action, m, l, dispatch));
         }
     }
     row
@@ -565,8 +591,8 @@ fn footer(
     let row = || {
         div()
             .absolute()
-            .bottom(px(l.controls - 22.))
-            .h(px(44.))
+            .bottom(px(l.controls - l.play_size() / 2.))
+            .h(px(l.play_size()))
             .flex()
             .items_center()
             .gap(px(l.gap))
@@ -579,23 +605,24 @@ fn footer(
         Action::Forward10,
         Action::Next,
     ] {
-        if l.width >= 640. || !matches!(action, Action::Previous | Action::Next) {
-            center = center.child(button(action, m, dispatch));
+        if l.full || !matches!(action, Action::Previous | Action::Next) {
+            center = center.child(button(action, m, l, dispatch));
         }
     }
     let mut right = row().right(px(l.inset));
-    if l.width >= 640. {
-        if m.gpu_decoding {
-            right = right.child(controls::gpu_chip(m));
-        }
-        right = right.child(button(Action::Subtitles, m, dispatch));
-    } else {
-        right = right.child(button(Action::More, m, dispatch));
+    if l.width >= 640. && m.gpu_decoding {
+        right = right.child(controls::gpu_chip(m));
     }
-    if l.width >= 480. {
+    let first = if l.full {
+        Action::Subtitles
+    } else {
+        Action::More
+    };
+    right = right.child(button(first, m, l, dispatch));
+    if l.settings {
         right = right
-            .child(button(Action::Settings, m, dispatch))
-            .child(button(Action::Fullscreen, m, dispatch));
+            .child(button(Action::Settings, m, l, dispatch))
+            .child(button(Action::Fullscreen, m, l, dispatch));
     }
     let mut left = row().left(px(l.inset)).id("transport-audio");
     let volume = Rail {
@@ -611,7 +638,7 @@ fn footer(
             .occlude()
             .on_scroll(move |event, window, cx| wheel(event, value, &dispatch, window, cx));
     }
-    left = left.child(button(Action::ToggleMute, m, dispatch));
+    left = left.child(button(Action::ToggleMute, m, l, dispatch));
     if l.width >= 800. {
         left = left.child(volume.render(m, state, dispatch));
     } else if m.visible {
@@ -630,7 +657,7 @@ fn footer(
                     div()
                         .absolute()
                         .left_0()
-                        .bottom(px(40.))
+                        .bottom(px(l.play_size() - 4.))
                         .p(px(12.))
                         .py(px(5.))
                         .rounded(px(10.))

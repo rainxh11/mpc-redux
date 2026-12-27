@@ -218,6 +218,7 @@ impl Settings {
                         )
                         .when(s.color_picker(), |d| d.child(self.colors(t, cx)))
                         .when(s.font_picker(), |d| d.child(self.families(t, cx)))
+                        .when(s.logo_picker(), |d| d.child(self.logo_controls(t, cx)))
                         .when_some(s.slider_range(), |d, (min, max)| {
                             let current = self.value.read(cx).content.trim().parse().unwrap_or(min);
                             d.child(
@@ -568,15 +569,22 @@ impl Settings {
                                     w.focus(&this.focus, cx);
                                 }
                             } else {
+                                let logo = row.logo_picker();
                                 this.mode = Mode::Edit(row);
                                 if font {
                                     this.fonts
                                         .get_or_insert_with(|| w.text_system().all_font_names());
                                 }
                                 this.value.update(cx, |v, cx| {
-                                    v.set_placeholder("", cx);
+                                    v.set_placeholder(
+                                        if logo { "Image file path" } else { "" },
+                                        cx,
+                                    );
                                     v.reset(label.clone(), cx);
                                 });
+                                if logo {
+                                    this.preview_logo(w, cx);
+                                }
                                 w.focus(&this.value.read(cx).focus.clone(), cx);
                             }
                             cx.notify();

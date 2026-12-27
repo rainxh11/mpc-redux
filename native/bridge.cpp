@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "MainFrm.h"
 #include "bridge.h"
+#include "WicUtils.h"
 #include "filters/switcher/AudioSwitcher/IAudioSwitcherFilter.h"
 #include "Subtitles/RTS.h"
 #include "SubPic/MemSubPic.h"
@@ -232,6 +233,37 @@ struct CanopyBridge {
         auto f = frame(); if (!f || id > 0xffff) return 0;
         f->SendMessageW(WM_COMMAND, MAKEWPARAM(id, 0), 0); return 1;
     }
+    static int logo(const wchar_t* path, uint8_t* bgra, size_t capacity, uint32_t* width, uint32_t* height) {
+        if (!bgra || !width || !height) return 0;
+        CComPtr<IWICBitmap> bitmap;
+        if (path) {
+            if (!*path || FAILED(WicLoadImage(&bitmap, true, path))) return 0;
+        } else {
+            auto f = frame();
+            if (!f) return 0;
+            auto& view = f->m_wndView;
+            CAutoLock lock(&view.m_csLogo);
+            if (view.canopyBlankLogo) return 0;
+            bitmap = view.m_pBitmap;
+        }
+        UINT w = 0, h = 0;
+        if (!bitmap || FAILED(bitmap->GetSize(&w, &h)) || !w || !h) return 0;
+        // Bound the GPUI texture while preserving the original aspect ratio.
+        constexpr UINT edge = 512;
+        const auto longest = (std::max)(w, h);
+        if (longest > edge) {
+            w = (std::max)(1u, UINT((uint64_t(w) * edge + longest / 2) / longest));
+            h = (std::max)(1u, UINT((uint64_t(h) * edge + longest / 2) / longest));
+            CComPtr<IWICBitmap> scaled;
+            if (FAILED(WicCreateBitmapScaled(&scaled, w, h, bitmap))) return 0;
+            bitmap = scaled;
+        }
+        const UINT bytes = w * h * 4;
+        if (capacity < bytes || FAILED(bitmap->CopyPixels(nullptr, w * 4, bytes, bgra))) return 0;
+        *width = w;
+        *height = h;
+        return 1;
+    }
     static int snapshot(mpc_snapshot* s) {
         auto f = frame(); if (!f || !s) return 0;
         *s = {}; s->load_state = f->m_eMediaLoadState; s->play_state = -1;
@@ -240,6 +272,9 @@ struct CanopyBridge {
             if (auto item = f->m_wndPlaylistBar.GetCur()) s->playlist_id = item->m_id;
         }
         s->control_bars = settings.nCS;
+        s->playlist_font_percent = settings.iPlsFontPercent;
+        s->toolbar_size = settings.iToolbarSize;
+        s->logo_revision = f->m_wndView.canopyLogoRevision;
         s->caption_mode = settings.iCaptionMenuMode;
         s->zero_hours = settings.bShowZeroHours;
         s->remaining_time = settings.bRemainingTime;
@@ -496,6 +531,12 @@ void canopy_apply_option(const wchar_t* id) { CanopyBridge::apply(id); }
 void canopy_watch_subtitles(bool enabled) { CanopyBridge::watch_subtitles(enabled); }
 void canopy_apply_audio() { CanopyBridge::apply_audio(); }
 extern "C" {
+int32_t mpc_logo(const wchar_t* path, uint8_t* bgra, size_t capacity, uint32_t* width, uint32_t* height) {
+    try { return CanopyBridge::logo(path, bgra, capacity, width, height); }
+    catch (CException* e) { e->Delete(); }
+    catch (...) {}
+    return 0;
+}
 void mpc_preview_enabled(int enabled) { AfxGetAppSettings().fSmartSeek = enabled != 0; }
 int mpc_preview_seek(int64_t ms) { return CanopyBridge::request_preview(ms); }
 int mpc_preview_frame(uint8_t* out, size_t size) { return CanopyBridge::preview_frame(out, size); }

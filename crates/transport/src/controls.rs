@@ -166,7 +166,12 @@ pub(super) fn gpu_chip(m: &Model) -> impl IntoElement {
         .child("GPU")
 }
 
-pub(super) fn button(action: Action, m: &Model, dispatch: &Dispatch) -> Stateful<Div> {
+pub(super) fn button(
+    action: Action,
+    m: &Model,
+    layout: Layout,
+    dispatch: &Dispatch,
+) -> Stateful<Div> {
     use super::Action::*;
     let playlist = m.chapters.is_empty();
     let seek = m.seekable && m.duration_ms.unwrap_or_default() > 0;
@@ -233,10 +238,13 @@ pub(super) fn button(action: Action, m: &Model, dispatch: &Dispatch) -> Stateful
     };
     let (width, height, ink) = if caption.is_some() {
         (46., 40., 16.)
-    } else if action == TogglePlay {
-        (44., 44., 28.)
     } else {
-        (36., 36., 20.)
+        let target = if action == TogglePlay {
+            layout.play_size()
+        } else {
+            layout.button
+        };
+        (target, target, target - 16.)
     };
     let icon = svg().path(format!("icons/{id}.svg"));
     let radius = if caption.is_some() { 0. } else { 8. };
@@ -327,7 +335,7 @@ pub(super) fn flyout_exit(state: Shared) -> impl IntoElement {
         move |bounds, _, window, _| {
             let area = Bounds::new(
                 bounds.origin - point(px(0.), px(34.)),
-                size(px(128.), px(78.)),
+                size(px(128.), bounds.size.height + px(34.)),
             );
             let on_move = state.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {

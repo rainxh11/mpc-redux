@@ -192,6 +192,7 @@ struct Player {
     jump: crate::jump::Jump,
     panel: Panel,
     state: State,
+    logo: Option<std::sync::Arc<RenderImage>>,
     source: String,
     title: String,
     display_title: String,
@@ -253,6 +254,7 @@ impl Player {
             jump: Default::default(),
             panel: Panel::None,
             state: State::default(),
+            logo: None,
             source: String::new(),
             title: APP_NAME.into(),
             display_title: APP_NAME.into(),
@@ -639,6 +641,13 @@ impl Player {
             }
         }
         let next = self.services.engine.state();
+        if self.state.logo_revision != next.logo_revision {
+            if let Some(old) = self.logo.take() {
+                let _ = w.drop_image(old);
+            }
+            self.logo = self.services.engine.player_logo();
+            dirty = true;
+        }
         let loaded = next.load == 2;
         // MPC-BE's Info and Statistics bars are clipped with the owner. Reuse
         // their formatted metadata and renderer counters in the GPUI surface.
@@ -1326,6 +1335,7 @@ pub extern "C" fn canopy_run() -> i32 {
                         native.change(change)
                     })
                     .with_subtitle_preview(Backend::subtitle_sample)
+                    .with_logo_preview(Backend::logo_preview)
                     .with_reload(move || reload.settings(true))
                 });
                 let prefs = store.clone();
