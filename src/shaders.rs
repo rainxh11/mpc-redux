@@ -249,7 +249,6 @@ impl Document {
 
 struct Editor {
     store: Entity<Store>,
-    engine: Rc<Backend>,
     focus: FocusHandle,
     name: Entity<Input>,
     dx: i32,
@@ -307,7 +306,6 @@ impl Editor {
         let dx = unsafe { mpc_shader_mode() };
         let mut this = Self {
             store,
-            engine,
             focus,
             name,
             dx,
@@ -328,6 +326,13 @@ impl Editor {
             pending: None,
         };
         this.switch(Next::Select(0), window, cx);
+        if engine.state().load != 2 && this.selected.is_some() {
+            this.report(
+                "Ctrl+Enter compiles. Open a video to see the preview. Ctrl+S saves the source."
+                    .into(),
+                cx,
+            );
+        }
         this
     }
     fn dirty(&self) -> bool {
@@ -407,12 +412,10 @@ impl Editor {
         self.marked = None;
         self.scroll.set_offset(Point::default());
         w.notify_text_input_changed(&self.focus);
-        let hint = if self.engine.state().load == 2 {
-            "Ctrl+Enter compiles and previews. Ctrl+S saves the source."
-        } else {
-            "Ctrl+Enter compiles. Open a video to see the preview. Ctrl+S saves the source."
-        };
-        self.report(hint.into(), cx);
+        self.report(
+            "Ctrl+Enter compiles and previews. Ctrl+S saves the source.".into(),
+            cx,
+        );
     }
 
     fn report(&mut self, text: String, cx: &mut Context<Self>) {
