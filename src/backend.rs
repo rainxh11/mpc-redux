@@ -34,9 +34,7 @@ unsafe extern "C" {
     fn mpc_open(path: *const u16) -> i32;
     fn mpc_command(id: u32) -> i32;
     fn mpc_get_snapshot(s: *mut State) -> i32;
-    fn mpc_get_title(b: *mut u16, n: usize) -> i32;
     fn mpc_get_error(b: *mut u16, n: usize) -> i32;
-    fn mpc_get_path(b: *mut u16, n: usize) -> i32;
     fn mpc_seek(ms: i64) -> i32;
     fn mpc_set_volume(v: i32) -> i32;
     fn mpc_set_mute(v: i32) -> i32;
@@ -65,7 +63,11 @@ unsafe extern "C" {
     fn mpc_options_open_original() -> i32;
 }
 
-pub struct Backend(*mut c_void);
+pub struct Backend(
+    *mut c_void,
+    std::cell::RefCell<crate::settings::Downloads>,
+    std::path::PathBuf,
+);
 
 fn text(f: impl FnOnce(*mut u16, usize) -> i32) -> String {
     let mut buffer = vec![0; 4096];
@@ -112,7 +114,16 @@ impl Backend {
             unsafe { mpc_attach(hwnd) } != 0,
             "Cannot attach keyboard input"
         );
-        Ok(Self(hwnd))
+        let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
+            .join("Canopy/downloads.json");
+        Ok(Self(
+            hwnd,
+            crate::settings::Downloads::load(&path).into(),
+            path,
+        ))
+    }
+    pub fn downloads(&self) -> crate::settings::Downloads {
+        self.1.borrow().clone()
     }
     pub fn sync(&self, visible: bool, editing: bool) {
         // SAFETY: accessed only by Player on its owner thread, before window destruction.
@@ -154,12 +165,6 @@ impl Backend {
         unsafe {
             mpc_set_mute(on.into());
         }
-    }
-    pub fn title(&self) -> String {
-        text(|b, n| unsafe { mpc_get_title(b, n) })
-    }
-    pub fn path(&self) -> String {
-        text(|b, n| unsafe { mpc_get_path(b, n) })
     }
     pub fn status(&self) -> String {
         text(|b, n| unsafe { mpc_get_error(b, n) })
@@ -230,6 +235,7 @@ impl Backend {
     }
     pub fn settings(&self) -> Snapshot {
         let mut s = Snapshot::default();
+        s.options.extend(self.1.borrow().options());
         // SAFETY: all descriptors are static and native calls use caller-owned out parameters.
         unsafe {
             for i in 0..mpc_option_count() {
@@ -343,6 +349,9 @@ impl Backend {
                 }),
                 Change::Seek(ms) => checked(mpc_seek(ms as i64)),
                 Change::Set { id, value } => {
+                    if id.starts_with("http.") {
+                        return self.1.borrow_mut().change(&self.2, &id, value);
+                    }
                     let v = match value {
                         Value::Bool(v) => v.into(),
                         Value::Int(v) => i32::try_from(v).map_err(|_| "Outside supported range")?,

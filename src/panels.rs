@@ -89,7 +89,7 @@ impl Player {
                         div()
                             .text_size(px(14.))
                             .text_color(rgb(t.muted))
-                            .child("Drop a video or torrent here"),
+                            .child("Drop a video or torrent, or paste a link"),
                     ),
             )
             .child(
@@ -598,6 +598,27 @@ impl Render for Player {
                                         false,
                                     )),
                             ),
+                    ),
+            );
+        }
+        if let Some((message, _)) = &self.notice {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(px(58.))
+                    .left_0()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .max_w(relative(0.9))
+                            .px(px(16.))
+                            .py(px(10.))
+                            .rounded(px(10.))
+                            .bg(rgb(t.raised))
+                            .text_color(rgb(t.text))
+                            .child(message.clone()),
                     ),
             );
         }

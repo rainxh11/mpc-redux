@@ -1,3 +1,4 @@
+mod http;
 use axum::{
     Router,
     body::Body,
@@ -5,6 +6,7 @@ use axum::{
     http::{HeaderMap, Method, Response, StatusCode, header},
     routing::any,
 };
+pub use http::{DEFAULT_CONNECTIONS, MAX_CONNECTIONS};
 use librqbit::{AddTorrent, AddTorrentOptions, Api, ManagedTorrent, Session};
 use std::{
     path::PathBuf,
@@ -24,9 +26,20 @@ use tokio_util::io::ReaderStream;
 
 #[derive(Debug)]
 pub enum Request {
-    Open { source: String },
-    SelectVideo { id: usize },
-    DownloadSubtitle { id: usize },
+    Http {
+        source: String,
+        folder: PathBuf,
+        connections: usize,
+    },
+    Open {
+        source: String,
+    },
+    SelectVideo {
+        id: usize,
+    },
+    DownloadSubtitle {
+        id: usize,
+    },
     Cancel,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +61,16 @@ pub struct Span {
 }
 #[derive(Debug)]
 pub enum Event {
+    HttpReady {
+        url: String,
+        name: String,
+        total: Option<u64>,
+        ranged: bool,
+    },
+    NativeUrl,
+    Saved {
+        path: PathBuf,
+    },
     Opened {
         entries: Vec<Entry>,
     },
@@ -140,7 +163,10 @@ impl StreamService {
     pub fn send(&self, request: Request) {
         let worker = self.worker.lock().unwrap();
         if let Some((tx, _)) = worker.as_ref() {
-            let generation = if matches!(request, Request::Cancel | Request::Open { .. }) {
+            let generation = if matches!(
+                request,
+                Request::Cancel | Request::Http { .. } | Request::Open { .. }
+            ) {
                 self.generation.fetch_add(1, Ordering::AcqRel) + 1
             } else {
                 self.generation.load(Ordering::Acquire)
@@ -396,18 +422,28 @@ fn verified_spans(
 }
 
 async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Events) {
+    let mut download: Option<JoinHandle<()>> = None;
     let mut active: Option<Active> = None;
     let mut opening: Option<JoinHandle<anyhow::Result<Active>>> = None;
     loop {
         tokio::select! {
             request=requests.recv()=>{
-                if matches!(request,None|Some((_,Request::Open{..}|Request::Cancel))){
+                if matches!(request,None|Some((_,Request::Open{..}|Request::Http{..}|Request::Cancel))){
+                    if let Some(h)=download.take(){h.abort();let _=h.await;}
                     if let Some(h)=opening.take(){h.abort();let _=h.await;}
                     if let Some(a)=active.take(){a.close().await;}
                 }
                 let Some((generation,request))=request else{break};
                 events.generation=generation;
                 match request {
+                    Request::Http{source,folder,connections}=>{
+                        let events=events.clone();
+                        download=Some(tokio::spawn(async move{
+                            if let Err(e)=http::run(source,folder,connections,events.clone()).await{
+                                error(&events,e);
+                            }
+                        }));
+                    }
                     Request::Open{source}=>opening=Some(tokio::spawn(open(source))),
                     Request::Cancel=>events.send(Event::Cancelled),
                     request=>{
@@ -676,3 +712,6 @@ mod torrent {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod http_tests;

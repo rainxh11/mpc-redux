@@ -808,6 +808,7 @@ name = "canopy"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dirs",
  "gpui",
  "gpui_platform",
  "mpc-preferences",
@@ -4043,9 +4044,12 @@ name = "mpc-stream"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-stream",
  "axum",
+ "futures-util",
  "librqbit",
  "rand 0.9.5",
+ "reqwest",
  "tempfile",
  "tokio",
  "tokio-util",

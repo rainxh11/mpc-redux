@@ -1,5 +1,23 @@
 use std::path::{Path, PathBuf};
 
+pub fn http(source: &str) -> bool {
+    let lower = source.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+pub fn direct_download(source: &str) -> bool {
+    let path = source
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    http(source)
+        && !is_torrent(source)
+        && ![".m3u8", ".mpd", ".m3u", ".pls"]
+            .iter()
+            .any(|ext| path.ends_with(ext))
+}
+
 pub fn is_torrent(source: &str) -> bool {
     let path = source
         .split(['?', '#'])
@@ -141,6 +159,9 @@ mod playback {
     }
     #[test]
     fn only_torrent_sources_route_to_rqbit() {
+        assert!(direct_download("HTTP://media.local/video.mp4?auth=7"));
+        assert!(!direct_download("https://media.local/stream.m3u8?q=1"));
+        assert!(!direct_download("https://media.local/film.torrent"));
         assert!(is_torrent("MAGNET:?xt=urn:btih:aa"));
         assert!(is_torrent("https://localhost/file.TORRENT?t=7"));
         assert!(!is_torrent(

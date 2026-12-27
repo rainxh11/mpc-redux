@@ -65,6 +65,8 @@ struct Player {
     subtitle_job: Option<usize>,
     availability: Vec<(f64, f64)>,
     transfer: String,
+    notice: Option<(String, Instant)>,
+    saved: Option<PathBuf>,
     local: Vec<PathBuf>,
     tracks: Vec<prefs::Track>,
     message: String,
@@ -109,6 +111,8 @@ impl Player {
             subtitle_job: None,
             availability: vec![],
             transfer: String::new(),
+            notice: None,
+            saved: None,
             local: vec![],
             tracks: vec![],
             message: String::new(),
@@ -159,6 +163,8 @@ impl Player {
         self.selected = None;
         self.availability.clear();
         self.transfer.clear();
+        self.notice = None;
+        self.saved = None;
         self.subtitle_job = None;
         self.panel = Panel::None;
         self.error.clear();
@@ -169,6 +175,14 @@ impl Player {
         if media::is_torrent(&source) {
             self.message = "Reading torrent metadata…".into();
             self.services.stream.send(Request::Open { source });
+        } else if media::direct_download(&source) {
+            self.message = "Checking download support…".into();
+            let cfg = self.services.engine.downloads();
+            self.services.stream.send(Request::Http {
+                source,
+                folder: cfg.folder,
+                connections: cfg.connections,
+            });
         } else {
             let title = Path::new(&source)
                 .file_name()
@@ -195,6 +209,30 @@ impl Player {
     }
     fn stream_event(&mut self, event: Event) {
         match event {
+            Event::HttpReady {
+                url,
+                name,
+                total,
+                ranged,
+            } => {
+                self.selected = Some((0, total.unwrap_or(0)));
+                if !ranged {
+                    self.notice=Some(("This link does not support range downloads. Downloading from the beginning with one connection.".into(),Instant::now()+Duration::from_secs(10)));
+                }
+                self.start(&url, name);
+            }
+            Event::NativeUrl => {
+                self.start(&self.source.clone(), "Online video".into());
+            }
+            Event::Saved { path } => {
+                if self.notice.is_none() {
+                    self.notice = Some((
+                        format!("Saved to {}", path.display()),
+                        Instant::now() + Duration::from_secs(5),
+                    ));
+                }
+                self.saved = Some(path);
+            }
             Event::Opened { entries } => {
                 self.entries = entries;
                 let mut videos = self.entries.iter().filter(|e| e.kind == EntryKind::Video);
@@ -215,6 +253,8 @@ impl Player {
                     self.selected = Some((id, bytes));
                     self.availability.clear();
                     self.transfer.clear();
+                    self.notice = None;
+                    self.saved = None;
                     self.start(&url, entry.name.clone());
                 }
             }
@@ -224,6 +264,9 @@ impl Player {
                 total,
                 bytes_per_second,
             } if self.selected.is_some_and(|(selected, _)| selected == id) => {
+                if let Some(total) = total {
+                    self.selected = Some((id, total));
+                }
                 self.transfer = media::transfer_label(downloaded, total, bytes_per_second);
             }
             Event::VerifiedSpans { id, spans } => {
@@ -263,6 +306,14 @@ impl Player {
         }
         self.was_active = active;
         let mut dirty = false;
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(_, end)| Instant::now() >= *end)
+        {
+            self.notice = None;
+            dirty = true;
+        }
         while let Some(event) = self.services.stream.poll() {
             self.stream_event(event);
             dirty = true;
@@ -363,7 +414,9 @@ impl Player {
         }
         if matches!(panel, Panel::Captions | Panel::Audio) {
             self.tracks = self.services.engine.tracks();
-            self.local = if self.selected.is_none() && !self.source.contains("://") {
+            self.local = if let Some(path) = &self.saved {
+                media::subtitles_for(path)
+            } else if self.selected.is_none() && !self.source.contains("://") {
                 media::subtitles_for(Path::new(&self.source))
             } else {
                 vec![]
@@ -405,6 +458,21 @@ impl Player {
     }
     fn native_command(&mut self, id: i32, w: &mut Window, cx: &mut Context<Self>) {
         let cmd = match id {
+            1210 => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let source = text.trim().trim_matches('"');
+                    if media::is_torrent(source)
+                        || media::http(source)
+                        || Path::new(source).is_file()
+                    {
+                        self.show(Panel::None, w, cx);
+                        self.open(source.to_owned());
+                        return;
+                    }
+                }
+                self.services.engine.command(1210);
+                return;
+            }
             830 | 831 => Command::Ui(Action::Fullscreen),
             815 => Command::Ui(Action::Settings),
             969 => Command::File(false),
@@ -502,6 +570,8 @@ impl Player {
                 self.subtitle_job = None;
                 self.availability.clear();
                 self.transfer.clear();
+                self.notice = None;
+                self.saved = None;
                 self.title = "MPC-BE".into();
                 self.generation += 1;
             }
