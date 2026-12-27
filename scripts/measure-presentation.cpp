@@ -152,8 +152,15 @@ int main(int argc, char **argv) {
         auto end = now() + ms * (175 + i % 7 * 3);
         while (now() < end)
             sample(2);
+        if (prev >= 0 && now() - last > ms * 150) {
+            auto stale = last;
+            while (now() - stale < ms * 1000 && !sample(5)) {
+            }
+            fprintf(stderr, "Presentation gap before pause %d of %.1f ms.\n", i, (now() - stale) / ms);
+        }
         if (prev < 0 || now() - last > ms * 150) {
-            fprintf(stderr, "Frame number unavailable or stationary before pause.\n");
+            fprintf(stderr, "Frame number unavailable or stationary before pause %d (frame %d, steady %d).\n",
+                    i, prev, changes);
             return 3;
         }
         int before = prev;
@@ -164,6 +171,7 @@ int main(int argc, char **argv) {
                 before = prev;
         }
         int advanced = (prev - before + 64) % 64;
+        int paused = prev;
         press(false, false);
         auto start = now();
         press(true, true);
@@ -176,6 +184,15 @@ int main(int argc, char **argv) {
             fprintf(stderr, "No marker change on resume. Check that the test window is unobstructed.\n");
             return 3;
         }
-        printf("%s %d %.3f\n", native ? "native" : "GPUI", advanced, (last - start) / ms);
+        auto first = last;
+        int resumed = prev;
+        while (now() - first < ms * 200 && !sample(5)) {
+        }
+        if (last == first) {
+            fprintf(stderr, "No second frame after resume.\n");
+            return 3;
+        }
+        printf("%s %d %.3f %.3f %d %d\n", native ? "native" : "GPUI", advanced,
+               (first - start) / ms, (last - first) / ms, (resumed - paused + 64) % 64, (prev - resumed + 64) % 64);
     }
 }

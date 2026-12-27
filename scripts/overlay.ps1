@@ -31,7 +31,7 @@ foreach ($rel in 'Subtitles/STS.cpp','filters/renderer/VideoRenderers/PixelShade
     }
 }
 # The custom EVR presenter sleeps for almost a frame while paused. Let the
-# clock interrupt that wait without flushing queued samples or forcing a paint.
+# clock interrupt that wait without flushing queued samples.
 $evr = 'src/filters/renderer/VideoRenderers/EVRAllocatorPresenter'
 foreach ($ext in 'h','cpp') {
     $file = "$evr.$ext"
@@ -52,6 +52,34 @@ foreach ($ext in 'h','cpp') {
         $body = $body.Replace('std::size(hEvts), hEvts, FALSE, std::max(NextSleepTime',
             'eventCount, hEvts, FALSE, std::max(NextSleepTime')
         $body = $body -replace 'case WAIT_TIMEOUT :(?=\r?\n)', "case WAIT_OBJECT_0 + 3:`n`t`t`tcase WAIT_TIMEOUT :"
+        # With external vsync, Paint queues a surface for the compositor.
+        # Allow one refresh for the compositor on the first adjacent sample.
+        # Keep the original sample timestamps, subtitle clock and drop checks.
+        $body = $body.Replace('int NextSleepTime = 1;', "bool resuming = false;`n`tint NextSleepTime = 1;")
+        $body = $body -replace '(dwObject = WaitForMultipleObjects\(eventCount,[^;]+;)', ('$1' + "`n`t`tif (dwObject != WAIT_TIMEOUT) resuming = dwObject == WAIT_OBJECT_0 + 3;")
+        $body = $body.Replace('if (bStepForward) {', "if (bStepForward) {`n`t`t`t`t`t`t`tresuming = false;")
+        $margin = 'm_LastSampleOffset = SyncOffset;'
+        $lead = @'
+const LONGLONG resumeLead =
+                                    resuming && !bVSyncCorrection && !bForcePaint &&
+                                    !m_bSignaledStarvation && !m_nStepCount && g_dRate == 1.0 &&
+                                    m_LastSampleTime > 0 && nsSampleTime > m_LastSampleTime &&
+                                    nsSampleTime - m_LastSampleTime <= TimePerFrame + TimePerFrameMargin &&
+                                    DetectedRefreshTime > 0.0 && DetectedRefreshTime <= 0.05
+                                    ? std::min(TimePerFrame, LONGLONG(DetectedRefreshTime * 10000000.0)) : 0;
+                                m_LastSampleOffset = SyncOffset;
+'@
+        if (!$body.Contains($margin)) { throw 'Missing EVR presentation margin' }
+        $body = $body.Replace($margin, $lead)
+        $body = $body.Replace('SyncOffset < TimePerFrameMargin1)', 'SyncOffset < TimePerFrameMargin1 + resumeLead)')
+        $body = $body.Replace('(int)(SyncOffset/10000 - 2)', '(int)((SyncOffset - resumeLead)/10000 - 2)')
+        foreach ($anchor in 'resuming = dwObject', 'TimePerFrameMargin1 + resumeLead', 'SyncOffset - resumeLead',
+                            'bool resuming = false', 'resuming = false;') {
+            $expected = if ($anchor -eq 'resuming = false;') { 2 } else { 1 }
+            if ([regex]::Matches($body, [regex]::Escape($anchor)).Count -ne $expected) {
+                throw "Unexpected EVR resume logic at $anchor"
+            }
+        }
         if (!$body.Contains('case WAIT_OBJECT_0 + 3:') -or !$body.Contains('g_hNewSegmentEvent, m_resumePresentation') -or
             !$body.Contains('WaitForMultipleObjects(eventCount,')) {
             throw 'Missing EVR presentation wait'

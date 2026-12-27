@@ -199,6 +199,24 @@ MPC-REDUX used to interpret every command-line switch operand as media. The play
 
 On the secondary monitor the /startpos and /volume test reported 17,526 ms at volume 37 in MPC-BE and 17,475 ms at 37 in MPC-REDUX. Both paused with Space. A local magnet with /start 12000 started at 12,000 ms and advanced to 12,837 ms. Tracker selection, a delayed peer, seeking during download and caption reuse and cancellation passed. A GPUI application on a private Windows window station read empty data, a URL, a magnet and a Unicode Explorer selection. The interactive clipboard was untouched. The physical Ctrl+V shortcut was not exercised end to end.
 
+### First visible frame after resuming EVR
+
+The DXGI probe now checks the numbers of the first two frames after each resume and measures the interval between them. Two early runs stopped on a stationary marker, once with the existing build and once with the first candidate. The probe now logs long gaps between trials and aborts if the marker remains stationary. Those incomplete runs are excluded.
+
+With the external vsync path, the built-in EVR presenter can wake before the next sample is due. Allowing a refresh only at the initial wake had little effect. In a reversed-order comparison at 60 fps the median visible resume was 19.23 ms versus 19.20 ms with the previous build. Both met one frame in 5 of 16 trials.
+
+The revised presenter allows up to one refresh for composition through the remaining wait for the adjacent sample. This applies only at normal speed and excludes frame stepping, starvation, internal vsync and forced paints. The next sample returns to the usual schedule. Audio, subtitle timestamps and drop decisions are unchanged. This does not change the separately installed MPC Video Renderer.
+
+| EVR with silent audio | Pauses within one frame | Resumes within one frame | Median visible resume | Slowest resume | Median first frame duration |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 60 fps | 20/20 | 12/20 | 13.90 ms | 24.16 ms | 20.42 ms |
+| 60 fps repeat | 20/20 | 18/20 | 9.29 ms | 22.08 ms | 21.70 ms |
+| 24 fps | 14/14 | 12/14 | 20.15 ms | 46.80 ms | 43.76 ms |
+
+On the secondary monitor, all 54 pairs started with consecutive frame numbers and all three uninterrupted playback samples had no missing numbers. The first frame can remain visible longer as a result of submitting it earlier. All 324 mouse-down checks across the video, play button and fullscreen changed native state before release. Median handler times were 2.31–2.71 ms and the maximum was 10.92 ms. These figures do not establish a one-frame maximum for desktop presentation.
+
+Both subtitle timing editor tests and 95 EVR image comparisons against the original MPC-BE 1.9.3 passed. All 112 workspace tests and 38 overlapping native-feature tests passed. Formatting, the native-feature check and the eight evaluation areas passed.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, file-association registration, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

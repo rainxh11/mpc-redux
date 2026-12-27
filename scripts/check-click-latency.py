@@ -125,7 +125,10 @@ def run(folder, binary, clip, baseline, count, bindings="", marker=None, rendere
         measure("fullscreen")
         if marker:
             test = subprocess.run([str(marker), str(ui), str(count // 2), str(proc.pid), str(frame)],
-                                  text=True, stdout=subprocess.PIPE, check=True, timeout=15 + count)
+                                  text=True, stdout=subprocess.PIPE, timeout=15 + count)
+            if test.returncode:
+                print(test.stdout, flush=True)
+                test.check_returncode()
             steady, changes, gaps = test.stdout.splitlines()[0].split()
             assert steady == "steady" and int(changes) > 0, "Could not read the frame counter"
             print(f"Continuous playback (2 s at {fps} fps) observed {changes} frame changes, "
@@ -134,12 +137,16 @@ def run(folder, binary, clip, baseline, count, bindings="", marker=None, rendere
                 rows = [line.split() for line in test.stdout.splitlines() if line.startswith(path)]
                 assert len(rows) == count // 2
                 delay = [float(row[2]) for row in rows]
+                interval = [float(row[3]) for row in rows]
+                sequential = sum(row[4:] == ["1", "1"] for row in rows)
                 advance = [int(row[1]) for row in rows]
                 print(f"{path} within one frame of {fps} fps (n={len(rows)}) "
                       f"pause={sum(n <= 1 for n in advance)} resume={sum(t <= 1000 / fps for t in delay)} "
                       f"max frames advanced after pause={max(advance)}")
                 print(f"{path} first marker change after resume (ms) min={min(delay):.2f} "
                       f"median={statistics.median(delay):.2f} max={max(delay):.2f}")
+                print(f"{path} first two frames sequential={sequential}/{len(rows)} "
+                      f"interval (ms) median={statistics.median(interval):.2f} max={max(interval):.2f}")
     finally:
         if proc.poll() is None:
             if ui:
