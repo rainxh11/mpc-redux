@@ -36,6 +36,134 @@ const KEYS: &[(i32, &str)] = &[
 ];
 const MODS: [(&str, i32); 3] = [("ctrl-", 8), ("alt-", 16), ("shift-", 4)];
 
+// Keep serialized chords layout-independent. These are labels only, shared
+// by the settings search, command menus and playback control tooltips.
+pub fn display(input: &str) -> String {
+    let mut key = input;
+    let mut hint = String::new();
+    while let Some((modifier, rest)) = key.split_once('-') {
+        hint.push_str(match modifier {
+            "ctrl" => "Ctrl+",
+            "alt" => "Alt+",
+            "shift" => "Shift+",
+            "fn" => "Fn+",
+            "win" => "Win+",
+            _ => break,
+        });
+        key = rest;
+    }
+    let label = match key {
+        "backspace" => "Backspace",
+        "escape" => "Escape",
+        "delete" => "Delete",
+        "pageup" => "PgUp",
+        "pagedown" => "PgDn",
+        "numpad-add" => "Numpad Add",
+        "numpad-subtract" => "Numpad Subtract",
+        "numpad-multiply" => "Numpad Multiply",
+        "numpad-divide" => "Numpad Divide",
+        "numpad-decimal" => "Numpad Decimal",
+        _ if key.starts_with("numpad") && key.len() == 7 => {
+            hint.push_str("Numpad ");
+            &key[6..]
+        }
+        "vk1" => "Left mouse button",
+        "vk2" => "Right mouse button",
+        "vk3" => "Cancel",
+        "vk4" => "Middle mouse button",
+        "vk5" => "Mouse X1",
+        "vk6" => "Mouse X2",
+        "vk12" => "Clear",
+        "vk16" => "Shift",
+        "vk17" => "Ctrl",
+        "vk18" => "Alt",
+        "vk19" => "Pause",
+        "vk20" => "Caps Lock",
+        "vk21" => "Hangul",
+        "vk22" => "IME On",
+        "vk23" => "Junja",
+        "vk24" => "Final",
+        "vk25" => "Kanji",
+        "vk26" => "IME Off",
+        "vk28" => "Convert",
+        "vk29" => "Non Convert",
+        "vk30" => "Accept",
+        "vk31" => "Mode Change",
+        "vk41" => "Select",
+        "vk42" => "Print",
+        "vk43" => "Execute",
+        "vk44" => "Print Screen",
+        "vk47" => "Help",
+        "vk91" => "Left Win",
+        "vk92" => "Right Win",
+        "vk95" => "Sleep",
+        "vk108" => "Numpad Separator",
+        "vk144" => "Num Lock",
+        "vk145" => "Scroll Lock",
+        "vk146" => "OEM FJ Jisho",
+        "vk147" => "OEM FJ Masshou",
+        "vk148" => "OEM FJ Touroku",
+        "vk149" => "OEM FJ Loya",
+        "vk150" => "OEM FJ Roya",
+        "vk160" => "Left Shift",
+        "vk161" => "Right Shift",
+        "vk162" => "Left Ctrl",
+        "vk163" => "Right Ctrl",
+        "vk164" => "Left Alt",
+        "vk165" => "Right Alt",
+        "vk166" => "Browser Back",
+        "vk167" => "Browser Forward",
+        "vk168" => "Browser Refresh",
+        "vk169" => "Browser Stop",
+        "vk170" => "Browser Search",
+        "vk171" => "Browser Favorites",
+        "vk172" => "Browser Home",
+        "vk173" => "Volume Mute",
+        "vk174" => "Volume Down",
+        "vk175" => "Volume Up",
+        "vk176" => "Media Next Track",
+        "vk177" => "Media Previous Track",
+        "vk178" => "Media Stop",
+        "vk179" => "Media Play/Pause",
+        "vk180" => "Launch Mail",
+        "vk181" => "Launch Media Select",
+        "vk182" => "Launch App 1",
+        "vk183" => "Launch App 2",
+        "vk223" => "OEM 8",
+        "vk225" => "OEM AX",
+        "vk226" => "OEM 102",
+        "vk227" => "ICO Help",
+        "vk228" => "ICO 00",
+        "vk229" => "Process Key",
+        "vk230" => "ICO Clear",
+        "vk231" => "Packet",
+        "vk233" => "OEM Reset",
+        "vk234" => "OEM Jump",
+        "vk235" => "OEM PA1",
+        "vk236" => "OEM PA2",
+        "vk237" => "OEM PA3",
+        "vk238" => "OEM WS Ctrl",
+        "vk239" => "OEM CU Sel",
+        "vk240" => "OEM ATTN",
+        "vk241" => "OEM Finish",
+        "vk242" => "OEM Copy",
+        "vk243" => "OEM Auto",
+        "vk244" => "OEM ENLW",
+        "vk245" => "OEM Backtab",
+        "vk246" => "ATTN",
+        "vk247" => "CRSEL",
+        "vk248" => "EXSEL",
+        "vk249" => "EREOF",
+        "vk250" => "Play",
+        "vk251" => "Zoom",
+        "vk252" => "Noname",
+        "vk253" => "PA1",
+        "vk254" => "OEM Clear",
+        _ => return hint + &key.to_uppercase(),
+    };
+    hint + label
+}
+
 pub fn describe(code: i32) -> String {
     let k = code & 0xffff;
     let key = match k {
@@ -116,6 +244,61 @@ pub fn remote_name(input: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn labels_keep_the_keypad_and_media_keys_distinct_with_modifiers() {
+        for (key, label) in [
+            (8, "Backspace"),
+            (27, "Escape"),
+            (46, "Delete"),
+            (0x31, "1"),
+            (0x61, "Numpad 1"),
+            (0x6b, "Numpad Add"),
+            (0x90, "Num Lock"),
+            (0xa6, "Browser Back"),
+            (0xb3, "Media Play/Pause"),
+            (0xbd, "-"),
+            (0xe2, "OEM 102"),
+        ] {
+            let packed = key | (28 << 16);
+            let raw = describe(packed);
+            assert_eq!(display(&raw), format!("Ctrl+Alt+Shift+{label}"));
+            assert_eq!(encode(&raw).unwrap(), packed);
+        }
+        assert_eq!(display(""), "");
+    }
+
+    #[test]
+    fn reset_preview_uses_the_resulting_table_and_reports_each_chord_once() {
+        use crate::{Shortcut, Snapshot};
+        let data = Snapshot {
+            shortcuts: [
+                ("800", "Open", "space", "ctrl-o"),
+                ("889", "Play/Pause", "p", "space"),
+                ("890", "Stop", "ctrl-o", ""),
+            ]
+            .map(|(id, label, key, default)| Shortcut {
+                id: id.into(),
+                label: label.into(),
+                key: key.into(),
+                default: default.into(),
+            })
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            data.reset_conflicts(&["889".into()]),
+            ["SPACE · Open, Play/Pause"]
+        );
+        assert_eq!(
+            data.reset_conflicts(&["800".into(), "889".into()]),
+            ["Ctrl+O · Open, Stop"]
+        );
+        assert!(
+            data.reset_conflicts(&["800".into(), "889".into(), "890".into()])
+                .is_empty()
+        );
+    }
+
     #[test]
     fn modifier_keypad_and_oem_bindings_round_trip() {
         for key in [

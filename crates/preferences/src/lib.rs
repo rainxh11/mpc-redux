@@ -380,6 +380,50 @@ impl Snapshot {
             .collect()
     }
 
+    fn shortcut_conflict(&self, id: &str, key: &str) -> Option<&str> {
+        if key.is_empty() {
+            return None;
+        }
+        self.shortcuts
+            .iter()
+            .find(|s| s.id != id && s.key.eq_ignore_ascii_case(key))
+            .map(|s| s.label.as_str())
+    }
+
+    // Upstream restores only the selected commands. Predict the resulting
+    // table, including other owners that are hidden by a search filter.
+    fn reset_conflicts(&self, ids: &[String]) -> Vec<String> {
+        let mut result = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let selected: std::collections::HashSet<_> = ids.iter().map(String::as_str).collect();
+        for command in &self.shortcuts {
+            let key = &command.default;
+            if !selected.contains(command.id.as_str())
+                || key.is_empty()
+                || !seen.insert(key.to_ascii_lowercase())
+            {
+                continue;
+            }
+            let owners: Vec<_> = self
+                .shortcuts
+                .iter()
+                .filter(|s| {
+                    let after = if selected.contains(s.id.as_str()) {
+                        &s.default
+                    } else {
+                        &s.key
+                    };
+                    key.eq_ignore_ascii_case(after)
+                })
+                .map(|s| s.label.as_str())
+                .collect();
+            if owners.len() > 1 {
+                result.push(format!("{} · {}", hotkeys::display(key), owners.join(", ")));
+            }
+        }
+        result
+    }
+
     fn accept(&mut self, change: Change) {
         match change {
             Change::Set { id, value } => {

@@ -67,6 +67,14 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - **About → Check for updates** compares the installed version with the latest stable MPC-REDUX release on GitHub. **View release on GitHub** opens the release page in your browser when an update is available. The player never installs a download automatically. For optional background checks, search Settings for **Check for updates automatically**. The default interval is seven days. Automatic checks run on an idle start with no media arguments and fullscreen startup disabled. Failed checks leave the previous check date unchanged.
 - The native hotkey table drives command dispatch. GPUI appearance and download options are stored under `%LOCALAPPDATA%\MPC-REDUX`. MPC-BE settings still use its profile and portable INI support.
 
+### Change a shortcut
+
+Open **Settings → Hotkeys → Keyboard**, select a command and press a key combination. The number row and numeric keypad have separate bindings. Enter stays assigned to fullscreen and Alt+Enter stays disabled.
+
+During capture, Escape cancels and Delete or Backspace clears the binding. To use one of those keys on its own, click **Assign Escape**, **Assign Delete** or **Assign Backspace**. Switching away from Settings cancels capture.
+
+**Reassign shortcut** removes the key from the other commands listed in the warning. **Reset bindings** restores the selected commands' defaults, including mouse, media and remote assignments. A reset can leave two commands with the same key. The first matching command in MPC-BE's table wins. Select the command you want, enter the shared shortcut again and confirm reassignment to resolve the conflict.
+
 See [settings storage and TOML migration](config-toml.md) for the application-directory profile options and migration considerations.
 
 ### Open files from Explorer
@@ -169,7 +177,7 @@ python -B scripts/check-resync.py
 python -B scripts/check-click-latency.py
 ```
 
-The linked settings check runs a temporary copy of the built player with an isolated INI profile. It reads the native settings and shortcut tables before GPUI opens a window. It compares the default keyboard and media bindings, Advanced fields, subtitle style controls and encoding choices with MPC-BE 1.9.3. It then imports custom bindings and verifies the table again after the player saves and reopens the profile.
+The linked settings check runs a temporary copy of the built player with an isolated INI profile. It reads the native settings and shortcut tables before GPUI opens a window. It compares the default keyboard and media bindings, Advanced fields, subtitle style controls and encoding choices with MPC-BE 1.9.3. It imports and edits bindings, checks command precedence after a reset and verifies the table again after the player saves and reopens the profile.
 
 The linked check also exercises rapid volume changes, mute and the volume limits with five step sizes. With a secondary display connected, set `$env:MPC_TEST_SECONDARY='1'` and run `python -B scripts/check-volume.py` to check the slider, menu and live settings changes during silent playback.
 

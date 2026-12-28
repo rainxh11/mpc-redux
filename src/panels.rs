@@ -21,33 +21,7 @@ fn shortcut_hint(keys: &[prefs::Shortcut], id: &str) -> String {
     let Some(binding) = keys.iter().find(|s| s.id == id) else {
         return String::new();
     };
-    let mut key = binding.key.as_str();
-    let mut hint = String::new();
-    // Only modifiers delimit a chord. The key itself can be "-" or "numpad-add".
-    while let Some((modifier, rest)) = key.split_once('-') {
-        hint.push_str(match modifier {
-            "ctrl" => "Ctrl+",
-            "alt" => "Alt+",
-            "shift" => "Shift+",
-            _ => break,
-        });
-        key = rest;
-    }
-    match key {
-        "pageup" => hint.push_str("PgUp"),
-        "pagedown" => hint.push_str("PgDn"),
-        "numpad-add" => hint.push_str("Numpad Add"),
-        "numpad-subtract" => hint.push_str("Numpad Subtract"),
-        "numpad-multiply" => hint.push_str("Numpad Multiply"),
-        "numpad-divide" => hint.push_str("Numpad Divide"),
-        "numpad-decimal" => hint.push_str("Numpad Decimal"),
-        _ if key.starts_with("numpad") && key.len() == 7 => {
-            hint.push_str("Numpad ");
-            hint.push_str(&key[6..]);
-        }
-        _ => hint.push_str(&key.to_uppercase()),
-    }
-    hint
+    crate::hotkeys::display(&binding.key)
 }
 
 type MenuRow = (&'static str, String, String, Command);
@@ -2005,14 +1979,7 @@ impl Render for Player {
             .into_iter()
             .filter_map(|(action, id)| {
                 let shortcut = store.snapshot().shortcuts.iter().find(|s| s.id == id)?;
-                Some((
-                    action,
-                    shortcut
-                        .key
-                        .replace("ctrl-", "Ctrl+")
-                        .replace("alt-", "Alt+")
-                        .replace("shift-", "Shift+"),
-                ))
+                Some((action, crate::hotkeys::display(&shortcut.key)))
             })
             .chain([
                 (Action::Back10, String::new()),

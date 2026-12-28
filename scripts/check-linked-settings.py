@@ -15,7 +15,7 @@ PROFILE = ("; MPC-BE\n[Settings]\nKeepHistory=0\nTrayIcon=0\nUseGlobalMedia=0\n"
            "UpdaterAutoCheck=0\n[WebServer]\nEnableWebServer=0\n")
 
 
-def report(exe, custom="", interface=False, volume=False, clock=False):
+def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None):
     folder = exe.parent
     settings, bindings = folder / "settings.tsv", folder / "bindings.tsv"
     for path in (settings, bindings):
@@ -37,6 +37,14 @@ def report(exe, custom="", interface=False, volume=False, clock=False):
         path = folder / "clock.json"
         path.unlink(missing_ok=True)
         env["MPC_REDUX_CLOCK_REPORT"] = str(path)
+    if shortcuts:
+        path = folder / "shortcuts.json"
+        path.unlink(missing_ok=True)
+        env["MPC_REDUX_SHORTCUT_REPORT"] = str(path)
+        if shortcuts == "edit":
+            env["MPC_REDUX_EDIT_SHORTCUTS"] = "1"
+        else:
+            env.pop("MPC_REDUX_EDIT_SHORTCUTS", None)
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = subprocess.SW_HIDE
@@ -113,6 +121,24 @@ def imported(bindings):
     assert commands[1002] == (0x6b | (12 << 16), ord("G") | (16 << 16), 11, 0), commands[1002]
     assert [cmd for cmd, row in commands.items() if row[0] == 13] == [831]
     assert all(row[0] != (13 | (16 << 16)) for row in commands.values())
+
+
+def shortcut_edits(exe):
+    # Query the resolver used by the player's key-down handler, including the
+    # first Space command's alias for keyboards using an input method editor.
+    original = [889, 889, 831, 0, 830, 0, 0, 0, 0]
+    reassigned = [800, 800, *original[2:]]
+    special = [*original[:5], 800, 969, 810, 1002]
+    path = exe.parent / "shortcuts.json"
+    _, bindings = report(exe, shortcuts="edit")
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    # The earlier Open command still wins a duplicate after restoring Play.
+    assert rows == [original, reassigned, reassigned, original, special], rows
+    saved = bindings.read_bytes()
+    _, bindings = report(exe, None, shortcuts="read")
+    assert json.loads(path.read_text(encoding="utf-8")) == [special]
+    assert saved == bindings.read_bytes(), "Edited shortcuts changed after profile reload"
+    print("Verified shortcut reassignment, reset precedence, IME, special keys and restart")
 
 
 def seek_settings(player, root):
@@ -292,6 +318,7 @@ def main():
         interface_settings(exe, Path(temp))
         clock_settings(exe)
         volume_settings(exe)
+        shortcut_edits(exe)
         settings, bindings = report(exe)
         verify_bindings(bindings)
         print(f"Verified {verify_settings(settings)} linked settings rows")

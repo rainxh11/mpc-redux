@@ -135,6 +135,26 @@ extern "C" int mpc_key(int index, int* active, int* original, wchar_t* name, siz
     return c.cmd;
 }
 
+// Resolve a key without executing it. Explicit bindings precede the single
+// IME alias appended by HandlerForCreateAcceleratorTable for the first Space.
+extern "C" int mpc_key_command(int key, int mods) {
+    if (key == VK_RETURN && !mods) return ID_VIEW_FULLSCREEN_2;
+    if (key == VK_RETURN && mods == FALT) return 0;
+    const auto& commands = AfxGetAppSettings().wmcmds;
+    const auto matches = [mods](const auto& c) {
+        return (c.fVirt & (FALT | FSHIFT | FCONTROL)) == mods;
+    };
+    for (const auto& c : commands) {
+        if (c.key && c.key == key && matches(c)) return c.cmd;
+    }
+    if (key == VK_PROCESSKEY) {
+        auto space = std::find_if(commands.begin(), commands.end(),
+            [](const auto& c) { return c.key == VK_SPACE; });
+        if (space != commands.end() && matches(*space)) return space->cmd;
+    }
+    return 0;
+}
+
 // Commit confirmed conflicts and the replacement as a single table.
 extern "C" int mpc_bind(int id, int packed, const int* clear, size_t count) {
     auto& settings = AfxGetAppSettings();
@@ -149,6 +169,7 @@ extern "C" int mpc_bind(int id, int packed, const int* clear, size_t count) {
         }
         return false;
     };
+    if (LOWORD(packed) == VK_RETURN && !(HIWORD(packed) & (FCONTROL | FSHIFT))) return 0;
     if (count > commands.size() || !set(id, packed)) return 0;
     for (size_t i = 0; i < count; ++i) {
         if (clear[i] == id || !set(clear[i], 0)) return 0;
@@ -687,29 +708,10 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
         if (msg == WM_KEYDOWN && playlist_key(w, mods)) {
             return DefSubclassProc(hwnd, msg, w, l);
         }
-        if (w == VK_RETURN && !mods) {
-            if (!(l & (1LL<<30))) pending.push_back(ID_VIEW_FULLSCREEN_2);
+        if (w == VK_RETURN && !mods && (l & (1LL<<30))) return 0;
+        if (const int command = mpc_key_command(static_cast<int>(w), mods)) {
+            canopy_queue(command);
             return 0;
-        }
-        // HandlerForCreateAcceleratorTable appends a single IME alias for
-        // the first Space entry, after all explicitly assigned virtual keys.
-        const auto& commands = AfxGetAppSettings().wmcmds;
-        const auto matches = [mods](const auto& c) {
-            return (c.fVirt & (FALT | FSHIFT | FCONTROL)) == mods;
-        };
-        for (const auto& c : commands) {
-            if (c.key && c.key == w && matches(c)) {
-                canopy_queue(c.cmd);
-                return 0;
-            }
-        }
-        if (w == VK_PROCESSKEY) {
-            auto space = std::find_if(commands.begin(), commands.end(),
-                [](const auto& c) { return c.key == VK_SPACE; });
-            if (space != commands.end() && matches(*space)) {
-                canopy_queue(space->cmd);
-                return 0;
-            }
         }
     }
     return DefSubclassProc(hwnd, msg, w, l);

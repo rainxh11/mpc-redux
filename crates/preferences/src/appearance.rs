@@ -1320,6 +1320,112 @@ fn rendered_editor_filters_edits_resets_and_handles_binding_conflicts() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn shortcut_capture_assigns_special_keys_and_preserves_keyboard_controls() {
+    let mut data = Snapshot::default();
+    for (id, label, key) in [
+        ("889", "Play", "space"),
+        ("890", "Stop", "escape"),
+        ("831", "Fullscreen", "enter"),
+    ] {
+        data.shortcuts.push(Shortcut {
+            id: id.into(),
+            label: label.into(),
+            key: key.into(),
+            default: key.into(),
+        });
+    }
+    let (_dir, store, mut cx) = show(data);
+    let keys = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            store
+                .read(cx)
+                .snapshot
+                .shortcuts
+                .iter()
+                .map(|s| s.key.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    click(&mut cx, "Hotkeys");
+    click(&mut cx, "Change Play · SPACE");
+    click(&mut cx, "Assign Escape");
+    assert_eq!(keys(&mut cx), ["space", "escape", "enter"]);
+    click(&mut cx, "Cancel");
+    click(&mut cx, "Change Play · SPACE");
+    click(&mut cx, "Assign Escape");
+    click(&mut cx, "Reassign shortcut");
+    assert_eq!(keys(&mut cx), ["escape", "", "enter"]);
+    click(&mut cx, "Change Play · Escape");
+    click(&mut cx, "Assign Delete");
+    click(&mut cx, "Change Play · Delete");
+    click(&mut cx, "Assign Backspace");
+    click(&mut cx, "Change Play · Backspace");
+    click(&mut cx, "Clear binding");
+    assert_eq!(keys(&mut cx), ["", "", "enter"]);
+
+    for (label, stroke, expected) in [
+        ("Change Play · Unbound", "ctrl-escape", "ctrl-escape"),
+        ("Change Play · Ctrl+Escape", "escape", "ctrl-escape"),
+        ("Change Play · Ctrl+Escape", "delete", ""),
+        ("Change Play · Unbound", "shift-delete", "shift-delete"),
+        ("Change Play · Shift+Delete", "backspace", ""),
+        ("Change Play · Unbound", "ctrl-backspace", "ctrl-backspace"),
+        ("Change Play · Ctrl+Backspace", "enter", "ctrl-backspace"),
+        (
+            "Change Play · Ctrl+Backspace",
+            "alt-enter",
+            "ctrl-backspace",
+        ),
+        ("Change Play · Ctrl+Backspace", "ctrl-enter", "ctrl-enter"),
+    ] {
+        click(&mut cx, label);
+        cx.simulate_keystrokes(stroke);
+        draw(&mut cx);
+        assert!(cx.debug_bounds("Reassign shortcut").is_none(), "{stroke}");
+        assert_eq!(keys(&mut cx), [expected, "", "enter"], "{stroke}");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn shortcut_reset_warns_about_hidden_commands_and_keeps_both_bindings() {
+    let mut data = Snapshot::default();
+    for (id, label, key) in [("889", "Play", "p"), ("890", "Stop", "space")] {
+        data.shortcuts.push(Shortcut {
+            id: id.into(),
+            label: label.into(),
+            key: key.into(),
+            default: "space".into(),
+        });
+    }
+    let (_dir, store, mut cx) = show(data);
+    click(&mut cx, "Hotkeys");
+    click(&mut cx, "Search hotkeys");
+    cx.simulate_keystrokes("p l a y");
+    click(&mut cx, "Select commands");
+    click(&mut cx, "Select Play");
+    click(&mut cx, "Reset selected");
+    assert!(cx.debug_bounds("SPACE · Play, Stop").is_some());
+    click(&mut cx, "Reset bindings");
+    assert!(cx.update(|_, cx| {
+        store
+            .read(cx)
+            .snapshot
+            .shortcuts
+            .iter()
+            .all(|s| s.key == "space")
+    }));
+    assert!(cx.debug_bounds("Also assigned to Stop").is_some());
+    assert!(cx.debug_bounds("Change Stop · SPACE").is_none());
+    click(&mut cx, "Search all settings");
+    cx.simulate_keystrokes("s t o p");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Also assigned to Play").is_some());
+    assert!(cx.debug_bounds("Change Play · SPACE").is_none());
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn rendered_media_callbacks_and_backend_veto_are_exact() {
     use std::{cell::RefCell, rc::Rc};
     let mut data = Snapshot::default();

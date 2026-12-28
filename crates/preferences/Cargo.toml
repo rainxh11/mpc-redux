@@ -18,5 +18,6 @@ raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [dev-dependencies]
-gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
+# The message-only shortcut tests use Common Controls v6 (GetWindowSubclass).
+gpui = { version = "=0.3.0", default-features = false, features = ["test-support", "windows-manifest"] }
 

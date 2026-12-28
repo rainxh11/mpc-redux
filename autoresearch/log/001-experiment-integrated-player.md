@@ -487,6 +487,12 @@ After a Windows x64 build, `scripts/check-vobsub.ps1` linked the player librarie
 
 The 137 workspace tests, 136 overlapping native tests, live updater check and eight evaluation areas passed. The supplied RAR test read the first 55 MB of the video member. The linked settings, icon and license checks passed. At 1,500 ms, the complete VobSub surface matched the uncompressed reference in both cases. The v7 index yielded 402 visible pixels and the v5 torrent with its IFO yielded 348. This uses a synthetic opaque rectangle. The updated GPUI chooser fixture passed a data check. Only the primary display was attached, so interactive playback and selection remain unverified for this change.
 
+### Keyboard capture and command precedence
+
+MPC-BE allows Escape, Delete and Backspace as shortcuts. The new editor had used them only for cancellation and clearing. Dedicated actions now assign these keys while preserving the editing gestures. Conflict notices look beyond the current filter, including when a partial reset would assign the same shortcut twice. The player and linked profile test now use the same native lookup routine.
+
+The Windows message-only test covered rearming, modifier and repeat suppression, focus loss and window destruction. A second manifest collided with GPUI in the workspace build. Using GPUI's windows-manifest test feature passed both the standalone and workspace runs. Headless GPUI tests and the isolated x64 player verified conflicts, reassignment, Space and IME precedence, keypad chords and persistence after restart. The linked check also verified 192 default assignments and 1,269 settings rows. All 142 workspace tests, 136 overlapping native tests, the separate live updater test and all eight evaluation areas passed. Only the primary monitor was connected, so visible keyboard capture on the secondary display remains unverified.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

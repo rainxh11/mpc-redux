@@ -28,6 +28,12 @@ impl Settings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Validate before offering to reassign a reserved key such as Enter.
+        if let Err(message) = crate::hotkeys::encode(&key) {
+            self.cancel(window, cx);
+            self.error = Some(message);
+            return;
+        }
         let clear = self.store.read(cx).snapshot().conflicts(&id, &key);
         let confirmed = matches!(&self.mode, Mode::Conflict { id: i, key: k, clear: c } if *i == id && *k == key && *c == clear);
         if clear.is_empty() || confirmed {
@@ -309,10 +315,22 @@ impl Settings {
                     [only] => only.to_string(),
                     _ => format!("{} commands", names.len()),
                 };
-                let help = "Restore the default keyboard, media key and WinLIRC bindings for the selected commands.";
+                let help = "Restore the default keyboard, mouse, media key and WinLIRC bindings for the selected commands.";
+                let conflicts = data.reset_conflicts(ids);
                 detail = detail
                     .child(section(&format!("Reset bindings for {target}?")))
                     .child(support(help, t))
+                    .when(!conflicts.is_empty(), |d| {
+                        d.child(shortcut_warning(
+                            "These commands will share a shortcut after reset.",
+                            t,
+                        ))
+                        .children(
+                            conflicts
+                                .into_iter()
+                                .map(|conflict| support(&conflict, t).debug_selector(|| conflict)),
+                        )
+                    })
                     .child(primary("Reset bindings", t).on_click(
                         cx.listener(move |this, _, w, cx| this.send(change.clone(), w, cx)),
                     ))
@@ -357,14 +375,28 @@ impl Settings {
                         })),
                     );
             }
-            Mode::Capture(id) => {
+            Mode::Capture(ShortcutCapture { id, .. }) => {
                 if let Some(s) = data.shortcuts.iter().find(|s| &s.id == id) {
+                    let action = |label: &'static str, key: &'static str| {
+                        let id = id.clone();
+                        button(label, label, t)
+                            .flex_1()
+                            .min_h(px(36.))
+                            .border_1()
+                            .border_color(rgb(t.edge))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if matches!(&this.mode, Mode::Capture(target) if target.id == id) {
+                                    this.bind(id.clone(), key.into(), w, cx);
+                                }
+                            }))
+                    };
                     detail = detail
                         .child(section(&s.label))
                         .child(
                             row()
                                 .justify_center()
-                                .h(px(88.))
+                                .h(px(64.))
                                 .rounded(px(8.))
                                 .border_2()
                                 .border_color(rgb(t.accent))
@@ -374,7 +406,19 @@ impl Settings {
                         .child(support(
                             "Press Backspace or Delete to clear the binding. Escape cancels.",
                             t,
-                        ));
+                        ))
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .child(action("Assign Escape", "escape"))
+                                .child(action("Assign Delete", "delete")),
+                        )
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .child(action("Assign Backspace", "backspace"))
+                                .child(action("Clear binding", "")),
+                        );
                 }
             }
             Mode::Conflict { id, key, clear } => {
@@ -846,14 +890,23 @@ impl Settings {
                 if global && rows.is_empty() {
                     rows.push(group_heading("Keyboard", t).into_any_element());
                 }
+                let warning = data
+                    .shortcut_conflict(&s.id, &s.key)
+                    .map(|other| format!("Also assigned to {other}"));
                 if !global
                     && let Some(selected) = &self.selected_commands
                     && s.id != "831"
                 {
-                    rows.push(
-                        self.select_command(i, s, selected.contains(&s.id), name, t, cx)
-                            .into_any_element(),
-                    );
+                    let select = self.select_command(i, s, selected.contains(&s.id), name, t, cx);
+                    rows.push(if let Some(warning) = warning {
+                        column()
+                            .flex_none()
+                            .child(select.aria_description(warning.clone()))
+                            .child(shortcut_warning(&warning, t))
+                            .into_any_element()
+                    } else {
+                        select.into_any_element()
+                    });
                     continue;
                 }
                 let id = s.id.clone();
@@ -871,12 +924,16 @@ impl Settings {
                                 .flex_1()
                                 .min_w_0()
                                 .child(s.label.clone())
-                                .child(support(&format!("ID {}", s.id), t)),
+                                .child(support(&format!("ID {}", s.id), t))
+                                .when_some(warning.as_deref(), |d, text| {
+                                    d.child(shortcut_warning(text, t))
+                                }),
                         )
                         .when(s.id == "831", |d| d.child(support("Enter · Reserved", t)))
                         .when(s.id != "831", |d| {
                             d.child(
                                 button(("bind", i), format!("Change {} · {name}", s.label), t)
+                                    .when_some(warning, |d, text| d.aria_description(text))
                                     .min_h(px(34.))
                                     .max_w(relative(0.52))
                                     .px(px(10.))
@@ -1019,6 +1076,19 @@ fn section(label: &str) -> Div {
         .typeset(Type::GroupHeading)
         .child(label.to_owned())
 }
+fn shortcut_warning(text: &str, t: &Theme) -> Div {
+    row()
+        .gap(px(5.))
+        .debug_selector(|| text.to_owned())
+        .child(icon("warning", 14., t.accent))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .typeset(Type::Help)
+                .child(text.to_owned()),
+        )
+}
 pub(super) fn support(label: &str, t: &Theme) -> Div {
     div()
         .typeset(Type::Help)
@@ -1053,23 +1123,10 @@ fn selection(id: impl Into<ElementId>, label: &str, selected: bool, t: &Theme) -
 }
 pub(super) fn shortcut_label(key: &str) -> String {
     if key.is_empty() {
-        return "Unbound".into();
+        "Unbound".into()
+    } else {
+        crate::hotkeys::display(key)
     }
-    let mut rest = key;
-    let mut display = String::new();
-    for (prefix, label) in [
-        ("fn-", "Fn+"),
-        ("ctrl-", "Ctrl+"),
-        ("alt-", "Alt+"),
-        ("win-", "Win+"),
-        ("shift-", "Shift+"),
-    ] {
-        if let Some(suffix) = rest.strip_prefix(prefix) {
-            rest = suffix;
-            display.push_str(label);
-        }
-    }
-    display + &rest.to_uppercase()
 }
 pub(crate) fn timestamp(ms: u64, hours: bool) -> String {
     mpc_typography::clock(ms, if hours { 3_600_000 } else { 0 })

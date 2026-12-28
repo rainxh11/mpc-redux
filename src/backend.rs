@@ -672,6 +672,7 @@ unsafe extern "C" {
     fn mpc_take_drop(ctx: *mut c_void, visit: unsafe extern "C" fn(*mut c_void, *const u16, usize));
     fn mpc_next_command() -> i32;
     fn mpc_key(i: i32, key: *mut i32, original: *mut i32, name: *mut u16, n: usize) -> i32;
+    fn mpc_key_command(key: i32, mods: i32) -> i32;
     fn mpc_bind(id: i32, key: i32, clear: *const i32, count: usize) -> i32;
     fn mpc_media_key(i: i32, value: *mut i32, label: *mut *const u16) -> i32;
     fn mpc_remote(
@@ -858,6 +859,13 @@ impl Backend {
             return 1;
         }
         let backend = Self::from_window(frame);
+        if let Some(path) = std::env::var_os("MPC_REDUX_SHORTCUT_REPORT")
+            && backend
+                .shortcut_report(std::path::Path::new(&path))
+                .is_err()
+        {
+            return 1;
+        }
         let snapshot = backend.settings(true);
         let invalid = snapshot.shortcuts.is_empty()
             || snapshot
@@ -939,6 +947,63 @@ impl Backend {
             }
         }
         i32::from(invalid)
+    }
+
+    // Probe the same table the player resolves on key-down. Edits are
+    // restricted to a disposable copy with its own adjacent INI profile.
+    fn shortcut_report(&self, path: &std::path::Path) -> Result<(), String> {
+        let resolve = || {
+            // SAFETY: report_only runs on the native app thread with a live frame.
+            unsafe {
+                [
+                    (32, 0),
+                    (229, 0),
+                    (13, 0),
+                    (13, 16),
+                    (13, 8),
+                    (27, 0),
+                    (46, 0),
+                    (8, 0),
+                    (107, 12),
+                ]
+                .map(|(key, mods)| mpc_key_command(key, mods))
+            }
+        };
+        let mut rows = vec![resolve()];
+        if std::env::var_os("MPC_REDUX_EDIT_SHORTCUTS").is_some() {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            if !exe.with_extension("ini").is_file()
+                || exe.parent() != path.parent()
+                || exe.parent()
+                    != std::env::var_os("LOCALAPPDATA")
+                        .as_deref()
+                        .map(std::path::Path::new)
+            {
+                return Err("Expected an isolated settings profile".into());
+            }
+            let bind = |id: &str, key: &str, clear: &[&str]| {
+                self.change(Change::Bind {
+                    id: id.into(),
+                    key: key.into(),
+                    clear: clear.iter().map(|s| s.to_string()).collect(),
+                })
+            };
+            bind("800", "space", &["889"])?;
+            rows.push(resolve());
+            self.change(Change::ResetBindings(vec!["889".into()]))?;
+            rows.push(resolve());
+            bind("889", "space", &["800"])?;
+            rows.push(resolve());
+            bind("800", "escape", &[])?;
+            bind("969", "delete", &[])?;
+            bind("810", "backspace", &[])?;
+            bind("1002", "ctrl-shift-numpad-add", &[])?;
+            if bind("831", "f9", &[]).is_ok() || bind("800", "alt-enter", &[]).is_ok() {
+                return Err("Reserved fullscreen shortcut was reassigned".into());
+            }
+            rows.push(resolve());
+        }
+        std::fs::write(path, serde_json::json!(rows).to_string()).map_err(|e| e.to_string())
     }
     pub fn downloads(&self) -> crate::settings::Downloads {
         self.1.borrow().clone()

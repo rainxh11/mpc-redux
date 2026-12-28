@@ -8,7 +8,7 @@ use mpc_typography::{Type, Typeset};
 use std::time::Instant;
 
 mod bulk;
-#[cfg(all(windows, not(test)))]
+#[cfg(windows)]
 mod capture;
 mod dialog;
 pub use dialog::open_dialog;
@@ -167,7 +167,16 @@ fn open_page_for(
     Ok(())
 }
 
-#[derive(Clone, PartialEq)]
+// Leaving capture mode drops the native subclass immediately, including on
+// navigation, focus loss, conflict review and removal of the target command.
+#[derive(PartialEq)]
+struct ShortcutCapture {
+    id: String,
+    #[cfg(all(windows, not(test)))]
+    raw: Option<capture::Capture>,
+}
+
+#[derive(PartialEq)]
 enum Mode {
     Browse,
     Sections,
@@ -179,7 +188,7 @@ enum Mode {
     Edit(Box<Setting>),
     Confirm(Box<Setting>),
     Choices(Box<Setting>),
-    Capture(String),
+    Capture(ShortcutCapture),
     Conflict {
         id: String,
         key: String,
@@ -195,8 +204,6 @@ pub(super) struct Settings {
     section: Option<String>,
     menu: bool,
     mode: Mode,
-    #[cfg(all(windows, not(test)))]
-    raw_capture: Option<capture::Capture>,
     focus: FocusHandle,
     palette: FocusHandle,
     global: Entity<Input>,
@@ -293,7 +300,7 @@ impl Settings {
                 Mode::Edit(row) | Mode::Choices(row) | Mode::Confirm(row) => {
                     !data.options.contains(row)
                 }
-                Mode::Capture(id) | Mode::Conflict { id, .. } => {
+                Mode::Capture(ShortcutCapture { id, .. }) | Mode::Conflict { id, .. } => {
                     !data.shortcuts.iter().any(|s| s.id == *id)
                 }
                 Mode::ResetBindings(ids) => this
@@ -371,8 +378,6 @@ impl Settings {
             section: None,
             menu: false,
             mode: Mode::Browse,
-            #[cfg(all(windows, not(test)))]
-            raw_capture: None,
             focus,
             palette: cx.focus_handle().tab_stop(true),
             global,
@@ -432,12 +437,16 @@ impl Settings {
     }
 
     fn start_capture(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.mode = Mode::Capture(id.clone());
         self.error = None;
         window.focus(&self.focus, cx);
+        let target = ShortcutCapture {
+            id,
+            #[cfg(all(windows, not(test)))]
+            raw: capture::Capture::start(window),
+        };
         #[cfg(all(windows, not(test)))]
-        if let Some(capture) = capture::Capture::start(window) {
-            self.raw_capture = Some(capture);
+        if let Some(raw) = &target.raw {
+            let slot = raw.slot;
             cx.spawn_in(window, async move |weak, cx| {
                 loop {
                     cx.background_executor()
@@ -445,22 +454,18 @@ impl Settings {
                         .await;
                     if !matches!(
                         cx.update(|window, cx| weak.update(cx, |this, cx| {
-                            if !matches!(&this.mode, Mode::Capture(target) if *target == id) {
-                                this.raw_capture = None;
-                                return false;
-                            }
-                            let Some(capture) = &this.raw_capture else {
+                            let Mode::Capture(target) = &this.mode else {
                                 return false;
                             };
-                            let Some(code) = capture.key() else {
-                                return true;
+                            let Some(raw) = target.raw.as_ref().filter(|raw| raw.slot == slot)
+                            else {
+                                return false;
                             };
-                            this.raw_capture = None;
-                            match code {
-                                27 => this.cancel(window, cx),
-                                8 | 46 => this.bind(id.clone(), String::new(), window, cx),
-                                _ => this.bind(
-                                    id.clone(),
+                            match raw.state() {
+                                capture::State::Waiting => return true,
+                                capture::State::Lost => this.cancel(window, cx),
+                                capture::State::Key(code) => this.captured_key(
+                                    target.id.clone(),
                                     crate::hotkeys::describe(code),
                                     window,
                                     cx,
@@ -476,33 +481,45 @@ impl Settings {
             })
             .detach();
         }
+        self.mode = Mode::Capture(target);
         cx.notify();
+    }
+
+    fn captured_key(
+        &mut self,
+        id: String,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match key.as_str() {
+            "escape" => self.cancel(window, cx),
+            "backspace" | "delete" => self.bind(id, String::new(), window, cx),
+            _ => self.bind(id, key, window, cx),
+        }
     }
 
     fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
-        if let Mode::Capture(id) = &self.mode {
-            let id = id.clone();
+        if let Mode::Capture(target) = &self.mode {
             // GPUI translates shortcuts before DispatchMessage. Let the armed
             // window subclass receive the original virtual key and scan code.
             #[cfg(all(windows, not(test)))]
-            if self.raw_capture.is_some() {
+            if target.raw.is_some() {
                 return;
             }
             window.prevent_default();
             cx.stop_propagation();
-            if event.is_held {
+            if event.is_held || stroke.is_modifier_key() || matches!(key, "win" | "fn" | "") {
                 return;
             }
-            match key {
-                "escape" => self.cancel(window, cx),
-                "backspace" | "delete" if !stroke.modifiers.modified() => {
-                    self.bind(id, String::new(), window, cx)
-                }
-                "control" | "shift" | "alt" | "win" | "fn" | "" => {}
-                _ => self.bind(id, stroke.unparse(OperatingSystem::Windows), window, cx),
-            }
+            self.captured_key(
+                target.id.clone(),
+                stroke.unparse(OperatingSystem::Windows),
+                window,
+                cx,
+            );
             return;
         }
         match key {
@@ -705,7 +722,10 @@ impl Render for Settings {
                             .child(self.page.name()),
                     )
                     .child(icon("chevron-down", 16., t.text))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        if matches!(this.mode, Mode::Capture(_)) {
+                            this.cancel(w, cx);
+                        }
                         this.menu = !this.menu;
                         cx.notify();
                     })),
