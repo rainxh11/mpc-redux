@@ -22,28 +22,36 @@ from smoke import (ROOT, USER, buttons, check_display, dimensions, display_setti
 
 USER.GetDlgCtrlID.argtypes = [win.HWND]
 USER.GetDlgCtrlID.restype = ctypes.c_int
+USER.SendMessageW.argtypes = [win.HWND, win.UINT, win.WPARAM, win.LPARAM]
 
 
 def fixture(root):
     """Create local media with actual subtitle and silent audio streams."""
-    subtitle = root / "embedded.srt"
-    subtitle.write_text("1\n00:00:00,000 --> 00:00:58,000\nEmbedded caption\n", encoding="utf-8")
+    subtitles = [root / f"embedded-{name}.srt" for name in ("alpha", "beta")]
+    for path in subtitles:
+        path.write_text(f"1\n00:00:00,000 --> 00:00:58,000\n{path.stem}\n", encoding="utf-8")
     clip = root / "track-controls.mkv"
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
                     "color=c=0x203040:size=960x540:rate=24:duration=180",
                     "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=180",
-                    "-i", str(subtitle), "-map", "0:v", "-map", "1:a", "-map", "2:s",
+                    "-i", str(subtitles[0]), "-i", str(subtitles[1]),
+                    "-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "2:s", "-map", "3:s",
                     "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
-                    "-c:s", "srt", "-metadata:s:a:0", "language=eng",
-                    "-metadata:s:s:0", "language=eng", str(clip)], check=True)
+                    "-c:s", "srt", "-metadata:s:a:0", "title=Audio Alpha",
+                    "-metadata:s:a:1", "title=Audio Beta",
+                    "-metadata:s:s:0", "title=Caption Alpha",
+                    "-metadata:s:s:1", "title=Caption Beta", str(clip)], check=True)
     streams = json.loads(subprocess.check_output(
-        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,channels",
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,channels:stream_tags=title",
          "-of", "json", str(clip)], encoding="utf-8"))["streams"]
-    assert [s["codec_type"] for s in streams] == ["video", "audio", "subtitle"], streams
-    assert streams[1]["channels"] == 2, streams
+    assert [s["codec_type"] for s in streams] == ["video", "audio", "audio", "subtitle", "subtitle"], streams
+    assert all(s["channels"] == 2 for s in streams[1:3]), streams
+    assert [s["tags"]["title"] for s in streams[1:]] == ["Audio Alpha", "Audio Beta", "Caption Alpha", "Caption Beta"], streams
     external_dir = root / "external"
     external_dir.mkdir()
     external = external_dir / "distinct external audio.wav"
+    external_sub = external_dir / "unmatched external caption.srt"
+    external_sub.write_text("1\n00:00:00,000 --> 00:00:58,000\nExternal caption\n", encoding="utf-8")
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
                     "anullsrc=r=48000:cl=stereo:d=180", "-c:a", "pcm_s16le",
                     "-metadata", "title=Distinct external audio", str(external)], check=True)
@@ -51,10 +59,10 @@ def fixture(root):
         ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,channels",
          "-of", "json", str(external)], encoding="utf-8"))["streams"]
     assert len(external_streams) == 1 and external_streams[0] == {"codec_type": "audio", "channels": 2}, external_streams
-    return clip, external
+    return clip, external, external_sub
 
 
-def exercise(root, clip, external):
+def exercise(root, clip, external, external_sub):
     app = root / "app"
     app.mkdir()
     exe = app / "MPC-REDUX.exe"
@@ -120,9 +128,72 @@ def exercise(root, clip, external):
         def selected(label, expected):
             return wait_for(lambda: (r if (r := row(label)) and r["selected"] == expected else None), 10)
 
+        def toggled(label, expected):
+            # AccessKit exposes CheckBox state via TogglePattern, not SelectionItem.
+            script = r'''
+            Add-Type -AssemblyName UIAutomationClient
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([long]__HWND__))
+            $label = '__LABEL__'
+            $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.Condition]::TrueCondition)
+            $match = @($all | Where-Object { $_.Current.Name -eq $label -or $_.Current.Name.StartsWith($label + ' · ') })
+            if ($match.Count -eq 1) {
+                $pattern = $null
+                if ($match[0].TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+                    [int]$pattern.Current.ToggleState
+                }
+            }
+            '''
+            def state():
+                value = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    script.replace("__HWND__", str(ui)).replace("__LABEL__", label.replace("'", "''"))],
+                    encoding="utf-8", timeout=10).strip()
+                return value == ("1" if expected else "0")
+            wait_for(state, 10)
+
         def command(value):
             check_display(frame, ui)
             USER.PostMessageW(frame, 0x111, value, 0)
+
+        def fill_picker(title, path, *, prompt=False):
+            # GPUI sets the confirmation button label, leaving the dialog
+            # title localized. The native audio picker sets the title.
+            dialog = wait_for(lambda: next((h for h, cls, t in windows(proc.pid)
+                                            if cls == "#32770" and (prompt or t == title)), None))
+            check_display(dialog)
+            USER.GetWindow.restype = win.HWND
+            owner = USER.GetWindow(dialog, 4)  # GW_OWNER
+            owner_pid = win.DWORD()
+            USER.GetWindowThreadProcessId(owner, ctypes.byref(owner_pid))
+            assert owner and owner_pid.value == proc.pid, f"{title} picker is not owned by the player"
+            controls = []
+
+            @ctypes.WINFUNCTYPE(win.BOOL, win.HWND, win.LPARAM)
+            def child(hwnd, _):
+                name = ctypes.create_unicode_buffer(256)
+                USER.GetClassNameW(hwnd, name, len(name))
+                controls.append((hwnd, name.value, USER.GetDlgCtrlID(hwnd)))
+                return True
+
+            def ready():
+                controls.clear()
+                USER.EnumChildWindows(dialog, child, 0)
+                edits = [h for h, cls, ident in controls if cls == "Edit" and ident in (1001, 1148)
+                         and USER.IsWindowVisible(h)]
+                opens = [h for h, cls, ident in controls if cls == "Button" and ident == 1
+                         and USER.IsWindowVisible(h)]
+                if len(edits) == len(opens) == 1:
+                    if prompt:
+                        label = ctypes.create_unicode_buffer(256)
+                        USER.SendMessageW(opens[0], 0x000D, len(label), ctypes.addressof(label))  # WM_GETTEXT
+                        if label.value.replace("&", "") != title:
+                            return None
+                    return edits[0], opens[0]
+            edit, confirm = wait_for(ready)
+            for char in str(path):
+                USER.PostMessageW(edit, 0x102, ord(char), 1)  # WM_CHAR
+            USER.PostMessageW(confirm, 0x00F5, 0, 0)  # BM_CLICK
+            wait_for(lambda: not USER.IsWindow(dialog))
 
         # This is the same native WM_COMMAND route as Alt+A and Alt+S.
         time.sleep(1.5)
@@ -131,32 +202,17 @@ def exercise(root, clip, external):
         before_rows = rows()
         before_selected = [r["name"] for r in before_rows if r["selected"] is True]
         assert len(before_selected) == 1, before_rows
+        audio_names = [r["name"] for r in before_rows if "Audio Alpha" in r["name"] or "Audio Beta" in r["name"]]
+        assert len(audio_names) == 2 and before_selected[0] in audio_names, before_rows
+        other_audio = next(name for name in audio_names if name != before_selected[0])
+        command(952)  # ID_STREAM_AUDIO_NEXT, while the Audio chooser stays open.
+        selected(other_audio, True)
+        selected(before_selected[0], False)
+        assert [r["name"] for r in rows() if r["name"] in audio_names] == audio_names
+        before_rows = rows()
+        before_selected = [other_audio]
         click("Load audio file…")
-        dialog = wait_for(lambda: next((h for h, cls, title in windows(proc.pid)
-                                        if cls == "#32770" and title == "Choose audio files"), None))
-        check_display(dialog)
-        USER.GetWindow.restype = win.HWND
-        owner = USER.GetWindow(dialog, 4)  # GW_OWNER
-        owner_pid = win.DWORD()
-        USER.GetWindowThreadProcessId(owner, ctypes.byref(owner_pid))
-        assert owner and owner_pid.value == proc.pid, "Audio picker is not owned by the player"
-        controls = []
-
-        @ctypes.WINFUNCTYPE(win.BOOL, win.HWND, win.LPARAM)
-        def child(hwnd, _):
-            name = ctypes.create_unicode_buffer(256)
-            USER.GetClassNameW(hwnd, name, len(name))
-            controls.append((hwnd, name.value, USER.GetDlgCtrlID(hwnd)))
-            return True
-
-        USER.EnumChildWindows(dialog, child, 0)
-        edits = [h for h, cls, ident in controls if cls == "Edit" and ident == 1148]
-        opens = [h for h, cls, ident in controls if cls == "Button" and ident == 1]
-        assert len(edits) == len(opens) == 1, controls
-        for char in str(external):
-            USER.PostMessageW(edits[0], 0x102, ord(char), 1)  # WM_CHAR
-        USER.PostMessageW(opens[0], 0x00F5, 0, 0)  # BM_CLICK
-        wait_for(lambda: not USER.IsWindow(dialog))
+        fill_picker("Choose audio files", external)
 
         def loaded_audio():
             current = rows()
@@ -177,26 +233,62 @@ def exercise(root, clip, external):
         shown("Audio delay +10 ms")
         click("Audio earlier by 10 ms")
         shown("Audio delay 0 ms")
-        selected("Use saved audio delay", False)
+        toggled("Use saved audio delay", False)
         click("Use saved audio delay")
-        selected("Use saved audio delay", True)
+        toggled("Use saved audio delay", True)
         shown("Audio delay +140 ms")
-        selected("Automatic volume control", False)
+        toggled("Automatic volume control", False)
         click("Set gain to +10 dB")
         shown("Gain +10.0 dB")
         click("Automatic volume control")
-        selected("Automatic volume control", True)
+        toggled("Automatic volume control", True)
 
         command(1001)
         shown("Subtitle controls")
+        subtitle_rows = rows()
+        subtitle_names = [r["name"] for r in subtitle_rows
+                          if "Caption Alpha" in r["name"] or "Caption Beta" in r["name"]]
+        assert len(subtitle_names) == 2, subtitle_rows
+        if row("Off")["selected"]:
+            command(956)  # ID_STREAM_SUB_ONOFF
+            wait_for(lambda: not row("Off")["selected"])
+        active = [name for name in subtitle_names if row(name)["selected"] is True]
+        assert len(active) == 1, rows()
+        other = next(name for name in subtitle_names if name != active[0])
+        command(954)  # ID_STREAM_SUB_NEXT, without closing the CC chooser.
+        selected(other, True)
+        selected(active[0], False)
+        assert [r["name"] for r in rows() if r["name"] in subtitle_names] == subtitle_names
+        command(956)
+        selected("Off", True)
+        command(956)
+        selected(other, True)
+        assert [r["name"] for r in rows() if r["name"] in subtitle_names] == subtitle_names
+
+        # The async subtitle picker returns while the CC chooser remains open.
+        # Its unrelated basename prevents implicit sidecar loading on startup.
+        before_sub_names = {r["name"] for r in rows()}
+        assert external_sub.name not in " ".join(before_sub_names)
+        command(809)  # ID_FILE_LOAD_SUBTITLE
+        fill_picker("Load subtitles", external_sub, prompt=True)
+        def loaded_subtitle():
+            current = rows()
+            added_names = [r["name"] for r in current
+                           if r["name"] not in before_sub_names and r["selected"] is True]
+            return added_names if len(added_names) == 1 and all(name in [r["name"] for r in current]
+                                                                  for name in subtitle_names) else None
+        external_name = wait_for(loaded_subtitle, 20)[0]
+        selected(external_name, True)
+        assert [r["name"] for r in rows() if r["name"] in subtitle_names] == subtitle_names
+        print("Open Audio and CC choosers refreshed after native stream changes and external subtitle load")
         click("Subtitle controls")
-        selected("Enable subtitles", True)
-        selected("Forced subtitles only", False)
+        toggled("Enable subtitles", True)
+        toggled("Forced subtitles only", False)
         click("Forced subtitles only")
-        selected("Forced subtitles only", True)
-        selected("Use default style", False)
+        toggled("Forced subtitles only", True)
+        toggled("Use default style", False)
         click("Use default style")
-        selected("Use default style", True)
+        toggled("Use default style", True)
         shown("Subtitle delay 0 ms")
         click("Subtitles later by 500 ms")
         shown("Subtitle delay +500 ms")
@@ -238,11 +330,11 @@ def main():
         secondary_display()  # Fail before creating or launching any player.
     with tempfile.TemporaryDirectory(prefix="redux-track-controls-") as temp:
         root = Path(temp)
-        clip, external = fixture(root)
+        clip, external, external_sub = fixture(root)
         if args.fixture_only:
-            print("Fixture has video, embedded subtitles and embedded and external stereo silent audio")
+            print("Fixture has video, two titled embedded subtitle and audio tracks, and external SRT and silent WAV")
             return
-        exercise(root, clip, external)
+        exercise(root, clip, external, external_sub)
 
 
 if __name__ == "__main__":

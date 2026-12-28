@@ -407,6 +407,12 @@ MPC-BE handles Shift+Delete separately from removing playlist entries and includ
 
 The x64 build, 120 workspace tests, 96 overlapping offline native tests, the separately enabled live updater check, embedded icons and license checks passed. The offline native tests use temporary files and substitute callbacks for the shell operation. They cover attachments, a changed selection, a file replaced at the same path, a failed playlist edit and a partial shell failure. The interactive script only cancels the review. The display guard confirmed that no secondary monitor was connected. No live disk deletion was attempted.
 
+### Live audio and subtitle choosers
+
+The open choosers previously kept a snapshot until the next time they opened. Each subtitle row also caused a fresh walk of the native stream list. The player now reads names and the active track in one pass, refreshes only the open chooser and checks the current media and track identity before selection. Looking for subtitle files beside the video runs outside the GUI thread. If a splitter fails to report its streams, the chooser discards the incomplete result so later track numbers cannot shift.
+
+The MSVC check compared the collector with MPC-BE’s file selection method using simulated providers. It covered embedded and external ordering, disabled internal subtitles, Haali, capture, VSFilter and splitter failures. A list of 4,000 streams used 4,000 Info calls. The x64 build, 120 workspace tests, 101 overlapping offline native tests, the live update check and all eight evaluation areas passed. The media fixture includes two embedded audio and subtitle pairs plus external WAV and SRT files. Windows reported only the primary display. The updated interactive chooser test and checks with live capture providers remain pending.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

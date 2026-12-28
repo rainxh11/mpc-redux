@@ -176,6 +176,53 @@ impl TrackControls {
 
 type PlaylistRows = (Vec<(u32, String, String, bool)>, HashMap<u32, String>);
 
+#[derive(Default)]
+struct SubtitleRows(Vec<Track>);
+
+impl SubtitleRows {
+    unsafe extern "C" fn visit(
+        ctx: *mut c_void,
+        id: i32,
+        name: *const u16,
+        selected: i32,
+        external: i32,
+    ) {
+        // SAFETY: the caller passes a live SubtitleRows for the collection.
+        // The native string is borrowed only for the duration of this visit.
+        let (this, name) = unsafe { (&mut *ctx.cast::<Self>(), label(name)) };
+        let source = if external != 0 {
+            "External"
+        } else {
+            "Embedded"
+        };
+        let name = if name.trim().is_empty() {
+            format!("Subtitle {}", id.saturating_add(1))
+        } else {
+            name
+        };
+        this.0.push(Track {
+            kind: TrackKind::Subtitle,
+            id,
+            label: format!("{source}  ·  {name}"),
+            selected: selected != 0,
+        });
+    }
+
+    fn finish(mut self, complete: bool) -> Vec<Track> {
+        if !complete {
+            self.0.clear();
+        }
+        let off = !self.0.iter().any(|row| row.selected);
+        self.0.push(Track {
+            kind: TrackKind::Subtitle,
+            id: -1,
+            label: "Off".into(),
+            selected: off,
+        });
+        self.0
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PlaylistOptions {
     pub tab_id: u32,
@@ -275,6 +322,60 @@ impl PlaybackMenu {
 #[cfg(test)]
 mod playback_bridge_tests {
     use super::{PlaybackMenu, RendererControls, TrackControls, VideoFraming, ptr};
+
+    #[test]
+    fn subtitle_snapshot_copies_every_ordinal_and_keeps_the_selected_source() {
+        use super::{SubtitleRows, TrackKind, wide};
+        let mut rows = SubtitleRows::default();
+        let context = ptr::from_mut(&mut rows).cast();
+        for (id, label, selected, external) in
+            [(0, "日本語", 0, 1), (1, "日本語", 1, 0), (2, "", 0, 0)]
+        {
+            let name = wide(label);
+            unsafe {
+                SubtitleRows::visit(context, id, name.as_ptr(), selected, external);
+            }
+        }
+        let rows = rows.finish(true);
+        assert!(rows.iter().all(|r| r.kind == TrackKind::Subtitle));
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.id, r.label.as_str(), r.selected))
+                .collect::<Vec<_>>(),
+            [
+                (0, "External  ·  日本語", false),
+                (1, "Embedded  ·  日本語", true),
+                (2, "Embedded  ·  Subtitle 3", false),
+                (-1, "Off", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_and_incomplete_subtitle_lists_do_not_claim_an_active_track() {
+        use super::SubtitleRows;
+        for complete in [false, true] {
+            let mut rows = SubtitleRows::default();
+            unsafe {
+                SubtitleRows::visit(
+                    ptr::from_mut(&mut rows).cast(),
+                    0,
+                    ptr::null(),
+                    i32::from(!complete),
+                    0,
+                );
+            }
+            let rows = rows.finish(complete);
+            assert_eq!(rows.len(), if complete { 2 } else { 1 });
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| r.selected)
+                    .map(|r| r.id)
+                    .collect::<Vec<_>>(),
+                [-1]
+            );
+        }
+    }
 
     #[test]
     fn explorer_markers_and_internal_stream_urls_are_not_copyable_paths() {
@@ -466,9 +567,11 @@ unsafe extern "C" {
     fn mpc_subtitle_off() -> i32;
     fn mpc_select_subtitle_track(i: i32) -> i32;
     fn mpc_select_audio_track(i: i32) -> i32;
-    fn mpc_subtitle_track_count() -> i32;
+    fn mpc_subtitle_tracks(
+        context: *mut c_void,
+        visit: unsafe extern "C" fn(*mut c_void, i32, *const u16, i32, i32),
+    ) -> i32;
     fn mpc_audio_track_count() -> i32;
-    fn mpc_subtitle_track(i: i32, b: *mut u16, n: usize, on: *mut i32, external: *mut i32) -> i32;
     fn mpc_audio_track(i: i32, b: *mut u16, n: usize, on: *mut i32) -> i32;
     fn mpc_chapter_count() -> i32;
     fn mpc_chapter(i: i32, ms: *mut i64, b: *mut u16, n: usize) -> i32;
@@ -911,7 +1014,15 @@ impl Backend {
         }
         s
     }
-    pub fn tracks(&self) -> Vec<Track> {
+    pub fn tracks(&self, kind: TrackKind) -> Vec<Track> {
+        if kind == TrackKind::Subtitle {
+            let mut subtitles = SubtitleRows::default();
+            // The visitor copies the strings synchronously on the graph thread.
+            let complete = unsafe {
+                mpc_subtitle_tracks(ptr::from_mut(&mut subtitles).cast(), SubtitleRows::visit)
+            };
+            return subtitles.finish(complete != 0);
+        }
         let mut tracks = vec![];
         // SAFETY: out-pointers borrow live locals and sized UTF-16 buffers only during the call.
         unsafe {
@@ -929,29 +1040,6 @@ impl Backend {
                     selected: on != 0,
                 })
             }
-            let mut off = true;
-            for i in 0..mpc_subtitle_track_count() {
-                let (mut on, mut ext) = (0, 0);
-                let name = text(|b, n| mpc_subtitle_track(i, b, n, &mut on, &mut ext));
-                let source = if ext != 0 { "External" } else { "Embedded" };
-                off &= on == 0;
-                tracks.push(Track {
-                    kind: TrackKind::Subtitle,
-                    id: i,
-                    label: if name.is_empty() {
-                        format!("{source}  ·  Subtitle {}", i + 1)
-                    } else {
-                        format!("{source}  ·  {name}")
-                    },
-                    selected: on != 0,
-                })
-            }
-            tracks.push(Track {
-                kind: TrackKind::Subtitle,
-                id: -1,
-                label: "Off".into(),
-                selected: off,
-            });
         }
         tracks
     }
@@ -1132,7 +1220,8 @@ impl Backend {
             }
         }
         if self.state().load == 2 {
-            s.tracks = self.tracks();
+            s.tracks = self.tracks(TrackKind::Audio);
+            s.tracks.extend(self.tracks(TrackKind::Subtitle));
             s.chapters = self.chapters();
             s.options.push(Setting {
                 id: "delay".into(),

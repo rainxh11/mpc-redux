@@ -18,7 +18,7 @@ extern "C" int canopy_submit_thumbnail(HWND, int, UINT, UINT, const BYTE*, int, 
 
 // CMainFrame grants this adapter friendship in the build overlay.
 struct CanopyBridge {
-    struct Track { CString name; bool external; };
+    struct Track { CString name; bool external; bool selected; };
     static CMainFrame* frame() {
         CWnd* wnd = AfxGetMainWnd();
         return wnd && ::IsWindow(wnd->GetSafeHwnd()) ? DYNAMIC_DOWNCAST(CMainFrame, wnd) : nullptr;
@@ -146,39 +146,66 @@ struct CanopyBridge {
         // With embedded tracks, the last DVS slot selects the source filter.
         return embedded > 0 && count > 0 ? count - 1 : count;
     }
-    static std::vector<Track> subtitles(CMainFrame* f) {
-        std::vector<Track> tracks;
-        if (!loaded(f) || f->GetPlaybackMode() != PM_FILE) return tracks;
-        int internal = 0;
+    static bool subtitles(CMainFrame* f, std::vector<Track>& tracks) {
+        if (!loaded(f)) return false;
+        const bool capture = f->GetPlaybackMode() == PM_CAPTURE && AfxGetAppSettings().iDefaultCaptureDevice == 1;
+        if (f->GetPlaybackMode() != PM_FILE && !capture) return false;
         if (f->m_pDVS) {
-            int count = 0; f->m_pDVS->get_LanguageCount(&count);
-            int internal_count = f->GetStreamCount(SUBTITLE_GROUP);
-            int external_count = external_languages(count, internal_count);
+            int count = 0, selected = 0;
+            bool hidden = false;
+            if (FAILED(f->m_pDVS->get_LanguageCount(&count)) || count < 0 ||
+                FAILED(f->m_pDVS->get_SelectedLanguage(&selected)) ||
+                FAILED(f->m_pDVS->get_HideSubtitles(&hidden))) return false;
+            // Collect splitter rows once. Whether there are any determines
+            // whether the last DVS slot is a language or the splitter itself.
+            std::vector<Track> embedded;
+            CComQIPtr<IAMStreamSelect> ss = f->m_pMainSourceFilter.p;
+            DWORD n = 0;
+            if (ss) {
+                if (FAILED(ss->Count(&n))) return false;
+                for (DWORD i = 0; i < n; ++i) {
+                    DWORD group = 0, flags = 0;
+                    WCHAR* name = nullptr;
+                    if (FAILED(ss->Info(i, nullptr, &flags, nullptr, &group, &name, nullptr, nullptr))) {
+                        CoTaskMemFree(name);
+                        return false;
+                    }
+                    if (group == SUBTITLE_GROUP) {
+                        const bool active = !hidden && selected == count - 1 &&
+                            (flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE));
+                        embedded.push_back({name ? name : L"", false, active});
+                    }
+                    CoTaskMemFree(name);
+                }
+            }
+            const int external_count = external_languages(count, !embedded.empty());
             for (int i = 0; i < external_count; ++i) {
                 WCHAR* name = nullptr;
                 f->m_pDVS->get_LanguageName(i, &name);
-                tracks.push_back({name ? name : L"", true});
+                tracks.push_back({name ? name : L"", true, !hidden && selected == i});
                 CoTaskMemFree(name);
             }
-            CComQIPtr<IAMStreamSelect> ss = f->m_pMainSourceFilter.p; DWORD n = 0;
-            if (internal_count && ss && SUCCEEDED(ss->Count(&n))) for (DWORD i = 0; i < n; ++i) {
-                DWORD group = 0; WCHAR* name = nullptr;
-                if (SUCCEEDED(ss->Info(i, nullptr, nullptr, nullptr, &group, &name, nullptr, nullptr)) && group == SUBTITLE_GROUP)
-                    tracks.push_back({name ? name : L"", false});
-                CoTaskMemFree(name);
-            }
-            return tracks;
+            tracks.insert(tracks.end(), embedded.begin(), embedded.end());
+            return true;
         }
+        int internal = 0, selected_internal = -1;
         if (!AfxGetAppSettings().fDisableInternalSubtitles) {
             CComQIPtr<IAMStreamSelect> ss = f->m_pMainSourceFilter.p;
             DWORD count = 0;
-            if (ss && SUCCEEDED(ss->Count(&count))) {
+            if (ss) {
+                if (FAILED(ss->Count(&count))) return false;
                 CLSID clsid = GetCLSID(f->m_pMainSourceFilter);
                 if (count && (clsid == CLSID_HaaliSplitter || clsid == CLSID_HaaliSplitterAR)) --count;
                 for (DWORD i = 0; i < count; ++i) {
-                    DWORD group = 0; WCHAR* name = nullptr;
-                    if (SUCCEEDED(ss->Info(i, nullptr, nullptr, nullptr, &group, &name, nullptr, nullptr)) && group == SUBTITLE_GROUP) {
-                        tracks.push_back({name ? name : L"", false}); ++internal;
+                    DWORD group = 0, flags = 0; WCHAR* name = nullptr;
+                    // Skipping a failed row could shift every later ordinal.
+                    if (FAILED(ss->Info(i, nullptr, &flags, nullptr, &group, &name, nullptr, nullptr))) {
+                        CoTaskMemFree(name);
+                        return false;
+                    }
+                    if (group == SUBTITLE_GROUP) {
+                        if (selected_internal < 0 && (flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE))) selected_internal = internal;
+                        tracks.push_back({name ? name : L"", false, false}); ++internal;
                     }
                     CoTaskMemFree(name);
                 }
@@ -189,16 +216,26 @@ struct CanopyBridge {
         for (; it != f->m_pSubStreams.cend(); ++it) {
             ISubStream* stream = *it;
             if (!stream) continue;
+            // The overlay registers auto-loaded and manually loaded files,
+            // including each provider created when loading an MKS file.
             const bool external = f->canopySubtitlePaths.count(stream) != 0;
-            for (int i = 0; i < stream->GetStreamCount(); ++i) {
+            const int count = stream->GetStreamCount();
+            for (int i = 0; i < count; ++i) {
                 WCHAR* name = nullptr;
-                // Selection uses the stream's ordinal even when its name is unavailable.
                 stream->GetStreamInfo(i, &name, nullptr);
-                tracks.push_back({name ? name : L"", external});
+                tracks.push_back({name ? name : L"", external, false});
                 CoTaskMemFree(name);
             }
         }
-        return tracks;
+        int selected = -1;
+        if (AfxGetAppSettings().fEnableSubtitles && f->m_iSubtitleSel >= 0) {
+            // GetSubtitleTrackIdx's mapping, using the flags from the same
+            // snapshot as the names. The first provider represents the splitter.
+            selected = !f->m_iSubtitleSel && selected_internal >= 0
+                ? selected_internal : f->m_iSubtitleSel + (internal ? internal - 1 : 0);
+        }
+        if (selected >= 0 && static_cast<size_t>(selected) < tracks.size()) tracks[selected].selected = true;
+        return true;
     }
     static int open(const wchar_t* path) {
         auto f = frame(); if (!f || !path || !*path || f->m_eMediaLoadState == MLS_LOADING || f->m_eMediaLoadState == MLS_CLOSING) return 0;
@@ -626,10 +663,7 @@ struct CanopyBridge {
         if (selected) *selected = !disabled && current < count ? static_cast<int>(current) : -1;
         return static_cast<int>(count);
     }
-    static int dvd_track(CMainFrame* f, bool audio, int i, wchar_t* name, size_t cap, int32_t* selected) {
-        int current = -1;
-        if (i < 0 || i >= dvd_count(f, audio, &current)) return 0;
-        if (selected) *selected = i == current;
+    static CString dvd_track_label(CMainFrame* f, bool audio, int i) {
         LCID language = 0;
         const HRESULT hr = audio ? f->m_pDVDI->GetAudioLanguage(i, &language)
                                  : f->m_pDVDI->GetSubpictureLanguage(i, &language);
@@ -665,7 +699,13 @@ struct CanopyBridge {
                 case DVD_SP_EXT_DirectorComments_Children: label += L" (Director comments, children)"; break;
             }
         }
-        return copy(label, name, cap);
+        return label;
+    }
+    static int dvd_track(CMainFrame* f, bool audio, int i, wchar_t* name, size_t cap, int32_t* selected) {
+        int current = -1;
+        if (i < 0 || i >= dvd_count(f, audio, &current)) return 0;
+        if (selected) *selected = i == current;
+        return copy(dvd_track_label(f, audio, i), name, cap);
     }
     static int audio_count() {
         auto f = frame();
@@ -693,51 +733,79 @@ struct CanopyBridge {
         f->SetAudioTrackIdx(i);
         return 1;
     }
-    static int sub_count() {
-        auto f = frame(); if (!loaded(f)) return 0;
-        if (f->GetPlaybackMode() == PM_DVD) return dvd_count(f, false);
-        return static_cast<int>(subtitles(f).size());
-    }
-    static int sub(int i, wchar_t* name, size_t cap, int32_t* selected, int32_t* external) {
-        auto f = frame(); if (!loaded(f) || i < 0) return 0;
+    static int collect_subtitles(void* context, mpc_subtitle_visitor visit) {
+        auto f = frame();
+        if (!loaded(f) || !visit) return 0;
+        std::vector<Track> tracks;
         if (f->GetPlaybackMode() == PM_DVD) {
-            if (external) *external = 0;
-            return dvd_track(f, false, i, name, cap, selected);
+            if (!f->m_pDVDI) return 0;
+            ULONG count = 0, current = 0;
+            BOOL disabled = FALSE;
+            if (FAILED(f->m_pDVDI->GetCurrentSubpicture(&count, &current, &disabled)) ||
+                count > static_cast<ULONG>((std::numeric_limits<int32_t>::max)())) return 0;
+            tracks.reserve(count);
+            for (ULONG i = 0; i < count; ++i) {
+                tracks.push_back({dvd_track_label(f, false, static_cast<int>(i)), false,
+                                  !disabled && i == current});
+            }
+        } else if (!subtitles(f, tracks)) return 0;
+        if (tracks.size() > static_cast<size_t>((std::numeric_limits<int32_t>::max)())) return 0;
+        for (size_t i = 0; i < tracks.size(); ++i) {
+            const auto& track = tracks[i];
+            visit(context, static_cast<int32_t>(i), track.name.GetString(), track.selected, track.external);
         }
-        auto tracks = subtitles(f); if (static_cast<size_t>(i) >= tracks.size()) return 0;
-        if (selected) {
-            if (f->m_pDVS) {
-                bool hidden = false; int lang = 0, langs = 0;
-                f->m_pDVS->get_HideSubtitles(&hidden);
-                f->m_pDVS->get_SelectedLanguage(&lang); f->m_pDVS->get_LanguageCount(&langs);
-                int internal = f->GetStreamCount(SUBTITLE_GROUP);
-                int external_count = external_languages(langs, internal);
-                int current = lang;
-                if (internal && lang == langs - 1) {
-                    current = -1; CComQIPtr<IAMStreamSelect> ss = f->m_pMainSourceFilter.p; DWORD n = 0;
-                    if (ss && SUCCEEDED(ss->Count(&n))) {
-                        int idx = external_count;
-                        for (DWORD j = 0; j < n; ++j) { DWORD flags = 0, group = 0;
-                            if (SUCCEEDED(ss->Info(j, nullptr, &flags, nullptr, &group, nullptr, nullptr, nullptr)) && group == SUBTITLE_GROUP) {
-                                if (flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE)) current = idx;
-                                ++idx;
-                            }
-                        }
-                    }
-                }
-                *selected = !hidden && current == i;
-            } else *selected = AfxGetAppSettings().fEnableSubtitles && f->GetSubtitleTrackIdx() == i;
+        return 1;
+    }
+    static bool select_capture_dvs(CMainFrame* f, int index) {
+        int count = 0;
+        if (FAILED(f->m_pDVS->get_LanguageCount(&count)) || count <= 0) return false;
+        const int internal_count = f->GetStreamCount(SUBTITLE_GROUP);
+        const int external_count = external_languages(count, internal_count);
+        if (!internal_count || index < external_count) {
+            if (CComQIPtr<IAMStreamSelect> dvs = f->m_pDVS.p) {
+                return SUCCEEDED(dvs->Enable(index + 1, AMSTREAMSELECTENABLE_ENABLE));
+            }
+            return SUCCEEDED(f->m_pDVS->put_SelectedLanguage(index));
         }
-        if (external) *external = tracks[i].external; return copy(tracks[i].name, name, cap);
+        if (FAILED(f->m_pDVS->put_SelectedLanguage(count - 1))) return false;
+        CComQIPtr<IAMStreamSelect> ss = f->m_pMainSourceFilter.p;
+        DWORD n = 0;
+        if (!ss || FAILED(ss->Count(&n))) return false;
+        int ordinal = index - external_count;
+        for (DWORD j = 0; j < n; ++j) {
+            DWORD group = 0;
+            if (SUCCEEDED(ss->Info(j, nullptr, nullptr, nullptr, &group, nullptr, nullptr, nullptr)) &&
+                group == SUBTITLE_GROUP && ordinal-- == 0) {
+                return SUCCEEDED(ss->Enable(j, AMSTREAMSELECTENABLE_ENABLE));
+            }
+        }
+        return false;
     }
     static int select_sub(int i) {
-        auto f = frame(); if (!loaded(f) || i < 0 || i >= sub_count()) return 0;
+        auto f = frame();
+        if (!loaded(f) || i < 0) return 0;
         if (f->GetPlaybackMode() == PM_DVD) {
+            if (i >= dvd_count(f, false)) return 0;
             return f->m_pDVDC && SUCCEEDED(f->m_pDVDC->SelectSubpictureStream(i, DVD_CMD_FLAG_Block, nullptr))
                 && SUCCEEDED(f->m_pDVDC->SetSubpictureState(TRUE, DVD_CMD_FLAG_Block, nullptr));
         }
-        if (f->m_pDVS) f->m_pDVS->put_HideSubtitles(false);
-        f->SetSubtitleTrackIdx(i);
+        std::vector<Track> tracks;
+        if (!subtitles(f, tracks) || static_cast<size_t>(i) >= tracks.size()) return 0;
+        if (f->m_pDVS) {
+            if (FAILED(f->m_pDVS->put_HideSubtitles(false))) return 0;
+            // Native's DVS branch in SelectSubtilesAMStream is file-only,
+            // although its DVS menu is also exposed for capture.
+            if (f->GetPlaybackMode() == PM_CAPTURE) return select_capture_dvs(f, i) ? 1 : 0;
+            f->SetSubtitleTrackIdx(i);
+        } else if (AfxGetAppSettings().fDisableInternalSubtitles) {
+            // The native menu hides splitter streams in this mode, but its
+            // generic selector still counts them. Select the visible provider
+            // ordinal directly, as UpdateSubtitle expects.
+            AfxGetAppSettings().fEnableSubtitles = true;
+            f->m_iSubtitleSel = i;
+            f->m_nSelSub2 = i;
+            f->UpdateSubtitle();
+        } else f->SetSubtitleTrackIdx(i);
         return 1;
     }
     static int sub_off() {
@@ -996,8 +1064,11 @@ int32_t mpc_chapter(int32_t i, int64_t* p, wchar_t* b, size_t n) { return Canopy
 int32_t mpc_audio_track_count(void) { return CanopyBridge::audio_count(); }
 int32_t mpc_audio_track(int32_t i, wchar_t* b, size_t n, int32_t* s) { return CanopyBridge::audio(i,b,n,s); }
 int32_t mpc_select_audio_track(int32_t i) { return CanopyBridge::select_audio(i); }
-int32_t mpc_subtitle_track_count(void) { return CanopyBridge::sub_count(); }
-int32_t mpc_subtitle_track(int32_t i, wchar_t* b, size_t n, int32_t* s, int32_t* e) { return CanopyBridge::sub(i,b,n,s,e); }
+int32_t mpc_subtitle_tracks(void* context, mpc_subtitle_visitor visit) {
+    try { return CanopyBridge::collect_subtitles(context, visit); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
+}
 int32_t mpc_select_subtitle_track(int32_t i) { return CanopyBridge::select_sub(i); }
 int32_t mpc_subtitle_off(void) { return CanopyBridge::sub_off(); }
 int32_t mpc_load_subtitle(const wchar_t* p, const wchar_t* original, const wchar_t* video) {

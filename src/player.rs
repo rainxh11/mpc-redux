@@ -59,6 +59,8 @@ mod shader_selector;
 mod shaders;
 #[path = "thumbnails.rs"]
 mod thumbnails;
+#[path = "track_picker.rs"]
+mod track_picker;
 #[path = "track_styles.rs"]
 mod track_styles;
 #[path = "tuner.rs"]
@@ -366,6 +368,7 @@ struct Player {
     notice: Option<(String, Instant)>,
     saved: Option<PathBuf>,
     local: Vec<PathBuf>,
+    picker: track_picker::Picker,
     tracks: Vec<prefs::Track>,
     track_controls: TrackControls,
     next_track_update: Option<Instant>,
@@ -483,6 +486,7 @@ impl Player {
             notice: None,
             saved: None,
             local: vec![],
+            picker: Default::default(),
             tracks: vec![],
             track_controls: TrackControls::default(),
             next_track_update: None,
@@ -916,7 +920,7 @@ impl Player {
                 || self.panel.framing()
                 || self.panel.renderer_menu()
                 || self.panel.adjusting_tracks()
-                || (self.state.load == 2 && matches!(self.panel, Panel::Audio | Panel::Captions))
+                || (self.picker.has_graph() && self.panel.track_kind().is_some())
             {
                 self.show(Panel::None, w, cx);
             }
@@ -934,7 +938,7 @@ impl Player {
                 dirty |= previous != self.renderer;
             }
         }
-        if self.panel.adjusting_tracks()
+        if (self.panel.adjusting_tracks() || self.panel == Panel::Audio)
             && self.next_track_update.is_none_or(|t| Instant::now() >= t)
         {
             let previous = self.track_controls;
@@ -1119,6 +1123,9 @@ impl Player {
             dirty = true;
         }
         self.state = next;
+        if self.panel.track_kind().is_some() {
+            dirty |= self.refresh_picker(opened, cx);
+        }
         if dirty {
             cx.notify()
         }
@@ -1241,21 +1248,10 @@ impl Player {
         } else {
             w.focus(&self.focus, cx);
         }
-        if matches!(panel, Panel::Captions | Panel::Audio) {
-            self.tracks = if self.session.opening == Opening::Idle {
-                self.services.engine.tracks()
-            } else {
-                Vec::new()
-            };
-            self.local = if let Some(path) = &self.saved {
-                media::subtitles_for(path)
-            } else if (self.selected.is_none() || media::is_archive(&self.source))
-                && !self.source.contains("://")
-            {
-                media::subtitles_for(Path::new(&self.source))
-            } else {
-                vec![]
-            };
+        self.picker = Default::default();
+        self.local.clear();
+        if panel.track_kind().is_some() {
+            self.refresh_picker(true, cx);
         }
     }
     fn scan_discs(&mut self, cx: &mut Context<Self>) {
@@ -1661,11 +1657,22 @@ impl Player {
         }
         self.wake();
         self.click_restore = None;
+        let stale = match &cmd {
+            Command::Track(kind, id) => !self.valid_track_choice(*kind, *id),
+            Command::Sidecar(path) => !self.valid_sidecar(path),
+            _ => false,
+        };
+        if stale {
+            self.refresh_picker(true, cx);
+            cx.notify();
+            return;
+        }
         let keep_playlist = matches!(cmd, Command::Ui(Action::Fullscreen))
             && self.panel == Panel::Playlist
             && (w.is_fullscreen() || !self.playlist_options.checked(17));
         if self.panel != Panel::None
             && !keep_playlist
+            && !(self.panel == Panel::Captions && matches!(cmd, Command::File(true)))
             && !matches!(
                 cmd,
                 Command::Show(_)

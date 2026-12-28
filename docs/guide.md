@@ -35,6 +35,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Shift+Delete opens **Delete from disk** for entries on local fixed drives. Review the full paths, including any attached audio and subtitle files. **Cancel** or Escape leaves the selection intact. **Delete files** uses the Windows shell and may permanently delete files if recycling is unavailable. Use plain Delete to remove entries from the playlist only.
 - Ctrl+8 opens **Capture**. Opening a device and recording are separate actions. Ctrl+9 opens the **Shader editor**. Choose a DX9 or DX11 source, use Ctrl+Enter to compile and preview, and Ctrl+S to save. Closing the editor restores the configured shader chain.
 - Right-click for the player menu. Alt+S opens the subtitle chooser, Alt+A opens audio tracks, and Ctrl+L opens the Windows subtitle file picker. The chooser lists files beside the video and in the active torrent, including timed LRC captions. Selecting a file again reuses its track. When opening multiple local videos together, explicitly selected subtitles apply to the first video.
+- Keep either chooser open to see track changes made with keyboard shortcuts. Embedded tracks appear as the video opens. The subtitle chooser looks for files in the video folder in the background, so you can select an embedded track while the folder is still being read.
 - Open **Alt+S → Controls** to enable subtitles, force the default style, show only forced subtitles, choose a stereo layout or adjust timing. The menu uses the delay step from Settings. Position, text size, track styles and reload appear when supported by the active renderer and track.
 - Open **Alt+A → Load audio file…** to attach one or more external audio files to the playing video. The last newly added track becomes active. **Audio controls** adjusts delay in 10 ms steps and switches the saved delay on or off. It also shows the gain and center level in dB. Automatic volume control hides the manual gain commands.
 - Right-click and choose **Open disc**. Ctrl+D opens the DVD or Blu-ray folder picker directly. Select the disc root, `VIDEO_TS` or `BDMV`. The image picker lists formats supported by your active disc image driver. Choose **Refresh drives** after inserting a disc. Hidden optical drives stay hidden.
@@ -126,6 +127,8 @@ python scripts/verify-icons.py
 python scripts/check-taskbar.py --renderer evr-cp
 python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-folder-actions.ps1
+./scripts/check-subtitle-tracks.ps1
+python -B scripts/check-track-controls.py --fixture-only
 python scripts/smoke.py
 python -B scripts/check-dialogs.py
 python -B scripts/check-paths.py
@@ -142,6 +145,8 @@ python -B scripts/check-click-latency.py
 ```
 
 The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes every built-in extension under a temporary registry key, leaving Windows file associations unchanged. Set `$env:MPC_TEST_SECONDARY='1'` before running `smoke.py` to launch and verify the test windows on the secondary monitor.
+
+The subtitle track check compares the current collector with MPC-BE’s original file selection method using simulated stream providers. The fixture-only track check generates and inspects a video with two audio tracks, two subtitle tracks and separate audio and subtitle files. Neither check opens a player window.
 
 Run `python -B scripts/check-updates.py --binary-only` to verify the linked release endpoint. Run `cargo test --locked -p canopy --features native --lib player::updates:: -- --include-ignored` to include the live GitHub API check. With a secondary display and `$env:MPC_TEST_SECONDARY = "1"`, `python -B scripts/check-updates.py` tests the About button, native check command and automatic schedule with isolated profiles.
 

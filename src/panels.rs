@@ -1459,6 +1459,20 @@ impl Player {
                     })),
             );
         }
+        if captions && self.picker.scanning() {
+            content = content.child(
+                div()
+                    .id("subtitle-scan")
+                    .role(Role::Status)
+                    .aria_label("Looking for subtitle files…")
+                    .flex_none()
+                    .py(px(8.))
+                    .px(px(10.))
+                    .typeset(Type::Help)
+                    .text_color(rgb(t.muted))
+                    .child("Looking for subtitle files…"),
+            );
+        }
         if self.panel == Panel::OpenDisc
             && let Some(status) = disc_menu::status(&self.disc_sources)
         {
