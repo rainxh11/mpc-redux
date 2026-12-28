@@ -1,7 +1,6 @@
 #include "stdafx.h"
 #include "MainFrm.h"
 #include "catalog.h"
-#include "Misc.h"
 
 void catalog_mouse(Catalog& c) {
     auto& s = c.s;
@@ -57,12 +56,4 @@ void catalog_mouse(Catalog& c) {
     button(L"down",L"Wheel down",s.MouseWheelDown,d.MouseWheelDown);
     button(L"leftward",L"Wheel left",s.MouseWheelLeft,d.MouseWheelLeft);
     button(L"rightward",L"Wheel right",s.MouseWheelRight,d.MouseWheelRight);
-}
-
-extern "C" int mpc_mouse(int action, int flags) {
-    auto& s = AfxGetAppSettings();
-    if (action == 0) return s.bMouseEasyMove;
-    if (action == MOUSE_CLICK_RIGHT) return s.nMouseRightClick ? s.nMouseRightClick : ID_MENU_PLAYER_LONG;
-    if (action == MOUSE_CLICK_LEFT && !s.bMouseLeftClickOpenRecent && (flags & 0x10000)) return 0;
-    return AssignedMouseToCmd(action,flags);
 }

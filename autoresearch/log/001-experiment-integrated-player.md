@@ -305,6 +305,14 @@ The default player passed all 96 mouse-down state checks. At 60 fps with silent 
 
 Formatting, 118 workspace tests, 41 overlapping native-feature tests, the eight-area evaluation and 14 installer tests passed. The embedded license check verified 740 entries. The installer test build rendered four states on the secondary display, extracted to temporary locations, exercised both shortcut choices and cancelled cleanly. Both installer builds verified the same manifest. The portable and setup payloads, x64 import lists, Windows version resources and checksum files passed the release checks. No clean-machine test was run.
 
+### Mouse assignments and subtitle track selection after 0.1.2
+
+The same temporary profile and 44 mouse assertions passed in stock MPC-BE 1.9.3 and failed 16 times in MPC-REDUX 0.1.2. The released player ran middle and side button commands on press. GPUI also normalizes Shift plus vertical scrolling into horizontal scrolling. The Windows host now preserves the original axis and button flags during GPUI hit testing, and the player dispatches middle and side commands on release. The left button still changes playback on press.
+
+On the secondary display the rebuilt player passed all 44 checks, including Ctrl, Shift, combined modifiers and right-button chords on both axes. An unassigned right-button tilt left the idle player ready to switch view presets with the wheel. With three embedded captions, Shift plus wheel up selected the previous track and S selected the next. All 30 source and fullscreen image pairs matched stock across EVR Custom Presenter and MPC Video Renderer. Reproduce with `scripts/check-hotkeys.py --reference .cache/baseline.exe --case mouse --case idle` and the mouse case in `scripts/compare-subtitles.py`. These tests send Windows messages directly to the test windows.
+
+The default presenter passed 96 synchronous mouse-down checks. All 16 fullscreen pause and resume pairs met the one-frame limit at 60 fps with silent audio. Visible resume took 2.95–15.14 ms (median 10.64 ms), with both resumed frames sequential in every pair. The separate two-second continuous capture missed one frame number. Formatting, 118 workspace tests, 41 overlapping native-feature tests, native compilation and all eight evaluation areas passed.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

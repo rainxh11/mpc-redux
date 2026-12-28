@@ -503,7 +503,40 @@ extern "C" void mpc_minimize_window(HWND hwnd) {
     if (!prevent_minimize()) ShowWindowAsync(hwnd, SW_MINIMIZE);
 }
 
+// GPUI hit-tests controls, but translates Shift+wheel to horizontal scrolling.
+// Keep the original axis and chord for the duration of that input callback.
+struct MouseMessage {
+    UINT message;
+    WPARAM buttons;
+};
+static MouseMessage mouseInput{};
+
+extern "C" int mpc_mouse(int action, int flags) {
+    auto& s = AfxGetAppSettings();
+    if (action == 0) return s.bMouseEasyMove;
+    if (action == MOUSE_CLICK_RIGHT) return s.nMouseRightClick ? s.nMouseRightClick : ID_MENU_PLAYER_LONG;
+    if (action == MOUSE_CLICK_LEFT && !s.bMouseLeftClickOpenRecent && (flags & 0x10000)) return 0;
+    if (mouseInput.message) {
+        flags = GET_KEYSTATE_WPARAM(mouseInput.buttons);
+        if (mouseInput.message == WM_MOUSEWHEEL || mouseInput.message == WM_MOUSEHWHEEL) {
+            const short delta = GET_WHEEL_DELTA_WPARAM(mouseInput.buttons);
+            if (!delta) return 0;
+            action = mouseInput.message == WM_MOUSEWHEEL
+                ? (delta > 0 ? MOUSE_WHEEL_UP : MOUSE_WHEEL_DOWN)
+                : (delta < 0 ? MOUSE_WHEEL_LEFT : MOUSE_WHEEL_RIGHT);
+        }
+    }
+    return AssignedMouseToCmd(action, flags);
+}
+
 static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL || msg == WM_MBUTTONUP || msg == WM_XBUTTONUP) {
+        const auto previous = mouseInput;
+        mouseInput = {msg, w};
+        const auto result = DefSubclassProc(hwnd, msg, w, l);
+        mouseInput = previous;
+        return result;
+    }
     if (msg == WM_ACTIVATEAPP) {
         activatingThread = static_cast<DWORD>(l);
         activationDeadline = !w && wasFullscreen ? GetTickCount64() + 200 : 0;

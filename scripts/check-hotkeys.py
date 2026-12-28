@@ -1,4 +1,4 @@
-"""Compare MPC-BE and MPC-REDUX keyboard and media-command behavior on Windows.
+"""Compare MPC-BE and MPC-REDUX keyboard, mouse and media commands on Windows.
 
 The test copies each player into a temporary profile. Input messages only go
 to that process. A silent fixture and localhost status page expose playback
@@ -31,15 +31,27 @@ def check_idle(folder, binary):
     shutil.copy2(binary, exe)
     exe.with_suffix(".ini").write_text(
         f"; MPC-BE\n[Settings]\n{display_settings()}KeepHistory=0\nHideCaptionMenu=0\n"
-        "UseFlybar=1\nUseFlybarOnTop=1\n", encoding="utf-16")
+        "UseFlybar=1\nUseFlybarOnTop=1\n[Mouse]\nWheelUp=827;0;0;0\nWheelDown=829;0;0;0\n"
+        "WheelLeft=0;0;0;0\n", encoding="utf-16")
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
     proc = subprocess.Popen([exe, "/new"], cwd=folder, env=env)
     try:
         ui = wait_for(lambda: next((h for h, c, t in windows(proc.pid)
                                      if c == "Zed::Window" and t == "MPC-REDUX"), None))
-        for key, flybar in [("", False), ("1", True), ("3", False), ("2", True), ("3", False)]:
+        for key, flybar in [("", False), ("1", True), ("3", False), ("2", True), ("3", False),
+                            ("wheel-up", True), ("wheel-down", False)]:
             check_display(ui)
-            if key:
+            if key.startswith("wheel"):
+                client, screen = mouse_points(ui)
+                if key == "wheel-up":
+                    # An unassigned right+tilt must not leave the menu open.
+                    USER.SendMessageW(ui, 0x204, 2, client)
+                    USER.SendMessageW(ui, 0x20e, ((-120 & 0xffff) << 16) | 2, screen)
+                    USER.SendMessageW(ui, 0x205, 0, client)
+                    time.sleep(.2)
+                delta = 120 if key == "wheel-up" else -120
+                USER.SendMessageW(ui, 0x20a, (delta & 0xffff) << 16, screen)
+            elif key:
                 USER.PostMessageW(ui, 0x100, ord(key), 1)
                 USER.PostMessageW(ui, 0x101, ord(key), 0xc0000001)
             time.sleep(.45)
@@ -47,11 +59,64 @@ def check_idle(folder, binary):
             assert ("Lock Flybar" in names) == flybar and names.count("Close") == 1, (key, names)
         USER.PostMessageW(ui, 16, 0, 0)
         assert proc.wait(15) == 0
-        print("Idle player followed Minimal, Compact and Normal hotkeys with one set of window controls")
+        print("Idle player followed Minimal, Compact and Normal hotkeys and custom wheel bindings")
     finally:
         if proc.poll() is None:
             proc.terminate()
             proc.wait()
+
+
+def mouse_points(ui):
+    width, height = dimensions(ui)
+    pt = wintypes.POINT(width // 2, height // 2)
+    client = pt.x | (pt.y << 16)
+    assert USER.ClientToScreen(ui, ctypes.byref(pt))
+    return client, (pt.x & 0xffff) | ((pt.y & 0xffff) << 16)
+
+
+def check_mouse(ui, state):
+    # MK_* in each message describes the gesture without touching the
+    # desktop keyboard or moving the user's pointer.
+    client, screen = mouse_points(ui)
+    failures = []
+    checks = 0
+
+    def expect(label, expected):
+        nonlocal checks
+        checks += 1
+        actual = state()
+        if actual != (expected, 1):
+            failures.append((label, expected, actual))
+
+    for name, down, button, extra in (("middle", 0x207, 16, 0),
+                                       ("back", 0x20b, 32, 1 << 16),
+                                       ("forward", 0x20b, 64, 2 << 16)):
+        for flags, expected in ((0, 1), (8, 2), (4, 1), (2, 2)):
+            label = f"{name} flags={flags}"
+            if flags == 2:
+                USER.SendMessageW(ui, 0x204, 2, client)
+            USER.SendMessageW(ui, down, extra | flags | button, client)
+            expect(label + " down", 3 - expected)
+            USER.SendMessageW(ui, down + 1, extra | flags, client)
+            if flags == 2:
+                USER.SendMessageW(ui, 0x205, 0, client)
+            expect(label + " up", expected)
+    for axis in (0x20a, 0x20e):
+        for flags in (0, 4, 8, 12, 2):
+            # Wheel left and wheel up share assignments. Shift and right
+            # invert each pair. MPC-BE gives Ctrl precedence over Shift.
+            first = 120 if axis == 0x20a else -120
+            if flags in (4, 2):
+                first = -first
+            if flags == 2:
+                USER.SendMessageW(ui, 0x204, 2, client)
+            for delta, expected in ((first, 1), (-first, 2)):
+                USER.SendMessageW(ui, axis, ((delta & 0xffff) << 16) | flags, screen)
+                expect(f"wheel {axis:#x} delta={delta} flags={flags}", expected)
+            if flags == 2:
+                USER.SendMessageW(ui, 0x205, 0, client)
+    assert not failures, failures
+    print(f"{checks} mouse checks passed for middle, back, forward and both wheel axes")
 
 
 def check(folder, binary, clip, redux, case):
@@ -68,6 +133,10 @@ def check(folder, binary, clip, redux, case):
                 'CommandMod1=888 3 0 "" 5 0 27 0\n'
                 'CommandMod2=909 3 0 "" 5 0 27 0\n'
                 'CommandMod3=890 3 e5 "" 5 0 0 0\n') if case == "custom" else ""
+    if case == "mouse":
+        commands = ("[Mouse]\nButtonMiddle=888;887;888;887\nButtonX1=888;887;888;887\n"
+                    "ButtonX2=888;887;888;887\nWheelUp=888;888;887;887\nWheelDown=887;887;888;888\n"
+                    "WheelLeft=888;888;887;887\nWheelRight=887;887;888;888\n")
     if case in MANUAL:
         # Use an unmodified accelerator to exercise the Ctrl+C command
         # without sending modifiers to the desktop.
@@ -281,7 +350,9 @@ def check(folder, binary, clip, redux, case):
                 assert dimensions(ui)[0] > normal[0], "Held Enter toggled fullscreen twice"
             key(27)
             time.sleep(.6)
-        if case == "custom":
+        if case == "mouse":
+            check_mouse(ui, state)
+        elif case == "custom":
             assert dimensions(ui)[0] > normal[0] and state() == (2, 1), "Ctrl+Escape lost its reservation"
             if redux:
                 key(13)
@@ -372,7 +443,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, help="Also run against a stock MPC-BE 1.9.3 executable")
     parser.add_argument("--player", type=Path, default=ROOT / "target/player/MPC-REDUX.exe")
-    cases = ["default", "idle", "custom", "startup", "startup-fullscreen", "minimize", "continue", "tray",
+    cases = ["default", "idle", "custom", "mouse", "startup", "startup-fullscreen", "minimize", "continue", "tray",
              *FINISH, *MANUAL, *FOCUS]
     parser.add_argument("--case", choices=cases, action="append")
     args = parser.parse_args()

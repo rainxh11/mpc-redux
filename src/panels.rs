@@ -1187,20 +1187,30 @@ impl Player {
             | (i32::from(mods.shift) << 2)
             | (i32::from(self.right_button) << 1)
     }
-    pub(super) fn mouse_command(
+    fn end_press(&mut self) {
+        if self.press.take().is_some() && self.services.engine.hold(false, 0) {
+            self.click_restore = None;
+        }
+    }
+    fn mouse_command(
         &mut self,
         action: i32,
         mods: Modifiers,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A wheel or auxiliary button gesture consumes the pending right
+        // click even if its chord is unassigned in the current profile.
+        self.right_menu = false;
+        if self.state.load == 1 && action != 4 {
+            return;
+        }
         let mut flags = self.mouse_flags(mods);
         if self.state.load != 2 {
             flags |= 0x10000;
         }
         let command = self.services.engine.mouse(action, flags);
         if command != 0 {
-            self.right_menu = false;
             self.native_command(command, w, cx);
         }
     }
@@ -1399,10 +1409,7 @@ impl Render for Player {
                     && ((e.position.x - start.x).abs() > px(5.)
                         || (e.position.y - start.y).abs() > px(5.))
                 {
-                    p.press = None;
-                    if p.services.engine.hold(false, 0) {
-                        p.click_restore = None;
-                    }
+                    p.end_press();
                     if !w.is_fullscreen()
                         && p.services.engine.mouse(0, 0) != 0
                         && e.pressed_button == Some(MouseButton::Left)
@@ -1425,6 +1432,7 @@ impl Render for Player {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|p, _, _, _| {
+                    p.end_press();
                     p.right_button = true;
                     p.right_menu = true;
                 }),
@@ -1438,27 +1446,34 @@ impl Render for Player {
                     }
                 }),
             )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|p, _, _, _| {
-                    if p.press.take().is_some() && p.services.engine.hold(false, 0) {
-                        p.click_restore = None;
-                    }
-                }),
-            );
+            .on_mouse_up(MouseButton::Left, cx.listener(|p, _, _, _| p.end_press()))
+            .on_scroll(cx.listener(|p, e: &ScrollEvent, w, cx| {
+                if p.panel != Panel::None {
+                    return;
+                }
+                p.end_press();
+                let d = e.delta.pixel_delta(px(16.));
+                if d.x.abs() > d.y.abs() {
+                    p.mouse_command(if d.x > px(0.) { 9 } else { 10 }, e.modifiers, w, cx)
+                } else if d.y != px(0.) {
+                    p.mouse_command(if d.y > px(0.) { 7 } else { 8 }, e.modifiers, w, cx)
+                }
+            }));
         for (button, action) in [
             (MouseButton::Middle, 3),
             (MouseButton::Navigate(NavigationDirection::Back), 5),
             (MouseButton::Navigate(NavigationDirection::Forward), 6),
         ] {
-            root = root.on_mouse_down(
-                button,
-                cx.listener(move |p, e: &MouseDownEvent, w, cx| {
-                    if p.panel == Panel::None {
-                        p.mouse_command(action, e.modifiers, w, cx)
-                    }
-                }),
-            );
+            root = root
+                .on_mouse_down(button, cx.listener(|p, _, _, _| p.end_press()))
+                .on_mouse_up(
+                    button,
+                    cx.listener(move |p, e: &MouseUpEvent, w, cx| {
+                        if p.panel == Panel::None {
+                            p.mouse_command(action, e.modifiers, w, cx)
+                        }
+                    }),
+                );
         }
         if !loaded {
             root = root.child(self.empty(&t, w, cx).on_mouse_down(
@@ -1513,15 +1528,7 @@ impl Render for Player {
                             }
                             p.services.engine.hold(true, flags);
                         }),
-                    )
-                    .on_scroll(cx.listener(|p, e: &ScrollEvent, w, cx| {
-                        let d = e.delta.pixel_delta(px(16.));
-                        if d.x.abs() > d.y.abs() {
-                            p.mouse_command(if d.x > px(0.) { 9 } else { 10 }, e.modifiers, w, cx)
-                        } else if d.y != px(0.) {
-                            p.mouse_command(if d.y > px(0.) { 7 } else { 8 }, e.modifiers, w, cx)
-                        }
-                    })),
+                    ),
             );
         }
         if loaded && self.state.control_bars & 12 != 0 && self.panel == Panel::None {

@@ -5,6 +5,8 @@ Run against the same Windows monitor and renderer. No desktop capture or system
 key presses are involved. Every command targets one of our own child processes.
 """
 import argparse
+import ctypes
+from ctypes import wintypes
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from hashlib import sha256
@@ -244,7 +246,12 @@ def capture(folder, binary, media, redux, profile="", commands=None, extra=(), *
         fullscreen = dimensions(ui)
         for name, action, vk in commands or [("active", 0, 0), ("off", 956, ord("W")), ("restored", 956, ord("W"))]:
             if action:
-                if redux and vk:
+                if vk == "shift-wheel-up":
+                    center = wintypes.POINT(fullscreen[0] // 2, fullscreen[1] // 2)
+                    assert USER.ClientToScreen(ui, ctypes.byref(center))
+                    point = (center.x & 0xffff) | ((center.y & 0xffff) << 16)
+                    USER.SendMessageW(ui, 0x20a, (120 << 16) | 4, point)
+                elif redux and vk:
                     key(vk)
                 else:
                     command(action)
@@ -334,6 +341,29 @@ def check_selection(root, reference, player, media, renderer):
     assert pixels(root / "timed/reference/active.png") != pixels(root / "bitmap/reference/embedded.png")
 
 
+def check_mouse_selection(root, reference, player, media, renderer):
+    # With three distinct captions, going forward instead of backward cannot
+    # accidentally return the same image. Check both wraparound and reversal.
+    tracks = root / "tracks.mkv"
+    additional = []
+    for label in ("Second", "Third"):
+        text = root / f"{label}.srt"
+        text.write_text(f"1\n00:00:00,000 --> 00:00:58,000\n{label} track\n", encoding="ascii")
+        additional.extend(["-i", str(text)])
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(media), *additional, "-map", "0",
+                    "-map", "1:s", "-map", "2:s", "-c", "copy", str(tracks)], check=True)
+    compare(root / "mouse", reference, player, tracks, "[Mouse]\nWheelUp=0;0;955;0",
+            [("active", 0, 0), ("previous", 955, "shift-wheel-up"), ("back", 954, ord("S")),
+             ("next", 954, ord("S")), ("reversed", 955, "shift-wheel-up"),
+             ("off", 956, ord("W")), ("restored", 956, ord("W"))], renderer=renderer)
+    source = root / "mouse/reference"
+    for suffix in ("", "-source"):
+        def image(name):
+            return pixels(source / f"{name}{suffix}.png")
+        assert len({image(key) for key in ("active", "previous", "next", "off")}) == 4
+        assert image("active") == image("back") == image("reversed")
+
+
 def verify_editor(root, player, media, renderer):
     sidecar = media.with_suffix(".srt")
     data = ("1\n00:00:10,000 --> 00:00:17,000\nFirst anchor\n\n"
@@ -382,6 +412,7 @@ def main():
         verify_editor(root, args.player, media, renderer)
         if args.editor_only:
             return
+        check_mouse_selection(root, args.reference, args.player, media, renderer)
         placement = [("active", 0, 0), ("up", 1100, 0), ("left", 1102, 0),
                      ("reset", 1104, 0), ("larger", 1108, 0), ("smaller", 1107, 0),
                      ("off", 956, ord("W")), ("restored", 956, ord("W"))]
