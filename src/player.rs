@@ -77,6 +77,9 @@ enum Panel {
     VideoFrame,
     AspectRatio,
     PanScan,
+    View,
+    WindowSize,
+    OnTop,
     Repeat,
     Presets,
     Short,
@@ -242,6 +245,7 @@ enum Command {
     AfterPlayback(u32),
     Playback(u32),
     Frame(u32),
+    View(u32),
     Repeat(u32),
     Disc(u32),
     ActiveFilters(Option<usize>),
@@ -265,6 +269,7 @@ struct Player {
     playback: PlaybackMenu,
     framing: VideoFraming,
     frame_back: Panel,
+    view_back: Panel,
     state: State,
     logo: Option<std::sync::Arc<RenderImage>>,
     source: String,
@@ -336,6 +341,7 @@ impl Player {
             playback: PlaybackMenu::default(),
             framing: VideoFraming::default(),
             frame_back: Panel::More,
+            view_back: Panel::More,
             state: State::default(),
             logo: None,
             source: String::new(),
@@ -994,6 +1000,9 @@ impl Player {
             self.playback_back = self.panel;
             self.playback = self.services.engine.playback_menu();
         }
+        if panel == Panel::View && matches!(self.panel, Panel::More | Panel::Short) {
+            self.view_back = self.panel;
+        }
         if panel.framing() {
             let Some(frame) = self.services.engine.video_framing() else {
                 self.show(Panel::None, w, cx);
@@ -1417,6 +1426,14 @@ impl Player {
             }
             Command::Help => command_help::open(self.services.prefs.clone(), w, cx),
             Command::AfterPlayback(id) => self.services.engine.command(id),
+            Command::View(id) => {
+                // Window zoom targets GPUI and exits fullscreen first. Keep the
+                // menu and keyboard paths together, including native topmost toggles.
+                self.native_command(id as i32, w, cx);
+                if matches!(id, 817..=822 | 827..=829 | 883..=886) {
+                    self.refresh(false, cx);
+                }
+            }
             Command::Frame(id) => {
                 let engine = &self.services.engine;
                 if let Some(before) = engine.video_framing()

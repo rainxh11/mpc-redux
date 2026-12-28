@@ -359,6 +359,12 @@ The existing default frame setting and preset editor left the current video with
 
 The x64 player linked and the binary contained the names and path data of all nine new SVGs. The workspace passed 120 tests, the native-feature suite passed 60 with overlapping coverage, and the eight evaluation areas passed. FFprobe verified the 640 × 360 pattern fixture. Live selection, 4:3 persistence and displayed-frame comparisons after zoom and reset remain pending a connected secondary display for scripts/check-video-frame.py.
 
+### Window menu and layout controls
+
+The Window submenu exposes the four topmost modes, five control bar switches, caption cycle and three view presets. During video playback it also offers the four zoom commands. Window zoom uses the GPUI host, including fullscreen exit. The remaining choices use MPC-BE’s command handlers and saved state. The playback and video checks now read the UTF-8 profile that the player writes at shutdown.
+
+The combined x64 build includes the new menu labels and nine SVG paths. The workspace passed 120 tests, the native-feature suite passed 63 with overlapping coverage and all eight evaluation areas passed. The live check in scripts/check-video-frame.py also covers topmost state, 200% physical client dimensions and saved Compact layout. The test modules loaded successfully, but Windows still enumerated only the primary monitor.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

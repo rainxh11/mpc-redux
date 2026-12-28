@@ -1,4 +1,4 @@
-"""Exercise Video frame controls on a secondary monitor with a disposable profile.
+"""Exercise Window and Video frame controls on a secondary monitor with a disposable profile.
 
 Windows only; requires ffmpeg, a built player and a connected secondary display.
 All input is posted to the test player's own windows. Displayed-image captures
@@ -40,7 +40,7 @@ def run(folder, clip):
         f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}"
         "KeepHistory=0\nShowOSD=0\nWindowModeStartup=2\nSpecifiedWindowSize=1152;864\n"
         f"SnapShotPath={folder}\\\nSnapShotExt=.png\n"
-        "KeepAspectRatio=1\nAspectRatioX=0\nAspectRatioY=0\n"
+        "KeepAspectRatio=1\nAspectRatioX=0\nAspectRatioY=0\nOnTop=0\n"
         "[Video]\nVideoRenderer=5\n", encoding="utf-16")
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
     proc = subprocess.Popen([str(exe), "/new", str(clip)], cwd=folder, env=env)
@@ -90,10 +90,20 @@ def run(folder, clip):
                 time.sleep(.15)
             raise AssertionError(f"Could not bring {name!r} into view")
 
-        def panel():
+        def open_menu(name):
             key(0x5d)  # Apps key opens Player / More.
-            wait_for(lambda: lookup("Video frame"))
-            row("Video frame")
+            wait_for(lambda: lookup(name))
+            row(name)
+
+        def window_command(group, command):
+            open_menu("Window")
+            wait_for(lambda: lookup(group))
+            row(group)
+            wait_for(lambda: lookup(command))
+            row(command)
+
+        def panel():
+            open_menu("Video frame")
             wait_for(lambda: lookup("Aspect ratio"))
 
         def capture(name):
@@ -116,6 +126,13 @@ def run(folder, clip):
 
         # Allow the graph to start before opening the framing controls.
         time.sleep(2)
+        window_command("Always on top", "Always")
+        wait_for(lambda: USER.GetWindowLongW(ui, -20) & 8)
+        window_command("Always on top", "Never")
+        wait_for(lambda: not (USER.GetWindowLongW(ui, -20) & 8))
+        window_command("Window size", "200%")
+        wait_for(lambda: dimensions(ui) == (1280, 720))
+        check_display(ui, frame)
         panel()
         row("Aspect ratio")
         wait_for(lambda: lookup("4:3"))
@@ -139,10 +156,16 @@ def run(folder, clip):
         reset = capture("reset")
         restored = sum(abs(a - b) for a, b in zip(before, reset)) / len(before)
         assert restored < changed * .5, (changed, restored)
+        key(0x1b)
+        wait_for(lambda: not lookup("Reset pan and scan"))
+        open_menu("Window")
+        wait_for(lambda: lookup("Always on top"))
+        row("Compact")
+        time.sleep(.5)
         USER.PostMessageW(ui, 16, 0, 0)
         assert proc.wait(15) == 0
-        settings = ini.read_text(encoding="utf-16")
-        for setting in ("AspectRatioX=4", "AspectRatioY=3"):
+        settings = ini.read_text(encoding="utf-8-sig")
+        for setting in ("AspectRatioX=4", "AspectRatioY=3", "ControlState=3", "HideCaptionMenu=2"):
             assert re.search(rf"(?m)^{setting}\s*$", settings), setting
         print(f"4:3 persisted; displayed pan/scan changed {changed:.2f}, reset difference {restored:.2f}")
     finally:

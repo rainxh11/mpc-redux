@@ -2,6 +2,9 @@ use super::*;
 use mpc_typography::{Type, Typeset};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
 
+#[path = "view_menu.rs"]
+mod view_menu;
+
 fn shortcut_hint(keys: &[prefs::Shortcut], id: &str) -> String {
     let Some(binding) = keys.iter().find(|s| s.id == id) else {
         return String::new();
@@ -460,6 +463,7 @@ impl Player {
         let mut rows: Vec<MenuRow> = vec![];
         let captions = self.panel == Panel::Captions;
         let framing = self.panel.framing();
+        let window_menu = matches!(self.panel, Panel::View | Panel::WindowSize | Panel::OnTop);
         let chooser = captions
             || matches!(
                 self.panel,
@@ -596,6 +600,14 @@ impl Player {
                     Panel::AspectRatio => "Aspect ratio",
                     Panel::PanScan => "Pan and scan",
                     _ => "Video frame",
+                }
+            }
+            Panel::View | Panel::WindowSize | Panel::OnTop => {
+                rows = view_menu::rows(self.panel, &self.state, self.view_back, keys);
+                match self.panel {
+                    Panel::WindowSize => "Window size",
+                    Panel::OnTop => "Always on top",
+                    _ => "Window",
                 }
             }
             Panel::AfterPlayback => {
@@ -768,6 +780,12 @@ impl Player {
                 rows.extend(playback_entry(&self.state));
                 rows.extend(repeat_entry(&self.state));
                 rows.extend(frame_entry(&self.state));
+                rows.push((
+                    "window",
+                    "Window".into(),
+                    String::new(),
+                    Command::Show(Panel::View),
+                ));
                 let (image, label, target) = if archive && !self.entries.is_empty() {
                     ("folder", "Archive videos", Panel::Files)
                 } else {
@@ -1064,6 +1082,9 @@ impl Player {
                     Panel::VideoFrame => "video-frame",
                     Panel::AspectRatio => "aspect-ratio",
                     Panel::PanScan => "pan-scan",
+                    Panel::View => "window-controls",
+                    Panel::WindowSize => "window-size",
+                    Panel::OnTop => "always-on-top",
                     Panel::Export => "export",
                     _ => "choices",
                 }
@@ -1096,6 +1117,8 @@ impl Player {
                 Command::Frame(844) => Some("Display"),
                 Command::Frame(862) => Some("Size"),
                 Command::Frame(876) => Some("Position"),
+                Command::View(817) => Some("Visible controls"),
+                Command::View(827) => Some("Layout presets"),
                 _ => headings
                     .iter()
                     .find(|(start, _)| *start == index)
@@ -1111,18 +1134,20 @@ impl Player {
                         .typeset(Type::Help)
                         .text_color(rgb(t.muted))
                         .id(("choice-heading", index))
-                        .when(self.panel == Panel::Playback || framing, |label| {
-                            label.role(Role::Label).aria_label(heading)
-                        })
+                        .when(
+                            self.panel == Panel::Playback || framing || window_menu,
+                            |label| label.role(Role::Label).aria_label(heading),
+                        )
                         .child(heading),
                 );
             }
-            let frame_state = match &cmd {
+            let choice_state = match &cmd {
                 Command::Frame(id) => frame_choice(self.framing, *id),
+                Command::View(id) => view_menu::choice(&self.state, *id),
                 _ => None,
             };
             let current = selected_row == Some(index)
-                || frame_state.is_some_and(|(_, selected)| selected)
+                || choice_state.is_some_and(|(_, selected)| selected)
                 || match &cmd {
                     Command::PlayItem(id) => *id == self.state.playlist_id,
                     Command::Video(id) => self.selected.is_some_and(|(active, _)| active == *id),
@@ -1139,11 +1164,16 @@ impl Player {
             };
             let video_choice = video_start.is_some_and(|start| index >= start);
             let submenu = framing
+                || window_menu
                 || self.panel == Panel::Repeat
                 || matches!(
                     cmd,
                     Command::Show(
-                        Panel::Repeat | Panel::Playback | Panel::Disc | Panel::VideoFrame
+                        Panel::Repeat
+                            | Panel::Playback
+                            | Panel::Disc
+                            | Panel::VideoFrame
+                            | Panel::View
                     )
                 );
             let interactive = playlist || chooser || submenu;
@@ -1164,7 +1194,7 @@ impl Player {
                                 row.role(Role::CheckBox)
                                     .aria_toggled(self.playback.repeat_forever.into())
                             })
-                            .when_some(frame_state, |row, (role, selected)| {
+                            .when_some(choice_state, |row, (role, selected)| {
                                 row.role(role).aria_toggled(selected.into())
                             })
                             .aria_label(if info.is_empty() {
@@ -1198,7 +1228,11 @@ impl Player {
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .child(icon(
-                        if framing && current { "check" } else { img },
+                        if choice_state.is_some() && current {
+                            "check"
+                        } else {
+                            img
+                        },
                         t.accent,
                         18.,
                     ))

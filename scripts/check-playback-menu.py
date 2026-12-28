@@ -156,7 +156,7 @@ def run(folder, clip):
         action("Repeat forever")
         USER.PostMessageW(ui, 16, 0, 0)
         assert proc.wait(15) == 0
-        settings = exe.with_suffix(".ini").read_text(encoding="utf-16")
+        settings = exe.with_suffix(".ini").read_text(encoding="utf-8-sig")
         assert re.search(r"(?m)^Loop=1$", settings), "Repeat forever did not persist"
     finally:
         if proc.poll() is None:
