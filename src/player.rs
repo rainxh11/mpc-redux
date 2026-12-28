@@ -2134,6 +2134,9 @@ pub extern "C" fn canopy_run() -> i32 {
         }
     }));
     std::panic::catch_unwind(|| {
+        if std::env::var_os("MPC_REDUX_REPORT_ONLY").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            return Backend::report_only();
+        }
         let status = Rc::new(std::cell::Cell::new(1));
         let result = status.clone();
         let app = gpui_platform::application().with_assets(Assets);

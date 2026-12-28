@@ -723,14 +723,34 @@ impl Backend {
             unsafe { mpc_attach(hwnd) } != 0,
             "Cannot attach keyboard input"
         );
+        Ok(Self::from_window(hwnd))
+    }
+    fn from_window(hwnd: *mut c_void) -> Self {
         let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
             .join("MPC-REDUX/downloads.json");
-        Ok(Self(
+        Self(
             hwnd,
             crate::settings::Downloads::load(&path).into(),
             path,
             Default::default(),
-        ))
+        )
+    }
+    // The native frame and profile already exist at CMPlayerCApp::Run.
+    // Read the same expanded snapshot as Settings without a GPUI window.
+    pub fn report_only() -> i32 {
+        let frame = unsafe { mpc_frame_hwnd() };
+        if frame.is_null() {
+            return 1;
+        }
+        let backend = Self::from_window(frame);
+        let snapshot = backend.settings(true);
+        i32::from(
+            snapshot.shortcuts.is_empty()
+                || snapshot
+                    .options
+                    .iter()
+                    .any(|option| option.id == "catalog.retry"),
+        )
     }
     pub fn downloads(&self) -> crate::settings::Downloads {
         self.1.borrow().clone()

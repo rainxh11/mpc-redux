@@ -425,6 +425,12 @@ MPC-BE’s Alt+G command previously opened the settings chapter list in the port
 
 The x64 player linked successfully. All 120 workspace tests, 112 overlapping offline native tests, the live updater check, eight evaluation areas and embedded license and icon checks passed. The MSVC adapter fixture checked dispatch offsets, changes of source and title, changes below millisecond precision, DVD restrictions, sparse channel numbers and live chapter lookup. The Python fixture verified chapters at 0, 30 and 60 seconds. These tests use simulated providers or inspect the media file. Windows still reported only the primary display, so interactive navigation and actual disc and tuner changes remain unverified.
 
+### Linked settings and accelerator tables
+
+The player can now run the existing expanded settings reports before starting GPUI. The check launches an isolated copy with a temporary INI and no media. Its table matched all 192 original keyboard and media assignments with the requested change from Alt+Enter to Enter. An imported profile attempted to reuse both Enter shortcuts, assigned Ctrl+Shift+Numpad Add and a media button to Jump to, and preserved Ctrl+Enter. The player reserved plain Enter, removed conflicting assignments and produced identical binding reports after saving and reopening that profile.
+
+The linked snapshot contained 1,266 settings rows on this machine. The check mapped all 14 fields applied by PPageMisc to the Advanced group, 16 subtitle and rendering fields, 28 style controls and 17 encoding choices including system default. These checks verify loaded descriptors and command assignments. They do not exercise interaction, rendered subtitles or actual hardware key delivery.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

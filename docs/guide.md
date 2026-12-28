@@ -125,6 +125,7 @@ To run the startup, dialog, smoke, appearance, picker, torrent, hotkey, GPU, cli
 cargo test --workspace --locked --lib --tests
 cargo test --locked -p canopy --features native --lib
 cargo check --locked -p canopy --features native
+python -B scripts/check-linked-settings.py
 python scripts/verify-icons.py
 python scripts/check-taskbar.py --renderer evr-cp
 python scripts/check-taskbar.py --renderer mpcvr
@@ -148,6 +149,8 @@ python -B scripts/check-playlist-edit.py
 python -B scripts/check-track-controls.py
 python -B scripts/check-click-latency.py
 ```
+
+The linked settings check runs a temporary copy of the built player with an isolated INI profile. It reads the native settings and shortcut tables before GPUI opens a window. It compares the default keyboard and media bindings, Advanced fields, subtitle style controls and encoding choices with MPC-BE 1.9.3. It then imports custom bindings and verifies the table again after the player saves and reopens the profile.
 
 The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes every built-in extension under a temporary registry key, leaving Windows file associations unchanged. Set `$env:MPC_TEST_SECONDARY='1'` before running `smoke.py` to launch and verify the test windows on the secondary monitor.
 
