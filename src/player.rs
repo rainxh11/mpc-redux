@@ -939,6 +939,15 @@ impl Player {
                     self.start(&url, entry.name.clone());
                 }
             }
+            Event::CheckingCache { id, checked, total }
+                if self.selected.is_some_and(|(selected, _)| selected == id) =>
+            {
+                self.transfer = format!(
+                    "Checking cache   {} / {}",
+                    media::size_label(checked),
+                    media::size_label(total)
+                );
+            }
             Event::Progress {
                 id,
                 downloaded,

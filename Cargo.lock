@@ -4086,6 +4086,7 @@ dependencies = [
  "axum",
  "futures-util",
  "librqbit",
+ "librqbit-sha1-wrapper",
  "rand 0.9.5",
  "reqwest",
  "tempfile",

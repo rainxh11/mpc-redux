@@ -3,6 +3,7 @@ mod archive_buffer;
 mod archive_reader;
 mod http;
 mod torrent_cache;
+mod torrent_reader;
 mod torrent_subtitles;
 pub use torrent_cache::{DEFAULT_KEEP_HOURS, TorrentOptions};
 mod vobsub_rar;
@@ -27,12 +28,8 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncSeekExt},
-    sync::mpsc as async_mpsc,
-    task::JoinHandle,
-};
-use tokio_util::io::ReaderStream;
+use tokio::{sync::mpsc as async_mpsc, task::JoinHandle};
+use torrent_reader::TorrentReader;
 
 #[derive(Debug)]
 pub enum Request {
@@ -117,6 +114,11 @@ pub enum Event {
         id: usize,
         spans: Vec<Span>,
     },
+    CheckingCache {
+        id: usize,
+        checked: u64,
+        total: u64,
+    },
     SubtitleReady {
         id: usize,
         path: PathBuf,
@@ -173,6 +175,7 @@ impl Events {
             Event::PlaybackReady { .. }
             | Event::Buffered { .. }
             | Event::VerifiedSpans { .. }
+            | Event::CheckingCache { .. }
             | Event::Progress { .. } => Some(Revision::Playback(self.playback_revision)),
             _ => None,
         };
@@ -397,6 +400,25 @@ fn magnet_input(source: &str) -> anyhow::Result<(String, Vec<SocketAddr>)> {
 }
 
 async fn open(source: String, options: TorrentOptions) -> anyhow::Result<Active> {
+    open_with_session(
+        source,
+        options,
+        librqbit::SessionOptions {
+            dht: Some(librqbit::DhtSessionConfig {
+                persistence: None,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+async fn open_with_session(
+    source: String,
+    options: TorrentOptions,
+    session_options: librqbit::SessionOptions,
+) -> anyhow::Result<Active> {
     let source = if let Some((scheme, tail)) = source.split_once(':')
         && matches!(
             scheme.to_ascii_lowercase().as_str(),
@@ -459,13 +481,7 @@ async fn open(source: String, options: TorrentOptions) -> anyhow::Result<Active>
     let session = Session::new_with_opts(
         // Keep peer-provided filenames outside the completed caption cache.
         dir.path().join("data"),
-        librqbit::SessionOptions {
-            dht: Some(librqbit::DhtSessionConfig {
-                persistence: None,
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
+        session_options,
     )
     .await?;
     session.ratelimits.set_download_bps(options.rate());
@@ -474,7 +490,8 @@ async fn open(source: String, options: TorrentOptions) -> anyhow::Result<Active>
         .await?
         .into_handle()
         .ok_or_else(|| anyhow::anyhow!("torrent was not added"))?;
-    torrent.wait_until_initialized().await?;
+    // Metadata is ready before rqbit finishes scanning the cache. Let the
+    // chooser and the verified range reader work during that scan.
     // Retain only the raw info dictionary. Never persist private tracker URLs.
     // A matching magnet can now reuse local pieces without fetching metadata.
     let info = torrent.with_metadata(|m| m.info_bytes.clone())?;
@@ -507,10 +524,15 @@ async fn open(source: String, options: TorrentOptions) -> anyhow::Result<Active>
 // MPC-BE probes the first KiB to choose its source filter, then reads in
 // 64 KiB blocks. If the first peer is slower than its HTTP receive timeout,
 // the probe can select a sequential source for the entire playback session.
-async fn prime_video(torrent: Arc<ManagedTorrent>, id: usize, bytes: u64) -> anyhow::Result<()> {
-    let mut reader = torrent.stream(id).await?;
-    let mut prefix = vec![0; bytes.min(64 * 1024) as usize];
-    reader.read_exact(&mut prefix).await?;
+async fn prime_video(reader: &TorrentReader, id: usize, bytes: u64) -> anyhow::Result<()> {
+    let len = bytes.min(64 * 1024);
+    let prefix = reader.range(id, 0, len);
+    tokio::pin!(prefix);
+    let mut read = 0;
+    while let Some(chunk) = prefix.next().await {
+        read += chunk?.len() as u64;
+    }
+    anyhow::ensure!(read == len, "Incomplete video header");
     Ok(())
 }
 
@@ -628,11 +650,26 @@ impl Active {
         events: &Events,
     ) -> anyhow::Result<()> {
         self.cancel_peer_check().await;
-        self.session
-            .update_only_files(&self.torrent, &files)
-            .await?;
-        let (cancel, rx) = tokio::sync::oneshot::channel();
-        let check = recover_peers(self.session.clone(), self.torrent.clone(), files, rx);
+        let (cancel, mut rx) = tokio::sync::oneshot::channel();
+        let session = self.session.clone();
+        let torrent = self.torrent.clone();
+        // rqbit rejects changes to the selected files during its initial
+        // scan. Keep the request loop responsive and cancel stale selections.
+        let defer = torrent_reader::checking(&torrent);
+        if !defer {
+            session.update_only_files(&torrent, &files).await?;
+        }
+        let check = async move {
+            if defer {
+                tokio::select! {
+                    biased;
+                    _ = &mut rx => return Ok(()),
+                    ready = torrent.wait_until_initialized() => ready?,
+                }
+                session.update_only_files(&torrent, &files).await?;
+            }
+            recover_peers(session, torrent, files, rx).await
+        };
         let events = events.clone();
         let task = tokio::spawn(async move {
             if let Err(e) = check.await {
@@ -661,7 +698,8 @@ impl Active {
         let bytes = entry.bytes;
         self.choose_files([id].into(), None, events).await?;
         self.selected_video = Some(id);
-        let (url, server) = start_server(self.torrent.clone(), id, bytes).await?;
+        let reader = TorrentReader::new(self.torrent.clone());
+        let (url, server) = start_server(reader.clone(), id, bytes).await?;
         for task in self.playback_tasks.drain(..) {
             task.abort();
             let _ = task.await;
@@ -673,7 +711,7 @@ impl Active {
         self.playback_tasks.push(tokio::spawn(async move {
             // Keep peer discovery off the request loop so a new selection or
             // cancellation can abort a blocked read, even with no peers.
-            let prefix = prime_video(torrent.clone(), id, bytes);
+            let prefix = prime_video(&reader, id, bytes);
             tokio::pin!(prefix);
             loop {
                 tokio::select! {
@@ -697,6 +735,17 @@ impl Active {
             let mut downloaded = 0;
             let mut previous = None;
             loop {
+                if torrent_reader::checking(&torrent) {
+                    // Bytes checked are not necessarily bytes downloaded.
+                    let stats = torrent.stats();
+                    events.send(Event::CheckingCache {
+                        id,
+                        checked: stats.progress_bytes,
+                        total: stats.total_bytes,
+                    });
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
                 if let Ok((bits, _)) = api.api_dump_haves(torrent.id().into())
                     && let Ok(spans) = torrent.with_metadata(|m| {
                         let f = &m.file_infos[id];
@@ -943,7 +992,7 @@ async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Ev
 
 #[derive(Clone)]
 enum HttpSource {
-    Torrent(Arc<ManagedTorrent>),
+    Torrent(TorrentReader),
     Archive(Arc<archive_buffer::ArchiveBuffer>),
 }
 #[derive(Clone)]
@@ -955,7 +1004,7 @@ struct HttpState {
     stopped: tokio::sync::watch::Receiver<()>,
 }
 async fn start_server(
-    torrent: Arc<ManagedTorrent>,
+    torrent: TorrentReader,
     id: usize,
     len: u64,
 ) -> anyhow::Result<(String, JoinHandle<()>)> {
@@ -1093,26 +1142,115 @@ async fn serve_file(
                 .unwrap();
         }
     };
-    match torrent.stream(s.id).await {
-        Ok(mut file) => {
-            if file.seek(std::io::SeekFrom::Start(start)).await.is_ok() {
-                b.body(Body::from_stream(
-                    ReaderStream::new(file.take(count)).take_until(async move {
-                        let _ = stopped.changed().await;
-                    }),
-                ))
-                .unwrap()
-            } else {
-                Response::builder().status(500).body(Body::empty()).unwrap()
-            }
-        }
-        Err(_) => Response::builder().status(500).body(Body::empty()).unwrap(),
-    }
+    b.body(Body::from_stream(
+        torrent.range(s.id, start, count).take_until(async move {
+            let _ = stopped.changed().await;
+        }),
+    ))
+    .unwrap()
 }
 
 #[cfg(test)]
 mod torrent {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires a disposable, complete MPC_TEST_TORRENT_CACHE copy"]
+    async fn offline_reopen_timing() -> anyhow::Result<()> {
+        let root = PathBuf::from(std::env::var("MPC_TEST_TORRENT_CACHE")?);
+        let metadata = root.join("metadata.torrent");
+        let hash = librqbit::torrent_from_bytes(&std::fs::read(&metadata)?)?.info_hash;
+        assert_eq!(
+            root.file_name().unwrap(),
+            format!("mpc-stream-{}", hash.as_string()).as_str()
+        );
+        assert!(root.join(".mpc-redux-expiry").is_file());
+        let options = TorrentOptions {
+            folder: root.parent().unwrap().into(),
+            keep_hours: u32::MAX,
+            limit_kib: 0,
+        };
+        let source = if std::env::var_os("MPC_TEST_TORRENT_FILE").is_some() {
+            metadata.to_string_lossy().into_owned()
+        } else {
+            format!("magnet:?xt=urn:btih:{}", hash.as_string())
+        };
+        let start = std::time::Instant::now();
+        let mut active = open_with_session(
+            source,
+            options,
+            librqbit::SessionOptions {
+                dht: None,
+                disable_trackers: true,
+                disable_local_service_discovery: true,
+                listen: None,
+                ..Default::default()
+            },
+        )
+        .await?;
+        eprintln!("Opened after {:?}", start.elapsed());
+        let id = active
+            .entries
+            .iter()
+            .find(|e| e.kind == EntryKind::Video)
+            .unwrap()
+            .id;
+        let (tx, rx) = mpsc::channel();
+        active
+            .select(
+                id,
+                &Events {
+                    generation: 0,
+                    subtitle_revision: 0,
+                    playback_revision: 0,
+                    tx,
+                },
+            )
+            .await?;
+        let (_, _, event) =
+            tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(300)))
+                .await??;
+        let Event::PlaybackReady { url, bytes, .. } = event else {
+            panic!("{event:?}")
+        };
+        eprintln!("PlaybackReady after {:?}", start.elapsed());
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(300))
+            .build()?;
+        for offset in [0, bytes - 65536, bytes / 2] {
+            let response = client
+                .get(&url)
+                .header("Range", format!("bytes={offset}-{}", offset + 65535))
+                .send()
+                .await?;
+            assert_eq!(response.status(), 206);
+            let data = response.bytes().await?;
+            eprintln!("Read at {offset} after {:?}", start.elapsed());
+            let path = active.torrent.with_metadata(|m| {
+                active
+                    .torrent
+                    .output_folder()
+                    .join(&m.file_infos[id].relative_filename)
+            })?;
+            let mut file = tokio::fs::File::open(path).await?;
+            file.seek(std::io::SeekFrom::Start(offset)).await?;
+            let mut expected = vec![0; 65536];
+            file.read_exact(&mut expected).await?;
+            assert_eq!(&data[..], expected.as_slice());
+        }
+        active.torrent.wait_until_initialized().await?;
+        eprintln!("Full verification finished after {:?}", start.elapsed());
+        let bits = Api::new(active.session.clone(), None)
+            .api_dump_haves(active.torrent.id().into())?
+            .0;
+        let pieces = active
+            .torrent
+            .with_metadata(|m| m.file_infos[id].piece_range.clone())?;
+        assert!(pieces.into_iter().all(|i| bits[i as usize]));
+        active.close(24).await;
+        Ok(())
+    }
     #[test]
     fn includes_every_native_sidecar_format() {
         let header = include_str!("../../../MPC-BE-1.9.3/src/Subtitles/SubtitleHelpers.h");
@@ -1279,7 +1417,7 @@ mod torrent {
     use librqbit::{
         CreateTorrentOptions, SessionOptions, create_torrent, spawn_utils::BlockingSpawner,
     };
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn private_multifile_subtitles_download_during_playback() -> anyhow::Result<()> {
         private_subtitles(false).await
@@ -1692,7 +1830,7 @@ mod torrent {
             .into_handle()
             .unwrap();
         torrent.wait_until_initialized().await?;
-        let (url, server) = start_server(torrent.clone(), 0, 100_000).await?;
+        let (url, server) = start_server(TorrentReader::new(torrent.clone()), 0, 100_000).await?;
         let response = tokio::time::timeout(Duration::from_secs(3), reqwest::get(url)).await??;
         assert_eq!(response.status(), StatusCode::OK);
         server.abort();
@@ -1820,7 +1958,8 @@ mod torrent {
         // Follow Active::select ordering. Waiting until the reader has disconnected
         // can let an idle, trackerless session drop its only peer.
         downloader.update_only_files(&torrent, &[0].into()).await?;
-        let (url, task) = start_server(torrent.clone(), 0, data.len() as u64).await?;
+        let (url, task) =
+            start_server(TorrentReader::new(torrent.clone()), 0, data.len() as u64).await?;
         let addr_and_path = url.strip_prefix("http://").unwrap();
         let (addr, path) = addr_and_path.split_once('/').unwrap();
         let mut socket = tokio::net::TcpStream::connect(addr).await?;
