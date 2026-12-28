@@ -227,8 +227,12 @@ if (!$cpp.Contains('if (!m_bRunAdmin) {') -or !$cpp.Contains('commandHelpExit = 
 }
 if ($cpp.Contains('CPPageSheet options(')) { throw 'Unexpected legacy options entry point' }
 $cpp = $cpp -replace '(?s)void CMPlayerCApp::OnAppAbout\(\).*?\r?\n\}', "void CMPlayerCApp::OnAppAbout() { extern BOOL canopy_queue(UINT); canopy_queue(ID_APP_ABOUT); }"
-# Keep the original opt-in, idle startup and interval checks. GPUI owns
+# Keep the original opt-in and interval checks, including when a file or
+# fullscreen mode was requested at startup. GPUI owns
 # the network task, notification and manual release link.
+$updateCondition = 'if (m_s.bUpdaterAutoCheck && m_s.slFiles.empty() && !m_s.fLaunchfullscreen) {'
+if ([regex]::Matches($cpp, [regex]::Escape($updateCondition)).Count -ne 1) { throw 'Unexpected MPC-BE startup update condition' }
+$cpp = $cpp.Replace($updateCondition, 'if (m_s.bUpdaterAutoCheck) {')
 $cpp = $cpp.Replace('#include "UpdateChecker.h"', '#include <ctime>')
 $cpp = $cpp.Replace('UpdateChecker::IsTimeToAutoUpdate(m_s.nUpdaterDelay, m_s.tUpdaterLastCheck)', 'm_s.tUpdaterLastCheck <= std::time(nullptr) - m_s.nUpdaterDelay * 86400')
 $cpp = $cpp.Replace('UpdateChecker::CheckForUpdate(true);', 'extern BOOL canopy_queue(UINT); canopy_queue(0x10016);')
