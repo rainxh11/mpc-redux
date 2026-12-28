@@ -2,6 +2,7 @@
 #include "mplayerc.h"
 #include "MainFrm.h"
 #include "bridge.h"
+#include "crash_report.h"
 #include "Misc.h"
 #include "player_keys.h"
 #include <deque>
@@ -39,6 +40,7 @@ int CMPlayerCApp::Run() {
         m_s.ptLastWindowPos = lastNormal.TopLeft();
     }
     ExitInstance();
+    canopy_crash_stop();
     return status;
 }
 
@@ -579,6 +581,7 @@ extern "C" int mpc_present_tray(HWND popup, int rows) {
 }
 
 static void align_surfaces(HWND ui, bool visible, bool fullscreen) {
+    canopy_crash_display(ui);
     HWND frame = static_cast<HWND>(mpc_frame_hwnd());
     HWND video = static_cast<HWND>(mpc_video_hwnd());
     if (!frame || !video || !IsWindow(ui)) return;

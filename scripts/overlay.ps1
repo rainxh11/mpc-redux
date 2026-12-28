@@ -111,11 +111,12 @@ foreach ($name in 'PlayerCaptureDialog.cpp','PlayerYtDlp.cpp','FGManager.cpp') {
 }
 & "$PSScriptRoot/identity.ps1" -Root $root -App $app -Original $original
 $catalog = @(Get-ChildItem "$root/native/catalog*.cpp" -File | ForEach-Object { $_.Name })
-$adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp','track_styles.cpp','pan_scan.cpp','tuner.cpp','graph_reports.cpp','active_filters.cpp','alerts.cpp','save_copy.cpp','open_media.cpp','navigation.cpp')
+$adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp','track_styles.cpp','pan_scan.cpp','tuner.cpp','graph_reports.cpp','active_filters.cpp','alerts.cpp','crash_report.cpp','save_copy.cpp','open_media.cpp','navigation.cpp')
 Write-OverlayFile 'active_filters.h' ([IO.File]::ReadAllText("$root/native/active_filters.h"))
-foreach ($name in @('host.cpp','player_keys.h','audio_processing.h','alerts.h','bridge.h','bridge.cpp','jump_targets.inc','interface_style.inc','options.h','options.cpp','catalog.h','settings_dialogs.h','folder_actions.h') + $catalog + $adapters) {
+foreach ($name in @('host.cpp','player_keys.h','audio_processing.h','alerts.h','crash_report.h','bridge.h','bridge.cpp','jump_targets.inc','interface_style.inc','options.h','options.cpp','catalog.h','settings_dialogs.h','folder_actions.h') + $catalog + $adapters) {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
 }
+& "$PSScriptRoot/overlay-crash.ps1" -Original $original -App $app -Root $root
 # Use the exact labels and enum indices compiled by the upstream filter page.
 $filterMap = @{
     SOURCE_FILTER = @('Source filters','SrcFilters')
@@ -235,7 +236,11 @@ if ($cpp.Contains('UpdateChecker::') -or !$cpp.Contains('canopy_queue(0x10016);'
     throw 'Unexpected MPC-BE automatic update route'
 }
 $cpp = & "$PSScriptRoot/overlay-help.ps1" -Cpp $cpp -Original $original -App $app -Root $root
-$cpp = $cpp -replace '(BOOL CMPlayerCApp::InitInstance\(\)\s*\{)', '$1 canopy_check_alert(m_lpCmdLine);'
+$cpp = $cpp.Replace('#include "stdafx.h"', "#include `"stdafx.h`"`n#include `"crash_report.h`"")
+$cpp = $cpp -replace '(BOOL CMPlayerCApp::InitInstance\(\)\s*\{)', '$1 canopy_crash_check(m_lpCmdLine); canopy_check_alert(m_lpCmdLine); canopy_crash_start();'
+$crashPlacement = 'pFrame->SetDefaultWindowRect((m_s.nCLSwitches & CLSW_MONITOR) ? m_s.iMonitor : 0, !SysVersion::IsWin10orLater());'
+if ([regex]::Matches($cpp, [regex]::Escape($crashPlacement)).Count -ne 1) { throw 'Missing crash display anchor' }
+$cpp = $cpp.Replace($crashPlacement, $crashPlacement + ' canopy_crash_display(pFrame->GetSafeHwnd());')
 # The GPUI Settings window owns Save As. Keep MPC-BE's registry serialization,
 # releasing the key and value buffer on all error and exception paths.
 $start = $cpp.IndexOf('static bool ExportRegistryKey(')

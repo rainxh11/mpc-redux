@@ -9,8 +9,8 @@ use mpc_typography::{Type, Typeset};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Mutex};
 use windows_sys::Win32::{
-    Foundation::HWND,
-    Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+    Foundation::{HWND, POINT},
+    Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow},
     UI::WindowsAndMessaging::{
         GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWLP_HWNDPARENT, GetAncestor, GetWindow, GetWindowLongPtrW,
         HWND_TOP, HWND_TOPMOST, IDABORT, IDCANCEL, IDCONTINUE, IDIGNORE, IDNO, IDOK, IDRETRY,
@@ -95,6 +95,10 @@ static COLORS: Mutex<Option<AlertColors>> = Mutex::new(None);
 pub fn set_theme(theme: &Theme) {
     let colors = AlertColors::from(theme);
     *COLORS.lock().unwrap_or_else(|e| e.into_inner()) = Some(colors);
+    unsafe extern "C" {
+        fn canopy_crash_colors(colors: *const AlertColors);
+    }
+    unsafe { canopy_crash_colors(&colors) };
 }
 
 /// Snapshot the player's colors on the calling thread, including graph workers.
@@ -172,9 +176,18 @@ fn attach(w: &Window, owner: usize, flags: u32) {
     }
 }
 
-fn options(owner: usize, title: &str, message: &str, cx: &App) -> WindowOptions {
+fn options(
+    owner: usize,
+    display_point: Option<(i32, i32)>,
+    title: &str,
+    message: &str,
+    cx: &App,
+) -> WindowOptions {
     let parent = root(owner);
-    let display = if parent.is_null() {
+    let display = if let Some((x, y)) = display_point {
+        let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+        cx.find_display(DisplayId::new(monitor as u64))
+    } else if parent.is_null() {
         None
     } else {
         // The Windows GPUI backend uses HMONITOR for its display identifier.
@@ -410,6 +423,8 @@ impl Render for Alert {
             .child(
                 div()
                     .id("alert-message")
+                    .role(Role::Label)
+                    .aria_value(self.message.clone())
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -425,6 +440,7 @@ impl Render for Alert {
 
 fn show(
     owner: usize,
+    display_point: Option<(i32, i32)>,
     title: String,
     message: String,
     flags: u32,
@@ -440,7 +456,7 @@ fn show(
         .run(move |cx| {
             mpc_typography::fonts::register(cx);
             let theme = theme(colors, cx.window_appearance(), saved_appearance);
-            let options = options(owner, &title, &message, cx);
+            let options = options(owner, display_point, &title, &message, cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let open = mpc_preferences::open_dialog(cx, options, move |w, cx| {
                 attach(w, owner, flags);
@@ -462,12 +478,19 @@ fn show(
                 })
             });
             cx.spawn(async move |cx| {
-                let opened = open.await.is_ok();
+                let opened = open.await;
                 cx.update(|cx| {
-                    if opened {
-                        cx.activate(true);
-                    } else {
-                        cx.quit();
+                    match opened {
+                        Ok(handle) => {
+                            cx.activate(true);
+                            let _ = handle.update(cx, |_, window, _| {
+                                window.activate_window();
+                                // Apply ownership and z-order after GPUI finishes
+                                // creating and activating the native window.
+                                attach(window, owner, flags);
+                            });
+                        }
+                        Err(_) => cx.quit(),
                     }
                 });
             })
@@ -513,9 +536,88 @@ pub unsafe extern "C" fn canopy_alert(
             .replace('\r', "\n");
         // SAFETY: Copy from the launcher's read-only mapping before entering GPUI.
         let colors = unsafe { colors.as_ref().copied() };
-        show(owner, title, message, flags, colors)
+        show(owner, None, title, message, flags, colors)
     })
     .unwrap_or_else(|_| Choices::new(flags).dismiss)
+}
+
+/// Display a crash result in the prestarted helper, without an owner window.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn canopy_crash_alert(
+    message: *const u16,
+    has_display: i32,
+    x: i32,
+    y: i32,
+    colors: *const AlertColors,
+) -> i32 {
+    std::panic::catch_unwind(|| {
+        const PREFIX: &str = "MPC-REDUX terminated unexpectedly.\nCrash dump: ";
+        const ISSUE_URL: &str = "https://github.com/rainxh11/mpc-redux/issues";
+        let result = unsafe { copy_text(message) };
+        let dump = result.strip_prefix(PREFIX);
+        let message = if dump.is_some() {
+            format!("{result}\n\nOpen the dump folder and the MPC-REDUX issue page?\n{ISSUE_URL}")
+        } else {
+            format!("{result}\n\nTo report this issue, visit:\n{ISSUE_URL}")
+        };
+        let colors = unsafe { colors.as_ref().copied() };
+        let answer = show(
+            0,
+            (has_display != 0).then_some((x, y)),
+            "MPC-REDUX crash report".into(),
+            message,
+            if dump.is_some() {
+                MB_YESNO
+            } else {
+                windows_sys::Win32::UI::WindowsAndMessaging::MB_OK
+            } | MB_ICONERROR
+                | MB_TOPMOST,
+            colors,
+        );
+        if answer == IDYES
+            && let Some(dump) = dump
+        {
+            use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path};
+            use windows_sys::Win32::UI::{
+                Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL,
+            };
+            let wide = |s: &OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<_>>();
+            let open = wide(OsStr::new("open"));
+            let issue = wide(OsStr::new(ISSUE_URL));
+            unsafe {
+                ShellExecuteW(
+                    std::ptr::null_mut(),
+                    open.as_ptr(),
+                    issue.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            let path = Path::new(dump);
+            if path.is_absolute()
+                && path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("dmp"))
+                && let Some(folder) = path.parent()
+            {
+                let folder = wide(folder.as_os_str());
+                unsafe {
+                    ShellExecuteW(
+                        std::ptr::null_mut(),
+                        open.as_ptr(),
+                        folder.as_ptr(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+            }
+        }
+        answer
+    })
+    .unwrap_or(IDCANCEL)
 }
 
 #[cfg(test)]
