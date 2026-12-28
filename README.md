@@ -7,7 +7,7 @@
 </p>
 <p align="center">
   <a href="https://github.com/rainxh11/mpc-redux/releases">Releases</a> ·
-  <a href="docs/releases/v0.1.24.md">What's new in 0.1.24</a> ·
+  <a href="docs/releases/v0.1.25.md">What's new in 0.1.25</a> ·
   <a href="#player-context-menu">Player menu</a> ·
   <a href="#find-subtitles-with-subsource">SubSource guide</a> ·
   <a href="docs/guide.md">Player and build guide</a> ·
@@ -35,13 +35,13 @@ Choose a Windows x64 package from [Releases](https://github.com/rainxh11/mpc-red
 
 | Package | How to use it |
 | --- | --- |
-| [MPC-REDUX-0.1.24-portable.zip](https://github.com/rainxh11/mpc-redux/releases/download/v0.1.24/MPC-REDUX-0.1.24-portable.zip) | Extract the whole ZIP and run `MPC-REDUX.exe`. Preferences can still be saved in your Windows profile. |
-| [MPC-REDUX-0.1.24-setup.exe](https://github.com/rainxh11/mpc-redux/releases/download/v0.1.24/MPC-REDUX-0.1.24-setup.exe) | Run the per-user installer and choose an empty folder. You can add a desktop shortcut during setup. |
+| [MPC-REDUX-0.1.25-portable.zip](https://github.com/rainxh11/mpc-redux/releases/download/v0.1.25/MPC-REDUX-0.1.25-portable.zip) | Extract the whole ZIP and run `MPC-REDUX.exe`. Preferences can still be saved in your Windows profile. |
+| [MPC-REDUX-0.1.25-setup.exe](https://github.com/rainxh11/mpc-redux/releases/download/v0.1.25/MPC-REDUX-0.1.25-setup.exe) | Run the per-user installer and choose an empty folder. You can add a desktop shortcut during setup. |
 
 The builds are unsigned. To check a download, run the following in PowerShell from your download folder and compare the hash with the matching entry in `SHA256SUMS.txt`.
 
 ```powershell
-Get-ChildItem MPC-REDUX-0.1.24-*.zip, MPC-REDUX-0.1.24-*.exe |
+Get-ChildItem MPC-REDUX-0.1.25-*.zip, MPC-REDUX-0.1.25-*.exe |
     Get-FileHash -Algorithm SHA256 | Format-List Path, Hash
 ```
 
@@ -64,9 +64,9 @@ Press **Ctrl+Q** to open a file, **Space** to pause, **Enter** to toggle fullscr
 
 ## Player context menu
 
-Right-click the video or press the **Menu** key. The top row opens **Subtitles**, **Audio tracks** and **Video tracks**. The available tracks depend on the file and the active splitter.
+Right-click the video or press the **Menu** key. The top row opens **Subtitles**, **Audio tracks** and **Video tracks**. The available tracks depend on the file and the active splitter. In shorter windows, hover over a file action to see its keyboard shortcut.
 
-![The compact Iris player menu with track selectors, playback controls, grouped file actions and media details](docs/screenshots/iris-menu.jpg)
+![The Iris player menu with track selectors, playback controls, grouped file actions and media details](docs/screenshots/iris-menu.jpg)
 
 Use the playback strip to skip ten seconds, pause, adjust volume or toggle fullscreen. Click the volume percentage for more audio controls. To seek to a specific point, use the main timeline or press **Ctrl+G**.
 
@@ -106,7 +106,7 @@ Match the release name to your video for better timing. Selecting a file loads i
 
 ## Screenshots
 
-Explore the player in different palettes with *Princess Mononoke*. Select a screenshot for the full 1600 × 900 view. The [player menu](#player-context-menu), Appearance and About screenshots show version 0.1.24.
+Explore the player in different palettes with *Princess Mononoke*. Select a screenshot for the full 1600 × 900 view. The [player menu](#player-context-menu) and About screenshots show version 0.1.25.
 
 | Canopy · Seek preview | Signal · Playlist |
 | --- | --- |
@@ -120,7 +120,7 @@ Explore the player in different palettes with *Princess Mononoke*. Select a scre
 | **Ember · Shaders** | **Orbit · Go to position** |
 | ![Shader selector and playback chain](docs/screenshots/ember-shader.jpg) | ![Go to a time or frame](docs/screenshots/orbit-jump.jpg) |
 | **Iris · Player menu** | **Iris · About** |
-| ![Compact player context menu in Iris](docs/screenshots/iris-menu.jpg) | ![MPC-REDUX 0.1.24 in the About window](docs/screenshots/iris-about.jpg) |
+| ![Player context menu in Iris](docs/screenshots/iris-menu.jpg) | ![MPC-REDUX 0.1.25 in the About window](docs/screenshots/iris-about.jpg) |
 | **Ember · Playback** | **Fjord · Playback** |
 | ![Warm playback controls in Ember](docs/screenshots/ember-play.jpg) | ![Fjord controls over a green landscape](docs/screenshots/fjord-play.jpg) |
 
