@@ -531,6 +531,7 @@ extern "C" int mpc_mouse(int action, int flags) {
 
 // Explorer posts thumbnail commands to the window with WS_EX_APPWINDOW.
 // Only accept the buttons that the Rust toolbar successfully published.
+extern bool canopy_taskbar_image(HWND, bool, UINT, UINT);
 static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarButtonCreated");
 static uint32_t taskbarEpoch = 0, taskbarButtons = 0;
 extern "C" uint32_t mpc_taskbar_epoch() { return taskbarEpoch; }
@@ -546,6 +547,13 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
     if ((taskbarCreated && msg == taskbarCreated) || msg == WM_SETTINGCHANGE || msg == WM_DPICHANGED) {
         ++taskbarEpoch;
         taskbarButtons = 0;
+    }
+    if (msg == WM_DWMSENDICONICTHUMBNAIL || msg == WM_DWMSENDICONICLIVEPREVIEWBITMAP) {
+        const bool live = msg == WM_DWMSENDICONICLIVEPREVIEWBITMAP;
+        RECT client = {};
+        if (live) ::GetClientRect(hwnd, &client);
+        if (canopy_taskbar_image(hwnd, live, live ? client.right : HIWORD(l),
+                live ? client.bottom : LOWORD(l))) return 0;
     }
     if (msg == WM_COMMAND && HIWORD(w) == THBN_CLICKED && !l) {
         const UINT button = LOWORD(w);

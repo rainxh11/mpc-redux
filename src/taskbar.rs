@@ -2,6 +2,8 @@
 //! buttons. COM calls can pump input messages while GPUI is borrowing the
 //! player, so keep the shell interface and icon handles on a separate thread.
 use super::State;
+#[path = "taskbar_preview.rs"]
+mod preview;
 use image::ImageEncoder;
 use std::{
     ffi::c_void,
@@ -309,7 +311,32 @@ impl Worker {
 }
 
 #[derive(Default)]
+struct PlaybackChange {
+    last: Option<i32>,
+    hold_until: Option<Instant>,
+}
+
+impl PlaybackChange {
+    fn settling(&mut self, playback: Option<i32>, now: Instant) -> bool {
+        if self.last != playback {
+            // Let the presenter submit its first frames before Explorer
+            // redraws the thumbnail buttons, overlay icon and progress bar.
+            // Opening, stopping or disabling controls still publishes at once.
+            self.hold_until = matches!(
+                (self.last, playback),
+                (Some(1), Some(2)) | (Some(2), Some(1))
+            )
+            .then(|| now + Duration::from_millis(50));
+            self.last = playback;
+        }
+        self.hold_until.is_some_and(|t| now < t)
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Taskbar {
+    change: PlaybackChange,
+    preview: preview::Preview,
     worker: Option<Worker>,
     epoch: Option<u32>,
     light: bool,
@@ -317,6 +344,11 @@ pub(super) struct Taskbar {
 
 impl Taskbar {
     pub(super) fn sync(&mut self, hwnd: *mut c_void, state: &State) {
+        let toolbar = Toolbar::for_state(state);
+        if self.change.settling(toolbar.playback, Instant::now()) {
+            return;
+        }
+        self.preview.sync(hwnd, state);
         if self.worker.is_none() && state.taskbar_enabled != 0 {
             self.worker = Worker::start(hwnd as usize).ok();
         }
@@ -336,13 +368,26 @@ impl Taskbar {
         } else {
             0
         };
-        unsafe { mpc_taskbar_buttons(mask & Toolbar::for_state(state).buttons) };
+        unsafe { mpc_taskbar_buttons(mask & toolbar.buttons) };
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playback_refresh_waits_for_presentation_but_close_and_stop_are_immediate() {
+        let mut changes = PlaybackChange::default();
+        let now = Instant::now();
+        assert!(!changes.settling(Some(2), now));
+        assert!(changes.settling(Some(1), now));
+        assert!(changes.settling(Some(2), now + Duration::from_millis(20)));
+        assert!(changes.settling(Some(2), now + Duration::from_millis(60)));
+        assert!(!changes.settling(Some(2), now + Duration::from_millis(70)));
+        assert!(!changes.settling(Some(0), now + Duration::from_millis(80)));
+        assert!(!changes.settling(None, now + Duration::from_millis(90)));
+    }
 
     #[test]
     fn playback_thumbnail_controls_follow_graph_and_playlist() {

@@ -329,6 +329,12 @@ One default shortcut check timed out while waiting for Escape to pause and leave
 
 The rendered test failed before the change and passed afterward. Stock MPC-BE and the rebuilt player both returned to windowed playback in the paused state on the first Escape in `scripts/check-hotkeys.py --reference .cache/baseline.exe --case hover`. Four more runs passed on the secondary display. All 118 workspace tests, 43 overlapping native-feature tests and eight evaluation areas passed.
 
+### Taskbar video and presentation timing
+
+The secondary display test registered DWM thumbnails for the native frame and the GPUI window. With a generated four-color video the native frame showed every quadrant while the GPUI window showed only the white destination. The player now supplies the presenter's displayed image when Windows requests it. The regression test uses a cyan ASS drawing to distinguish captioned playback from a paused frame with subtitles switched off. It also checks minimize and restore. This exercises DWM directly and leaves Explorer and the desktop pointer alone.
+
+The first 16-pair timing run showed one skipped frame number. A 32-pair run showed one skip and one 29.53 ms resume. The taskbar now defers playback status redraws for 50 ms on pause and resume. The graph command still runs on mouse-down. With the rebuilt player, `scripts/check-click-latency.py --pairs 32 --audio --require-one-frame` passed at 60 fps on the secondary display. All 32 pauses advanced at most one frame. The first visible change after resume took 8.45 ms at the median and 12.39 ms at most. The first two frame increments were sequential in all 32 pairs. The corresponding direct native command had a 9.60 ms median and 13.93 ms maximum. These measurements cover this display and the default EVR Custom Presenter.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

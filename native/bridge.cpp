@@ -13,6 +13,8 @@
 #include <limits>
 #include <vector>
 
+extern "C" int canopy_submit_thumbnail(HWND, int, UINT, UINT, const BYTE*, int, int, size_t);
+
 // CMainFrame grants this adapter friendship in the build overlay.
 struct CanopyBridge {
     struct Track { CString name; bool external; };
@@ -77,6 +79,27 @@ struct CanopyBridge {
         }
     }
     static bool loaded(CMainFrame* f) { return f && f->m_eMediaLoadState == MLS_LOADED; }
+    static bool thumbnail(HWND hwnd, bool live, UINT width, UINT height) {
+        auto f = frame();
+        if (!loaded(f) || !width || !height) return false;
+        if (f->m_bAudioOnly) {
+            CComPtr<IWICBitmap> cover = live ? f->m_pMainBitmap : f->m_pMainBitmapSmall;
+            UINT w = 0, h = 0;
+            if (!cover || FAILED(cover->GetSize(&w, &h)) || !w || !h || w > 4096 || h > 4096) return false;
+            std::vector<BYTE> pixels(w * h * 4);
+            if (FAILED(cover->CopyPixels(nullptr, w * 4, UINT(pixels.size()), pixels.data()))) return false;
+            return canopy_submit_thumbnail(hwnd, live, width, height, pixels.data(), w, -int(h), pixels.size()) != 0;
+        }
+        // GetCurrentFrame can pause the graph. Only borrow the displayed image,
+        // including any subtitles already composed by the active presenter.
+        CSimpleBlock<BYTE> dib;
+        CString error;
+        if (f->GetDisplayedImage(dib, error) != S_OK || dib.Size() < sizeof(BITMAPINFOHEADER)) return false;
+        const auto* info = reinterpret_cast<const BITMAPINFOHEADER*>(dib.Data());
+        if (info->biSize != sizeof(*info) || info->biBitCount != 32 || info->biCompression != BI_RGB) return false;
+        return canopy_submit_thumbnail(hwnd, live, width, height, dib.Data() + sizeof(*info),
+            info->biWidth, info->biHeight, dib.Size() - sizeof(*info)) != 0;
+    }
     static uint32_t dvd_commands() {
         auto f = frame();
         ULONG blocked = 0;
@@ -672,6 +695,12 @@ struct CanopyBridge {
     }
     static void* video() { auto f = frame(); return f ? f->m_wndView.GetSafeHwnd() : nullptr; }
 };
+bool canopy_taskbar_image(HWND hwnd, bool live, UINT width, UINT height) {
+    try { return CanopyBridge::thumbnail(hwnd, live, width, height); }
+    catch (CException* e) { e->Delete(); }
+    catch (...) {}
+    return false;
+}
 extern "C" bool mpc_has_tv_tuner() { return CanopyBridge::has_tv_tuner(); }
 extern "C" void mpc_movie_size(int* x, int* y) {
     auto size=CanopyBridge::movie_size();

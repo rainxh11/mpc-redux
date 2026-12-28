@@ -49,6 +49,8 @@ After changing file icons or context menu actions, select **Apply shell integrat
 
 ## Media and playback tools
 
+Hover over the taskbar icon to preview the current video. The preview uses the displayed image from compatible video renderers. For audio, it uses embedded cover art when available. Search Settings for **Taskbar thumbnail controls** to turn the playback buttons and progress indicator on or off.
+
 - Shift+F10 opens **File properties** for the current video. The tabs show file details, clip metadata, embedded resources when available, and a MediaInfo report for a file on disk. Select the document icon beside a playlist item to inspect it without starting playback. **Save as** exports attachment bytes or a UTF-16LE report.
 - Use the player menu for **Open folder**, **History**, **Favorites** and **Add favorite**. Only local playlist items and stable media addresses can be saved for later. The temporary addresses used by the streaming server expire with the session.
 - **Playback tools** includes **Select shaders**, **Shader editor**, **Active filters**, **Pan and scan**, **Subtitle styles**, **Subtitle timing**, capture and tuner controls. A shader draft previews on the active renderer. Cancel restores the previous chain. Subtitle styles edit the playing text track. Use Settings for global subtitle defaults.
@@ -105,6 +107,8 @@ cargo test --workspace --locked --lib --tests
 cargo test --locked -p canopy --features native --lib
 cargo check --locked -p canopy --features native
 python scripts/verify-icons.py
+python scripts/check-taskbar.py --renderer evr-cp
+python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-folder-actions.ps1
 python scripts/smoke.py
 python -B scripts/check-dialogs.py
