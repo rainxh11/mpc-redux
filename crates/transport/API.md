@@ -52,6 +52,8 @@ pub struct Model {
     pub ended: bool,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
+    pub repeat_a: Option<u64>, // A marker in milliseconds, None clears it
+    pub repeat_b: Option<u64>, // B marker in milliseconds, None clears it
     pub live: bool,
     pub seekable: bool,
     pub volume: u8, // 0..=100
@@ -88,6 +90,8 @@ impl Overlay {
 ```
 
 Handle TogglePlay as replay when ended. Previous/Next select chapter or playlist depending on chapter availability. More must include Previous, Next, Subtitles, Settings and Fullscreen. Preview can be ignored without a separate thumbnail decoder. Never seek to generate previews. Supply the same generation's matching frame only. Use `..Default::default()` for optional fields.
+
+The host owns A–B repeat commands, looping and reset on media change. Either marker can appear alone. For a known positive duration the seekbar shows each endpoint in `0..=duration_ms` independently of chapter and preview preferences. An accent line connects A to B when A precedes B. Labels separate when crowded and their pointers stay at the timestamps. The markers have no separate hit targets and seeking stays continuous. The footer reserves 24 extra DIP above the rail while markers are visible.
 
 Toolbar size is clamped to 24–48 and rounded down to a multiple of four. Each step adds four logical pixels to playback glyphs and hit targets. Caption buttons stay fixed. At 24, Previous, Next and Subtitles move into More below 640 DIP, followed by Settings and Fullscreen below 480 DIP. Each larger step raises those thresholds by 56 and 48 DIP respectively. Volume uses a flyout below 800 DIP at every size. Use `model.footer_height(width, height)` to reserve space for the visible rows.
 

@@ -56,6 +56,9 @@ pub struct State {
     pub has_playlist: i32,
     pub can_skip: i32,
     pub dvd_menu: i32,
+    pub can_repeat: i32,
+    pub repeat_a_ms: i64,
+    pub repeat_b_ms: i64,
 }
 #[derive(Default)]
 #[repr(C)]

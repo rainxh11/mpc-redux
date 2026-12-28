@@ -210,7 +210,8 @@ pub(super) fn render(
     } else {
         Type::Speed.width(window, &m.transfer)
     };
-    let gap = readout_gap(l.width, l.inset, left, width, readout_width, transfer_width);
+    let gap =
+        readout_gap(l.width, l.inset, left, width, readout_width, transfer_width) + l.repeat_gap;
     if m.tooltip_below && frame.is_none() && l.track > 36. && title.is_none() {
         return Some(stack.top(px(l.height - l.track + 8.)));
     }

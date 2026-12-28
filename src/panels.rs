@@ -2,6 +2,88 @@ use super::*;
 use mpc_typography::{Type, Typeset};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
 
+fn shortcut_hint(keys: &[prefs::Shortcut], id: &str) -> String {
+    let Some(binding) = keys.iter().find(|s| s.id == id) else {
+        return String::new();
+    };
+    let mut key = binding.key.as_str();
+    let mut hint = String::new();
+    // Only modifiers delimit a chord. The key itself can be "-" or "numpad-add".
+    while let Some((modifier, rest)) = key.split_once('-') {
+        hint.push_str(match modifier {
+            "ctrl" => "Ctrl+",
+            "alt" => "Alt+",
+            "shift" => "Shift+",
+            _ => break,
+        });
+        key = rest;
+    }
+    match key {
+        "pageup" => hint.push_str("PgUp"),
+        "pagedown" => hint.push_str("PgDn"),
+        "numpad-add" => hint.push_str("Numpad Add"),
+        "numpad-subtract" => hint.push_str("Numpad Subtract"),
+        "numpad-multiply" => hint.push_str("Numpad Multiply"),
+        "numpad-divide" => hint.push_str("Numpad Divide"),
+        "numpad-decimal" => hint.push_str("Numpad Decimal"),
+        _ => hint.push_str(&key.to_uppercase()),
+    }
+    hint
+}
+
+type MenuRow = (&'static str, String, String, Command);
+
+fn repeat_entry(state: &State) -> Option<MenuRow> {
+    (state.load == 2 && state.can_repeat != 0).then(|| {
+        (
+            "repeat",
+            "A–B repeat".into(),
+            String::new(),
+            Command::Show(Panel::Repeat),
+        )
+    })
+}
+
+fn repeat_rows(state: &State, back: Panel, keys: &[prefs::Shortcut]) -> Vec<MenuRow> {
+    let mut rows = Vec::with_capacity(4);
+    rows.push((
+        "chevron-left",
+        "Player".into(),
+        String::new(),
+        Command::Show(back),
+    ));
+    if state.can_repeat != 0 {
+        for (id, point, ms) in [
+            (1202, "A", state.repeat_a_ms),
+            (1203, "B", state.repeat_b_ms),
+        ] {
+            let (img, label) = if ms >= 0 {
+                (
+                    "check",
+                    format!("Clear {point} · {}", crate::timecode::timestamp(ms)),
+                )
+            } else {
+                ("position", format!("Mark {point}"))
+            };
+            rows.push((
+                img,
+                label,
+                shortcut_hint(keys, &id.to_string()),
+                Command::Repeat(id),
+            ));
+        }
+        if state.repeat_a_ms >= 0 || state.repeat_b_ms >= 0 {
+            rows.push((
+                "reset",
+                "Reset A–B".into(),
+                shortcut_hint(keys, "1201"),
+                Command::Repeat(1201),
+            ));
+        }
+    }
+    rows
+}
+
 fn native_shortcut(stroke: &Keystroke, shortcuts: &[prefs::Shortcut]) -> bool {
     if stroke.key == "escape" {
         // MPC-BE's AssignedKeyToCmd checks the virtual key regardless of modifiers.
@@ -182,32 +264,14 @@ impl Player {
             )
     }
     fn panel(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
-        let mut rows: Vec<(&str, String, String, Command)> = vec![];
+        let mut rows: Vec<MenuRow> = vec![];
         let captions = self.panel == Panel::Captions;
         let chooser = captions || matches!(self.panel, Panel::Audio | Panel::Files | Panel::Disc);
         let archive = media::is_archive(&self.source);
         let mut headings = Vec::new();
         let mut selected_row = None;
         let keys = &self.services.prefs.read(cx).snapshot().shortcuts;
-        let hint = |id: &str| {
-            keys.iter()
-                .find(|s| s.id == id)
-                .map(|s| {
-                    s.key
-                        .split('-')
-                        .map(|part| match part {
-                            "ctrl" => "Ctrl".to_owned(),
-                            "alt" => "Alt".to_owned(),
-                            "shift" => "Shift".to_owned(),
-                            "pageup" => "PgUp".to_owned(),
-                            "pagedown" => "PgDn".to_owned(),
-                            _ => part.to_uppercase(),
-                        })
-                        .collect::<Vec<_>>()
-                        .join("+")
-                })
-                .unwrap_or_default()
-        };
+        let hint = |id: &str| shortcut_hint(keys, id);
         let title = match self.panel {
             Panel::None => return div().into_any_element(),
             Panel::Export => {
@@ -302,6 +366,10 @@ impl Player {
                     }
                 }
                 "DVD navigation"
+            }
+            Panel::Repeat => {
+                rows = repeat_rows(&self.state, self.repeat_back, keys);
+                "A–B repeat"
             }
             Panel::AfterPlayback => {
                 rows.push((
@@ -470,6 +538,7 @@ impl Player {
                         ));
                     }
                 }
+                rows.extend(repeat_entry(&self.state));
                 let (image, label, target) = if archive && !self.entries.is_empty() {
                     ("folder", "Archive videos", Panel::Files)
                 } else {
@@ -760,6 +829,7 @@ impl Player {
                     Panel::Tools => "tools",
                     Panel::Presets => "presets",
                     Panel::AfterPlayback => "after",
+                    Panel::Repeat => "repeat",
                     Panel::Export => "export",
                     _ => "choices",
                 }
@@ -814,7 +884,9 @@ impl Player {
             } else {
                 (label.as_str(), None)
             };
-            let interactive = playlist || chooser || matches!(cmd, Command::Show(Panel::Disc));
+            let repeat = self.panel == Panel::Repeat || matches!(cmd, Command::Show(Panel::Repeat));
+            let interactive =
+                playlist || chooser || repeat || matches!(cmd, Command::Show(Panel::Disc));
             content = content.child(
                 div()
                     .id(("choice", index))
@@ -835,7 +907,7 @@ impl Player {
                             })
                             .aria_selected(current)
                             .tab_index(0)
-                            .when(chooser, |row| {
+                            .when(chooser || repeat, |row| {
                                 row.focus_visible(|s| s.bg(rgb(t.accent).opacity(0.18)))
                             });
                         if chooser && !matches!(cmd, Command::Track(_, -1)) {
@@ -1307,6 +1379,8 @@ impl Render for Player {
             gpu_decoding: loaded && self.state.gpu_decoding != 0,
             ended: self.state.ended != 0,
             position_ms: self.state.pos.max(0) as u64,
+            repeat_a: u64::try_from(self.state.repeat_a_ms).ok(),
+            repeat_b: u64::try_from(self.state.repeat_b_ms).ok(),
             duration_ms: (self.state.duration > 0).then_some(self.state.duration as u64),
             live: loaded && self.state.duration <= 0,
             seekable: loaded && self.state.duration > 0,
@@ -1716,5 +1790,96 @@ impl Render for Player {
                 }
             },
         )))
+    }
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::{Command, Panel, State, prefs, repeat_entry, repeat_rows};
+
+    fn media(a: i64, b: i64) -> State {
+        State {
+            load: 2,
+            can_repeat: 1,
+            repeat_a_ms: a,
+            repeat_b_ms: b,
+            ..State::default()
+        }
+    }
+
+    #[test]
+    fn repeat_commands_follow_each_marker_independently() {
+        for (a, b, label_a, label_b, reset) in [
+            (-1, -1, "Mark A", "Mark B", false),
+            (0, -1, "Clear A · 00:00:00.000", "Mark B", true),
+            (-1, 3_723_004, "Mark A", "Clear B · 01:02:03.004", true),
+            (
+                1_234,
+                65_678,
+                "Clear A · 00:00:01.234",
+                "Clear B · 00:01:05.678",
+                true,
+            ),
+        ] {
+            let rows = repeat_rows(&media(a, b), Panel::More, &[]);
+            let commands: Vec<_> = rows[1..]
+                .iter()
+                .map(|(_, label, hint, cmd)| {
+                    let Command::Repeat(id) = cmd else {
+                        panic!("expected repeat action")
+                    };
+                    assert!(hint.is_empty());
+                    (label.as_str(), *id)
+                })
+                .collect();
+            let mut expected = vec![(label_a, 1202), (label_b, 1203)];
+            if reset {
+                expected.push(("Reset A–B", 1201));
+            }
+            assert_eq!(commands, expected);
+        }
+    }
+
+    #[test]
+    fn repeat_entry_and_back_follow_availability_and_origin() {
+        let mut state = media(0, 1000);
+        let (_, label, _, cmd) = repeat_entry(&state).unwrap();
+        assert_eq!(label, "A–B repeat");
+        assert!(matches!(cmd, Command::Show(Panel::Repeat)));
+        for origin in [Panel::More, Panel::Short] {
+            let rows = repeat_rows(&state, origin, &[]);
+            assert_eq!(rows[0].1, "Player");
+            assert!(matches!(rows[0].3, Command::Show(panel) if panel == origin));
+        }
+        state.load = 0;
+        assert!(repeat_entry(&state).is_none());
+        state.load = 2;
+        state.can_repeat = 0;
+        assert!(repeat_entry(&state).is_none());
+        let rows = repeat_rows(&state, Panel::Short, &[]);
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(rows[0].3, Command::Show(Panel::Short)));
+    }
+
+    #[test]
+    fn repeat_hints_use_configured_bindings() {
+        let mut keys = [("1201", "ctrl-shift-r"), ("1203", "]"), ("1202", "[")].map(|(id, key)| {
+            prefs::Shortcut {
+                id: id.into(),
+                key: key.into(),
+                label: String::new(),
+                default: String::new(),
+            }
+        });
+        let rows = repeat_rows(&media(0, -1), Panel::Short, &keys);
+        let hints: Vec<_> = rows.iter().map(|row| row.2.as_str()).collect();
+        assert_eq!(hints, ["", "[", "]", "Ctrl+Shift+R"]);
+
+        keys[0].key = "alt-pageup".into();
+        keys[1].key = "shift-numpad-add".into();
+        keys[2].key = "ctrl--".into();
+        let rows = repeat_rows(&media(-1, 1000), Panel::More, &keys);
+        let hints: Vec<_> = rows.iter().map(|row| row.2.as_str()).collect();
+        assert_eq!(hints, ["", "Ctrl+-", "Shift+Numpad Add", "Alt+PgUp"]);
     }
 }

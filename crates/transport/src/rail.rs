@@ -115,6 +115,97 @@ pub(super) fn archive_strip(bounds: Bounds<Pixels>, start: f32, end: f32) -> Bou
     )
 }
 
+// Keep the seek hitbox fixed. The labels occupy 16 DIP above its top edge,
+// with clearance for the preview caret and the archive line at center - 10.
+pub(super) const REPEAT_GAP: f32 = 24.;
+const BADGE: f32 = 16.;
+
+fn badge_centers(points: [Option<f32>; 2], width: f32) -> [Option<f32>; 2] {
+    let [Some(a), Some(b)] = points else {
+        return points;
+    };
+    let half = (BADGE + 2.) / 2.;
+    if (b - a).abs() >= 2. * half {
+        return points;
+    }
+    // Only the labels spread apart. Allow 4 DIP of the rail's side inset
+    // to keep the pointers short when both endpoints land on one edge.
+    let limit = (half - 4.).min(width / 2.);
+    let mid = ((a + b) / 2.).clamp(limit, width - limit);
+    let delta = if a <= b { half } else { -half };
+    [Some(mid - delta), Some(mid + delta)]
+}
+
+pub(super) fn repeat_overlay(m: &Model, width: f32) -> Div {
+    let duration = m.duration_ms.unwrap_or_default();
+    let points = m
+        .repeat_points()
+        .map(|t| t.map(|t| width * fraction(t, duration) as f32));
+    let centers = badge_centers(points, width);
+    let accent = rgb(m.accent);
+    let mut layer = div()
+        .absolute()
+        .left_0()
+        .top(px(-18.))
+        .w(px(width))
+        .h(px(21.));
+    if let [Some(a), Some(b)] = points
+        && a < b
+    {
+        layer = layer.child(
+            div()
+                .absolute()
+                .left(px(a))
+                .bottom_0()
+                .w(px(b - a))
+                .h(px(2.))
+                .rounded(px(1.))
+                .bg(accent.opacity(0.6)),
+        );
+    }
+    for (i, (label, id)) in [("A", "transport-repeat-a"), ("B", "transport-repeat-b")]
+        .into_iter()
+        .enumerate()
+    {
+        let (Some(x), Some(center)) = (points[i], centers[i]) else {
+            continue;
+        };
+        layer = layer
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let mut pointer = gpui::PathBuilder::fill();
+                        pointer.move_to(bounds.origin + point(px(center - 4.), px(BADGE - 1.)));
+                        pointer.line_to(bounds.origin + point(px(center + 4.), px(BADGE - 1.)));
+                        pointer.line_to(point(bounds.left() + px(x), bounds.bottom()));
+                        pointer.close();
+                        if let Ok(path) = pointer.build() {
+                            window.paint_path(path, accent);
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .debug_selector(move || id.to_owned())
+                    .left(px(center - BADGE / 2.))
+                    .top_0()
+                    .size(px(BADGE))
+                    .rounded(px(4.))
+                    .bg(accent)
+                    .text_color(rgb(m.ink))
+                    .typeset(Type::Tooltip)
+                    .text_center()
+                    .child(label),
+            );
+    }
+    layer
+}
+
 impl Rail {
     fn action(self, value: u64) -> Action {
         match self.track {
@@ -251,6 +342,17 @@ impl Rail {
             } else {
                 format!("{}%", self.value)
             });
+        if time {
+            let stamp = |t| format!("{}.{:03}", clock(t, self.max), t % 1000);
+            el = match m.repeat_points() {
+                [Some(a), Some(b)] => {
+                    el.aria_description(format!("Repeat A at {}, B at {}", stamp(a), stamp(b)))
+                }
+                [Some(a), None] => el.aria_description(format!("Repeat A at {}", stamp(a))),
+                [None, Some(b)] => el.aria_description(format!("Repeat B at {}", stamp(b))),
+                _ => el,
+            };
+        }
         if !enabled {
             return hint(
                 el.cursor_not_allowed()

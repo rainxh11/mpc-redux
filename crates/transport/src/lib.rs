@@ -38,6 +38,8 @@ pub struct Model {
     pub ended: bool,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
+    pub repeat_a: Option<u64>, // milliseconds, including zero
+    pub repeat_b: Option<u64>, // milliseconds, including the duration
     pub live: bool,
     pub seekable: bool,
     pub volume: u8, // 0..=100
@@ -175,6 +177,11 @@ impl Interaction {
 }
 
 impl Model {
+    fn repeat_points(&self) -> [Option<u64>; 2] {
+        let duration = self.duration_ms.unwrap_or_default();
+        [self.repeat_a, self.repeat_b].map(|point| point.filter(|&t| duration > 0 && t <= duration))
+    }
+
     /// Height of visible controls in logical pixels, including wrapped status text.
     pub fn footer_height(&self, width: f32, height: f32) -> f32 {
         Layout::new(width, height)
@@ -190,6 +197,7 @@ struct Layout {
     inset: f32,
     gap: f32,
     track: f32,
+    repeat_gap: f32,
     controls: f32,
     button: f32,
     full: bool,
@@ -207,6 +215,7 @@ impl Layout {
             inset: if width < 800. { 16. } else { 24. },
             gap: if width < 640. { 4. } else { 8. },
             track: if compact { 54. } else { 76. },
+            repeat_gap: 0.,
             controls: if compact { 22. } else { 36. },
             button: 36.,
             full: width >= 640.,
@@ -215,6 +224,9 @@ impl Layout {
     }
 
     fn for_model(mut self, m: &Model) -> Self {
+        if !m.hide_seekbar && m.repeat_points().iter().any(Option::is_some) {
+            self.repeat_gap = rail::REPEAT_GAP;
+        }
         if m.hide_transport {
             self.track = if self.compact { 14. } else { 20. };
         } else if m.toolbar_size >= 28 {
@@ -238,7 +250,7 @@ impl Layout {
 
     fn status_bottom(self, m: &Model) -> f32 {
         if !m.hide_seekbar {
-            self.track + 15.
+            self.track + self.repeat_gap + 15.
         } else if !m.hide_transport {
             self.controls + self.play_size() / 2. + 2.
         } else {
@@ -255,7 +267,7 @@ impl Layout {
             };
             self.status_bottom(m) + if self.compact { 15. } else { 25. } + transfer
         } else if !m.hide_seekbar {
-            self.track + 16.
+            self.track + self.repeat_gap + 16.
         } else if !m.hide_transport {
             self.controls + self.play_size() / 2.
         } else {
@@ -627,6 +639,9 @@ fn footer(
                 .absolute()
                 .left(px(l.inset))
                 .bottom(px(l.track - 14.))
+                .when(l.repeat_gap > 0., |bar| {
+                    bar.child(rail::repeat_overlay(m, timeline.width))
+                })
                 .child(timeline.render(m, state, dispatch)),
         );
     }

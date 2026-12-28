@@ -73,6 +73,7 @@ enum Panel {
     Tools,
     Export,
     AfterPlayback,
+    Repeat,
     Presets,
     Short,
     Link,
@@ -231,6 +232,7 @@ enum Command {
     SaveSubtitle,
     SaveImage(bool),
     AfterPlayback(u32),
+    Repeat(u32),
     Disc(u32),
     ActiveFilters(Option<usize>),
     TrackStyles,
@@ -248,6 +250,7 @@ struct Player {
     link: Entity<Input>,
     jump: crate::jump::Jump,
     panel: Panel,
+    repeat_back: Panel,
     state: State,
     logo: Option<std::sync::Arc<RenderImage>>,
     source: String,
@@ -314,6 +317,7 @@ impl Player {
             link,
             jump: Default::default(),
             panel: Panel::None,
+            repeat_back: Panel::More,
             state: State::default(),
             logo: None,
             source: String::new(),
@@ -944,6 +948,9 @@ impl Player {
                 self.services.engine.playlist()
             };
         }
+        if panel == Panel::Repeat && matches!(self.panel, Panel::More | Panel::Short) {
+            self.repeat_back = self.panel;
+        }
         self.panel = panel;
         self.services
             .engine
@@ -1352,6 +1359,11 @@ impl Player {
             }
             Command::Help => command_help::open(self.services.prefs.clone(), w, cx),
             Command::AfterPlayback(id) => self.services.engine.command(id),
+            Command::Repeat(id) => {
+                if self.state.can_repeat != 0 {
+                    self.services.engine.command(id);
+                }
+            }
             Command::Disc(id) => {
                 if self.state.dvd != 0 && self.services.engine.dvd_commands().contains(&id) {
                     self.services.engine.command(id);

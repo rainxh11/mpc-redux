@@ -213,6 +213,75 @@ fn pos(x: f32, y: f32) -> Point<Pixels> {
 }
 
 #[test]
+fn repeat_points_reserve_space_only_for_valid_visible_markers() {
+    let mut m = Model {
+        repeat_a: Some(0),
+        repeat_b: Some(1000),
+        ..Default::default()
+    };
+    for duration in [None, Some(0)] {
+        m.duration_ms = duration;
+        assert_eq!(m.repeat_points(), [None, None]);
+        assert_eq!(m.footer_height(360., 216.), 84.);
+    }
+    m.duration_ms = Some(1000);
+    assert_eq!(m.repeat_points(), [Some(0), Some(1000)]);
+    assert_eq!(m.footer_height(360., 216.), 84. + rail::REPEAT_GAP);
+    m.duration_ms = Some(999);
+    assert_eq!(m.repeat_points(), [Some(0), None]);
+    m.hide_status = true;
+    assert_eq!(m.footer_height(360., 216.), 54. + 16. + rail::REPEAT_GAP);
+    m.hide_seekbar = true;
+    assert_eq!(Layout::new(360., 216.).for_model(&m).repeat_gap, 0.);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn repeat_labels_clear_each_other_and_leave_compact_seek_targets_intact() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.archive_buffer = true;
+    player.model.availability = vec![(0.25, 0.75)];
+    player.model.chapter_markers = true;
+    player.model.chapters = vec![(500, "Halfway".into())];
+    let actions = player.commands.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    cx.simulate_resize(size(px(360.), px(216.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    draw(cx);
+    let seek = cx.debug_bounds("transport-seek").unwrap();
+    let set = |cx: &mut VisualTestContext, a, b| {
+        view.update(cx, |p, cx| {
+            p.model.repeat_a = a;
+            p.model.repeat_b = b;
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(cx.debug_bounds("transport-seek"), Some(seek));
+        (
+            cx.debug_bounds("transport-repeat-a"),
+            cx.debug_bounds("transport-repeat-b"),
+        )
+    };
+    let (a, b) = set(cx, Some(0), None);
+    assert_eq!(a.unwrap().center().x, seek.left());
+    assert!(b.is_none());
+    let (a, b) = set(cx, None, Some(1000));
+    assert!(a.is_none());
+    assert_eq!(b.unwrap().center().x, seek.right());
+    for (start, end) in [(0, 0), (0, 1000), (999, 1000), (500, 501)] {
+        let (a, b) = set(cx, Some(start), Some(end));
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert!(a.left() >= px(0.) && b.right() <= px(360.));
+        assert!(a.right() < b.left() && a.bottom() < seek.top());
+    }
+    cx.simulate_click(seek.center() + point(px(1.), px(0.)), Modifiers::default());
+    assert_eq!(actions.take(), [Action::Seek(503)]);
+    assert_eq!(set(cx, None, None), (None, None));
+}
+
+#[test]
 fn actual_window_routes_only_control_clicks_to_the_overlay() {
     let mut app = TestAppContext::single();
     let player = player();

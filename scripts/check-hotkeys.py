@@ -360,7 +360,75 @@ def check(folder, binary, clip, redux, case):
                 time.sleep(.2)
             key(27)
             time.sleep(.6)
-        if case == "hover":
+        if case == "repeat":
+            def position():
+                current = state(b"position")
+                return current[0] if current else -1
+
+            def wait_in(low, high):
+                def inside():
+                    pos = position()
+                    return pos if low <= pos <= high else None
+                return wait_for(inside, 6)
+
+            # Set points with the stock [ and ] keys. While running, setting
+            # B causes an immediate seek to A, then another at each pass of B.
+            start = wait_in(1000, 15000)
+            key(0xdb)
+            end = wait_in(start + 1800, start + 3000)
+            key(0xdd)
+            for _ in range(2):
+                wait_in(start - 300, start + 800)
+                wait_in(start + 1050, end + 300)
+            key(32)
+            wait_for(lambda: state() == (1, 1))
+            print(exe.name, "bracket loop returned twice", start, end, flush=True)
+
+            def click_row(name):
+                check_display(ui)
+                entries = buttons(ui)
+                matches = [b for b in entries if b["name"] == name or b["name"].startswith(name + " · ")]
+                assert len(matches) == 1, (name, [b["name"] for b in entries])
+                row = matches[0]
+                width, height = dimensions(ui)
+                xy = int(row["x"] * width) | (int(row["y"] * height) << 16)
+                for msg in (0x200, 0x201, 0x202):
+                    USER.PostMessageW(ui, msg, int(msg == 0x201), xy)
+                    time.sleep(.08)
+
+            def repeat_menu(short=False):
+                if short:
+                    USER.SendMessageW(frame, 0x111, 950, 0)
+                else:
+                    key(0x5d)  # Apps key opens the long player menu
+                time.sleep(.4)
+                click_row("A–B repeat")
+                time.sleep(.3)
+                return [b["name"] for b in buttons(ui)]
+
+            if redux:
+                names = repeat_menu()
+                for point, vk, expected in (("A", "[", start), ("B", "]", end)):
+                    label, = [n for n in names if n.startswith(f"Clear {point} · ")]
+                    stamp, shortcut = label.split(" · ")[1:]
+                    hh, mm, ss = stamp.split(":")
+                    marked = (int(hh) * 3600 + int(mm) * 60 + float(ss)) * 1000
+                    assert shortcut == vk and abs(marked - expected) < 400, (label, expected)
+                click_row("Reset A–B")
+                names = repeat_menu(short=True)
+                assert "Mark A · [" in names and "Mark B · ]" in names, names
+                assert not any(n.startswith("Reset A–B") for n in names)
+                click_row("Mark A")
+                names = repeat_menu()
+                assert any(n.startswith("Clear A · ") for n in names), names
+                click_row("Clear A")
+            else:
+                USER.SendMessageW(frame, 0x111, 1201, 0)
+            key(32)
+            wait_for(lambda: state() == (2, 1))
+            wait_in(end + 700, end + 3000)
+            print(exe.name, "reset released the repeat range", flush=True)
+        elif case == "hover":
             assert dimensions(ui) == normal and state() == (1, 1), (normal, dimensions(ui), state())
             print(exe.name, "Escape exits fullscreen and pauses while hovering")
         elif case in ("taskbar", "taskbar-off"):
@@ -527,7 +595,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, help="Also run against a stock MPC-BE 1.9.3 executable")
     parser.add_argument("--player", type=Path, default=ROOT / "target/player/MPC-REDUX.exe")
-    cases = ["default", "idle", "custom", "hover", "mouse", "taskbar", "taskbar-off",
+    cases = ["default", "idle", "custom", "hover", "mouse", "repeat", "taskbar", "taskbar-off",
              "startup", "startup-fullscreen", "minimize", "continue", "tray",
              *FINISH, *MANUAL, *FOCUS]
     parser.add_argument("--case", choices=cases, action="append")

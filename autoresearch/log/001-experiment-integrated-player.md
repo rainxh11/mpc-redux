@@ -341,6 +341,12 @@ The Windows accessibility tree exposed the first downloaded track as `subtitle.l
 
 On the secondary display, the isolated torrent test verified `movie.en.hi.LRC [English] [hearing impaired]` as a unique caption. With the same filename in two folders it also verified the folder suffix, reuse of the same cached file, identical decoded pixels after reselection, drop and command-line forwarding during video choice, and cancellation. The local sidecar comparison covered 116 source and fullscreen images across EVR Custom Presenter and MPC Video Renderer. VobSub, PGS, Matroska and LRC matched the original player. One startup timeout and one controls-visibility timeout required reruns. The frame comparisons preceded the final source encoding change, and the two-folder torrent test passed on the final linked build.
 
+### A–B repeat controls
+
+The stock application and the earlier linked player both looped twice with the bracket shortcuts on the secondary display. The GPUI menu lacked the repeat entry. The port now reads the native seekbar's `CheckABRepeat` values. Both player menus use the original mark, clear and reset commands. Marker positions and the time readout share the seekbar's duration, with separate space for the repeat labels.
+
+The Windows x64 build passed, together with 120 workspace tests, 50 overlapping native-feature tests and all eight evaluation areas. Headless tests cover each marker combination, a zero start, times and shortcuts, compact layout, overlapping marks, chapter and archive indicators, and seeking with the labels visible. Windows stopped enumerating the secondary display before live verification of the new menus. The pending comparison is `python -B scripts/check-hotkeys.py --reference .cache/baseline.exe --case repeat` with `MPC_TEST_SECONDARY=1`.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

@@ -27,6 +27,8 @@ typedef struct mpc_snapshot {
     int32_t flybar_enabled, flybar_pinned;
     int32_t on_top, audio_only, dvd;
     int32_t taskbar_enabled, has_playlist, can_skip, dvd_menu;
+    int32_t can_repeat;
+    int64_t repeat_a_ms, repeat_b_ms; /* -1 when unset, zero is a valid start */
 } mpc_snapshot;
 uint32_t mpc_taskbar_epoch(void);
 int mpc_taskbar_light(void);

@@ -373,6 +373,18 @@ struct CanopyBridge {
         s->on_top = settings.iOnTop;
         s->audio_only = f->m_bAudioOnly;
         s->dvd = loaded(f) && f->GetPlaybackMode() == PM_DVD;
+        s->can_repeat = loaded(f) && (s->dvd || f->GetPlaybackMode() == PM_FILE);
+        s->repeat_a_ms = s->repeat_b_ms = -1;
+        // Read the same endpoints as the native seekbar. The graph owns
+        // endpoint validation, looping, and clearing marks on a seek or close.
+        if (s->can_repeat) {
+            REFERENCE_TIME a = 0, b = 0;
+            bool hasA = false, hasB = false;
+            if (f->CheckABRepeat(a, b, hasA, hasB)) {
+                if (hasA) s->repeat_a_ms = a / 10000;
+                if (hasB) s->repeat_b_ms = b / 10000;
+            }
+        }
         s->taskbar_enabled = settings.fUseWin7TaskBar;
         if (s->taskbar_enabled) {
             const int count = f->m_wndPlaylistBar.m_pls.empty() ? 0 : f->m_wndPlaylistBar.GetCount();
