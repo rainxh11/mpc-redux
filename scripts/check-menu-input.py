@@ -37,6 +37,22 @@ USER.GetAsyncKeyState.argtypes = [ctypes.c_int]
 USER.GetAsyncKeyState.restype = ctypes.c_short
 USER.MapVirtualKeyW.argtypes = [win.UINT, win.UINT]
 USER.PostMessageW.argtypes = [win.HWND, win.UINT, win.WPARAM, win.LPARAM]
+USER.ClientToScreen.argtypes = [win.HWND, ctypes.POINTER(win.POINT)]
+USER.WindowFromPoint.argtypes = [win.POINT]
+USER.WindowFromPoint.restype = win.HWND
+USER.GetCursorPos.argtypes = [ctypes.POINTER(win.POINT)]
+USER.GetDpiForWindow.argtypes = [win.HWND]
+USER.GetDpiForWindow.restype = win.UINT
+
+def scan_key(vk):
+    scan = USER.MapVirtualKeyW(vk, 4)
+    if not scan:
+        raise SafetyAbort(f'No scan code for key {vk:#x}')
+    # Some active layouts return only the legacy keypad scan code even for
+    # MAPVK_VK_TO_VSC_EX. Navigation-cluster keys require E0 regardless; without
+    # it SendInput generates a keypad key instead of the requested arrow/Home.
+    extended = (scan & 0xff00 == 0xe000) or vk in (*range(0x21, 0x29), 0x2d, 0x2e)
+    return scan & 255, int(extended)
 
 class SafetyAbort(RuntimeError):
     pass
@@ -97,7 +113,8 @@ def prepare_player(folder, explicit):
         raise FileNotFoundError(exe)
     return exe
 
-def exercise(root, clip, exe, route, interval_ms, sequence_order, uia_stress=False):
+def exercise(root, clip, exe, route, interval_ms, sequence_order, uia_stress=False,
+             click_to_activate=False, subtitle_shortcuts=False, shortcuts_only=False):
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
@@ -209,6 +226,103 @@ def exercise(root, clip, exe, route, interval_ms, sequence_order, uia_stress=Fal
             if info['focus'] != ui or info['active'] != ui:
                 raise SafetyAbort(f'Stable posted route lost active UI/focus: {info}')
             return info
+        def no_physical_input():
+            # Includes left/right modifiers and every Windows mouse button.
+            keys = (0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C,
+                    0x01, 0x02, 0x04, 0x05, 0x06)
+            if any(USER.GetAsyncKeyState(vk) & 0x8000 for vk in keys):
+                raise SafetyAbort('Physical modifier or mouse button is down; no click sent')
+        def click_activate():
+            check_display(frame, ui)
+            class LastInput(ctypes.Structure):
+                _fields_ = [('size', win.UINT), ('tick', win.DWORD)]
+            def idle_input():
+                info = LastInput(ctypes.sizeof(LastInput), 0)
+                if not USER.GetLastInputInfo(ctypes.byref(info)):
+                    raise OSError('GetLastInputInfo failed')
+                age = (ctypes.windll.kernel32.GetTickCount() - info.tick) & 0xffffffff
+                return age >= 500 and not any(USER.GetAsyncKeyState(vk) & 0x8000
+                                              for vk in range(1, 256))
+            # Activation is opt-in. Wait briefly for an idle slot rather than
+            # interrupting a user's drag, held key, or ongoing pointer motion.
+            wait_for(idle_input, 15)
+            no_physical_input()
+            owner = win.DWORD()
+            USER.GetWindowThreadProcessId(ui, ctypes.byref(owner))
+            if owner.value != proc.pid or proc.poll() is not None or not USER.IsWindowVisible(ui):
+                raise SafetyAbort('Activation target is not the visible owned UI')
+            width, height = dimensions(ui)
+            dpi = USER.GetDpiForWindow(ui)
+            if not dpi or width <= 0 or height <= 0 or status() != 1:
+                raise SafetyAbort('Activation requires a sized, paused test player')
+            x, y = round(120 * dpi / 96), round(12 * dpi / 96)
+            if not (0 <= x < width and 0 <= y < height):
+                raise SafetyAbort('Caption point falls outside the client area')
+            point = win.POINT(x, y)
+            if not USER.ClientToScreen(ui, ctypes.byref(point)):
+                raise OSError('ClientToScreen failed')
+            if USER.WindowFromPoint(point) != ui:
+                raise SafetyAbort('Caption point is occluded or not owned by the test UI')
+            initial = win.POINT()
+            if not USER.GetCursorPos(ctypes.byref(initial)):
+                raise OSError('GetCursorPos failed')
+            left, top, screen_width, screen_height = (USER.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+            if screen_width < 2 or screen_height < 2:
+                raise SafetyAbort('Invalid virtual desktop dimensions')
+            def movement(pos):
+                if not (left <= pos.x < left + screen_width and top <= pos.y < top + screen_height):
+                    raise SafetyAbort('Pointer point falls outside the virtual desktop')
+                # Aim inside the pixel's normalized interval, including on
+                # negative-coordinate monitors, so restoration is exact.
+                ax = min(65535, int((pos.x - left + .5) * 65536 / screen_width))
+                ay = min(65535, int((pos.y - top + .5) * 65536 / screen_height))
+                return INPUT(type=0, mouse=MOUSEINPUT(ax, ay, 0, 0x0001 | 0x4000 | 0x8000, 0, 0))
+            # Recheck immediately before the one atomic move/down/up sequence.
+            no_physical_input()
+            check_display(frame, ui)
+            if USER.WindowFromPoint(point) != ui:
+                raise SafetyAbort('Caption point became occluded before activation')
+            current = win.POINT()
+            if not USER.GetCursorPos(ctypes.byref(current)) or (current.x, current.y) != (initial.x, initial.y):
+                raise SafetyAbort('Pointer moved before activation; no click sent')
+            owner = win.DWORD()
+            USER.GetWindowThreadProcessId(ui, ctypes.byref(owner))
+            if owner.value != proc.pid or proc.poll() is not None:
+                raise SafetyAbort('Activation target ownership changed')
+            entries = (INPUT * 3)(movement(point),
+                                  INPUT(type=0, mouse=MOUSEINPUT(0, 0, 0, 0x0002, 0, 0)),
+                                  INPUT(type=0, mouse=MOUSEINPUT(0, 0, 0, 0x0004, 0, 0)))
+            sent = USER.SendInput(3, entries, ctypes.sizeof(INPUT))
+            try:
+                if sent != 3:
+                    if sent == 2:
+                        # Only our left-down was inserted; send its matching up.
+                        released = USER.SendInput(1, ctypes.byref(entries[2]), ctypes.sizeof(INPUT))
+                        if released != 1:
+                            raise SafetyAbort(f'Partial activation: left-button release failed ({released})')
+                    raise SafetyAbort(f'Activation SendInput inserted {sent} of 3 events')
+                time.sleep(.2)
+                if dimensions(ui) != (width, height) or status() != 1:
+                    raise SafetyAbort('Activation changed player dimensions or paused state')
+                safe_foreground()
+            finally:
+                current = win.POINT()
+                if sent and USER.GetCursorPos(ctypes.byref(current)) and (current.x, current.y) == (point.x, point.y):
+                    # Never overwrite a subsequent user pointer movement or press.
+                    try:
+                        no_physical_input()
+                    except SafetyAbort:
+                        print('Pointer not restored: physical input is active', flush=True)
+                    else:
+                        if (initial.x, initial.y) != (point.x, point.y):
+                            restore = movement(initial)
+                            if USER.SendInput(1, ctypes.byref(restore), ctypes.sizeof(INPUT)) != 1:
+                                raise SafetyAbort('Could not restore pointer after activation')
+                elif sent:
+                    print('Pointer not restored: cursor is not at the caption point',
+                          {'actual': [current.x, current.y], 'caption': [point.x, point.y]}, flush=True)
+            print(json.dumps({'event': 'titlebar_activation', 'gui': gui_info(),
+                              'caption': [point.x, point.y]}), flush=True)
         @contextmanager
         def stable_attachment():
             check_display(frame, ui)
@@ -237,10 +351,7 @@ def exercise(root, clip, exe, route, interval_ms, sequence_order, uia_stress=Fal
         def key(vk):
             if route == 'foreground':
                 safe_foreground()
-                scan = USER.MapVirtualKeyW(vk, 4)
-                if not scan:
-                    raise SafetyAbort(f'No scan code for key {vk:#x}')
-                extended = 1 if scan & 0xff00 == 0xe000 else 0
+                scan, extended = scan_key(vk)
                 entries = (INPUT * 2)(*(INPUT(type=1, keyboard=KEYBDINPUT(
                     vk=0, scan=scan & 0xff, flags=8 | extended | flags, time=0, extra=0))
                     for flags in (0, 2)))
@@ -253,8 +364,8 @@ def exercise(root, clip, exe, route, interval_ms, sequence_order, uia_stress=Fal
                     raise SafetyAbort(f'SendInput failed; sent={sent}')
             elif route == 'posted-stable':
                 safe_stable()
-                scan = USER.MapVirtualKeyW(vk, 4)
-                flags = 1 | ((scan & 255) << 16) | ((1 << 24) if scan & 0xff00 else 0)
+                scan, extended = scan_key(vk)
+                flags = 1 | (scan << 16) | ((1 << 24) if extended else 0)
                 for msg, lp in ((0x100, flags), (0x101, flags | 0xc0000000)):
                     if not USER.PostMessageW(ui, msg, vk, lp):
                         raise RuntimeError('PostMessage key failed')
@@ -275,14 +386,40 @@ def exercise(root, clip, exe, route, interval_ms, sequence_order, uia_stress=Fal
                     USER.SetFocus(ui)
                     if not USER.SetKeyboardState((ctypes.c_ubyte * 256)()):
                         raise RuntimeError('SetKeyboardState failed')
-                    scan = USER.MapVirtualKeyW(vk, 4)
-                    flags = 1 | ((scan & 255) << 16) | ((1 << 24) if scan & 0xff00 else 0)
+                    scan, extended = scan_key(vk)
+                    flags = 1 | (scan << 16) | ((1 << 24) if extended else 0)
                     for msg, lp in ((0x100, flags), (0x101, flags | 0xc0000000)):
                         if not USER.PostMessageW(ui, msg, vk, lp):
                             raise RuntimeError('PostMessage key failed')
                 finally:
                     if not USER.AttachThreadInput(caller, target, False):
                         raise RuntimeError('AttachThreadInput detach failed')
+            if interval_ms:
+                time.sleep(interval_ms / 1000)
+        def foreground_chord(vks):
+            # One SendInput call contains all downs followed by reversed ups.
+            # A partial insertion releases only keys whose down was inserted.
+            safe_foreground()
+            scans = []
+            for vk in vks:
+                scans.append(scan_key(vk))
+            order = [(i, False) for i in range(len(scans))] + [(i, True) for i in reversed(range(len(scans)))]
+            def entry(i, up):
+                scan, extended = scans[i]
+                return INPUT(type=1, keyboard=KEYBDINPUT(vk=0, scan=scan,
+                             flags=8 | extended | (2 if up else 0), time=0, extra=0))
+            entries = (INPUT * len(order))(*(entry(i, up) for i, up in order))
+            sent = USER.SendInput(len(entries), entries, ctypes.sizeof(INPUT))
+            if sent != len(entries):
+                pressed = []
+                for i, up in order[:sent]:
+                    if up:
+                        pressed.remove(i)
+                    else:
+                        pressed.append(i)
+                cleanup = (INPUT * len(pressed))(*(entry(i, True) for i in reversed(pressed)))
+                released = USER.SendInput(len(cleanup), cleanup, ctypes.sizeof(INPUT)) if pressed else 0
+                raise SafetyAbort(f'Partial chord inserted {sent}/{len(entries)}; cleanup released {released}/{len(pressed)}')
             if interval_ms:
                 time.sleep(interval_ms / 1000)
         wait_for(lambda: status() == 2, 25)
@@ -294,36 +431,39 @@ def exercise(root, clip, exe, route, interval_ms, sequence_order, uia_stress=Fal
             USER.GetWindowThreadProcessId(ui, ctypes.byref(owner))
             if owner.value != proc.pid:
                 raise SafetyAbort('UI ownership changed')
-            # Establish this test window's keyboard focus once. Foreground
-            # activation alone can leave focus on a different owned window.
-            # Never attach to another application's input queue or reacquire
-            # foreground during a key sequence.
-            with stable_attachment():
-                USER.SetForegroundWindow(ui)
-            safe_foreground()
+            if click_to_activate:
+                click_activate()
+            else:
+                # Preserve the original activation behavior unless opted in.
+                with stable_attachment():
+                    USER.SetForegroundWindow(ui)
+                safe_foreground()
         sequences = [((0x23, 0x28), 0), ((0x23, 0x28, 0x28), 1),
                      ((0x24, 0x28), 1), ((0x24, 0x26, 0x28), 0)]
         if sequence_order == 'full':
             sequences = [sequences[i] for i in (3, 0, 2, 1)]
+        subtitle_tokens = ('Caption Alpha', 'Caption Beta', 'Caption Gamma') if subtitle_shortcuts else ('Caption Alpha', 'Caption Beta')
         for open_cmd, marker, tokens in ((1000, 'Audio controls', ('Audio Alpha', 'Audio Beta')),
-                                          (1001, 'Subtitle controls', ('Caption Alpha', 'Caption Beta'))):
+                                          (1001, 'Subtitle controls', subtitle_tokens)):
+            if shortcuts_only and open_cmd != 1001:
+                continue
             command(open_cmd)
             wait_for(lambda: any(r['name'] == marker for r in rows()), 15)
             all_rows = rows()
             tracks = [r['name'] for r in all_rows if any(t in r['name'] for t in tokens)]
-            assert len(tracks) == 2 and len(set(tracks)) == 2, all_rows
+            assert len(tracks) == len(tokens) and len(set(tracks)) == len(tokens), all_rows
             choices = tracks if open_cmd == 1000 else ['Off', *tracks]
             names = [r['name'] for r in all_rows]
             assert all(name in names for name in choices) and [n for n in names if n in choices] == choices, all_rows
             assert names.index(choices[-1]) < names.index(marker), all_rows
             size = dimensions(ui)
-            for sequence, index in sequences:
+            def selected():
+                current = rows()
+                found = [r['name'] for r in current if r['name'] in choices and r['selected'] is True]
+                return found[0] if len(found) == 1 else None
+            for sequence, index in (() if shortcuts_only else sequences):
                 target = choices[index]
                 context.update(menu=marker, sequence=[hex(v) for v in sequence], target=target)
-                def selected():
-                    current = rows()
-                    found = [r['name'] for r in current if r['name'] in choices and r['selected'] is True]
-                    return found[0] if len(found) == 1 else None
                 active = wait_for(selected, 10)
                 if active == target:
                     prepare_command = 952 if open_cmd == 1000 else 956
@@ -364,6 +504,43 @@ def exercise(root, clip, exe, route, interval_ms, sequence_order, uia_stress=Fal
                 assert next(r for r in after if r['name'] == active)['selected'] is False, after
                 assert status() == 1, 'Player is no longer paused'
                 print(json.dumps({'result': 'PASS', **context, 'previous': active}, ensure_ascii=False), flush=True)
+                context.pop('phase')
+            if open_cmd == 1001 and subtitle_shortcuts:
+                context.update(menu=marker, phase='physical subtitle shortcut checks')
+                def shortcut_readback(expected):
+                    def check():
+                        current = rows()
+                        if not any(r['name'] == marker for r in current):
+                            raise AssertionError('Subtitle chooser closed during shortcut checks')
+                        selected_names = [r['name'] for r in current if r['name'] in choices and r['selected'] is True]
+                        return current if selected_names == [expected] else None
+                    wait_for(check, 10)
+                    assert dimensions(ui) == size, 'Subtitle shortcut changed player size'
+                    assert status() == 1, 'Subtitle shortcut changed paused state'
+                active = wait_for(selected, 10)
+                if active == 'Off':
+                    command(956)
+                    active = wait_for(lambda: (v if (v := selected()) and v != 'Off' else None), 10)
+                assert active in tracks, (active, tracks)
+                other = tracks[(tracks.index(active) + 1) % len(tracks)]
+                foreground_chord([ord('S')])
+                shortcut_readback(other)
+                foreground_chord([0xA0, ord('S')])  # Physical left Shift + S.
+                shortcut_readback(active)
+                command(956)
+                shortcut_readback('Off')
+                for chord in ([ord('S')], [0xA0, ord('S')]):
+                    foreground_chord(chord)
+                    # The expected selection was already Off before input;
+                    # wait for the native command and check more than once.
+                    time.sleep(.5)
+                    shortcut_readback('Off')
+                    time.sleep(.3)
+                    shortcut_readback('Off')
+                command(956)
+                shortcut_readback(active)
+                print(json.dumps({'result': 'PASS', **context, 'selected': active,
+                                  'forward': other, 'off_invariant': True}, ensure_ascii=False), flush=True)
                 context.pop('phase')
             if route == 'posted-stable':
                 with stable_attachment():
@@ -412,11 +589,20 @@ def main():
     parser.add_argument('--sequence-order', choices=('short', 'full'), default='short',
                         help='Use full-driver order to exercise its subtitle toggle before End/Down/Down')
     parser.add_argument('--uia-stress', action='store_true', help='Overlap a read-only UIA snapshot with each key sequence')
+    parser.add_argument('--click-to-activate', action='store_true',
+                        help='Foreground route: activate once with a guarded physical titlebar click')
+    parser.add_argument('--subtitle-shortcuts', action='store_true',
+                        help='Foreground route: check physical S and Shift+S, including while Off')
+    parser.add_argument('--only-subtitle-shortcuts', action='store_true',
+                        help='Run the separate S/Shift+S check without the navigation matrix')
     args = parser.parse_args()
+    args.subtitle_shortcuts = args.subtitle_shortcuts or args.only_subtitle_shortcuts
     if not 0 <= args.interval_ms <= 1000:
         parser.error('--interval-ms must be between 0 and 1000')
     if args.fixture_only and args.verify_player_only:
         parser.error('Choose only one non-UI mode')
+    if (args.click_to_activate or args.subtitle_shortcuts) and args.route != 'foreground':
+        parser.error('--click-to-activate and --subtitle-shortcuts require --route foreground')
     if not (args.fixture_only or args.verify_player_only):
         if os.environ.get('MPC_TEST_SECONDARY') != '1' or not secondary_display():
             parser.error('MPC_TEST_SECONDARY=1 and a secondary display are required')
@@ -426,6 +612,18 @@ def main():
             prepare_player(root, args.player)
             return
         clip, *_ = track_fixture.fixture(root)
+        if args.subtitle_shortcuts:
+            # Three distinct streams are necessary: with two, forward and
+            # reverse both select the same other track and cannot prove direction.
+            expanded = root / 'track-shortcuts.mkv'
+            subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', str(clip),
+                            '-map', '0', '-map', '0:s:1', '-c', 'copy',
+                            '-metadata:s:s:2', 'title=Caption Gamma', str(expanded)], check=True)
+            streams = json.loads(subprocess.check_output(
+                ['ffprobe', '-v', 'error', '-select_streams', 's', '-show_entries',
+                 'stream_tags=title', '-of', 'json', str(expanded)], encoding='utf-8'))['streams']
+            assert [s.get('tags', {}).get('title') for s in streams] == ['Caption Alpha', 'Caption Beta', 'Caption Gamma'], streams
+            clip = expanded
         if args.fixture_only:
             print('Silent titled track fixture verified')
             return
@@ -436,7 +634,8 @@ def main():
                 folder.mkdir()
                 exe = prepare_player(folder, args.player)
                 try:
-                    exercise(folder, clip, exe, route, args.interval_ms, args.sequence_order, args.uia_stress)
+                    exercise(folder, clip, exe, route, args.interval_ms, args.sequence_order, args.uia_stress,
+                             args.click_to_activate, args.subtitle_shortcuts, args.only_subtitle_shortcuts)
                 except SafetyAbort:
                     raise
                 except Exception as exc:
