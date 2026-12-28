@@ -4,6 +4,8 @@ Use --fixture-only without a display. The interactive run needs an enabled
 secondary display and targets only the disposable player's own windows.
 """
 import argparse
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -39,7 +41,90 @@ def fixture(root):
         else:
             assert [(float(p["pts_time"]), float(p["duration_time"])) for p in data] == [
                 (start, end - start) for start, end in TIMES], data
-    return clip, captions
+    styled = root / "styled.mkv"
+    shutil.copyfile(clip, styled)
+    ass = styled.with_suffix(".ass")
+    ass.write_text("""[Script Info]
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,18,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,3,2,20,20,20,1
+Style: Aside,Tahoma,24,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,0,-1,0,0,110,90,1,3,1,2,3,2,20,20,20,178
+Style: Unused,Calibri,26,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,3,2,20,20,20,161
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:02.00,0:00:04.00,Default,Speaker,0,0,0,,First
+Dialogue: 1,0:00:06.00,0:00:08.00,Aside,Narrator,0,0,0,,Second
+Dialogue: 0,0:00:10.00,0:00:12.00,Default,Speaker,0,0,0,,Third
+""", encoding="utf-8-sig")
+    events = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_entries", "packet=pts_time,duration_time",
+        "-of", "json", str(ass)]))["packets"]
+    assert [(float(e["pts_time"]), float(e["duration_time"])) for e in events] == [
+        (start, end - start) for start, end in TIMES], events
+    decoded = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", str(ass), "-map", "0:s", "-c:s", "ass", "-f", "ass", "-"
+    ], encoding="utf-8-sig").splitlines()
+    styles = [line.removeprefix("Style: ").split(",") for line in decoded if line.startswith("Style: ")]
+    assert [(s[0], s[1], int(s[-1])) for s in styles] == [
+        ("Default", "Arial", 1), ("Aside", "Tahoma", 178), ("Unused", "Calibri", 161)], styles
+    assignments = [line.split(",")[3:5] for line in decoded if line.startswith("Dialogue: ")]
+    assert assignments == [["Default", "Speaker"], ["Aside", "Narrator"], ["Default", "Speaker"]], assignments
+    return [(clip, captions), (styled, ass)]
+
+
+def check_styles(editor, find):
+    def item(window, name):
+        check_display(window)
+        return next((b for b in buttons(window) if b["name"] == name), None)
+
+    def click(window, name):
+        # Scroll within the inspector without moving the desktop pointer.
+        for _ in range(12):
+            target = wait_for(lambda: item(window, name))
+            w, h = dimensions(window)
+            x, y = int(target["x"] * w), int(target["y"] * h)
+            if 0 < x < w and 0 < y < h:
+                for msg in (0x200, 0x201, 0x202):
+                    assert USER.PostMessageW(window, msg, int(msg == 0x201), x | (y << 16))
+                    time.sleep(.06)
+                return
+            pt = wintypes.POINT(int(w * .78), int(h * .65))
+            USER.ClientToScreen(window, ctypes.byref(pt))
+            delta = 120 if y < 0 else -120
+            assert USER.PostMessageW(window, 0x20a, (delta & 0xffff) << 16,
+                                     (pt.x & 0xffff) | ((pt.y & 0xffff) << 16))
+            time.sleep(.15)
+        raise AssertionError(f"Could not bring {name} into view")
+
+    def selected(window, name):
+        entry = item(window, name)
+        return entry and entry["selected"] is True
+
+    # The single-cue F6 check leaves the second cue selected.
+    click(editor, "Edit style")
+    styles = wait_for(lambda: find("Zed::Window", "Subtitle styles"))
+    wait_for(lambda: selected(styles, "Aside"))
+    click(styles, "Restore defaults for the selected style")
+    click(styles, "Restore defaults for this style")
+    wait_for(lambda: item(styles, "Choose font"))
+    click(styles, "Cancel")
+    wait_for(lambda: not find("Zed::Window", "Subtitle styles"))
+    click(editor, "Style")
+    wait_for(lambda: selected(editor, "Aside"))
+    click(editor, "Unused")
+    wait_for(lambda: selected(editor, "Unused"))
+    click(editor, "Apply")
+    click(editor, "Edit style")
+    styles = wait_for(lambda: find("Zed::Window", "Subtitle styles"))
+    wait_for(lambda: selected(styles, "Unused"))
+    click(styles, "Cancel")
+    wait_for(lambda: not find("Zed::Window", "Subtitle styles"))
+    print("Verified named style navigation, reset confirmation and unused style assignment")
 
 
 def exercise(root, clip, captions):
@@ -113,6 +198,8 @@ def exercise(root, clip, captions):
         key(0x75)  # F6 on a single cue advances.
         wait_for(lambda: any(b["name"].startswith("Cue 2 · ") and b["selected"] is True
                              for b in rows()))
+        if captions.suffix == ".ass":
+            check_styles(editor, find)
         key(0x1b)
         wait_for(lambda: not find("Zed::Window", "Subtitle resync"))
         assert USER.PostMessageW(ui, 0x10, 0, 0)
@@ -133,7 +220,8 @@ if __name__ == "__main__":
         parser.error("Set MPC_TEST_SECONDARY=1 and connect a secondary display")
     with tempfile.TemporaryDirectory(prefix="mpc-resync-") as temp:
         folder = Path(temp)
-        video, subtitle = fixture(folder)
-        print("Verified silent video and three timed SRT cues")
+        tracks = fixture(folder)
+        print("Verified silent video and three timed cues in both SRT and ASS")
         if not args.fixture_only:
-            exercise(folder, video, subtitle)
+            for video, subtitle in tracks:
+                exercise(folder, video, subtitle)

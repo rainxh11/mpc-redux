@@ -126,11 +126,14 @@ int32_t mpc_set_subtitle_delay(int32_t delay_ms);
 typedef struct mpc_cue {
     int32_t start, end, preview_start, preview_end;
     uint32_t flags;
-    int32_t layer, bitmap;
-    const wchar_t *text, *style, *actor, *effect;
+    int32_t layer, bitmap, charset;
+    const wchar_t *text, *style, *actor, *effect, *font;
 } mpc_cue;
 void mpc_cue_session(int32_t begin);
 uint64_t mpc_cues(void* context, void (*visitor)(void*, const mpc_cue*));
+typedef void (*mpc_cue_style_visitor)(void*, const wchar_t* name, const wchar_t* font, int32_t charset);
+/* Returns zero for a stale cue list. Pass zero for since to enumerate all styles. */
+uint64_t mpc_cue_styles(uint64_t revision, uint64_t since, void* context, mpc_cue_style_visitor visitor);
 /* Indices must be unique, in ascending order, from one mpc_cues snapshot. */
 int32_t mpc_cue_edit(uint64_t revision, const size_t* indices, size_t count, int32_t action, const wchar_t* value);
 void *mpc_frame_hwnd(void);

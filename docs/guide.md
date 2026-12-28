@@ -34,6 +34,8 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Ctrl+6 opens **Subtitle resync**. Double-click a cue to seek. Ctrl+click toggles individual cues and Shift+click selects a range. Search with Ctrl+F, press Enter to focus the results, then press Ctrl+A to select all matching cues. You can also extend a selection with Shift+Arrow or move with Ctrl+Arrow and toggle a cue with Ctrl+Space.
 - F1 and F2 release start and end anchors, F3 and F4 pin each selected cue’s original times, and F5 and F6 pin the current playback time. F6 advances only when one cue is selected. **Reset all timings** affects the entire track, including cues hidden by search.
 - For text subtitles, you can change the style, layer, actor or effect of several cues together. Duplicating cues selects the copies. Text and exact time fields are edited individually. VobSub supports timing shortcuts, separators and deletion. Changes apply to the live track. Choose **Save a copy** to write a file.
+- Select **Style**, **Actor** or **Effect** to type a value or reuse one from the track. The list includes names outside your search results and styles that no cue uses yet. Use the arrow keys or click a choice, then press Enter or choose **Apply**.
+- Select one text cue to see its font and character set. **Edit style** opens that named style in **Subtitle styles**. Changes preview on every cue using it. **Restore defaults** resets just that style, including its ASS transforms. **Cancel** reverses previews since the last **Apply**. To change the default style for the player, use **Settings → Subtitles**.
 - Ctrl+7 opens the playlist. Select several local videos in the file picker, drop them together, or pass them on the command line. Use **Add files** to extend the current playlist. For archives and torrents this shortcut opens the video chooser.
 - In the playlist, press F3 to focus search if that key is unassigned. Typing highlights the first match. Enter or F3 moves to the next match and wraps at the end. Escape clears search and returns focus to the selected item. Press Enter in the list to play it.
 - Use the arrow keys, Home, End, Page Up or Page Down to navigate. Ctrl+click toggles individual entries and Shift extends a selection. Ctrl+A selects all and Ctrl+I inverts the selection. Ctrl+C copies the selected paths in playlist order. Ctrl+V appends files from the clipboard. F2 changes a playlist label and Delete removes selected entries from the list. Neither changes files on disk.
@@ -140,6 +142,7 @@ python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-folder-actions.ps1
 ./scripts/check-subtitle-tracks.ps1
 ./scripts/check-subtitle-resync.ps1
+./scripts/check-track-styles.ps1
 ./scripts/check-jump-targets.ps1
 python -B scripts/check-jump-targets.py --fixture-only
 python -B scripts/check-track-controls.py --fixture-only
@@ -169,7 +172,7 @@ The linked check also exercises rapid volume changes, mute and the volume limits
 
 The clock check opens temporary native subtitle timing sessions with each combination of the two clock settings. With the secondary display enabled as above, run `python -B scripts/check-clock.py` to compare the displayed clock with the paused playback position, toggle both switches and check that they survive a restart.
 
-The resync PowerShell check compiles the bridge against MPC-BE’s timing and interpolation methods with an in-memory cue list. The interactive Python check selects three cues, pins and releases their ends with F6 and F2, verifies single-cue advance and compares the original subtitle file byte for byte.
+The resync PowerShell check compiles the bridge against MPC-BE’s timing and interpolation methods with an in-memory cue list. The style check uses the original style defaults and equality methods to test preview, cancel, apply and refresh. The interactive Python check selects three cues, pins and releases their ends with F6 and F2, verifies single-cue advance and compares the original files byte for byte. Its ASS case also opens the assigned style, exercises the reset confirmation and assigns a previously unused style.
 
 The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes every built-in extension under a temporary registry key, leaving Windows file associations unchanged. Set `$env:MPC_TEST_SECONDARY='1'` before running `smoke.py` to launch and verify the test windows on the secondary monitor.
 

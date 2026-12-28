@@ -467,6 +467,12 @@ MPC-BE applies timing keys to the selected set and only advances on a single F6.
 
 Seven Rust resync tests cover filtered selections, mixed metadata, range navigation, F6 and structural changes. The MSVC fixture compiles the actual editor bridge, timing calculations, provider selection and VobSub stream methods with in-memory substitutes for the window and track. It verified interpolation, original and current anchors, stale revisions, sparse language indices and atomic rejection of an invalid later row. All 135 workspace tests, 126 overlapping native tests, the live updater and eight evaluation areas passed. The silent clip and SRT fixture passed inspection. The interactive F6 and F2 checks in `scripts/check-resync.py` require a secondary display, which was disconnected.
 
+### Named subtitle styles and cue metadata
+
+The original resync bar offered every style in the track, actor and effect names from the full cue list and a direct link to the selected cue’s style. GPUI now combines those choices with free entry. Named styles added during resync keep stable native indices in the open style editor. Restore defaults previews MPC-BE’s own `STSStyle::SetDefault` for the selected name. Font and character set changes refresh the inspector independently of the timing revision.
+
+The two MSVC fixtures exercised the actual style bridge and resync collectors with an in-memory provider. They verified unused styles, stale selections, reset, color-only edits, preservation of ASS transforms, adding a style during a preview and reverting an encoding change after applying a color. The 135 workspace tests, 132 overlapping native tests, live updater and eight evaluation areas passed. FFmpeg decoded the SRT and ASS fixtures with three timed cues each and preserved the three named styles and assignments. Only the primary display was connected. Interactive style navigation, preview and reset in the linked windows still need secondary-display verification.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

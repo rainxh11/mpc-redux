@@ -136,6 +136,7 @@ $bar = $bar.Replace('DECLARE_DYNAMIC(CPlayerSubresyncBar)', 'DECLARE_DYNAMIC(CPl
 public:
     unsigned canopyEditors = 0;
     int canopyStream = -1;
+    unsigned long long canopyFontRevision = 1;
     unsigned long long canopyRevision = 1;')
 Write-OverlayFile 'PlayerSubresyncBar.h' $bar
 # Share the WIC image chosen by MPC-BE, including its program-directory fallback.

@@ -32,6 +32,8 @@ struct Values {
 unsafe extern "C" {
     fn mpc_track_styles_begin(count: *mut usize) -> *mut c_void;
     fn mpc_track_styles_status(session: *mut c_void) -> i32;
+    fn mpc_track_styles_refresh(session: *mut c_void, count: *mut usize) -> i32;
+    fn mpc_track_style_reset(session: *mut c_void, index: usize) -> i32;
     fn mpc_track_style_get(
         session: *mut c_void,
         index: usize,
@@ -65,6 +67,45 @@ struct Style {
     linked: bool,
     dirty: bool,
 }
+
+// Native rows are append-only. The sidebar is sorted, so retain the selected
+// native index across insertions and leave all existing previews untouched.
+fn load_styles(
+    styles: &mut Vec<Style>,
+    selected: usize,
+    count: usize,
+    read: impl FnMut(usize) -> Option<Style>,
+) -> Option<usize> {
+    if count == 0 || count < styles.len() {
+        return None;
+    }
+    if count == styles.len() {
+        return Some(selected);
+    }
+    let current = styles.get(selected).map(|s| s.index);
+    let added = (styles.len()..count)
+        .map(read)
+        .collect::<Option<Vec<_>>>()?;
+    styles.extend(added);
+    styles.sort_by_cached_key(|s| {
+        (
+            !s.name.eq_ignore_ascii_case("Default"),
+            s.name.to_lowercase(),
+        )
+    });
+    match current {
+        Some(index) => styles.iter().position(|s| s.index == index),
+        None => Some(0),
+    }
+}
+
+fn named_style(styles: &[Style], name: &str) -> anyhow::Result<usize> {
+    styles
+        .iter()
+        .position(|s| s.name == name)
+        .ok_or_else(|| anyhow::anyhow!("This subtitle track has no style named “{name}”."))
+}
+
 impl Session {
     fn close(&mut self) {
         let handle = std::mem::replace(&mut self.0, std::ptr::null_mut());
@@ -80,17 +121,9 @@ impl Session {
             "Select a text subtitle track with the internal subtitle renderer to edit its styles."
         );
         let session = Self(handle);
-        let mut styles: Vec<_> = (0..count).filter_map(|i| session.read(i)).collect();
-        anyhow::ensure!(
-            !styles.is_empty(),
-            "This subtitle track has no named styles."
-        );
-        styles.sort_by_cached_key(|s| {
-            (
-                !s.name.eq_ignore_ascii_case("Default"),
-                s.name.to_lowercase(),
-            )
-        });
+        let mut styles = Vec::new();
+        load_styles(&mut styles, 0, count, |i| session.read(i))
+            .ok_or_else(|| anyhow::anyhow!("Could not read the subtitle track’s named styles."))?;
         Ok((session, styles))
     }
     fn read(&self, index: usize) -> Option<Style> {
@@ -115,11 +148,29 @@ impl Session {
         let face: Vec<_> = s.face.encode_utf16().chain([0]).collect();
         unsafe { mpc_track_style_preview(self.0, s.index, &s.v, face.as_ptr()) != 0 }
     }
+    fn restore_defaults(&self, index: usize) -> Option<Style> {
+        if unsafe { mpc_track_style_reset(self.0, index) } == 0 {
+            return None;
+        }
+        // Read the native preview, including the new face and unlinked opacities.
+        let mut style = self.read(index)?;
+        style.dirty = true;
+        Some(style)
+    }
     fn status(&self) -> i32 {
         if self.0.is_null() {
             return 0;
         }
         unsafe { mpc_track_styles_status(self.0) }
+    }
+    fn refresh(&self, styles: &mut Vec<Style>, selected: usize) -> Option<(i32, usize)> {
+        let mut count = 0;
+        let status = unsafe { mpc_track_styles_refresh(self.0, &mut count) };
+        if status == 0 {
+            return None;
+        }
+        let selected = load_styles(styles, selected, count, |i| self.read(i))?;
+        Some((status, selected))
     }
     fn apply(&self) -> bool {
         unsafe { mpc_track_styles_apply(self.0) != 0 }
@@ -127,24 +178,47 @@ impl Session {
 }
 
 pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) -> anyhow::Result<()> {
+    open_editor(store, player, cx, None)
+}
+
+pub(super) fn open_named(
+    store: Entity<Store>,
+    player: &Window,
+    cx: &mut App,
+    name: &str,
+) -> anyhow::Result<()> {
+    open_editor(store, player, cx, Some(name))
+}
+
+fn open_editor(
+    store: Entity<Store>,
+    player: &Window,
+    cx: &mut App,
+    name: Option<&str>,
+) -> anyhow::Result<()> {
     let owner = Store::dialog_owner(player).capture(cx);
     if let Some(window) = cx.windows().iter().find_map(|h| h.downcast::<Editor>())
-        && window
-            .update(cx, |existing, w, cx| {
-                if existing.session.status() == 0 {
-                    existing.session.close();
-                    w.remove_window();
-                    return false;
-                }
-                owner.attach(w, cx);
-                w.activate_window();
-                true
-            })
-            .unwrap_or(false)
+        && window.update(cx, |existing, w, cx| -> anyhow::Result<bool> {
+            if !existing.refresh(cx) {
+                w.remove_window();
+                return Ok(false);
+            }
+            let target = name.map(|n| named_style(&existing.styles, n)).transpose()?;
+            owner.attach(w, cx);
+            w.activate_window();
+            if let Some(index) = target {
+                existing.select(index, w, cx)?;
+            }
+            Ok(true)
+        })??
     {
         return Ok(());
     }
     let (session, styles) = Session::begin()?;
+    let selected = name
+        .map(|n| named_style(&styles, n))
+        .transpose()?
+        .unwrap_or(0);
     let mut initial = size(px(820.), px(598.));
     if let Some(display) = player.display(cx) {
         let area = display.visible_bounds().size;
@@ -168,14 +242,14 @@ pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) -> anyho
     };
     mpc_preferences::open_dialog(cx, options, move |w, cx| {
         owner.attach(w, cx);
-        cx.new(|cx| Editor::new(session, styles, store, w, cx))
+        cx.new(|cx| Editor::new(session, styles, selected, store, w, cx))
     })
     .detach_and_log_err(cx);
     Ok(())
 }
 
 const CHANNELS: [&str; 4] = ["Primary", "Secondary", "Outline", "Shadow"];
-const CHARSETS: [(i32, &str); 17] = [
+pub(super) const CHARSETS: [(i32, &str); 17] = [
     (1, "Default"),
     (0, "ANSI"),
     (2, "Symbol"),
@@ -315,6 +389,7 @@ enum Picker {
     Fonts,
     Charset,
     Swatch(usize),
+    Restore,
 }
 struct Editor {
     session: Session,
@@ -322,6 +397,7 @@ struct Editor {
     store: Entity<Store>,
     focus: FocusHandle,
     selected: usize,
+    sidebar: ScrollHandle,
     tab: Tab,
     picker: Option<Picker>,
     inputs: Vec<Entity<Input>>,
@@ -334,19 +410,22 @@ impl Editor {
     fn new(
         session: Session,
         styles: Vec<Style>,
+        selected: usize,
         store: Entity<Store>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
+        let sidebar = ScrollHandle::new();
+        sidebar.scroll_to_item(selected);
         let theme = store.read(cx).theme().clone();
         let mut inputs = Vec::new();
         for field in FIELDS {
             let input = cx.new(Input::new);
             input.update(cx, |i, cx| {
                 i.set_theme(&theme, cx);
-                i.reset(field.text(&styles[0]), cx);
+                i.reset(field.text(&styles[selected]), cx);
             });
             cx.observe(&input, move |this, input, cx| {
                 let text = input.read(cx).content.clone();
@@ -369,20 +448,7 @@ impl Editor {
                     .timer(Duration::from_millis(500))
                     .await;
                 if !matches!(
-                    cx.update(|_, cx| weak.update(cx, |this, cx| {
-                        let status = this.session.status();
-                        if status == 0 {
-                            // Release the old stream immediately, even if the stale
-                            // editor stays open while the next video is playing.
-                            this.session.close();
-                            this.invalid.clear();
-                        }
-                        if status != this.status {
-                            this.status = status;
-                            cx.notify();
-                        }
-                        status != 0
-                    })),
+                    cx.update(|_, cx| weak.update(cx, Self::refresh)),
                     Ok(Ok(true))
                 ) {
                     break;
@@ -397,7 +463,8 @@ impl Editor {
             store,
             focus,
             inputs,
-            selected: 0,
+            selected,
+            sidebar,
             tab: Tab::Font,
             picker: None,
             invalid: vec![],
@@ -405,8 +472,43 @@ impl Editor {
             sliders: std::array::from_fn(|_| Slider::new(cx)),
         }
     }
+    fn refresh(&mut self, cx: &mut Context<Self>) -> bool {
+        let before = self.styles.len();
+        if let Some((status, selected)) = self.session.refresh(&mut self.styles, self.selected) {
+            self.selected = selected;
+            if status != self.status || self.styles.len() != before {
+                self.status = status;
+                cx.notify();
+            }
+            return true;
+        }
+        // Release the old stream immediately, even if the stale editor stays open.
+        self.session.close();
+        self.invalid.clear();
+        self.status = 0;
+        cx.notify();
+        false
+    }
     fn current(&self) -> &Style {
         &self.styles[self.selected]
+    }
+    fn select(
+        &mut self,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        if self.selected != index {
+            anyhow::ensure!(
+                self.invalid.is_empty(),
+                "Correct the invalid field in Subtitle styles or press Esc there before switching styles."
+            );
+            self.selected = index;
+            self.reset_all(w, cx);
+        }
+        self.sidebar.scroll_to_item(index);
+        cx.notify();
+        Ok(())
     }
     fn input(&self, field: Field) -> &Entity<Input> {
         &self.inputs[FIELDS
@@ -424,6 +526,18 @@ impl Editor {
             self.reset(field, cx);
         }
         self.dismiss(w, cx);
+    }
+    fn restore_defaults(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.status == 0 || self.picker != Some(Picker::Restore) {
+            return;
+        }
+        if let Some(style) = self.session.restore_defaults(self.current().index) {
+            self.styles[self.selected] = style;
+            self.reset_all(w, cx);
+        } else {
+            self.status = 0;
+            cx.notify();
+        }
     }
     fn input_changed(&mut self, field: Field, text: &str, cx: &mut Context<Self>) {
         if self.status == 0 {
@@ -456,8 +570,11 @@ impl Editor {
         f(&mut draft);
         self.preview(draft, cx);
     }
+    fn can_apply(&self) -> bool {
+        self.status != 0 && self.invalid.is_empty() && self.picker != Some(Picker::Restore)
+    }
     fn apply(&mut self, close: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.status == 0 || !self.invalid.is_empty() {
+        if !self.can_apply() {
             return;
         }
         if self.styles.iter().any(|s| s.dirty) {
@@ -496,8 +613,7 @@ impl Editor {
                 } else {
                     1
                 };
-                self.selected = (self.selected + step) % count;
-                self.reset_all(w, cx);
+                let _ = self.select((self.selected + step) % count, w, cx);
             }
             "tab" if event.keystroke.modifiers.shift => w.focus_prev(cx),
             "tab" => w.focus_next(cx),
@@ -1117,6 +1233,34 @@ impl Editor {
     fn form(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> Div {
         if let Some(picker) = self.picker {
             let (title, body) = match picker {
+                Picker::Restore => (
+                    "Restore defaults?",
+                    column()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .typeset(Type::GroupHeading)
+                                .truncate()
+                                .text_ellipsis_middle()
+                                .child(self.current().name.clone()),
+                        )
+                        .child(
+                            "This replaces every setting for this style, including unapplied edits. Other styles stay unchanged.",
+                        )
+                        .child(hint(
+                            "Apply keeps the changes. Cancel reverts all previews since the last Apply.",
+                            t,
+                        ))
+                        .child(
+                            row().child(
+                                button("confirm-restore", "Restore defaults for this style", t)
+                                    .child("Restore defaults")
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.restore_defaults(w, cx)
+                                    })),
+                            ),
+                        ),
+                ),
                 Picker::Fonts => ("Font family", self.font_picker(t, w, cx)),
                 Picker::Swatch(i) => (CHANNELS[i], self.color_picker(i, t, w, cx)),
                 Picker::Charset => (
@@ -1165,6 +1309,7 @@ impl Editor {
         }
     }
     fn sidebar(&self, t: &Theme, cx: &Context<Self>) -> Div {
+        let can_restore = self.invalid.is_empty() && self.picker != Some(Picker::Restore);
         column()
             .flex_none()
             .w(relative(0.24))
@@ -1186,9 +1331,10 @@ impl Editor {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.sidebar)
                     .children(self.styles.iter().enumerate().map(|(i, s)| {
                         selected(
-                            button(("style", i), s.name.clone(), t)
+                            button(("style", s.index), s.name.clone(), t)
                                 .justify_start()
                                 .w_full()
                                 .mt(px(3.))
@@ -1208,12 +1354,24 @@ impl Editor {
                             row.child(div().size(px(6.)).rounded_full().bg(rgb(t.accent)))
                         })
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            if this.invalid.is_empty() {
-                                this.selected = i;
-                                this.reset_all(w, cx);
-                            }
+                            let _ = this.select(i, w, cx);
                         }))
                     })),
+            )
+            .child(
+                button(
+                    "restore-defaults",
+                    "Restore defaults for the selected style",
+                    t,
+                )
+                .px(px(4.))
+                .child("Restore defaults")
+                .when(!can_restore, |s| {
+                    s.opacity(0.45).cursor_not_allowed().tab_stop(false)
+                })
+                .when(can_restore, |s| {
+                    s.on_click(cx.listener(|this, _, w, cx| this.pick(Picker::Restore, w, cx)))
+                }),
             )
     }
     fn body(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> Div {
@@ -1280,7 +1438,7 @@ impl Editor {
             .child(pane)
     }
     fn footer(&self, t: &Theme, cx: &Context<Self>) -> Div {
-        let valid = self.status != 0 && self.invalid.is_empty();
+        let valid = self.can_apply();
         let dirty = self.styles.iter().any(|s| s.dirty);
         let message = if let Some((field, error)) = self.invalid.first() {
             format!("{} · {error}", field.label())
@@ -1381,5 +1539,73 @@ impl Render for Editor {
             .child(header)
             .child(self.body(t, w, cx))
             .child(self.footer(t, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Style, Values, load_styles, named_style};
+
+    fn style(index: usize, name: &str) -> Style {
+        Style {
+            index,
+            name: name.into(),
+            face: "Segoe UI".into(),
+            v: Values::default(),
+            linked: false,
+            dirty: false,
+        }
+    }
+
+    #[test]
+    fn named_style_uses_exact_cue_name_even_when_default_sorts_first() {
+        let mut styles = Vec::new();
+        let names = ["Aside", "aside", "Default", "تعليق"];
+        assert_eq!(
+            load_styles(&mut styles, 0, names.len(), |i| Some(style(i, names[i]))),
+            Some(0)
+        );
+        assert_eq!(styles[0].name, "Default");
+        for (index, name) in names.iter().enumerate() {
+            assert_eq!(styles[named_style(&styles, name).unwrap()].index, index);
+        }
+        assert!(named_style(&styles, "ASIDE").is_err());
+        assert!(named_style(&styles, " Aside").is_err());
+        assert!(named_style(&styles, "Missing").is_err());
+    }
+
+    #[test]
+    fn resync_insert_keeps_selected_preview_and_reads_only_new_native_rows() {
+        let mut preview = style(0, "Signs");
+        preview.dirty = true;
+        preview.linked = true;
+        preview.face = "Draft font".into();
+        preview.v.opacity.fill(175);
+        let mut styles = vec![style(1, "Default"), preview.clone()];
+        let selected = load_styles(&mut styles, 1, 3, |i| {
+            assert_eq!(i, 2);
+            Some(style(i, "Aside"))
+        })
+        .unwrap();
+        assert_eq!(selected, 2);
+        assert!(styles[selected] == preview);
+        assert_eq!(named_style(&styles, "Aside").unwrap(), 1);
+        assert_eq!(styles[1].index, 2);
+        assert_eq!(
+            load_styles(&mut styles, selected, 3, |_| panic!("unchanged track")),
+            Some(selected)
+        );
+    }
+
+    #[test]
+    fn failed_refresh_never_partially_reorders_the_style_list() {
+        let mut styles = vec![style(0, "Signs")];
+        assert_eq!(
+            load_styles(&mut styles, 0, 3, |i| (i == 1).then(|| style(i, "Default"))),
+            None
+        );
+        assert_eq!(styles.len(), 1);
+        assert_eq!(styles[0].name, "Signs");
+        assert_eq!(load_styles(&mut styles, 0, 0, |_| unreachable!()), None);
     }
 }

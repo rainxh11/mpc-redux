@@ -160,6 +160,44 @@ impl Action {
     fn confirm(self) -> bool {
         matches!(self, Self::Delete | Self::ResetAll)
     }
+
+    fn choices(self, cues: &[Cue], styles: impl FnOnce() -> Vec<String>) -> Vec<String> {
+        match self {
+            // Include named styles even when no cue uses them yet.
+            Self::Style => {
+                let mut names = styles();
+                names.sort_unstable();
+                names.dedup();
+                names
+            }
+            Self::Actor | Self::Effect => cues
+                .iter()
+                .map(|cue| {
+                    if self == Self::Actor {
+                        &cue.actor
+                    } else {
+                        &cue.effect
+                    }
+                })
+                .filter(|s| !s.trim().is_empty())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn adjacent_choice(choices: &[String], draft: &str, down: bool) -> Option<usize> {
+    let last = choices.len().checked_sub(1)?;
+    Some(
+        match (choices.binary_search_by(|s| s.as_str().cmp(draft)), down) {
+            (Ok(i), true) => (i + 1).min(last),
+            (Err(i), true) => i.min(last),
+            (Ok(i) | Err(i), false) => i.saturating_sub(1),
+        },
+    )
 }
 
 #[derive(Default)]
@@ -315,6 +353,7 @@ struct Resync {
     _session: CueSession,
     engine: Rc<Backend>,
     revision: u64,
+    font_revision: u64,
     cues: Vec<Cue>,
     selection: Selection,
     filter: String,
@@ -324,7 +363,9 @@ struct Resync {
     query: Entity<Input>,
     value: Entity<Input>,
     editing: Option<Action>,
-    error: Option<&'static str>,
+    choices: Vec<String>,
+    choice_scroll: UniformListScrollHandle,
+    error: Option<SharedString>,
     position: i64,
     playing: bool,
 }
@@ -363,6 +404,12 @@ impl Resync {
             }
         })
         .detach();
+        cx.observe(&value, |this, _, cx| {
+            if !this.choices.is_empty() {
+                cx.notify();
+            }
+        })
+        .detach();
         let session = engine.cue_session();
         let state = engine.state();
         let (revision, cues) = engine.cues();
@@ -371,6 +418,7 @@ impl Resync {
             engine,
             _session: session,
             revision,
+            font_revision: 0,
             cues,
             selection: Selection::default(),
             filter: String::new(),
@@ -380,6 +428,8 @@ impl Resync {
             query,
             value,
             editing: None,
+            choices: Vec::new(),
+            choice_scroll: UniformListScrollHandle::new(),
             error: None,
             position: state.pos,
             playing: state.play == 2,
@@ -412,6 +462,12 @@ impl Resync {
         }
         if self.engine.cue_revision() != self.revision {
             self.reload(w, cx);
+        } else if self.engine.refresh_cue_fonts(
+            self.revision,
+            &mut self.font_revision,
+            &mut self.cues,
+        ) {
+            cx.notify();
         }
     }
 
@@ -419,7 +475,8 @@ impl Resync {
         (self.revision, self.cues) = self.engine.cues();
         self.reset_selection(self.nearest());
         if self.editing.take().is_some() {
-            self.error = Some("The track changed. The pending edit was not applied.");
+            self.choices.clear();
+            self.error = Some("The track changed. The pending edit was not applied.".into());
             w.focus(&self.focus, cx);
         }
         cx.notify();
@@ -512,7 +569,8 @@ impl Resync {
             if self.engine.cue_revision() != self.revision {
                 self.reload(w, cx);
             } else {
-                self.error = Some("Could not apply the change. Check the selection and try again.");
+                self.error =
+                    Some("Could not apply the change. Check the selection and try again.".into());
             }
             cx.notify();
             return;
@@ -531,7 +589,19 @@ impl Resync {
         if !action.allowed(self.selection.indices.len(), self.cues[i].bitmap) {
             return;
         }
+        if self.engine.cue_revision() != self.revision {
+            self.reload(w, cx);
+            return;
+        }
         let value = self.selection.shared_value(action, &self.cues);
+        self.choices = action.choices(&self.cues, || self.engine.cue_styles(self.revision));
+        self.choice_scroll = UniformListScrollHandle::new();
+        if let Some(name) = &value
+            && let Ok(index) = self.choices.binary_search(name)
+        {
+            self.choice_scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+        }
         self.editing = Some(action);
         self.error = None;
         self.detail.set_offset(Point::default());
@@ -554,6 +624,20 @@ impl Resync {
         cx.notify();
     }
 
+    fn choose_value(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.choices.get(index) else {
+            return;
+        };
+        // Keep the choice in the draft until the user explicitly applies it.
+        self.value
+            .update(cx, |input, cx| input.reset(name.clone(), cx));
+        self.choice_scroll
+            .scroll_to_item(index, ScrollStrategy::Nearest);
+        self.error = None;
+        w.focus(&self.value.read(cx).focus.clone(), cx);
+        cx.notify();
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(action) = self.editing else {
             return;
@@ -561,7 +645,7 @@ impl Resync {
         match action.validated(&self.value.read(cx).content) {
             Ok(value) => self.apply(action, &value, window, cx),
             Err(message) => {
-                self.error = Some(message);
+                self.error = Some(message.into());
                 cx.notify();
             }
         }
@@ -569,6 +653,7 @@ impl Resync {
 
     fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
+        self.choices.clear();
         self.error = None;
         self.detail.set_offset(Point::default());
         w.focus(&self.focus, cx);
@@ -594,6 +679,18 @@ impl Resync {
             "tab" => w.focus_next(cx),
             "enter" if self.editing.is_some() && self.value.read(cx).focus.is_focused(w) => {
                 self.submit(w, cx)
+            }
+            "up" | "down"
+                if self.editing.is_some()
+                    && self.value.read(cx).focus.is_focused(w)
+                    && e.keystroke.modifiers == Modifiers::default() =>
+            {
+                let Some(index) =
+                    adjacent_choice(&self.choices, &self.value.read(cx).content, key == "down")
+                else {
+                    return;
+                };
+                self.choose_value(index, w, cx);
             }
             _ if self.editing.is_some() => return,
             "f" if ctrl => w.focus(&self.query.read(cx).focus.clone(), cx),
@@ -927,6 +1024,48 @@ impl Resync {
             })
     }
 
+    fn style_info(&self, i: usize, t: &Theme, cx: &Context<Self>) -> Div {
+        let cue = &self.cues[i];
+        let revision = self.revision;
+        let encoding = super::track_styles::CHARSETS
+            .iter()
+            .find(|(n, _)| *n == cue.charset)
+            .map(|(_, label)| format!("{label} ({})", cue.charset))
+            .unwrap_or_else(|| format!("Charset {}", cue.charset));
+        row()
+            .pl(px(10.))
+            .gap(px(6.))
+            .child(help(cue.font.clone(), t).min_w_0().flex_1().truncate())
+            .child(help(encoding, t))
+            .child(
+                button("edit-style", "Edit style", t)
+                    .bg(rgb(t.raised))
+                    .child("Edit style")
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if this.revision != revision
+                            || this.selection.primary() != Some(i)
+                            || this.selection.indices.len() != 1
+                            || this.editing.is_some()
+                        {
+                            return;
+                        }
+                        if this.engine.cue_revision() != revision {
+                            this.reload(w, cx);
+                            return;
+                        }
+                        this.error = super::track_styles::open_named(
+                            this.store.clone(),
+                            w,
+                            cx,
+                            &this.cues[i].style,
+                        )
+                        .err()
+                        .map(|e| e.to_string().into());
+                        cx.notify();
+                    })),
+            )
+    }
+
     fn timing(&self, cue: &Cue, end: bool, t: &Theme, cx: &Context<Self>) -> Div {
         let count = self.selection.indices.len();
         let n = usize::from(end);
@@ -986,6 +1125,32 @@ impl Resync {
             .child(row().gap(px(6.)).children(actions))
     }
 
+    fn choice_row(&self, index: usize, t: &Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let name = &self.choices[index];
+        let selected = *name == self.value.read(cx).content;
+        let revision = self.revision;
+        let action = self.editing;
+        row()
+            .id(("metadata-choice", index))
+            .h(px(36.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .role(Role::Button)
+            .aria_label(name.clone())
+            .aria_selected(selected)
+            .hover(|s| s.bg(rgb(t.text).opacity(0.09)))
+            .when(selected, |d| {
+                d.bg(rgb(t.accent).opacity(0.16)).text_color(rgb(t.accent))
+            })
+            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if this.revision == revision && this.editing == action {
+                    this.choose_value(index, w, cx);
+                }
+            }))
+    }
+
     fn editor(&self, action: Action, t: &Theme, w: &Window, cx: &Context<Self>) -> Div {
         let count = self.selection.indices.len();
         let label = action.selection_label(count);
@@ -1034,6 +1199,25 @@ impl Resync {
                             .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
                     ),
             )
+            .when(!self.choices.is_empty(), |d| {
+                d.child(help(
+                    "Type a value or choose from this track with ↑ and ↓.",
+                    t,
+                ))
+                .child(
+                    uniform_list(
+                        "metadata-choices",
+                        self.choices.len(),
+                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            let t = this.store.read(cx).theme();
+                            range.map(|i| this.choice_row(i, t, cx)).collect()
+                        }),
+                    )
+                    .track_scroll(&self.choice_scroll)
+                    .h(px((36 * self.choices.len().min(5)) as f32))
+                    .bg(rgb(t.base)),
+                )
+            })
     }
 
     fn detail(&self, i: usize, t: &Theme, window: &Window, cx: &Context<Self>) -> Div {
@@ -1127,17 +1311,13 @@ impl Resync {
                     .border_t_1()
                     .border_color(rgb(t.edge))
                     .pt(px(8.))
+                    .when(!bulk, |d| d.child(self.edit_field(Action::Text, t, cx)))
+                    .child(self.edit_field(Action::Style, t, cx))
+                    .when(!bulk, |d| d.child(self.style_info(i, t, cx)))
                     .children(
-                        [
-                            Action::Text,
-                            Action::Style,
-                            Action::Layer,
-                            Action::Actor,
-                            Action::Effect,
-                        ]
-                        .into_iter()
-                        .filter(|field| field.allowed(count, cue.bitmap))
-                        .map(|field| self.edit_field(field, t, cx)),
+                        [Action::Layer, Action::Actor, Action::Effect]
+                            .into_iter()
+                            .map(|field| self.edit_field(field, t, cx)),
                     ),
             );
         }
@@ -1287,7 +1467,7 @@ impl Render for Resync {
             .bg(rgb(t.panel))
             .text_color(rgb(t.text))
             .child(self.header(t, cx))
-            .when_some(self.error, |d, message| {
+            .when_some(self.error.clone(), |d, message| {
                 d.child(
                     row()
                         .flex_none()
@@ -1311,7 +1491,7 @@ impl Render for Resync {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, Cue, SHORTCUTS, Selection, matching};
+    use super::{Action, Cue, SHORTCUTS, Selection, adjacent_choice, matching};
 
     #[test]
     fn native_actions_keep_the_six_function_keys_and_input_limits() {
@@ -1443,24 +1623,67 @@ mod tests {
         assert_eq!(s.targets(Action::Delete, true), [2, 5]);
     }
 
+    fn text_cue() -> Cue {
+        Cue {
+            start: 0,
+            end: 1000,
+            preview_start: 0,
+            preview_end: 1000,
+            flags: 0,
+            layer: 1,
+            bitmap: false,
+            text: String::new(),
+            style: "Default".into(),
+            font: "Arial".into(),
+            charset: 1,
+            actor: String::new(),
+            effect: String::new(),
+        }
+    }
+
+    #[test]
+    fn choices_include_unused_styles_and_distinct_values_from_hidden_cues() {
+        let mut cues = vec![text_cue(); 4];
+        cues[0].text = "visible".into();
+        cues[0].actor = "Narrator".into();
+        cues[1].actor = "Alice".into();
+        cues[1].effect = "Scroll up".into();
+        cues[2].actor = "Narrator".into();
+        cues[2].effect = "Banner".into();
+        cues[3].effect = "Scroll up".into();
+        assert_eq!(matching(&cues, "visible"), [0]);
+        assert_eq!(
+            Action::Actor.choices(&cues, || unreachable!()),
+            ["Alice", "Narrator"]
+        );
+        assert_eq!(
+            Action::Effect.choices(&cues, || unreachable!()),
+            ["Banner", "Scroll up"]
+        );
+        assert_eq!(
+            Action::Style.choices(&cues, || vec!["Unused".into(), "Default".into()]),
+            ["Default", "Unused"]
+        );
+        assert!(Action::Text.choices(&cues, || unreachable!()).is_empty());
+        assert_eq!(Action::Style.validated(" New style ").unwrap(), "New style");
+        assert_eq!(Action::Actor.validated("").unwrap(), "");
+    }
+
+    #[test]
+    fn keyboard_choices_support_mixed_values_and_free_entry() {
+        let choices = ["Alice".into(), "Brian".into(), "Narrator".into()];
+        assert_eq!(adjacent_choice(&[], "", true), None);
+        assert_eq!(adjacent_choice(&choices, "", true), Some(0));
+        assert_eq!(adjacent_choice(&choices, "Alice", false), Some(0));
+        assert_eq!(adjacent_choice(&choices, "Alice", true), Some(1));
+        assert_eq!(adjacent_choice(&choices, "David", false), Some(1));
+        assert_eq!(adjacent_choice(&choices, "David", true), Some(2));
+        assert_eq!(adjacent_choice(&choices, "Narrator", true), Some(2));
+    }
+
     #[test]
     fn filtered_metadata_shows_shared_values_and_distinguishes_mixed_from_empty() {
-        let mut cues = vec![
-            Cue {
-                start: 0,
-                end: 1000,
-                preview_start: 0,
-                preview_end: 1000,
-                flags: 0,
-                layer: 1,
-                bitmap: false,
-                text: String::new(),
-                style: "Default".into(),
-                actor: String::new(),
-                effect: String::new(),
-            };
-            3
-        ];
+        let mut cues = vec![text_cue(); 3];
         cues[0].actor = "Narrator".into();
         cues[1].style = "Aside".into();
         cues[2].text = "NARRATOR".into();

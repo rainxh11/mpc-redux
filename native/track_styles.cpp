@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <set>
 #include <vector>
 
 // Mirrors Values in track_styles.rs. Keep all other ASS fields (including
@@ -108,14 +109,33 @@ struct CanopyTrackStyles {
         if (!rts || !f->m_pCAP || f->m_eMediaLoadState != MLS_LOADED || f->m_iSubtitleSel < 0) return false;
         stream = f->m_pCurrentSubStream;
         selection = f->m_iSubtitleSel;
+        append_styles(rts);
+        return !rows.empty();
+    }
+
+    // Resync can add a style while this modeless editor holds unsaved drafts.
+    // The dialog sorts its own sidebar. Native indices must remain stable.
+    void append_styles(CRenderedTextSubtitle* rts) {
+        if (rows.size() == rts->m_styles.GetCount()) return;
+        std::set<CString> known;
+        for (const auto& row : rows) known.insert(row.name);
         POSITION pos = rts->m_styles.GetStartPosition();
         while (pos) {
             CString name;
             STSStyle* style = nullptr;
             rts->m_styles.GetNextAssoc(pos, name, style);
-            if (style) rows.push_back({name, *style, *style});
+            if (style && !known.count(name)) rows.push_back({name, *style, *style});
         }
-        return !rows.empty();
+    }
+    bool refresh() {
+        auto* f = frame();
+        if (!f) return false;
+        CAutoLock lock(&f->m_csSubLock);
+        if (!valid(f)) return false;
+        auto* rts = dynamic_cast<CRenderedTextSubtitle*>(stream.p);
+        if (!rts) return false;
+        append_styles(rts);
+        return true;
     }
 
     bool active(CMainFrame* f) const {
@@ -132,23 +152,30 @@ struct CanopyTrackStyles {
     void write(CMainFrame* f, Row& row, STSStyle& current, const STSStyle& style) {
         auto& bar = f->m_wndSubresyncBar;
         STSStyle* copy = nullptr;
-        if (bar.m_pSubStream.p == stream.p && bar.m_sts.m_styles.Lookup(row.name, copy) && copy) *copy = style;
+        if (bar.m_pSubStream.p == stream.p && bar.m_sts.m_styles.Lookup(row.name, copy) && copy) {
+            if (copy->fontName != style.fontName || copy->charSet != style.charSet) ++bar.canopyFontRevision;
+            *copy = style;
+        }
         current = row.preview = style;
     }
 
+    bool valid(CMainFrame* f) const {
+        if (!active(f)) return false;
+        for (const auto& r : rows) {
+            auto* current = lookup(r);
+            if (!current || *current != r.preview) return false;
+        }
+        return true;
+    }
     int status() const {
         auto* f = frame();
         if (!f) return 0;
         CAutoLock lock(&f->m_csSubLock);
-        if (!active(f)) return 0;
-        for (const auto& r : rows) {
-            auto* current = lookup(r);
-            if (!current || *current != r.preview) return 0;
-        }
+        if (!valid(f)) return 0;
         return AfxGetAppSettings().fUseDefaultSubtitlesStyle ? 2 : 1;
     }
 
-    bool preview(size_t index, const TrackStyleValues& values, const wchar_t* face) {
+    bool preview(size_t index, const TrackStyleValues* values, const wchar_t* face) {
         auto* f = frame();
         if (!f || index >= rows.size()) return false;
         {
@@ -158,7 +185,13 @@ struct CanopyTrackStyles {
             auto* current = lookup(row);
             if (!current || *current != row.preview) return false;
             STSStyle draft = *current;
-            if (!merge(draft, values, face)) return false;
+            if (values) {
+                if (!merge(draft, *values, face)) return false;
+            } else {
+                // Match CPPageSubStyle::OnBnClickedButton2, including ASS
+                // transforms and blur that have no dedicated editor control.
+                draft.SetDefault();
+            }
             if (draft == *current) return true;
             write(f, row, *current, draft);
         }
@@ -215,6 +248,14 @@ extern "C" CanopyTrackStyles* mpc_track_styles_begin(size_t* count) {
     return session.release();
 }
 extern "C" int mpc_track_styles_status(const CanopyTrackStyles* session) { return session->status(); }
+extern "C" int mpc_track_styles_refresh(CanopyTrackStyles* session, size_t* count) {
+    if (!session || !count || !session->refresh()) return 0;
+    *count = session->rows.size();
+    return AfxGetAppSettings().fUseDefaultSubtitlesStyle ? 2 : 1;
+}
+extern "C" int mpc_track_style_reset(CanopyTrackStyles* session, size_t index) {
+    return session && session->preview(index, nullptr, nullptr);
+}
 extern "C" int mpc_track_style_get(const CanopyTrackStyles* session, size_t index,
         const wchar_t** name, const wchar_t** face, TrackStyleValues* values) {
     if (index >= session->rows.size()) return 0;
@@ -226,7 +267,7 @@ extern "C" int mpc_track_style_get(const CanopyTrackStyles* session, size_t inde
 }
 extern "C" int mpc_track_style_preview(CanopyTrackStyles* session, size_t index,
         const TrackStyleValues* values, const wchar_t* face) {
-    return session->preview(index, *values, face);
+    return session && values && session->preview(index, values, face);
 }
 extern "C" int mpc_track_styles_apply(CanopyTrackStyles* session) { return session->apply(); }
 extern "C" void mpc_track_styles_close(CanopyTrackStyles* session) {

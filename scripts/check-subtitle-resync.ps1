@@ -2,11 +2,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $bridge = [IO.File]::ReadAllText("$root/native/resync.cpp")
 $ready = $bridge.IndexOf('    static bool ready(')
-$list = $bridge.IndexOf('    static uint64_t list(', $ready)
-if ($ready -lt 0 -or $list -le $ready) { throw 'Cue provider validation anchors changed' }
-$start = $bridge.IndexOf('    static bool number(')
-$end = $bridge.IndexOf("`n};", $start)
-if ($start -lt 0 -or $end -le $start) { throw 'Cue editing anchors changed' }
+$end = $bridge.IndexOf("`n};", $ready)
+if ($ready -lt 0 -or $end -le $ready) { throw 'Cue editing anchors changed' }
 $native = [IO.File]::ReadAllText("$root/MPC-BE-1.9.3/src/apps/mplayerc/PlayerSubresyncBar.cpp")
 $overlay = & "$PSScriptRoot/overlay-resync.ps1" -Bar $native
 $set = $overlay.IndexOf('void CPlayerSubresyncBar::SetSubtitle(')
@@ -24,8 +21,7 @@ $previewEnd = $overlay.IndexOf('void CPlayerSubresyncBar::UpdateStrings()', $pre
 if ($previewStart -lt 0 -or $previewEnd -le $previewStart) { throw 'Native preview anchors changed' }
 $cache = Join-Path $root '.cache'
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
-[IO.File]::WriteAllText((Join-Path $cache 'subtitle_resync_fixture.inc'),
-    $bridge.Substring($ready, $list - $ready) + $bridge.Substring($start, $end - $start))
+[IO.File]::WriteAllText((Join-Path $cache 'subtitle_resync_fixture.inc'), $bridge.Substring($ready, $end - $ready))
 [IO.File]::WriteAllText((Join-Path $cache 'subtitle_provider_fixture.inc'), $overlay.Substring($set, $reload - $set))
 [IO.File]::WriteAllText((Join-Path $cache 'subtitle_vobsub_fixture.inc'), $vob.Substring($first, $last - $first))
 [IO.File]::WriteAllText((Join-Path $cache 'subtitle_timing_fixture.inc'), $native.Substring($nativeStart, $nativeEnd - $nativeStart))

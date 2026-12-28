@@ -47,11 +47,31 @@ struct CanopyCues {
                     b.m_list.GetItemText(i, Bar::COL_CELLID).GetString(),
                     b.m_list.GetItemText(i, Bar::COL_FORCED).IsEmpty() ? L"" : L" / Forced");
             }
+            const auto* style = b.m_mode == Bar::TEXTSUB ? b.m_sts.GetStyle(i) : nullptr;
             mpc_cue cue{t.newstart,t.newend,entry.start,entry.end,uint32_t(b.m_list.GetItemData(i)),
-                entry.layer,b.m_mode == Bar::VOBSUB,text,entry.style,entry.actor,entry.effect};
+                entry.layer,b.m_mode == Bar::VOBSUB,style ? style->charSet : -1,
+                text,entry.style,entry.actor,entry.effect,style ? style->fontName.GetString() : L""};
             visit(ctx, &cue);
         }
         return b.canopyRevision;
+    }
+    static uint64_t styles(uint64_t revision, uint64_t since, void* ctx, mpc_cue_style_visitor visit) {
+        auto f = frame();
+        if (!f || !visit) return 0;
+        CAutoLock lock(&f->m_csSubLock);
+        auto& b = f->m_wndSubresyncBar;
+        if (!ready(f, b) || b.canopyRevision != revision || b.m_mode != Bar::TEXTSUB) return 0;
+        if (since != b.canopyFontRevision) {
+            // Include styles defined in the ASS header that no cue uses yet.
+            POSITION pos = b.m_sts.m_styles.GetStartPosition();
+            while (pos) {
+                CString name;
+                STSStyle* style = nullptr;
+                b.m_sts.m_styles.GetNextAssoc(pos, name, style);
+                if (style) visit(ctx, name.GetString(), style->fontName.GetString(), style->charSet);
+            }
+        }
+        return b.canopyFontRevision;
     }
     static bool number(const wchar_t* input, int& out) {
         wchar_t* end = nullptr;
@@ -152,6 +172,9 @@ struct CanopyCues {
 extern "C" void mpc_cue_session(int32_t begin) { CanopyCues::session(begin != 0); }
 extern "C" uint64_t mpc_cues(void* context, void (*visitor)(void*, const mpc_cue*)) {
     return CanopyCues::list(context, visitor);
+}
+extern "C" uint64_t mpc_cue_styles(uint64_t revision, uint64_t since, void* context, mpc_cue_style_visitor visitor) {
+    return CanopyCues::styles(revision, since, context, visitor);
 }
 extern "C" int32_t mpc_cue_edit(uint64_t revision, const size_t* indices, size_t count, int32_t action, const wchar_t* value) {
     return CanopyCues::edit(revision, indices, count, action, value);

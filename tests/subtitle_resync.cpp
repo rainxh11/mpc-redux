@@ -11,6 +11,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "../native/bridge.h"
 
 using DWORD = unsigned long;
 using WCHAR = wchar_t;
@@ -19,6 +20,13 @@ using WCHAR = wchar_t;
 struct CString : std::wstring {
     using std::wstring::wstring;
     using std::wstring::operator=;
+    const wchar_t* GetString() const { return c_str(); }
+    operator const wchar_t*() const { return GetString(); }
+    void Format(const wchar_t* fmt, const wchar_t* a, const wchar_t* b, const wchar_t* c) {
+        wchar_t buf[128];
+        swprintf_s(buf, fmt, a, b, c);
+        *this = buf;
+    }
     void Trim() {
         auto a = find_first_not_of(L" \t\r\n"), b = find_last_not_of(L" \t\r\n");
         *this = a == npos ? L"" : substr(a, b - a + 1).c_str();
@@ -26,7 +34,11 @@ struct CString : std::wstring {
     bool IsEmpty() const { return empty(); }
 };
 using CStringW = CString;
-struct STSStyle {};
+using POSITION = size_t;
+struct STSStyle {
+    CString fontName = L"Arial";
+    int charSet = 1;
+};
 struct STSEntry {
     int start = 0, end = 0, layer = 0;
     CString text, style, actor, effect;
@@ -34,12 +46,24 @@ struct STSEntry {
 struct Styles {
     std::map<std::wstring, STSStyle*> items;
     bool Lookup(const CString& s) { return items.count(s) != 0; }
+    POSITION GetStartPosition() const { return items.empty() ? 0 : 1; }
+    void GetNextAssoc(POSITION& pos, CString& key, STSStyle*& value) const {
+        auto it = std::next(items.begin(), pos - 1);
+        key = it->first;
+        value = it->second;
+        pos = pos == items.size() ? 0 : pos + 1;
+    }
 };
 struct Entries {
     std::vector<STSEntry> rows;
     Styles m_styles;
     size_t GetCount() const { return rows.size(); }
     STSEntry& operator[](size_t i) { return rows.at(i); }
+    CString GetStrW(int i, bool) { return rows.at(i).text; }
+    STSStyle* GetStyle(int i) {
+        auto it = m_styles.items.find(rows.at(i).style);
+        return it == m_styles.items.end() ? nullptr : it->second;
+    }
     void SetStr(int i, const CString& s) { rows.at(i).text = s; }
     void AddStyle(const CString& s, STSStyle* p) { m_styles.items[s] = p; }
     void InsertAt(int i, const STSEntry& e) { rows.insert(rows.begin() + i, e); }
@@ -99,6 +123,9 @@ struct CPlayerSubresyncBar {
         COL_END = 1,
         COL_PREVSTART = 2,
         COL_PREVEND = 3,
+        COL_VOBID = 4,
+        COL_CELLID = 5,
+        COL_FORCED = 6,
         TSMOD = 1,
         TEMOD = 2,
         TSADJ = 4,
@@ -110,6 +137,7 @@ struct CPlayerSubresyncBar {
     };
     int m_mode = TEXTSUB, previews = 0, saves = 0, updates = 0, resets = 0;
     uint64_t canopyRevision = 42;
+    uint64_t canopyFontRevision = 1;
     StreamRef m_pSubStream;
     int canopyStream = 0;
     unsigned canopyEditors = 1;
@@ -198,6 +226,42 @@ static void once(const CMainFrame& f) {
             "one preview, save and paint");
 }
 int main() {
+    {
+        auto f = fixture();
+        current = &f;
+        auto& b = f.m_wndSubresyncBar;
+        STSStyle aside{L"Tahoma", 178}, unused{L"Yu Gothic", 128};
+        b.m_sts.AddStyle(L"Aside", &aside);
+        b.m_sts.AddStyle(L"Unused", &unused);
+        b.m_sts[0].style = L"Aside";
+        int cues = 0;
+        const auto revision = CanopyCues::list(&cues, [](void* ctx, const mpc_cue* cue) {
+            if ((*static_cast<int*>(ctx))++ == 0) {
+                require(std::wstring(cue->font) == L"Tahoma" && cue->charset == 178,
+                        "cue resolves its selected style");
+            }
+        });
+        require(cues == 5 && revision == 42, "style read preserves cue revision");
+        using Names = std::map<std::wstring, std::pair<std::wstring, int>>;
+        Names names;
+        auto collect = [](void* ctx, const wchar_t* name, const wchar_t* font, int charset) {
+            (*static_cast<Names*>(ctx))[name] = {font, charset};
+        };
+        auto version = CanopyCues::styles(revision, 0, &names, collect);
+        require(version == 1 && names.size() == 2 && names.at(L"Unused").second == 128,
+                "include named styles with no assigned cues");
+        names.clear();
+        require(CanopyCues::styles(revision, version, &names, collect) == version && names.empty(),
+                "unchanged font table skips enumeration");
+        ++b.canopyFontRevision;
+        aside.fontName = L"Arial";
+        require(CanopyCues::styles(revision, version, &names, collect) == 2 &&
+                    names.at(L"Aside").first == L"Arial", "live style refresh");
+        names.clear();
+        require(!CanopyCues::styles(revision - 1, 0, &names, collect) && names.empty(), "stale list refused");
+        b.m_mode = CPlayerSubresyncBar::VOBSUB;
+        require(!CanopyCues::styles(revision, 0, &names, collect) && names.empty(), "no bitmap styles");
+    }
     {
         auto f = fixture();
         auto& b = f.m_wndSubresyncBar;
