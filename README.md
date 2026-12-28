@@ -7,7 +7,7 @@
 </p>
 <p align="center">
   <a href="https://github.com/rainxh11/mpc-redux/releases">Releases</a> ·
-  <a href="docs/releases/v0.1.8.md">What's new in 0.1.8</a> ·
+  <a href="docs/releases/v0.1.9.md">What's new in 0.1.9</a> ·
   <a href="docs/guide.md">Player and build guide</a> ·
   <a href="#screenshots">Screenshots</a>
 </p>
@@ -33,13 +33,13 @@ Choose a Windows x64 package from [Releases](https://github.com/rainxh11/mpc-red
 
 | Package | How to use it |
 | --- | --- |
-| `MPC-REDUX-0.1.8-portable.zip` | Extract the whole ZIP and run `MPC-REDUX.exe`. Preferences can still be saved in your Windows profile. |
-| `MPC-REDUX-0.1.8-setup.exe` | Run the per-user installer and choose an empty folder. You can add a desktop shortcut during setup. |
+| `MPC-REDUX-0.1.9-portable.zip` | Extract the whole ZIP and run `MPC-REDUX.exe`. Preferences can still be saved in your Windows profile. |
+| `MPC-REDUX-0.1.9-setup.exe` | Run the per-user installer and choose an empty folder. You can add a desktop shortcut during setup. |
 
 The builds are unsigned. To check a download, run the following in PowerShell from your download folder and compare the hash with the matching entry in `SHA256SUMS.txt`.
 
 ```powershell
-Get-ChildItem MPC-REDUX-0.1.8-*.zip, MPC-REDUX-0.1.8-*.exe |
+Get-ChildItem MPC-REDUX-0.1.9-*.zip, MPC-REDUX-0.1.9-*.exe |
     Get-FileHash -Algorithm SHA256 | Format-List Path, Hash
 ```
 
