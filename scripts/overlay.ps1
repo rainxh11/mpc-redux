@@ -540,7 +540,12 @@ $playlist = $playlist -replace '(?s)case M_MEDIAINFO:\s*\{.*?\}\s*break;', 'case
 $playlist = & "$PSScriptRoot/overlay-save-playlist.ps1" -Playlist $playlist -Original $original -App $app -Root $root
 $playlist = & "$PSScriptRoot/overlay-playlist-tabs.ps1" -Playlist $playlist -Original $original -App $app -Root $root
 Write-OverlayFile 'PlayerPlaylistBar.cpp' $playlist
-Write-OverlayFile 'session_library.inc' ([IO.File]::ReadAllText("$root/native/session_library.inc"))
+# Use MPC-BE's URL, DVD, Blu-ray and path formatting before Win32 mnemonic escaping.
+$recentLabel = [regex]::Match($main, '(?s)void CMainFrame::SetupRecentFilesSubMenu\(\).*?(CString str\(session\.Path\);.*?)str\.Replace\(L"&", L"&&"\);')
+if (!$recentLabel.Success -or !$recentLabel.Groups[1].Value.Contains('bRecentFilesMenuEllipsis')) { throw 'Missing native Recent files formatter' }
+$library = [IO.File]::ReadAllText("$root/native/session_library.inc")
+$labelBody = $recentLabel.Groups[1].Value -replace '\b(IsDVDStartFile|IsBDStartFile|IsBDPlsFile)\(', 'owner->$1('
+Write-OverlayFile 'session_library.inc' ($library.Replace('/* MPC_RECENT_LABEL */', $labelBody))
 # Reuse MPC's checked-state logic for both groups of After playback actions.
 $after = [regex]::Match($main, '(?s)void CMainFrame::OnUpdateAfterplayback\(CCmdUI\* pCmdUI\)\s*\{.*?\r?\n\}').Value
 if (!$after.Contains('SetMenuRadioCheck(pCmdUI, bChecked);')) { throw 'Missing native playback completion checks' }

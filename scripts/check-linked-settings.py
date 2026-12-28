@@ -18,7 +18,7 @@ PROFILE = ("; MPC-BE\n[Settings]\nKeepHistory=0\nTrayIcon=0\nUseGlobalMedia=0\n"
            "UpdaterAutoCheck=0\n[WebServer]\nEnableWebServer=0\n")
 
 
-def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None, video=None, audio=None, export=False, dialogs=False, winlirc=None):
+def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None, video=None, audio=None, export=False, dialogs=False, winlirc=None, library=False):
     folder = exe.parent
     settings, bindings = folder / "settings.tsv", folder / "bindings.tsv"
     for path in (settings, bindings):
@@ -28,6 +28,10 @@ def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts
     env = dict(os.environ, LOCALAPPDATA=str(folder), APPDATA=str(folder),
                TEMP=str(folder), TMP=str(folder), MPC_REDUX_REPORT_ONLY="1",
                MPC_REDUX_SETTINGS_REPORT=str(settings), MPC_REDUX_BINDINGS_REPORT=str(bindings))
+    if library:
+        path = folder / "library.json"
+        path.unlink(missing_ok=True)
+        env["MPC_REDUX_LIBRARY_REPORT"] = str(path)
     if winlirc:
         path = folder / "winlirc.json"
         path.unlink(missing_ok=True)
@@ -586,6 +590,43 @@ def standalone_formats(exe):
     assert ini_path.read_bytes() == saved, "Reopening edited Formats rewrote the INI"
     print(f"Verified {len(expected)} standalone Formats rows, no-edit profile, icon toggle and restart")
 
+def quick_library(exe):
+    folder = exe.parent
+    history = folder / "history.mpc_lst"
+    favorites = folder / "favorites.mpc_lst"
+    long_path = "D:\\" + "Long folder\\" * 12 + "Film & music.mkv"
+    url = "https://example.org/video.mkv"
+    private = "http://127.0.0.1:3456/temporary"
+    history.write_text(
+        f"[001]\nPath={private}\n[002]\nPath={long_path}\nTitle=Local\n"
+        f"[003]\nPath={url}\nTitle=Film & music\n"
+        "[004]\nPath=D:\\VIDEO_TS\\VIDEO_TS.IFO\nTitle=Disc\n"
+        "[005]\nPath=D:\\Film\\BDMV\\index.bdmv\n"
+        "[006]\nPath=D:\\five.mkv\n[007]\nPath=D:\\six.mkv\n", encoding="utf-8-sig")
+    favorites.write_text(
+        f"[001]\nPath={private}\n[002]\nPath=D:\\favorite.mkv\nTitle=Film & music\nPosition=00:12:34\n"
+        "[003]\nPath=D:\\other.mkv\n"
+        "[004]\nPath=D:\\VIDEO_TS\\VIDEO_TS.IFO\nTitle=DVD\nDVDId=0000000000000001\n"
+        "DVDPosition=01,00:02:34\n", encoding="utf-8-sig")
+    for formatted in (0, 1):
+        report(exe, "[Settings]\nKeepHistory=1\nRecentFilesNumber=5\n"
+               f"RecentFilesMenuEllipsis={formatted}\nRecentFilesShowUrlTitle={formatted}\n", library=True)
+        data = json.loads((folder / "library.json").read_text(encoding="utf-8"))
+        assert data["separate"] and private not in str(data), data
+        assert len(data["history"]) == 6 and data["history"][0]["title"] == "Local", data
+        rows = data["recent"]
+        assert [r["path"] for r in rows] == [r["path"] for r in data["history"][:5]], rows
+        assert (len(rows[0]["title"]) <= 100 if formatted else rows[0]["title"] == long_path), rows
+        assert rows[1]["title"] == ("URL - Film & music" if formatted else url), rows
+        assert rows[2]["title"] == 'DVD - D:"Disc"' and rows[3]["title"] == "Blu-ray - D:\\Film", rows
+        assert [(r["title"], r["position"]) for r in data["files"]] == [
+            ("Film & music", "00:12:34"), ("D:\\other.mkv", "")], data
+        assert [(r["title"], r["position"]) for r in data["dvds"]] == [("DVD", "01,00:02:34")], data
+    history.unlink()
+    favorites.unlink()
+    print("Verified Recent files limits, URL and disc labels, favorites, resume times and private streams")
+
+
 def main():
     player = ROOT / "target/player/MPC-REDUX.exe"
     if b"MPC_REDUX_REPORT_ONLY" not in player.read_bytes():
@@ -594,6 +635,7 @@ def main():
         exe = Path(temp) / player.name
         shutil.copyfile(player, exe)
         standalone_formats(exe)
+        quick_library(exe)
         seek_settings(exe, Path(temp))
         interface_settings(exe, Path(temp))
         display_settings(exe)

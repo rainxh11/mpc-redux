@@ -7,7 +7,7 @@ pub enum Tab {
     Dvds,
     Add,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Item {
     pub title: String,
     pub path: String,
@@ -48,6 +48,7 @@ unsafe extern "C" {
         relative: *mut i32,
         can_relative: *mut i32,
         revision: *mut u64,
+        mode: i32,
     );
     fn canopy_library_change(
         op: i32,
@@ -101,6 +102,16 @@ unsafe extern "C" fn visit(
     }
 }
 pub fn load() -> Snapshot {
+    read_view(0)
+}
+pub fn quick(tab: Tab) -> Snapshot {
+    match tab {
+        Tab::History => read_view(1),
+        Tab::Files | Tab::Dvds => read_view(2),
+        Tab::Add => Snapshot::default(),
+    }
+}
+fn read_view(mode: i32) -> Snapshot {
     let mut snapshot = Snapshot::default();
     let (mut remember, mut relative, mut can_relative) = (0, 0, 0);
     unsafe {
@@ -111,12 +122,32 @@ pub fn load() -> Snapshot {
             &mut relative,
             &mut can_relative,
             &mut snapshot.revision,
+            mode,
         );
     }
     snapshot.remember = remember != 0;
     snapshot.relative = relative != 0;
     snapshot.can_relative = can_relative != 0;
     snapshot
+}
+// Read-only integration probe, restricted to a temporary portable profile.
+pub(super) fn report(path: &std::path::Path) -> Result<(), String> {
+    super::Backend::isolated_profile(path)?;
+    if path.file_name() != Some(std::ffi::OsStr::new("library.json")) {
+        return Err("Unexpected library report path".into());
+    }
+    let library = load();
+    let recent = quick(Tab::History);
+    let favorites = quick(Tab::Files);
+    let report = serde_json::json!({
+        "history": library.history,
+        "recent": recent.history,
+        "files": favorites.files,
+        "dvds": favorites.dvds,
+        "separate": recent.files.is_empty() && recent.dvds.is_empty() && favorites.history.is_empty()
+            && library.revision != recent.revision && recent.revision != favorites.revision,
+    });
+    std::fs::write(path, report.to_string()).map_err(|e| e.to_string())
 }
 fn wide(value: &str) -> Result<Vec<u16>, String> {
     if value.contains('\0') {

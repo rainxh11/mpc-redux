@@ -30,17 +30,27 @@ pub(super) struct MenuKeys {
 
 impl MenuKeys {
     pub(super) fn transition(&self, from: Panel, to: Panel) -> Self {
-        // Track choosers have no Back row. Preserve their origin across a
-        // round trip to controls, but do not invent a parent for Alt+A/Alt+S.
+        // Choosers without a Back row return to their actual parent. A
+        // shortcut invoked outside a menu should dismiss directly on Left.
         let origin = match (from, to) {
             (
                 Panel::More | Panel::Short,
-                Panel::Audio | Panel::Captions | Panel::Files | Panel::Disc | Panel::Volume,
+                Panel::Audio
+                | Panel::Captions
+                | Panel::Files
+                | Panel::Disc
+                | Panel::Volume
+                | Panel::Favorites
+                | Panel::Recent,
             ) => Some(from),
             (Panel::Audio, Panel::AudioControls)
             | (Panel::AudioControls, Panel::Audio)
             | (Panel::Captions, Panel::SubtitleControls)
-            | (Panel::SubtitleControls, Panel::Captions) => self.origin,
+            | (Panel::SubtitleControls, Panel::Captions)
+            | (Panel::Recent, Panel::ClearHistory)
+            | (Panel::ClearHistory, Panel::Recent)
+            | (Panel::Favorites, Panel::Favorites)
+            | (Panel::Recent, Panel::Recent) => self.origin,
             _ => None,
         };
         Self {
@@ -299,6 +309,56 @@ mod tests {
         menu.row(&Command::Video(2), "Different movie", Some(0), false);
         menu.finish();
         assert!(menu.press("enter", false).is_none());
+    }
+
+    #[test]
+    fn recent_confirmation_requires_new_input_and_keeps_the_menu_origin() {
+        for panel in [Panel::Recent, Panel::Favorites, Panel::ClearHistory] {
+            assert!(panel.uses_menu_keys());
+        }
+        let mut menu = MenuKeys::default().transition(Panel::More, Panel::Recent);
+        menu.row(
+            &Command::Show(Panel::ClearHistory),
+            "Clear history",
+            Some(0),
+            false,
+        );
+        menu.finish();
+        menu.press("down", false);
+        assert!(matches!(
+            menu.press("right", false),
+            Some(Command::Show(Panel::ClearHistory))
+        ));
+        menu = menu.transition(Panel::Recent, Panel::ClearHistory);
+        menu.row(&Command::Show(Panel::Recent), "Cancel", Some(0), true);
+        menu.row(
+            &Command::ConfirmClearHistory,
+            "Clear history",
+            Some(2),
+            false,
+        );
+        menu.finish();
+        assert!(menu.press("enter", false).is_none());
+        menu.press("end", false);
+        assert!(menu.press("enter", true).is_none());
+        assert!(matches!(
+            menu.press("enter", false),
+            Some(Command::ConfirmClearHistory)
+        ));
+        assert!(matches!(
+            menu.press("left", false),
+            Some(Command::Show(Panel::Recent))
+        ));
+        menu = menu.transition(Panel::ClearHistory, Panel::Recent);
+        assert!(matches!(
+            menu.press("left", false),
+            Some(Command::Show(Panel::More))
+        ));
+        menu = menu.transition(Panel::None, Panel::Favorites);
+        assert!(matches!(
+            menu.press("left", false),
+            Some(Command::Show(Panel::None))
+        ));
     }
 
     #[test]

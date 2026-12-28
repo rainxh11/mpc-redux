@@ -48,6 +48,8 @@ mod playlist_edit;
 mod playlist_tabs;
 #[path = "properties.rs"]
 mod properties;
+#[path = "quick_menu.rs"]
+mod quick_menu;
 #[path = "resync.rs"]
 mod resync;
 #[path = "save_copy.rs"]
@@ -116,6 +118,9 @@ enum Panel {
     DeletePlaylistFiles,
     PlaylistOptions,
     ClearPlaylist,
+    Recent,
+    Favorites,
+    ClearHistory,
     Captions,
     Audio,
     AudioControls,
@@ -397,6 +402,8 @@ enum Command {
     About,
     Properties(Option<u32>),
     Library(sessions::Tab),
+    PlaySession(sessions::Tab, usize),
+    ConfirmClearHistory,
     Resync,
     Capture,
     Shaders,
@@ -462,6 +469,8 @@ struct Player {
     jump: crate::jump::Jump,
     panel: Panel,
     menu_keys: menu_keys::MenuKeys,
+    quick_snapshot: sessions::Snapshot,
+    quick_error: Option<String>,
     opening_tray: Option<Task<()>>,
     destinations: jump_targets::Destinations,
     jump_back: Panel,
@@ -586,6 +595,8 @@ impl Player {
             jump: Default::default(),
             panel: Panel::None,
             menu_keys: Default::default(),
+            quick_snapshot: Default::default(),
+            quick_error: None,
             opening_tray: None,
             destinations: Default::default(),
             jump_back: Panel::More,
@@ -1352,6 +1363,16 @@ impl Player {
     // Source changes can replace a panel outside show(), including when a
     // torrent finishes resolving. A previous row must never be actionable.
     fn set_panel(&mut self, panel: Panel) {
+        self.quick_error = None;
+        // Keep the exact history revision being confirmed. Only a new
+        // menu (including a return from confirmation) reads the library.
+        match panel {
+            Panel::Recent => self.quick_snapshot = sessions::quick(sessions::Tab::History),
+            Panel::Favorites => self.quick_snapshot = sessions::quick(sessions::Tab::Files),
+            Panel::ClearHistory => {}
+            _ if self.panel.quick_menu() => self.quick_snapshot = Default::default(),
+            _ => {}
+        }
         if panel == Panel::Files && self.session.opening == Opening::Choosing {
             self.error.clear();
         }
@@ -1373,6 +1394,11 @@ impl Player {
     }
 
     fn show(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        if panel == Panel::ClearHistory
+            && (self.panel != Panel::Recent || self.quick_snapshot.history.is_empty())
+        {
+            return;
+        }
         if panel != Panel::DeletePlaylistFiles {
             self.deletion = None;
         }
@@ -1754,6 +1780,10 @@ impl Player {
     }
 
     fn native_command(&mut self, id: i32, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(command) = quick_menu::native_command(id) {
+            self.dispatch(command, w, cx);
+            return;
+        }
         let cmd = match id {
             0x10017 if self.panel == Panel::Playlist => Command::PastePlaylist,
             0x10017 => return,
@@ -1793,9 +1823,6 @@ impl Player {
             }
             0x40000000..=0x7fffffff => Command::Properties(Some(id as u32 & 0x3fffffff)),
             814 => Command::Properties(None),
-            936 | 937 => Command::Library(sessions::Tab::Files),
-            938 => Command::Library(sessions::Tab::Add),
-            1006 | 1018 => Command::Library(sessions::Tab::History),
             975 if self.selected.is_some() => {
                 self.show_notice("Open the saved file to add this stream to Favorites.".into());
                 return;
@@ -2038,6 +2065,8 @@ impl Player {
             && !matches!(
                 cmd,
                 Command::Show(_)
+                    | Command::PlaySession(..)
+                    | Command::ConfirmClearHistory
                     | Command::Track(..)
                     | Command::Sidecar(_)
                     | Command::Jump
@@ -2149,6 +2178,29 @@ impl Player {
                         .map_err(|e| e.to_string())
                 }) {
                     self.show_notice(e);
+                }
+            }
+            Command::PlaySession(..) | Command::ConfirmClearHistory => {
+                let Some(action) = quick_menu::action(self.panel, &self.quick_snapshot, &cmd)
+                else {
+                    return;
+                };
+                match sessions::change(&self.quick_snapshot, action) {
+                    Ok(()) if matches!(cmd, Command::ConfirmClearHistory) => {
+                        self.show(Panel::Recent, w, cx)
+                    }
+                    Ok(()) => self.show(Panel::None, w, cx),
+                    Err(message) => {
+                        // A concurrent library edit can invalidate the snapshot.
+                        // Refresh the list and require a new explicit choice.
+                        let panel = if self.panel == Panel::Favorites {
+                            Panel::Favorites
+                        } else {
+                            Panel::Recent
+                        };
+                        self.show(panel, w, cx);
+                        self.quick_error = Some(message);
+                    }
                 }
             }
             Command::Library(tab) => {
@@ -2521,6 +2573,11 @@ pub extern "C" fn canopy_run() -> i32 {
     }));
     std::panic::catch_unwind(|| {
         if std::env::var_os("MPC_REDUX_REPORT_ONLY").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            if let Some(path) = std::env::var_os("MPC_REDUX_LIBRARY_REPORT")
+                && sessions::report(Path::new(&path)).is_err()
+            {
+                return 1;
+            }
             return Backend::report_only();
         }
         let status = Rc::new(std::cell::Cell::new(1));

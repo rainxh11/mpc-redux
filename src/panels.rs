@@ -671,6 +671,12 @@ impl Player {
             }
             rows.push((
                 "history",
+                "Recent files".into(),
+                hint("1006"),
+                Command::Show(Panel::Recent),
+            ));
+            rows.push((
+                "history",
                 "History".into(),
                 hint("1018"),
                 Command::Library(sessions::Tab::History),
@@ -679,7 +685,7 @@ impl Player {
                 "favorite",
                 "Favorites".into(),
                 hint("936"),
-                Command::Library(sessions::Tab::Files),
+                Command::Show(Panel::Favorites),
             ));
             if self.state.can_go_to() {
                 rows.push(("goto", "Go to position".into(), hint("893"), Command::GoTo));
@@ -733,6 +739,8 @@ impl Player {
             || matches!(
                 self.panel,
                 Panel::Audio
+                    | Panel::Recent
+                    | Panel::Favorites
                     | Panel::Files
                     | Panel::OpenDisc
                     | Panel::Disc
@@ -1092,6 +1100,19 @@ impl Player {
                 rows = playlist_menu::clear_rows(&self.playlist_options, !self.playlist.is_empty());
                 "Clear playlist"
             }
+            Panel::Recent | Panel::Favorites | Panel::ClearHistory => {
+                rows = quick_menu::rows(
+                    self.panel,
+                    &self.quick_snapshot,
+                    self.selected.is_none(),
+                    keys,
+                );
+                match self.panel {
+                    Panel::Recent => "Recent files",
+                    Panel::Favorites => "Favorites",
+                    _ => "Clear history?",
+                }
+            }
             Panel::JumpTo => {
                 rows = jump_menu::rows(&self.destinations.targets, self.jump_back);
                 "Jump to"
@@ -1151,6 +1172,8 @@ impl Player {
         let track_picker = self.panel.track_kind().is_some();
         let panel_notice = if track_picker {
             self.picker.error.as_ref()
+        } else if self.panel.quick_menu() {
+            self.quick_error.as_ref()
         } else {
             self.notice
                 .as_ref()
@@ -1162,7 +1185,13 @@ impl Player {
             + if search { 46. } else { 0. }
             + if stack_playlist { 50. } else { 0. };
         let mut content = div()
-            .id(if captions {
+            .id(if self.panel == Panel::Recent {
+                "recent-files"
+            } else if self.panel == Panel::Favorites {
+                "favorites"
+            } else if self.panel == Panel::ClearHistory {
+                "clear-history"
+            } else if captions {
                 "caption-choices"
             } else if self.panel == Panel::Audio {
                 "audio-choices"
@@ -1243,6 +1272,11 @@ impl Player {
             let heading: Option<SharedString> = match cmd {
                 Command::JumpTarget(i) => jump_menu::heading(&self.destinations.targets, i),
                 Command::RefreshDiscs => Some("Optical drives".into()),
+                Command::PlaySession(sessions::Tab::Files, 0) => Some("Favorite files".into()),
+                Command::PlaySession(sessions::Tab::Dvds, 0) => Some("Favorite DVDs".into()),
+                Command::ConfirmClearHistory => {
+                    Some("Remove all playback history? Your files will be kept.".into())
+                }
                 Command::Frame(835) => Some("Frame size".into()),
                 Command::Frame(844) => Some("Display".into()),
                 Command::Frame(862) => Some("Size".into()),
@@ -1291,7 +1325,8 @@ impl Player {
                                     | Panel::JumpTo
                                     | Panel::Captions
                                     | Panel::Audio
-                            ) || framing
+                            ) || self.panel.quick_menu()
+                                || framing
                                 || window_menu
                                 || renderer_menu
                                 || playlist_menu
@@ -1526,6 +1561,19 @@ impl Player {
             content = content.child(
                 div()
                     .id("jump-status")
+                    .role(Role::Status)
+                    .aria_label(message)
+                    .py(px(16.))
+                    .px(px(10.))
+                    .typeset(Type::Help)
+                    .text_color(rgb(t.muted))
+                    .child(message),
+            );
+        }
+        if let Some(message) = quick_menu::status(self.panel, &self.quick_snapshot) {
+            content = content.child(
+                div()
+                    .id("quick-status")
                     .role(Role::Status)
                     .aria_label(message)
                     .py(px(16.))
@@ -1784,6 +1832,8 @@ impl Player {
                             div()
                                 .id(if track_picker {
                                     "track-notice"
+                                } else if self.panel.quick_menu() {
+                                    "quick-notice"
                                 } else {
                                     "playlist-notice"
                                 })
@@ -1795,7 +1845,7 @@ impl Player {
                                 .typeset(Type::Help)
                                 .bg(rgb(t.raised))
                                 .text_color(rgb(t.text))
-                                .when(track_picker, |notice| {
+                                .when(track_picker || self.panel.quick_menu(), |notice| {
                                     choice_hint(notice, message.clone(), t.scrim)
                                         .max_h(px(48.))
                                         .overflow_y_scroll()
@@ -2033,6 +2083,7 @@ impl Render for Player {
         let panel_theme = match self.panel {
             Panel::None | Panel::Playlist => None,
             Panel::ClearPlaylist
+            | Panel::ClearHistory
             | Panel::DeletePlaylistFiles
             | Panel::ResetRenderer
             | Panel::Files => Some(themes.dialog.clone()),

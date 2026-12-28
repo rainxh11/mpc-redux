@@ -24,10 +24,28 @@ struct CanopyLibrary {
             s == L"localhost" || s.Find(L"localhost:") == 0 ||
             s == L"[::1]" || s.Find(L"[::1]:") == 0;
     }
-    static std::vector<SessionInfo>& baseline(int tab) {
-        static std::vector<SessionInfo> snapshots[3]; return snapshots[tab];
+    // A popup can coexist with the modeless library. Keep their revisions independent.
+    struct View {
+        uint64_t revision = 0;
+        std::vector<SessionInfo> tabs[3];
+    };
+    static View& view(bool quick) {
+        static View views[2];
+        return views[quick];
     }
-    static uint64_t& revision() { static uint64_t value = 0; return value; }
+    static CStringW label(int tab, const SessionInfo& session, bool quick) {
+        if (!quick) return session.Title;
+        if (tab != 0) {
+            CStringW name = session.Title.IsEmpty() ? session.Path : session.Title;
+            name.Replace(L"\t", L" ");
+            return name;
+        }
+        auto& s = AfxGetAppSettings();
+        auto* owner = frame();
+        if (!owner) return session.Path;
+        /* MPC_RECENT_LABEL */
+        return str;
+    }
     static bool same_session(const SessionInfo& a, const SessionInfo& b) {
         return a.Path == b.Path && a.Title == b.Title && a.DVDId == b.DVDId &&
             a.DVDTitle == b.DVDTitle && !memcmp(&a.DVDTimecode, &b.DVDTimecode, sizeof(a.DVDTimecode)) &&
@@ -49,10 +67,14 @@ struct CanopyLibrary {
         return f && (f->GetPlaybackMode() == PM_FILE || f->GetPlaybackMode() == PM_DVD)
             && !f->m_SessionInfo.Path.IsEmpty() && !private_url(f->m_SessionInfo.Path);
     }
-    static std::vector<SessionInfo> history() {
+    static std::vector<SessionInfo> history(bool quick) {
         std::vector<SessionInfo> all, result;
         AfxGetMyApp()->m_HistoryFile.GetRecentSessions(all, INT_MAX);
-        for (auto& s : all) if (!private_url(s.Path)) result.push_back(s);
+        const size_t limit = quick ? AfxGetAppSettings().iRecentFilesNumber : INT_MAX;
+        for (auto& s : all) {
+            if (result.size() >= limit) break;
+            if (!private_url(s.Path)) result.push_back(std::move(s));
+        }
         return result;
     }
     static std::vector<SessionInfo*> visible(std::list<SessionInfo>& items) {
@@ -60,12 +82,12 @@ struct CanopyLibrary {
         for (auto& s : items) if (!private_url(s.Path)) result.push_back(&s);
         return result;
     }
-    static bool matches(const SessionInfo& s, const CanopySessionRow& row) {
-        return row.title && row.path && row.position && s.Title == row.title && s.Path == row.path && position(s) == row.position;
+    static bool matches(const SessionInfo& s, const CanopySessionRow& row, int tab, bool quick) {
+        return row.title && row.path && row.position && label(tab, s, quick) == row.title && s.Path == row.path && position(s) == row.position;
     }
-    static bool validate(const std::vector<SessionInfo*>& items, const CanopySessionRow* rows, size_t count) {
+    static bool validate(const std::vector<SessionInfo*>& items, const CanopySessionRow* rows, size_t count, int tab, bool quick) {
         if (items.size() != count || (count && !rows)) return false;
-        for (size_t i = 0; i < count; ++i) if (!matches(*items[i], rows[i])) return false;
+        for (size_t i = 0; i < count; ++i) if (!matches(*items[i], rows[i], tab, quick)) return false;
         // Identical displayed rows can carry different hidden resume data. Reject ambiguous actions.
         for (size_t i = 0; i < count; ++i) for (size_t j = i + 1; j < count; ++j)
             if (items[i]->Path == items[j]->Path && items[i]->Title == items[j]->Title && position(*items[i]) == position(*items[j])) return false;
@@ -92,17 +114,27 @@ struct CanopyLibrary {
         auto& last = AfxGetAppSettings().strLastOpenFile;
         for (const auto& s : removed) if (!s.Path.CompareNoCase(last)) { last.Empty(); break; }
     }
-    static void load(void* context, CanopySessionVisitor visitor, int* remember, int* relative, int* can_relative, uint64_t* rev) {
-        *rev = ++revision();
+    static void load(void* context, CanopySessionVisitor visitor, int* remember, int* relative, int* can_relative, uint64_t* rev, int mode) {
+        static uint64_t serial = 0;
+        auto& snapshot = view(mode != 0);
+        *rev = snapshot.revision = ++serial;
         auto& settings = AfxGetAppSettings();
         *remember = settings.bFavRememberPos; *relative = settings.bFavRelativeDrive; *can_relative = 0;
-        auto emit = [&](int tab, const SessionInfo& s) { CStringW p = position(s); visitor(context, tab, s.Title, s.Path, p); };
-        for (int i = 0; i < 3; ++i) baseline(i).clear();
-        for (const auto& s : history()) { baseline(0).push_back(s); emit(0, s); }
-        std::list<SessionInfo> files, dvds; AfxGetMyApp()->m_FavoritesFile.GetFavorites(files, dvds);
-        for (const auto& s : files) if (!private_url(s.Path)) { baseline(1).push_back(s); emit(1, s); }
-        for (const auto& s : dvds) if (!private_url(s.Path)) { baseline(2).push_back(s); emit(2, s); }
+        auto emit = [&](int tab, const SessionInfo& s) {
+            CStringW p = position(s), title = label(tab, s, mode != 0);
+            visitor(context, tab, title, s.Path, p);
+        };
+        for (auto& rows : snapshot.tabs) rows.clear();
         auto f = frame();
+        if (mode != 2) {
+            if (mode == 1 && (!f || f->m_eMediaLoadState == MLS_LOADING)) return;
+            snapshot.tabs[0] = history(mode == 1);
+            for (const auto& s : snapshot.tabs[0]) emit(0, s);
+            if (mode == 1) return;
+        }
+        std::list<SessionInfo> files, dvds; AfxGetMyApp()->m_FavoritesFile.GetFavorites(files, dvds);
+        for (const auto& s : files) if (!private_url(s.Path)) { snapshot.tabs[1].push_back(s); emit(1, s); }
+        for (const auto& s : dvds) if (!private_url(s.Path)) { snapshot.tabs[2].push_back(s); emit(2, s); }
         if (supported(f)) {
             *can_relative = StartsWith(f->m_SessionInfo.Path, L":\\", 1);
             if (!f->m_PlaybackInfo.FileName.IsEmpty()) visitor(context, 3, f->m_PlaybackInfo.FileName, L"", L"");
@@ -113,7 +145,10 @@ struct CanopyLibrary {
     static int change(int action, int tab, const CanopySessionRow* rows, size_t count,
         const size_t* indices, size_t n, const wchar_t* name, const wchar_t* path, int flag1, int flag2, uint64_t rev) {
         auto f = frame(); if (!f) return 0;
-        if (!rev || rev != revision()) return 0;
+        const bool quick = rev == view(true).revision;
+        auto& snapshot = view(quick);
+        if (!rev || rev != snapshot.revision) return 0;
+        if (quick && action != 0 && action != 2) return 0;
         if (action == 6) {
             if (!supported(f) || !path || f->m_SessionInfo.Path != path || !name || !*name) return 0;
             SessionInfo s = f->m_SessionInfo; s.CleanPosition(); s.Title = name;
@@ -133,11 +168,13 @@ struct CanopyLibrary {
         std::list<SessionInfo> files, dvds;
         std::vector<SessionInfo> h;
         std::vector<SessionInfo*> items;
-        if (tab == 0) { h = history(); for (auto& s : h) items.push_back(&s); }
+        if (tab == 0) { h = history(quick); for (auto& s : h) items.push_back(&s); }
         else { AfxGetMyApp()->m_FavoritesFile.GetFavorites(files, dvds); items = visible(tab == 1 ? files : dvds); }
-        if (!validate(items, rows, count)) return 0;
-        if (baseline(tab).size() != items.size()) return 0;
-        for (size_t i = 0; i < items.size(); ++i) if (!same_session(*items[i], baseline(tab)[i])) return 0;
+        if (quick && items.empty()) return 0;
+        if (!validate(items, rows, count, tab, quick)) return 0;
+        const auto& baseline = snapshot.tabs[tab];
+        if (baseline.size() != items.size()) return 0;
+        for (size_t i = 0; i < items.size(); ++i) if (!same_session(*items[i], baseline[i])) return 0;
         for (size_t i = 0; i < n; ++i) if (!indices || indices[i] >= items.size()) return 0;
         if (action == 0 && n == 1) {
             if (f->m_eMediaLoadState == MLS_LOADING || f->m_eMediaLoadState == MLS_CLOSING) return 0;
@@ -190,5 +227,5 @@ struct CanopyLibrary {
         AfxGetMyApp()->m_FavoritesFile.SaveFavorites(files, dvds); return 1;
     }
 };
-extern "C" void canopy_library_load(void* c, CanopySessionVisitor v, int* a, int* b, int* d, uint64_t* r) { CanopyLibrary::load(c, v, a, b, d, r); }
+extern "C" void canopy_library_load(void* c, CanopySessionVisitor v, int* a, int* b, int* d, uint64_t* r, int mode) { CanopyLibrary::load(c, v, a, b, d, r, mode); }
 extern "C" int canopy_library_change(int op, int tab, const CanopySessionRow* rows, size_t count, const size_t* indices, size_t n, const wchar_t* name, const wchar_t* path, int a, int b, uint64_t r) { return CanopyLibrary::change(op, tab, rows, count, indices, n, name, path, a, b, r); }

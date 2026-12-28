@@ -1151,7 +1151,7 @@ impl Backend {
         i32::from(invalid)
     }
 
-    fn isolated_profile(path: &std::path::Path) -> Result<(), String> {
+    pub(crate) fn isolated_profile(path: &std::path::Path) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         if !exe.with_extension("ini").is_file()
             || exe.parent() != path.parent()
