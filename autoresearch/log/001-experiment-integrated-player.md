@@ -297,6 +297,14 @@ The player used to apply Minimal and Compact caption settings only after a video
 
 On the secondary display, Open media showed owned Windows dialogs for media, external audio and subtitles. Open folder showed a directory picker. Cancelling each returned to the calling window. Browse buttons in Settings opened file or folder dialogs for Downloads, FFmpeg, external audio and external subtitle search paths. Selecting a Unicode download folder preserved the original value until Save. The new folder appeared on reopening Settings. The simulated picker tests also covered manual edits while a picker was outstanding.
 
+### Windows x64 release 0.1.2
+
+The player in both packages has SHA-256 `04db68566c779dcac992a7656d24aff43ad061bba4727a44cf1e521e9f7aab8c`. On the secondary monitor at 125% scaling, its source and fullscreen subtitle images matched the stock player in 101 comparisons with EVR Custom Presenter and 97 with MPC Video Renderer. Both runs exercised the time and frame timing editors and reloading VobSub, PGS and Matroska captions after switching tracks. These results cover the fixtures in `scripts/compare-subtitles.py`.
+
+The default player passed all 96 mouse-down state checks. At 60 fps with silent audio, 16 of 16 fullscreen pauses advanced at most one frame. The first resumed frame appeared in 4.53–10.64 ms, median 7.83 ms. All 16 pairs resumed in sequence. Idle, default and customized key bindings passed, as did the path picker and persistence checks.
+
+Formatting, 118 workspace tests, 41 overlapping native-feature tests, the eight-area evaluation and 14 installer tests passed. The embedded license check verified 740 entries. The installer test build rendered four states on the secondary display, extracted to temporary locations, exercised both shortcut choices and cancelled cleanly. Both installer builds verified the same manifest. The portable and setup payloads, x64 import lists, Windows version resources and checksum files passed the release checks. No clean-machine test was run.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

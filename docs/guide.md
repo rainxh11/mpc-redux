@@ -90,7 +90,7 @@ Run the following in PowerShell 7 after building the player. The packaging scrip
 python -B scripts/portable.py
 ```
 
-The [setup project](../installer/README.md) produces an unsigned per-user installer and verifies a temporary extraction. The packaging script checks the installer digest and every file in the ZIP against the same build. It writes the downloads, individual SHA-256 files, `SHA256SUMS.txt` and a copy of the release description with the hashes to `target/releases/v<version>/`.
+The [setup project](../installer/README.md) produces an unsigned per-user installer and verifies a temporary extraction. Set `$env:MPC_TEST_SECONDARY = "1"` before running `-CheckUI` to run the installer checks on a secondary display. The packaging script uses PowerShell 7 and `llvm-readobj` to check the Windows x64 imports and version resources. It also compares every file in the ZIP against the installer's payload manifest. It writes the downloads, individual SHA-256 files, `SHA256SUMS.txt` and a copy of the release description with the hashes to `target/releases/v<version>/`.
 
 For a new release, use matching versions in the player and installer Cargo manifests and add `docs/releases/v<version>.md`. The Git tag is `v<version>`. No build step pushes tags or publishes binaries.
 

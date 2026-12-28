@@ -223,8 +223,27 @@ fn main() {
     gpui_kit::application().with_assets(Assets).run(|cx| {
         gpui_kit::init(cx);
         canopy::init(cx);
+        let display_id = None;
+        #[cfg(feature = "visual-verification")]
+        let display_id = if std::env::var("MPC_TEST_SECONDARY").as_deref() == Ok("1") {
+            let primary = cx.primary_display().expect("primary monitor").id();
+            Some(
+                cx.displays()
+                    .into_iter()
+                    .find(|d| d.id() != primary)
+                    .expect("MPC_TEST_SECONDARY requires a secondary monitor")
+                    .id(),
+            )
+        } else {
+            display_id
+        };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(620.), px(424.)), cx)),
+            display_id,
+            window_bounds: Some(WindowBounds::centered(
+                display_id,
+                size(px(620.), px(424.)),
+                cx,
+            )),
             window_min_size: Some(size(px(620.), px(424.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("MPC-REDUX Setup".into()),

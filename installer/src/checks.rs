@@ -24,6 +24,17 @@ async fn verify(
     cx: &mut AsyncApp,
 ) -> anyhow::Result<()> {
     fs::create_dir_all(output)?;
+    if std::env::var("MPC_TEST_SECONDARY").as_deref() == Ok("1") {
+        let on_secondary = cx.update(|cx| {
+            handle.update(cx, |_, window, cx| {
+                window
+                    .display(cx)
+                    .zip(cx.primary_display())
+                    .is_some_and(|(a, b)| a.id() != b.id())
+            })
+        })?;
+        ensure!(on_secondary, "Setup is outside the secondary display");
+    }
     ensure!(
         cx.update(|cx| app.read(cx).desktop_shortcut),
         "Desktop shortcut must default to enabled"
