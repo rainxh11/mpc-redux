@@ -1993,7 +1993,7 @@ impl Backend {
                     if let Some(key) = id.strip_prefix("catalog.") {
                         return catalog::set(key, value);
                     }
-                    if id.starts_with("http.") || id.starts_with("archive.") {
+                    if id.starts_with("http.") || id.starts_with("archive.") || id.starts_with("torrent.") {
                         return self.1.borrow_mut().change(&self.2, &id, value);
                     }
                     if let Some((prefix, command)) = id.split_once('.') {

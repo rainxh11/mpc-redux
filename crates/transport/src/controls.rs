@@ -208,6 +208,123 @@ pub(super) fn time_button(
         )
 }
 
+pub(super) fn torrent_status(
+    m: &Model,
+    stats: &TorrentStatus,
+    layout: Layout,
+    dispatch: &Dispatch,
+) -> Div {
+    let narrow = layout.width < 540.;
+    let stacked = layout.torrent_offset() > 0.;
+    let accent = rgb(m.accent);
+    let glyph = |name: &'static str, size: f32| {
+        svg()
+            .path(name)
+            .size(px(size))
+            .flex_none()
+            .text_color(accent)
+    };
+    let rate = |icon, speed: &String| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(glyph(icon, 16.))
+            .child(speed.clone())
+    };
+    let limited = stats.limit.is_some();
+    let label = format!(
+        "Download limit: {}",
+        stats.limit.as_deref().unwrap_or("Unlimited")
+    );
+    let mut limit = div()
+        .id("torrent-limit-button")
+        .debug_selector(|| "torrent-limit-button".into())
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .px(px(if narrow { 4. } else { 8. }))
+        .h(px(26.))
+        .rounded(px(6.))
+        .text_color(accent)
+        .when(limited, |d| d.bg(accent.opacity(0.13)))
+        .child(glyph(
+            if limited {
+                "icons/speed-limited.svg"
+            } else {
+                "icons/speed-unlimited.svg"
+            },
+            19.,
+        ))
+        .when_some(stats.limit.clone(), |d, text| d.child(text));
+    if m.visible {
+        let click = dispatch.clone();
+        let invoke = dispatch.clone();
+        limit = limit
+            .occlude()
+            .cursor_pointer()
+            .role(Role::Button)
+            .aria_label(label)
+            .accessibility_id("torrent-limit-button")
+            .tab_index(0)
+            .hover(move |d| d.bg(accent.opacity(0.23)))
+            .focus_visible(|s| ring(s, m.accent))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                click(Action::TorrentLimit, window, cx);
+            })
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+                invoke(Action::TorrentLimit, window, cx)
+            });
+        if !m.hide_tooltip {
+            limit = hint(
+                limit,
+                "Set download speed limit".into(),
+                String::new(),
+                m.scrim,
+            );
+        }
+    }
+    let row = |offset: f32| {
+        div()
+            .absolute()
+            .right(px(layout.inset))
+            .bottom(px(layout.status_bottom(m) + offset))
+            .flex()
+            .items_center()
+            .h(px(26.))
+            .gap(px(if narrow { 8. } else { 16. }))
+            .whitespace_nowrap()
+    };
+    let peers = div().child(stats.connections.clone());
+    let size = div()
+        .text_color(white().opacity(0.85))
+        .child(m.transfer.clone());
+    let mut status = div().absolute().inset_0().typeset(Type::Speed);
+    let mut rates = row(layout.torrent_offset()).debug_selector(|| "transport-transfer".to_owned());
+    if stacked {
+        status = status.child(
+            row(if narrow { 24. } else { 0. })
+                .child(size)
+                .when(narrow, |d| d.child(stats.connections.clone())),
+        );
+    } else {
+        rates = rates.child(size);
+    }
+    rates = rates
+        .when(!narrow, |d| d.child(peers))
+        .child(rate("icons/arrow-down.svg", &stats.download))
+        .child(rate("icons/arrow-up.svg", &stats.upload))
+        .child(limit);
+    status.child(rates)
+}
+
 pub(super) fn gpu_chip(m: &Model) -> impl IntoElement {
     div()
         .id("transport-gpu")

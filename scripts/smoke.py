@@ -597,7 +597,7 @@ def main():
         (folder / "MPC-REDUX.ini").write_text(
             f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}", encoding="utf-16")
         (folder / "MPC-REDUX").mkdir()
-        (folder / "MPC-REDUX/downloads.json").write_text(json.dumps({"connections": 3, "folder": str(folder / "downloads")}))
+        (folder / "MPC-REDUX/downloads.json").write_text(json.dumps({"connections": 3, "folder": str(folder / "downloads"), "torrent_keep_hours": 0}))
         clip = folder / "clip.mkv"
         subtitle = "1\n00:00:00,000 --> 00:00:29,000\nEmbedded\n"
         (folder / "embedded.srt").write_text(subtitle)

@@ -21,11 +21,20 @@ use std::{
 type Dispatch = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 type Shared = Rc<RefCell<Interaction>>;
 
+#[derive(Clone)]
+pub struct TorrentStatus {
+    pub download: String,
+    pub upload: String,
+    pub connections: String,
+    pub limit: Option<String>,
+}
+
 #[derive(Clone, Default)]
 pub struct Model {
     pub title: String,
     pub media_title: String,
     pub transfer: String,
+    pub torrent: Option<TorrentStatus>,
     pub generation: u64,
     pub visible: bool,
     pub loaded: bool, // false omits the footer and disables Properties
@@ -99,6 +108,7 @@ pub enum Action {
     Preview(Option<u64>),
     ToggleRemainingTime,
     TimeMenu,
+    TorrentLimit,
 }
 
 #[derive(Default)]
@@ -288,9 +298,15 @@ impl Layout {
         }
     }
 
+    fn torrent_offset(self) -> f32 {
+        if self.width < 540. { 50. } else if self.width < 850. { 26. } else { 0. }
+    }
+
     fn footer_height(self, m: &Model) -> f32 {
         if !m.hide_status {
-            let transfer = if !m.transfer.is_empty() && self.width < 520. {
+            let transfer = if m.torrent.is_some() {
+                self.torrent_offset()
+            } else if !m.transfer.is_empty() && self.width < 520. {
                 22.
             } else {
                 0.
@@ -659,7 +675,9 @@ fn footer(
     if !m.hide_status {
         let status_bottom = l.status_bottom(m);
         footer = footer.child(controls::time_button(clock, m, l, state, dispatch));
-        if !m.transfer.is_empty() {
+        if let Some(stats) = &m.torrent {
+            footer = footer.child(controls::torrent_status(m, stats, l, dispatch));
+        } else if !m.transfer.is_empty() {
             let narrow = l.width < 520.;
             let width = if narrow {
                 l.rail_width()

@@ -142,7 +142,13 @@ The seekbar shows the current RAM window. Position on the timeline is approximat
 
 rqbit resolves magnets and local or remote torrent metadata. If a magnet includes direct peer addresses (`x.pe`), the player can also contact those peers to find the video. A single movie starts automatically. Multiple movies open a chooser with sizes, even if the magnet suggests a particular file.
 
-The player waits for the first verified 64 KiB before opening the video so that a slow peer cannot cause MPC-BE’s format probe to time out. Seeking to an undownloaded section can take time while peers send the requested pieces. The transfer readout combines the current session rate with the selected movie's verified byte count. Colored intervals represent file-relative byte ranges. They approximate playback time for variable-bitrate media. Torrent data is temporary and shared with peers during the session.
+The player waits for the first verified 64 KiB before opening the video so that a slow peer cannot cause MPC-BE’s format probe to time out. Seeking to an undownloaded section can take time while peers send the requested pieces. Colored intervals show verified byte ranges in the selected movie and approximate playback time for variable-bitrate media.
+
+The toolbar shows verified bytes, total size, connected seeders (**S**), other connected peers (**P**), and download and upload speeds. MPC-REDUX shares pieces while the torrent is open. Click the speedometer to choose a download limit or **Unlimited**. A limit appears beside the gauge and applies to this and future torrents. In **Settings → Playback → Torrents**, you can also enter a custom rate from 16 to 1,048,576 KiB/s or use 0 for unlimited.
+
+Choose **Torrent temporary folder** in the same section to set where new sessions store data. The default is the Windows temporary folder. A torrent and its matching magnet share a stable folder named `mpc-stream-<info hash>`. Reopening either rechecks the saved pieces and resumes the download. Close the torrent in any other player instance first.
+
+**Keep temporary files (hours)** defaults to 24 hours after close. Choose 0 to delete on close or set a retention period of up to 8,760 hours. The player checks for expired inactive downloads at startup and once per minute while running. Changing the folder does not move previous downloads.
 
 Open **CC → From this torrent** to download a subtitle. The internal renderer reads language and hearing-impaired tags from the original filename. The loaded track replaces its download row and keeps the original torrent path visible, so you can distinguish files with the same name in different folders. Choosing that track again switches directly to the loaded stream.
 
@@ -274,6 +280,8 @@ Run `python scripts/compare-subtitles.py --reference PATH_TO_ORIGINAL_EXE` with 
 Use `python -B scripts/check-archives.py` for a two-video Deflate ZIP and forward and backward playback checks. Add `--rar PATH` for a local RAR file or a directory containing one first volume. The test checks the seekbar on synthetic footage, exercises a 1 MiB limit, and checks the temporary player profile for extracted video files. It repeats the optional RAR check with the default settings.
 
 With a secondary display connected and `$env:MPC_TEST_SECONDARY = "1"`, run `python -B scripts/check-picker.py` to check the subtitle picker’s owner, filters, multi-file selection, cancellation and rendered captions. The script uses an isolated profile and generated video. Run `./scripts/check-subtitle-tracks.ps1` for the native track and error handling checks without displaying the player.
+
+Run `python -B scripts/check-torrent-controls.py` to verify the live speed limit, custom cache folder and partial download resume through a matching magnet on the secondary display. Add `--output PATH` to save toolbar screenshots.
 
 Run `python -B scripts/check-torrent.py` to stream generated movies from a local seed. It tests magnet metadata exchange through a local tracker and a direct peer, checks that the chooser waits for a selection and measures playback progress. It also sends MPC-BE's single-instance command-line messages directly to the test player's window, checks offsets across magnet, local, ZIP and HTTP sources and compares the downloaded bytes. The player uses its normal peer discovery settings.
 

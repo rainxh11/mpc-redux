@@ -860,6 +860,23 @@ impl Player {
                 }
                 "DVD navigation"
             }
+            Panel::TorrentLimit => {
+                let current = self.services.engine.downloads().torrent_limit_kib;
+                let mut limits = vec![0, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768];
+                if !limits.contains(&current) {
+                    limits.push(current);
+                    limits.sort_unstable();
+                }
+                for kib in limits {
+                    rows.push((
+                        if kib == 0 { "speed-unlimited" } else { "speed-limited" },
+                        media::limit_label(kib),
+                        String::new(),
+                        Command::TorrentLimit(kib),
+                    ));
+                }
+                "Torrent download limit"
+            }
             Panel::Clock => {
                 rows.extend([
                     (
@@ -1270,6 +1287,7 @@ impl Player {
                     Panel::AfterPlayback => "after",
                     Panel::Repeat => "repeat",
                     Panel::Volume => "volume-controls",
+                    Panel::TorrentLimit => "torrent-limit",
                     Panel::Clock => "playback-time",
                     Panel::VideoFrame => "video-frame",
                     Panel::AspectRatio => "aspect-ratio",
@@ -1395,6 +1413,7 @@ impl Player {
                 );
             }
             let choice_state = match &cmd {
+                Command::TorrentLimit(kib) => Some((Role::RadioButton, self.services.engine.downloads().torrent_limit_kib == *kib)),
                 Command::Clock(option) => Some((Role::CheckBox, self.state.clock_checked(*option))),
                 Command::JumpTarget(i) => jump_menu::choice(&self.destinations.targets, *i),
                 Command::Frame(id) => frame_choice(self.framing, *id),
@@ -2215,6 +2234,15 @@ impl Render for Player {
             availability: self.availability.clone(),
             archive_buffer: archive,
             transfer: self.transfer.clone(),
+            torrent: self.swarm.map(|(down, swarm)| {
+                let limit = self.services.engine.downloads().torrent_limit_kib;
+                mpc_transport::TorrentStatus {
+                    download: media::rate_label(down),
+                    upload: media::rate_label(swarm.upload_bps),
+                    connections: format!("{} S | {} P", swarm.seeders, swarm.peers),
+                    limit: (limit != 0).then(|| media::limit_label(limit)),
+                }
+            }),
             chapter_markers: appearance.chapter_markers,
             seek_previews: appearance.seek_previews
                 && self.state.can_preview != 0

@@ -2,7 +2,9 @@ mod archive;
 mod archive_buffer;
 mod archive_reader;
 mod http;
+mod torrent_cache;
 mod torrent_subtitles;
+pub use torrent_cache::{DEFAULT_KEEP_HOURS, TorrentOptions};
 mod vobsub_rar;
 use axum::{
     Router,
@@ -50,6 +52,7 @@ pub enum Request {
         folder: PathBuf,
         connections: usize,
     },
+    ConfigureTorrent(TorrentOptions),
     Open {
         source: String,
     },
@@ -78,6 +81,13 @@ pub struct Span {
     pub start: u64,
     pub end: u64,
 }
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Swarm {
+    pub upload_bps: u64,
+    pub seeders: u32,
+    pub peers: u32,
+}
+
 #[derive(Debug)]
 pub enum Event {
     HttpReady {
@@ -120,6 +130,7 @@ pub enum Event {
         downloaded: u64,
         total: Option<u64>,
         bytes_per_second: u64,
+        swarm: Option<Swarm>,
     },
     Cancelled,
     Error {
@@ -295,7 +306,7 @@ impl Drop for StreamService {
 struct Active {
     session: Arc<Session>,
     torrent: Arc<ManagedTorrent>,
-    dir: tempfile::TempDir,
+    dir: torrent_cache::CacheDir,
     entries: Vec<Entry>,
     subtitle_task: Option<JoinHandle<()>>,
     peer_check: Option<(tokio::sync::oneshot::Sender<()>, JoinHandle<()>)>,
@@ -304,7 +315,7 @@ struct Active {
     playback_tasks: Vec<JoinHandle<()>>,
 }
 impl Active {
-    async fn close(mut self) {
+    async fn close(mut self, hours: u32) {
         self.cancel_peer_check().await;
         self.cancel_subtitle().await;
         for task in self.playback_tasks.drain(..) {
@@ -314,7 +325,7 @@ impl Active {
         self.session.stop().await;
         drop(self.torrent);
         drop(self.session);
-        drop(self.dir);
+        self.dir.keep_hours = hours;
     }
 }
 fn error(events: &Events, e: impl std::fmt::Display) {
@@ -385,8 +396,66 @@ fn magnet_input(source: &str) -> anyhow::Result<(String, Vec<SocketAddr>)> {
     Ok((magnet.into(), peers))
 }
 
-async fn open(source: String) -> anyhow::Result<Active> {
-    let dir = tempfile::Builder::new().prefix("mpc-stream-").tempdir()?;
+async fn open(source: String, options: TorrentOptions) -> anyhow::Result<Active> {
+    let source = if let Some((scheme, tail)) = source.split_once(':')
+        && matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "magnet" | "http" | "https"
+        ) {
+        format!("{}:{tail}", scheme.to_ascii_lowercase())
+    } else {
+        source
+    };
+    let mut opts = AddTorrentOptions {
+        only_files: Some(vec![]),
+        // Resume only after obtaining the exclusive, hash-specific cache lock.
+        // rqbit rechecks the bytes on disk before advertising or serving them.
+        overwrite: true,
+        ..Default::default()
+    };
+    let (dir, input) = if source.starts_with("magnet:") {
+        let (magnet, peers) = magnet_input(&source)?;
+        if !peers.is_empty() {
+            opts.initial_peers = Some(peers);
+        }
+        let parsed = librqbit::Magnet::parse(&magnet)?;
+        let hash = parsed
+            .as_id20()
+            .ok_or_else(|| anyhow::anyhow!("Missing torrent info hash"))?;
+        let dir = torrent_cache::CacheDir::open(&options, &hash.as_string())?;
+        let input = match tokio::fs::read(dir.path().join("metadata.torrent")).await {
+            Ok(data) if librqbit::torrent_from_bytes(&data).is_ok_and(|m| m.info_hash == hash) => {
+                opts.trackers = Some(parsed.trackers);
+                AddTorrent::from_bytes(data)
+            }
+            _ => AddTorrent::from_url(magnet),
+        };
+        (dir, input)
+    } else {
+        let bytes = if source.starts_with("http://") || source.starts_with("https://") {
+            let mut response = reqwest::get(source)
+                .await
+                .map_err(|e| e.without_url())?
+                .error_for_status()
+                .map_err(|e| e.without_url())?;
+            let mut data = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
+                anyhow::ensure!(
+                    data.len() + chunk.len() <= 64 * 1024 * 1024,
+                    "Torrent metadata too large"
+                );
+                data.extend_from_slice(&chunk);
+            }
+            data
+        } else {
+            tokio::fs::read(&source).await?
+        };
+        let hash = librqbit::torrent_from_bytes(&bytes)?.info_hash;
+        (
+            torrent_cache::CacheDir::open(&options, &hash.as_string())?,
+            AddTorrent::from_bytes(bytes),
+        )
+    };
     let session = Session::new_with_opts(
         // Keep peer-provided filenames outside the completed caption cache.
         dir.path().join("data"),
@@ -399,36 +468,21 @@ async fn open(source: String) -> anyhow::Result<Active> {
         },
     )
     .await?;
-    let source = if let Some((scheme, tail)) = source.split_once(':')
-        && matches!(
-            scheme.to_ascii_lowercase().as_str(),
-            "magnet" | "http" | "https"
-        ) {
-        format!("{}:{tail}", scheme.to_ascii_lowercase())
-    } else {
-        source
-    };
-    let mut opts = AddTorrentOptions {
-        only_files: Some(vec![]),
-        ..Default::default()
-    };
-    let input = if source.starts_with("magnet:") {
-        let (magnet, peers) = magnet_input(&source)?;
-        if !peers.is_empty() {
-            opts.initial_peers = Some(peers);
-        }
-        AddTorrent::from_url(magnet)
-    } else if source.starts_with("http://") || source.starts_with("https://") {
-        AddTorrent::from_url(source)
-    } else {
-        AddTorrent::from_bytes(tokio::fs::read(&source).await?)
-    };
+    session.ratelimits.set_download_bps(options.rate());
     let torrent = session
         .add_torrent(input, Some(opts))
         .await?
         .into_handle()
         .ok_or_else(|| anyhow::anyhow!("torrent was not added"))?;
     torrent.wait_until_initialized().await?;
+    // Retain only the raw info dictionary. Never persist private tracker URLs.
+    // A matching magnet can now reuse local pieces without fetching metadata.
+    let info = torrent.with_metadata(|m| m.info_bytes.clone())?;
+    let meta_path = dir.path().join("metadata.torrent");
+    let mut metadata = b"d4:info".to_vec();
+    metadata.extend_from_slice(&info);
+    metadata.push(b'e');
+    let _ = tokio::fs::write(meta_path, metadata).await;
     let (entries, subtitle_companions) = torrent.with_metadata(|m| {
         torrent_subtitles::index(m.file_infos.iter().enumerate().map(|(id, f)| {
             (
@@ -664,12 +718,18 @@ impl Active {
                     events.selection_error(message);
                     break;
                 }
-                let bytes_per_second = stats.live.map_or(0, |s| s.download_speed.as_bytes());
+                let live = stats.live.unwrap_or_default();
+                let connected = live.snapshot.peer_stats;
                 events.send(Event::Progress {
+                    swarm: Some(Swarm {
+                        upload_bps: live.upload_speed.as_bytes(),
+                        seeders: connected.live_seeders,
+                        peers: connected.live.saturating_sub(connected.live_seeders),
+                    }),
                     id,
                     downloaded,
                     total,
-                    bytes_per_second,
+                    bytes_per_second: live.download_speed.as_bytes(),
                 });
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
@@ -713,7 +773,17 @@ impl Active {
         }
         // Publish only complete files, including both halves of a VobSub pair.
         // Reusing this path lets the native renderer recognize an existing track.
-        let staging = tempfile::tempdir_in(self.dir.path())?;
+        // A crashed player can leave an unfinished copy. The cache lock and
+        // cancel_subtitle above guarantee that no other task still owns it.
+        let partial = format!(".caption-{id}-partial");
+        let old = self.dir.path().join(&partial);
+        if old.is_dir() {
+            std::fs::remove_dir_all(old)?;
+        }
+        let staging = tempfile::Builder::new()
+            .prefix(&partial)
+            .rand_bytes(0)
+            .tempdir_in(self.dir.path())?;
         let events = events.clone();
         self.subtitle_task = Some(tokio::spawn(async move {
             let result = async {
@@ -773,15 +843,24 @@ async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Ev
     let mut download: Option<JoinHandle<()>> = None;
     let mut archive: Option<async_mpsc::UnboundedSender<(Request, u64)>> = None;
     let mut active: Option<Active> = None;
+    let mut options = TorrentOptions::default();
+    let mut roots = HashSet::<PathBuf>::new();
+    let mut cleanup = tokio::time::interval(Duration::from_secs(60));
+    cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut opening: Option<JoinHandle<anyhow::Result<Active>>> = None;
     loop {
         tokio::select! {
+            _ = cleanup.tick() => {
+                for path in &roots {
+                    torrent_cache::sweep(path, options.keep_hours);
+                }
+            }
             request=requests.recv()=>{
                 if matches!(request,None|Some((_,_,_,Request::Open{..}|Request::Http{..}|Request::Archive{..}|Request::Cancel))){
                     archive = None;
                     if let Some(h)=download.take(){h.abort();let _=h.await;}
                     if let Some(h)=opening.take(){h.abort();let _=h.await;}
-                    if let Some(a)=active.take(){a.close().await;}
+                    if let Some(a)=active.take(){a.close(options.keep_hours).await;}
                 }
                 let Some((generation,revision,playback,request))=request else{break};
                 events.generation=generation;
@@ -814,7 +893,16 @@ async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Ev
                             }
                         }));
                     }
-                    Request::Open{source}=>opening=Some(tokio::spawn(open(source))),
+                    Request::ConfigureTorrent(next) => {
+                        if roots.insert(next.folder.clone()) || next.keep_hours != options.keep_hours {
+                            torrent_cache::sweep(&next.folder, next.keep_hours);
+                        }
+                        if let Some(a) = &active && options.limit_kib != next.limit_kib {
+                            a.session.ratelimits.set_download_bps(next.rate());
+                        }
+                        options = next;
+                    }
+                    Request::Open{source}=>opening=Some(tokio::spawn(open(source, options.clone()))),
                     Request::Cancel=>events.send(Event::Cancelled),
                     request=>{
                         let Some(a)=active.as_mut() else{
@@ -841,6 +929,7 @@ async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Ev
                 opening=None;
                 match result{
                     Ok(Ok(a))=>{
+                        a.session.ratelimits.set_download_bps(options.rate());
                         events.send(Event::Opened{entries:a.entries.clone()});
                         active=Some(a);
                     }
@@ -1169,6 +1258,7 @@ mod torrent {
             downloaded: 10,
             total: Some(100),
             bytes_per_second: 1,
+            swarm: None,
         });
         events.selection_error("old failure");
         *service.rx.lock().unwrap() = rx;
@@ -1393,10 +1483,17 @@ mod torrent {
             playback_revision: 0,
             tx,
         };
+        let cache = torrent_cache::CacheDir::open(
+            &TorrentOptions {
+                folder: dir.path().to_owned(),
+                ..Default::default()
+            },
+            &torrent.info_hash().as_string(),
+        )?;
         let mut active = Active {
             session: session.clone(),
             torrent: torrent.clone(),
-            dir,
+            dir: cache,
             entries,
             subtitle_companions,
             selected_video: None,
@@ -1561,7 +1658,7 @@ mod torrent {
                 .as_ref(),
             &movie[200..300]
         );
-        active.close().await;
+        active.close(0).await;
         seed_session.stop().await;
         Ok(())
     }
@@ -1606,10 +1703,17 @@ mod torrent {
                 .is_err(),
             "an established response must end when its server is stopped"
         );
+        let cache = torrent_cache::CacheDir::open(
+            &TorrentOptions {
+                folder: dir.path().to_owned(),
+                ..Default::default()
+            },
+            &torrent.info_hash().as_string(),
+        )?;
         let mut active = Active {
             session,
             torrent,
-            dir,
+            dir: cache,
             entries: vec![Entry {
                 id: 0,
                 name: "missing.mp4".into(),
@@ -1634,7 +1738,7 @@ mod torrent {
             tokio::time::sleep(Duration::from_millis(600)).await;
             active.select(0, &events).await?;
             let check = active.peer_check.as_ref().unwrap().1.abort_handle();
-            active.close().await;
+            active.close(0).await;
             assert!(check.is_finished());
             anyhow::Ok(())
         })

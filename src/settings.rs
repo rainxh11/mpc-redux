@@ -13,6 +13,9 @@ const MAX_ARCHIVE_CAP_MIB: usize = 4096;
 pub struct Downloads {
     pub connections: usize,
     pub folder: PathBuf,
+    pub torrent_folder: PathBuf,
+    pub torrent_keep_hours: u32,
+    pub torrent_limit_kib: u32,
     pub archive_seconds: usize,
     pub archive_cap_mib: usize,
 }
@@ -24,6 +27,9 @@ impl Default for Downloads {
                 .or_else(dirs::home_dir)
                 .unwrap_or_else(std::env::temp_dir)
                 .join(crate::APP_NAME),
+            torrent_folder: std::env::temp_dir(),
+            torrent_keep_hours: mpc_stream::DEFAULT_KEEP_HOURS,
+            torrent_limit_kib: 0,
             archive_seconds: DEFAULT_ARCHIVE_SECONDS,
             archive_cap_mib: DEFAULT_ARCHIVE_CAP_MIB,
         }
@@ -55,11 +61,39 @@ impl Downloads {
         if !(1..=MAX_ARCHIVE_CAP_MIB).contains(&settings.archive_cap_mib) {
             settings.archive_cap_mib = DEFAULT_ARCHIVE_CAP_MIB;
         }
+        if !settings.torrent_folder.is_absolute() {
+            settings.torrent_folder = std::env::temp_dir();
+        }
+        if settings.torrent_keep_hours > 8760 {
+            settings.torrent_keep_hours = mpc_stream::DEFAULT_KEEP_HOURS;
+        }
+        if !matches!(settings.torrent_limit_kib, 0 | 16..=1048576) {
+            settings.torrent_limit_kib = 0;
+        }
         settings
+    }
+    pub fn torrent(&self) -> mpc_stream::TorrentOptions {
+        mpc_stream::TorrentOptions {
+            folder: self.torrent_folder.clone(),
+            keep_hours: self.torrent_keep_hours,
+            limit_kib: self.torrent_limit_kib,
+        }
     }
     pub fn change(&mut self, path: &Path, id: &str, v: Value) -> Result<(), String> {
         let mut next = self.clone();
         match (id, v) {
+            ("torrent.folder", Value::Text(s)) if Path::new(s.trim()).is_absolute() => {
+                next.torrent_folder = s.trim().into()
+            }
+            ("torrent.folder", _) => return Err("Enter an absolute torrent folder path.".into()),
+            ("torrent.keep_hours", Value::Int(n @ 0..=8760)) => next.torrent_keep_hours = n as u32,
+            ("torrent.keep_hours", _) => return Err("Enter 0 to 8760 hours.".into()),
+            ("torrent.limit_kib", Value::Int(n @ (0 | 16..=1048576))) => {
+                next.torrent_limit_kib = n as u32
+            }
+            ("torrent.limit_kib", _) => {
+                return Err("Enter 0 for unlimited or 16 to 1048576 KiB/s.".into());
+            }
             ("http.connections", Value::Int(n)) if (1..=MAX_CONNECTIONS as i64).contains(&n) => {
                 next.connections = n as usize
             }
@@ -104,7 +138,7 @@ impl Downloads {
         *self = next;
         Ok(())
     }
-    pub fn options(&self) -> [Setting; 4] {
+    pub fn options(&self) -> [Setting; 7] {
         let row = |group: &str, id: &str, label: &str, description: &str, value, default| Setting {
             id: id.into(),
             page: Page::Playback,
@@ -132,6 +166,30 @@ impl Downloads {
                 "Completed HTTP files are saved here.",
                 Value::Text(self.folder.display().to_string()),
                 Value::Text(Self::default().folder.display().to_string()),
+            ),
+            row(
+                "Torrents",
+                "torrent.folder",
+                "Torrent temporary folder",
+                "Reopen a torrent or its magnet to resume verified pieces from this folder.",
+                Value::Text(self.torrent_folder.display().to_string()),
+                Value::Text(std::env::temp_dir().display().to_string()),
+            ),
+            row(
+                "Torrents",
+                "torrent.keep_hours",
+                "Keep temporary files (hours)",
+                "After closing a torrent, keep its files for up to 8760 hours. Use 0 to delete on close.",
+                Value::Int(self.torrent_keep_hours.into()),
+                Value::Int(mpc_stream::DEFAULT_KEEP_HOURS.into()),
+            ),
+            row(
+                "Torrents",
+                "torrent.limit_kib",
+                "Download speed limit (KiB/s)",
+                "Applies to active and future torrents. Use 0 for unlimited or enter 16 to 1048576.",
+                Value::Int(self.torrent_limit_kib.into()),
+                Value::Int(0),
             ),
             row(
                 "Archive playback",
@@ -176,6 +234,36 @@ mod tests {
             mpc_preferences::config::read_native(&path).unwrap()["Settings"]["key"],
             "value"
         );
+    }
+
+    #[test]
+    fn torrent_preferences_are_independent_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut cfg = Downloads::default();
+        let folder = dir.path().join("Temporary files");
+        for (id, value) in [
+            ("torrent.folder", Value::Text(folder.display().to_string())),
+            ("torrent.keep_hours", Value::Int(72)),
+            ("torrent.limit_kib", Value::Int(512)),
+        ] {
+            cfg.change(&path, id, value).unwrap();
+        }
+        let saved = Downloads::load(&path);
+        assert_eq!(saved.torrent().folder, folder);
+        assert_eq!(saved.torrent_keep_hours, 72);
+        assert_eq!(saved.torrent_limit_kib, 512);
+        assert_eq!(saved.folder, Downloads::default().folder);
+        for (id, value) in [
+            ("torrent.folder", Value::Text("relative".into())),
+            ("torrent.keep_hours", Value::Int(-1)),
+            ("torrent.keep_hours", Value::Int(8761)),
+            ("torrent.limit_kib", Value::Int(15)),
+            ("torrent.limit_kib", Value::Int(1048577)),
+        ] {
+            assert!(cfg.change(&path, id, value).is_err());
+        }
+        assert_eq!(Downloads::load(&path), saved);
     }
 
     #[test]

@@ -252,11 +252,12 @@ def check_magnet(player, direct, forward=False, paste=None):
                         "testsrc2=size=640x360:rate=24:duration=40", "-an", "-c:v",
                         "libx264", "-preset", "ultrafast", "-movflags", "+faststart", movie], check=True)
         data = movie.read_bytes()
-        if forward:
-            config = root / "MPC-REDUX"
-            config.mkdir()
-            (config / "downloads.json").write_text(json.dumps({"folder": str(root / "downloads")}))
-        else:
+        config = root / "MPC-REDUX"
+        config.mkdir()
+        (config / "downloads.json").write_text(json.dumps({
+            "folder": str(root / "downloads"), "torrent_keep_hours": 0,
+        }))
+        if not forward:
             movie.unlink()
         piece = 16384
         info = {b"name": b"Magnet video.mp4", b"private": 1,

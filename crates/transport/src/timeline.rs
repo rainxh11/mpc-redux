@@ -1272,6 +1272,39 @@ fn precise_clock_and_transfer_keep_separate_bounds() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
+fn torrent_limit_reflows_and_never_clicks_the_movie() {
+    for limit in [None, Some("512 KiB/s".into())] {
+        let mut app = TestAppContext::single();
+        let mut player = player();
+        let actions = player.commands.clone();
+        let film = player.film.clone();
+        player.model.transfer = "154.8 MiB / 1.5 GiB".into();
+        player.model.torrent = Some(TorrentStatus {
+            download: "944.5 KiB/s".into(),
+            upload: "172.5 KiB/s".into(),
+            connections: "12 S | 6 P".into(),
+            limit,
+        });
+        let (_, cx) = app.add_window_view(move |_, _| player);
+        for width in [360., 539., 540., 849., 850., 1120.] {
+            cx.simulate_resize(size(px(width), px(360.)));
+            draw(cx);
+            let clock = cx.debug_bounds("transport-time").unwrap();
+            let transfer = cx.debug_bounds("transport-transfer").unwrap();
+            let button = cx.debug_bounds("torrent-limit-button").unwrap();
+            let seek = cx.debug_bounds("transport-seek").unwrap();
+            assert!(transfer.left() >= px(0.), "{width} {transfer:?}");
+            assert!(transfer.bottom() <= clock.top() || transfer.left() >= clock.right());
+            assert!(button.right() <= seek.right() && button.bottom() <= seek.top(), "{width} {button:?} {seek:?}");
+            cx.simulate_click(button.center(), Modifiers::default());
+            assert_eq!(actions.take(), [Action::TorrentLimit], "{width} {transfer:?} {button:?}");
+            assert_eq!(film.get(), 0);
+        }
+    }
+}
+
+#[test]
 fn status_timer_uses_native_countdown_and_zero_hour_preferences() {
     let mut m = Model {
         position_ms: 1500,

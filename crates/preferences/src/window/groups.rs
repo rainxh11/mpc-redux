@@ -304,6 +304,7 @@ fn symbol(name: &str) -> &'static str {
         "Video" | "Presentation" => "video",
         "Internal filters" | "External filters" | "Audio filters" | "Filter priority" => "chip",
         "Reset" => "reset",
+        "Torrents" => "magnet",
         "Formats" | "Archive playback" => "folder",
         "Timeline" | "Seek distances" | "Speed and seeking" => "timeline",
         "Control background" | "On-screen display" => "layers",

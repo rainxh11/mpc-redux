@@ -100,6 +100,7 @@ enum Panel {
     Speed,
     Volume,
     Clock,
+    TorrentLimit,
     Renderer,
     Stereo,
     ResetRenderer,
@@ -437,6 +438,7 @@ enum Command {
     Playback(u32),
     Volume(u32),
     Clock(ClockOption),
+    TorrentLimit(u32),
     Renderer(u32),
     Frame(u32),
     View(u32),
@@ -521,6 +523,7 @@ struct Player {
     selected: Option<(usize, u64)>,
     availability: Vec<(f64, f64)>,
     transfer: String,
+    swarm: Option<(u64, mpc_stream::Swarm)>,
     notice: Option<(String, Instant)>,
     saved: Option<PathBuf>,
     local: Vec<PathBuf>,
@@ -595,7 +598,14 @@ impl Player {
             cx.notify();
         })
         .detach();
-        cx.observe(&services.prefs, |this, store, cx| {
+        let mut torrent = services.engine.downloads().torrent();
+        services.stream.send(Request::ConfigureTorrent(torrent.clone()));
+        cx.observe(&services.prefs, move |this, store, cx| {
+            let next = this.services.engine.downloads().torrent();
+            if torrent != next {
+                torrent = next;
+                this.services.stream.send(Request::ConfigureTorrent(torrent.clone()));
+            }
             this.services
                 .engine
                 .seek_options(store.read(cx).appearance());
@@ -659,6 +669,7 @@ impl Player {
             selected: None,
             availability: vec![],
             transfer: String::new(),
+            swarm: None,
             notice: None,
             saved: None,
             local: vec![],
@@ -734,6 +745,7 @@ impl Player {
         }
         self.availability.clear();
         self.transfer.clear();
+        self.swarm = None;
         self.notice = None;
         self.saved = None;
     }
@@ -930,6 +942,7 @@ impl Player {
                     self.selected = Some((id, bytes));
                     self.availability.clear();
                     self.transfer.clear();
+                    self.swarm = None;
                     self.notice = None;
                     self.saved = None;
                     self.start(&url, entry.name.clone());
@@ -940,11 +953,17 @@ impl Player {
                 downloaded,
                 total,
                 bytes_per_second,
+                swarm,
             } if self.selected.is_some_and(|(selected, _)| selected == id) => {
                 if let Some(total) = total {
                     self.selected = Some((id, total));
                 }
-                self.transfer = media::transfer_label(downloaded, total, bytes_per_second);
+                self.swarm = swarm.map(|stats| (bytes_per_second, stats));
+                self.transfer = if self.swarm.is_some() {
+                    format!("{} / {}", media::size_label(downloaded), media::size_label(total.unwrap_or_default()))
+                } else {
+                    media::transfer_label(downloaded, total, bytes_per_second)
+                };
             }
             Event::Buffered { id, span, capacity } => {
                 if let Some((current, size)) = self.selected
@@ -2194,6 +2213,7 @@ impl Player {
                     .seek((self.state.pos + 10000).min(self.state.duration)),
                 Action::SetVolume(v) => self.services.engine.volume(v),
                 Action::VolumeWheel(direction) => self.services.engine.volume_wheel(direction),
+                Action::TorrentLimit => self.show(Panel::TorrentLimit, w, cx),
                 Action::TimeMenu => self.show(Panel::Clock, w, cx),
                 Action::ToggleRemainingTime => self.toggle_clock(ClockOption::Remaining, cx),
                 Action::ToggleMute => self.services.engine.command(909),
@@ -2344,6 +2364,15 @@ impl Player {
             }
             Command::Help => command_help::open(self.services.prefs.clone(), w, cx),
             Command::AfterPlayback(id) => self.services.engine.command(id),
+            Command::TorrentLimit(kib) => {
+                match self.services.engine.change(Change::Set {
+                    id: "torrent.limit_kib".into(),
+                    value: prefs::Value::Int(kib.into()),
+                }) {
+                    Ok(()) => self.refresh(false, cx),
+                    Err(message) => self.error = message,
+                }
+            }
             Command::Clock(option) => self.toggle_clock(option, cx),
             Command::Volume(id) => {
                 if (907..=909).contains(&id) {

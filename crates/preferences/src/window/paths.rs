@@ -226,7 +226,7 @@ impl Setting {
             return None;
         }
         match (self.group.as_str(), self.label.as_str()) {
-            _ if self.id == "http.folder" => Some(PathPicker::Folder),
+            _ if matches!(self.id.as_str(), "http.folder" | "torrent.folder") => Some(PathPicker::Folder),
             ("Advanced", "FFmpeg executable") | ("Online video", "yt-dlp executable") => {
                 Some(PathPicker::File)
             }

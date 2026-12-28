@@ -228,6 +228,18 @@ pub fn size_label(bytes: u64) -> String {
     unreachable!()
 }
 
+pub fn limit_label(kib: u32) -> String {
+    match kib {
+        0 => "Unlimited".into(),
+        n if n.is_multiple_of(1024) => format!("{} MiB/s", n / 1024),
+        n => format!("{n} KiB/s"),
+    }
+}
+
+pub fn rate_label(bytes: u64) -> String {
+    if bytes < 1024 { format!("{bytes} B/s") } else { format!("{}/s", size_label(bytes)) }
+}
+
 pub fn transfer_label(downloaded: u64, total: Option<u64>, bytes_per_second: u64) -> String {
     let total = total.map(size_label).unwrap_or_else(|| "unknown".into());
     format!(

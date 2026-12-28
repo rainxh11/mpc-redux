@@ -88,6 +88,7 @@ impl Cache {
             total: self
                 .total
                 .or_else(|| map.complete.then_some(map.downloaded)),
+            swarm: None,
             bytes_per_second: if map.complete { 0 } else { rate },
         });
         events.send(Event::VerifiedSpans { id: 0, spans });
