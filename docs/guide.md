@@ -128,6 +128,8 @@ The player waits for the first verified 64 KiB before opening the video so that 
 
 Open **CC → From this torrent** to download a subtitle. The internal renderer reads language and hearing-impaired tags from the original filename. The loaded track replaces its download row and keeps the original torrent path visible, so you can distinguish files with the same name in different folders. Choosing that track again switches directly to the loaded stream.
 
+You can also request subtitles after the video finishes downloading. If the last seed disconnects during the switch, MPC-REDUX tries to reconnect automatically. Missing files still require an available peer.
+
 The subtitle size includes its matching companion files. For example, selecting `movie.en.srt` also loads `movie.en.srt.style` from the same torrent folder. A VobSub index uses its matching `.sub` or, if absent, a `.rar` containing subtitle packets. Older indexes read their palette from the matching `.ifo`. The player reads packed VobSub data in memory using its built-in RAR reader. Keep these files together for local playback too.
 
 Direct HTTP files are saved under Downloads/MPC-REDUX by default. The downloader probes a single byte, validates Content-Range and opens up to eight simultaneous range requests by default. Choose 1–32 connections under Playback. An origin that sends a whole response gets one sequential transfer and an on-screen warning. Seeking beyond available data then waits for the intervening bytes. Some files need metadata near the end before playback can start. Existing files are preserved. Closing or replacing unfinished media cancels the transfer. Adaptive playlists and web pages use the native player.

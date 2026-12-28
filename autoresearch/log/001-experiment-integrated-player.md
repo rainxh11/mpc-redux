@@ -593,6 +593,12 @@ The old loader counted a rejected switch as a success, attached two files to a r
 
 The MSVC fixture reproduced all three failures before the fix. It also caught a reused ordinal during activation and passed after the readback change. The production Matroska source and audio switcher selected the second stream of a generated two-track MKA. Two same-name WAVs, a rejected splitter switch and a retry passed in DirectShow. The secondary-display script now includes duplicate MKA selection and native keyboard navigation. Only its fixture generation ran here. The current x64 build passed linked settings, icons, licenses and update checks. There were 158 workspace and 169 native-feature test passes. One additional evaluation timed out on the private torrent caption test. That test passed eight consecutive isolated runs, and all eight evaluation areas passed on rerun.
 
+### Torrent subtitles at video completion
+
+Requesting VobSub just as the selected video finished reproduced the 20-second timeout on a private loopback torrent. rqbit reported one previously seen peer, no live, connecting, queued, idle or failed peers, and 131,072 selected bytes still missing. The player now gives normal reconnection a second before requeuing idle seeds. If every known address disappeared it restarts discovery once with the current file selection. Changing selection or closing playback joins the check before proceeding.
+
+The new completion case passed eight consecutive runs after recovery was added. After making cancellation cooperative, all 13 torrent tests passed together. Both the playback and completion cases passed the linked native checks for packed VobSub, palette loading and matching local and cached SRT pixels with and without styling. Both exercised byte seeks and video reselection. The fixture uses an explicit seed with trackers, DHT and local discovery disabled.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

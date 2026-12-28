@@ -293,16 +293,15 @@ struct Active {
     dir: tempfile::TempDir,
     entries: Vec<Entry>,
     subtitle_task: Option<JoinHandle<()>>,
+    peer_check: Option<(tokio::sync::oneshot::Sender<()>, JoinHandle<()>)>,
     subtitle_companions: torrent_subtitles::Companions,
     selected_video: Option<usize>,
     playback_tasks: Vec<JoinHandle<()>>,
 }
 impl Active {
     async fn close(mut self) {
-        if let Some(task) = self.subtitle_task.take() {
-            task.abort();
-            let _ = task.await;
-        }
+        self.cancel_peer_check().await;
+        self.cancel_subtitle().await;
         for task in self.playback_tasks.drain(..) {
             task.abort();
             let _ = task.await;
@@ -440,6 +439,7 @@ async fn open(source: String) -> anyhow::Result<Active> {
         dir,
         entries,
         subtitle_task: None,
+        peer_check: None,
         subtitle_companions,
         selected_video: None,
         playback_tasks: Vec::new(),
@@ -455,7 +455,81 @@ async fn prime_video(torrent: Arc<ManagedTorrent>, id: usize, bytes: u64) -> any
     Ok(())
 }
 
+// On completion rqbit disconnects seeds. A simultaneous file change
+// can miss that disconnect or lose the last seed as it gets requeued.
+async fn recover_peers(
+    session: Arc<Session>,
+    torrent: Arc<ManagedTorrent>,
+    files: HashSet<usize>,
+    mut cancel: tokio::sync::oneshot::Receiver<()>,
+) -> anyhow::Result<()> {
+    for attempt in 0..2 {
+        tokio::select! {
+            biased;
+            _ = &mut cancel => break,
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+        let stats = torrent.stats();
+        let Some(live) = stats.live else { break };
+        let peers = live.snapshot.peer_stats;
+        if stats.finished || peers.seen == 0 || peers.live + peers.queued + peers.connecting > 0 {
+            break;
+        }
+        if peers.not_needed > 0 && attempt == 0 {
+            // Requeue retained seeds without interrupting discovery.
+            session.update_only_files(&torrent, &files).await?;
+            continue;
+        }
+        if peers.not_needed == 0 && peers.dead == 0 {
+            // No addresses remain, even in backoff. Rebuild discovery once,
+            // including the finite list of explicit magnet peers. rqbit
+            // preserves verified pieces and open file streams across pause.
+            session.pause(&torrent).await?;
+            session.unpause(&torrent).await?;
+        }
+        break;
+    }
+    Ok(())
+}
+
 impl Active {
+    async fn cancel_peer_check(&mut self) {
+        if let Some((cancel, task)) = self.peer_check.take() {
+            // Never abort between pause and unpause or let an old check
+            // restore a previous selection after the next update.
+            drop(cancel);
+            let _ = task.await;
+        }
+    }
+
+    async fn choose_files(
+        &mut self,
+        files: HashSet<usize>,
+        subtitle: Option<usize>,
+        events: &Events,
+    ) -> anyhow::Result<()> {
+        self.cancel_peer_check().await;
+        self.session
+            .update_only_files(&self.torrent, &files)
+            .await?;
+        let (cancel, rx) = tokio::sync::oneshot::channel();
+        let check = recover_peers(self.session.clone(), self.torrent.clone(), files, rx);
+        let events = events.clone();
+        let task = tokio::spawn(async move {
+            if let Err(e) = check.await {
+                match subtitle {
+                    Some(id) => events.send(Event::SubtitleFailed {
+                        id,
+                        message: format!("{e:#}"),
+                    }),
+                    None => events.selection_error(e),
+                }
+            }
+        });
+        self.peer_check = Some((cancel, task));
+        Ok(())
+    }
+
     async fn select(&mut self, id: usize, events: &Events) -> anyhow::Result<()> {
         self.cancel_subtitle().await;
         let entry = self
@@ -465,11 +539,9 @@ impl Active {
             .ok_or_else(|| anyhow::anyhow!("Invalid video selection"))?;
         // Keep downloading the selected movie beyond rqbit's bounded
         // readahead even when the graph pauses. Active readers still get priority.
-        self.session
-            .update_only_files(&self.torrent, &[id].into())
-            .await?;
-        self.selected_video = Some(id);
         let bytes = entry.bytes;
+        self.choose_files([id].into(), None, events).await?;
+        self.selected_video = Some(id);
         let (url, server) = start_server(self.torrent.clone(), id, bytes).await?;
         for task in self.playback_tasks.drain(..) {
             task.abort();
@@ -565,8 +637,7 @@ impl Active {
         }
         selected.push(id);
         selected.extend(companions.iter().map(|file| file.id()));
-        self.session
-            .update_only_files(&self.torrent, &selected.into_iter().collect())
+        self.choose_files(selected.into_iter().collect(), Some(id), events)
             .await?;
         let torrent = self.torrent.clone();
         let folder = self.dir.path().join(format!("caption-{id}"));
@@ -1052,6 +1123,15 @@ mod torrent {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn private_multifile_subtitles_download_during_playback() -> anyhow::Result<()> {
+        private_subtitles(false).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn private_subtitles_after_completed_video() -> anyhow::Result<()> {
+        private_subtitles(true).await
+    }
+
+    async fn private_subtitles(after_completion: bool) -> anyhow::Result<()> {
         use anyhow::Context;
         let seed_dir = tempfile::tempdir()?;
         let root = seed_dir.path().join("fixture");
@@ -1224,34 +1304,54 @@ mod torrent {
             subtitle_companions,
             selected_video: None,
             subtitle_task: None,
+            peer_check: None,
             playback_tasks: Vec::new(),
         };
         active.select(video, &events).await?;
-        let url = tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
+        if after_completion {
+            tokio::time::timeout(Duration::from_secs(20), torrent.wait_until_completed())
+                .await
+                .context("waiting for the selected video to finish")??;
+            active.subtitle(subtitle, &events).await?;
+        }
+        let mut url = None;
+        let mut response = None;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while url.is_none() || response.is_none() {
                 match rx.try_recv() {
-                    Ok((_, _, Event::PlaybackReady { url, .. })) => break url,
-                    Ok((_, _, Event::Error { message })) => panic!("{message}"),
-                    _ => tokio::time::sleep(Duration::from_millis(20)).await,
-                }
-            }
-        })
-        .await
-        .context("waiting for the initial video header")?;
-        active.subtitle(subtitle, &events).await?;
-        let response = tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                match rx.try_recv() {
-                    Ok((_, _, Event::SubtitleReady { path, .. })) => break Ok(path),
-                    Ok((_, _, Event::SubtitleFailed { message, .. })) => {
-                        break Err(anyhow::anyhow!(message));
+                    Ok((_, _, Event::PlaybackReady { url: ready, .. })) => {
+                        url = Some(ready);
+                        if !after_completion {
+                            active.subtitle(subtitle, &events).await?;
+                        }
+                    }
+                    Ok((_, _, Event::SubtitleReady { id, path })) => {
+                        assert_eq!(id, subtitle);
+                        response = Some(path);
+                    }
+                    Ok((
+                        _,
+                        _,
+                        Event::Error { message } | Event::SubtitleFailed { message, .. },
+                    )) => {
+                        anyhow::bail!(message);
                     }
                     _ => tokio::time::sleep(Duration::from_millis(20)).await,
                 }
             }
+            anyhow::Ok(())
         })
         .await
-        .context("waiting for both files in the VobSub pair")??;
+        .with_context(|| {
+            format!(
+                "waiting for video and VobSub (video={}, subtitles={}): {:?}",
+                url.is_some(),
+                response.is_some(),
+                torrent.stats()
+            )
+        })??;
+        let url = url.unwrap();
+        let response = response.unwrap();
         assert_eq!(tokio::fs::read(&response).await?, idx);
         assert_eq!(tokio::fs::read(response.with_extension(suffix)).await?, sub);
         assert_eq!(
@@ -1352,6 +1452,7 @@ mod torrent {
         .await
         .context("waiting for the reselected video's header")?;
         assert_ne!(url, new_url);
+        assert_eq!(torrent.only_files(), Some(vec![video]));
         assert_eq!(
             reqwest::Client::new()
                 .get(new_url)
@@ -1422,6 +1523,7 @@ mod torrent {
             selected_video: None,
             playback_tasks: Vec::new(),
             subtitle_task: None,
+            peer_check: None,
         };
         let (tx, rx) = mpsc::channel();
         let events = Events {
@@ -1434,7 +1536,9 @@ mod torrent {
             active.select(0, &events).await?;
             tokio::time::sleep(Duration::from_millis(600)).await;
             active.select(0, &events).await?;
+            let check = active.peer_check.as_ref().unwrap().1.abort_handle();
             active.close().await;
+            assert!(check.is_finished());
             anyhow::Ok(())
         })
         .await??;

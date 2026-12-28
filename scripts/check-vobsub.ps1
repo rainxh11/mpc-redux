@@ -33,7 +33,9 @@ try {
     $previous = $env:MPC_TEST_VOBSUB
     try {
         $env:MPC_TEST_VOBSUB = $out
-        cargo test --locked -p mpc-stream --lib torrent::private_multifile_subtitles_download_during_playback -- --exact --nocapture
-        if ($LASTEXITCODE) { throw 'Torrent companion loading failed' }
+        foreach ($test in 'private_multifile_subtitles_download_during_playback', 'private_subtitles_after_completed_video') {
+            cargo test --locked -p mpc-stream --lib "torrent::$test" -- --exact --nocapture
+            if ($LASTEXITCODE) { throw "Torrent companion loading failed in $test" }
+        }
     } finally { $env:MPC_TEST_VOBSUB = $previous }
 } finally { Pop-Location }
