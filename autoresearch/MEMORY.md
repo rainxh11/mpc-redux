@@ -4,7 +4,7 @@ Candidate 001 reached 8/8, up from 0 at baseline 000.
 
 ## Status
 
-One implementation experiment completed. The score measures test groups. Windows smoke results and remaining parity checks are recorded in [the integration report](log/001-experiment-integrated-player.md).
+User resumed acceptance on 2026-12-28 using parallel Terra 6.1 high workers. The connected secondary monitor is DISPLAY1 at (-3840, -156, 0, 2004). Visible checks run serially with MPC_TEST_SECONDARY=1. v0.1.21 is published and includes Light, Dark and System modes for ten palettes. One implementation experiment remains in use. The score measures test groups. Windows smoke results and remaining parity checks are recorded in [the integration report](log/001-experiment-integrated-player.md).
 
 ## Additional requirements
 
@@ -17,3 +17,7 @@ The local single-peer fixture originally delayed selecting its file until after 
 ## Queue
 
 No further candidate authorized. Additional acceptance work includes full renderer and keyboard comparison, display HDR verification and validation across monitors.
+
+The user explicitly stopped further play/pause optimization on 2026-12-28. Leave the playback path unchanged. Run a regression check only after integrating the remaining work.
+
+Crash helper review, subtitle acceptance diagnostics and callback integration continue within candidate 001. Stream, archives, all 30 color modes, real picker persistence, 116 stock subtitle images, GPU fallback and input callbacks passed focused checks. Missing hardware and a clean Windows VM remain acceptance limits, not failed software tests. Do not claim universal parity from these results.

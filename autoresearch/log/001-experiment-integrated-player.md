@@ -697,3 +697,29 @@ Stock MPC-BE 1.9.3 and MPC-REDUX passed 116 byte-for-byte source/fullscreen imag
 ### Decision summary
 
 Keep the checked shortcut implementation and native-oracle comparisons. Record the focused real-player pass separately from the broad track-controls driver, which exposed pre-existing UI Automation assumptions and is still being repaired. The tests do not establish universal subtitle parity or unavailable provider/hardware behavior.
+
+## Final dialog and input integration on 2026-12-28
+
+The faulting thread previously reached the native crash MessageBox. The overlay now preserves the original dump and stack writers but passes their bounded result through a prestarted same-executable helper. Only read-only mapping and synchronization handles are inherited. The independent GPUI alert uses the current palette and display, remains above pinned windows, and preserves Yes/No behavior. Only an explicit Yes opens the Redux issue page and the verified dump folder; no report is uploaded. A two-minute deadline stops the owned helper before returning No. Normal exit closes an idle helper and releases the executable. Review corrected unnecessary inheritance on the parent's original handles and prevented late answers after timeout. Ten tests linked to the actual native source and four source/protocol checks passed.
+
+Windows accessibility labels now expose text through the value property expected by AccessKit's Label role. This makes alert bodies, group headings and track status text readable through UI Automation. Menu navigation receives unmodified navigation keys before native playback accelerators while a GPUI menu is active; modified bindings, subtitle cycling, media keys and playback controls retain their existing routes. The implementation does not alter play/pause timing.
+
+The isolated input host passed actual OLE torrent/subtitle drops and paste callbacks on monitor two. A caption dropped before the first torrent piece appeared after a seek to 100 seconds. Pasted local files retained playback and insertion order. HTTP range playback used 11 requests and saved exact bytes; sequential fallback used one request and exact bytes. Direct-peer and tracker magnets obtained metadata and played. No desktop clipboard or user's profile was changed, and the staged normal player hash was unchanged. The generated native tree was then rebuilt normally to exclude test dispatch.
+
+The user explicitly ended further play/pause optimization. Earlier exploratory latency instrumentation was removed and no playback implementation was changed. Only an end-of-integration regression remains authorized.
+
+The final synthetic crash check exposed topmost ordering being reset during GPUI creation/activation. Applying owner and z-order again after opening fixed both real message forms on monitor two. The crash feature is committed as 13020c1. The final native suite passed 179 tests and the evaluator returned 8.
+
+The expanded track driver also exposed invalid test assumptions: non-radio controls were counted as tracks, a search-path label differed from a basename, a scroll-row click could land on the fixed footer, and the test could outlast its media. Corrections preserve selection/count/order assertions and now pause with native state readback. Isolated paused and playing keyboard checks passed, but longer-run keyboard selection has remained intermittent. UI Automation did not expose a focused descendant, and extra diagnostic queries changed event timing. Do not describe this as a proven production fix or complete keyboard parity. Keep the failing evidence and bounded driver for further diagnosis.
+
+## Concurrent work and final source export
+
+Independent SubSource work changed the shared manifests while the final dialog fix was being built. The root build was stopped rather than including those changes or replacing their lockfile. A temporary Git index captured this release's source and the original pinned dependency graph with only the root version changed to 0.1.22. The source tree is b629dd33fdfa29461eb65a25d9ed2f1c6873d671, exported under `.cache/release0122-src`. A later test-driver cleanup change only makes failure shutdown graceful and preserves assertions. Build and acceptance use this export; concurrent source remains untouched.
+
+## Final acceptance before 0.1.22 publication
+
+The startup pinning failure showed that both the native frame and GPUI player were non-topmost despite OnTop=1. The bridge now reapplies the existing native mode after establishing the owner chain, retaining its conditional playback behavior. The shared helper also reconciles child z-order after GPUI creation. The final dialog suite passed all tools and actual exported artifacts with pinned startup, owned children and native pickers on monitor two. Posted test clicks now activate their own input queue as physical clicks do; failure cleanup closes the test player gracefully.
+
+The frozen source tree is 715ea116ca032b3e328aea523e39a416164424c7. The final export passed the workspace suite, 179 native-feature tests, 6,144 accelerator comparisons, icons, embedded licenses, update actions, both synthetic crash message forms and the full dialog/export suite. The play/pause regression verified 64 transitions each for video, play button and fullscreen. Maximum mouse-down handler times were 7.28, 12.65 and 11.89 ms. Probe timings include localhost observation overhead. No playback implementation changed and no further optimization was performed.
+
+The broad background track-navigation driver still fails intermittently. This is retained as an unresolved acceptance limit, alongside the unavailable clean-Windows and hardware/provider matrix. It is not hidden by the eight-area unit-test score.

@@ -8,3 +8,11 @@ NNN	timestamp	type	actor	metric	delta	status	description	linked_files
 007	2026-12-27T14:14:50.9061693Z	implementation	worker	-	-	done	Native options	log/007-implementation-options.md
 008	2026-12-27T15:19:32Z	implementation	worker	-	-	done	Canopy FontPlan 1.1	log/008-implementation-fontplan.md
 001	2026-12-27T15:29:39.549751+00:00	experiment	main	8	+8	keep	Integrated GPUI player	log/001-experiment-integrated-player.md
+009	2026-12-28T13:15:33.071580+00:00	analysis	terra-6.1-high	-	-	done	Subtitle cycling recovery	log/001-experiment-integrated-player.md
+010	2026-12-28T13:15:33.071593+00:00	analysis	terra-6.1-high	-	-	done	Torrent and HTTP acceptance	log/001-experiment-integrated-player.md
+011	2026-12-28T13:15:33.071596+00:00	analysis	terra-6.1-high	-	-	done	ZIP and RAR memory bounds	log/001-experiment-integrated-player.md
+012	2026-12-28T13:15:33.071598+00:00	analysis	terra-6.1-high	-	-	done	Subtitle keyboard acceptance driver	log/001-experiment-integrated-player.md
+013	2026-12-28T13:15:33.071600+00:00	analysis	terra-6.1-high	-	-	done	Settings and dialog audit	log/001-experiment-integrated-player.md
+014	2026-12-28T13:15:33.071602+00:00	analysis	terra-6.1-high	-	-	done	Architecture and distribution audit	log/001-experiment-integrated-player.md
+015	2026-12-28T14:20:00Z	analysis	terra-6.1-high	-	-	done	Crash helper review and bounded IPC fixes	log/001-experiment-integrated-player.md
+016	2026-12-28T14:20:00Z	analysis	terra-6.1-high	-	-	done	Broad track-control diagnostics with unresolved keyboard failure	log/001-experiment-integrated-player.md
