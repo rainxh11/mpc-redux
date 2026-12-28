@@ -37,6 +37,8 @@ image = { version = "0.25", default-features = false }
 dirs = "6"
 rust-embed = "8"
 tempfile = '3'
+url = "2"
+percent-encoding = "2"
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support", "windows-manifest"] }

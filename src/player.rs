@@ -60,6 +60,8 @@ mod save_playlist;
 mod save_subtitle;
 #[path = "sessions.rs"]
 mod sessions;
+#[path = "start_screen.rs"]
+mod start_screen;
 #[path = "shader_selector.rs"]
 mod shader_selector;
 #[path = "shaders.rs"]
@@ -274,6 +276,7 @@ struct SourceSession {
     // entry ID so the cache filename never becomes the visible track title.
     pending_subtitles: Vec<CaptionBatch>,
     opening_item: Option<u32>,
+    recent_member: Option<String>,
     pending_tracks: Option<open_media::Tracks>,
 }
 
@@ -483,6 +486,7 @@ struct Player {
     panel: Panel,
     menu_keys: menu_keys::MenuKeys,
     quick_snapshot: sessions::Snapshot,
+    start_snapshot: Option<sessions::Snapshot>,
     quick_error: Option<String>,
     opening_tray: Option<Task<()>>,
     destinations: jump_targets::Destinations,
@@ -601,6 +605,7 @@ impl Player {
         let mut torrent = services.engine.downloads().torrent();
         services.stream.send(Request::ConfigureTorrent(torrent.clone()));
         cx.observe(&services.prefs, move |this, store, cx| {
+            this.start_snapshot = None;
             let next = this.services.engine.downloads().torrent();
             if torrent != next {
                 torrent = next;
@@ -629,6 +634,7 @@ impl Player {
             panel: Panel::None,
             menu_keys: Default::default(),
             quick_snapshot: Default::default(),
+            start_snapshot: None,
             quick_error: None,
             opening_tray: None,
             destinations: Default::default(),
@@ -921,18 +927,16 @@ impl Player {
             }
             Event::Opened { entries } if self.session.opening == Opening::Resolving => {
                 self.entries = entries;
-                let mut videos = self.entries.iter().filter(|e| e.kind == EntryKind::Video);
-                match (videos.next(), videos.next()) {
-                    (Some(entry), None) => self.choose(entry.id),
-                    (Some(_), Some(_)) => {
-                        self.session.opening = Opening::Choosing;
-                        self.message.clear();
-                        self.set_panel(Panel::Files);
-                    }
-                    _ => {
-                        self.reset_opening();
-                        self.error = "No supported video files in this torrent.".into();
-                    }
+                let member = self.session.recent_member.take();
+                if let Some(id) = crate::recent::select(&self.entries, member.as_deref()) {
+                    self.choose(id);
+                } else if self.entries.iter().any(|e| e.kind == EntryKind::Video) {
+                    self.session.opening = Opening::Choosing;
+                    self.message.clear();
+                    self.set_panel(Panel::Files);
+                } else {
+                    self.reset_opening();
+                    self.error = "No supported video files in this torrent.".into();
                 }
             }
             Event::PlaybackReady { id, url, bytes }
@@ -1295,6 +1299,10 @@ impl Player {
             }
         }
         if opened {
+            self.start_snapshot = None;
+            if self.selected.is_some() && self.session.opening_item == Some(next.playlist_id) {
+                sessions::remember_stream(&self.source, &self.title);
+            }
             let fullscreen = std::mem::take(&mut self.session.fullscreen);
             if (next.launch_fullscreen != 0 || fullscreen && next.audio_only == 0)
                 && !w.is_fullscreen()
@@ -1334,6 +1342,7 @@ impl Player {
             }
         }
         if !loaded && self.state.load == 2 {
+            self.start_snapshot = None;
             self.refresh(false, cx);
             dirty = true;
         }
@@ -1886,6 +1895,11 @@ impl Player {
                 if w.is_fullscreen() && exit_on_app_switch(&self.services.engine.state()) {
                     w.toggle_fullscreen();
                 }
+                return;
+            }
+            0x1001a => {
+                // History was cleared or edited from a modeless window.
+                self.start_snapshot = None;
                 return;
             }
             0x10014 => {

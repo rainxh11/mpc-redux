@@ -401,7 +401,7 @@ fn mouse_binding(
     }
 }
 
-fn button(
+pub(super) fn button(
     cx: &Context<Player>,
     id: impl Into<ElementId>,
     image: &str,
@@ -443,85 +443,6 @@ fn button(
 }
 
 impl Player {
-    fn empty(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> Div {
-        let narrow = w.viewport_size().width < px(490.);
-        let short = w.viewport_size().height < px(330.);
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(16.))
-            .bg(rgb(t.base))
-            .when_some(self.logo.as_ref().filter(|_| !short), |el, logo| {
-                el.child(
-                    img(logo.clone())
-                        .size(px(100.))
-                        .object_fit(ObjectFit::Contain),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(div().typeset(Type::PageHeading).child("Open media"))
-                    .child(
-                        div()
-                            .typeset(Type::Label)
-                            .text_color(rgb(t.muted))
-                            .child(if narrow {
-                                "Drop a video, ZIP, RAR or torrent"
-                            } else {
-                                "Drop a video, ZIP, RAR or torrent, or paste a link"
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(button(
-                        cx,
-                        "open-file",
-                        "folder",
-                        "Open file",
-                        Command::File(false),
-                        t,
-                        true,
-                    ))
-                    .child(button(
-                        cx,
-                        "open-link",
-                        "magnet",
-                        if narrow { "Link" } else { "Magnet or URL" },
-                        Command::Show(Panel::Link),
-                        t,
-                        false,
-                    )),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(14.))
-                    .right(px(16.))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(button(
-                        cx,
-                        "preferences",
-                        "settings",
-                        "Settings",
-                        Command::Ui(Action::Settings),
-                        t,
-                        false,
-                    )),
-            )
-    }
     pub(super) fn root_rows(&self, panel: Panel, keys: &[prefs::Shortcut]) -> Vec<MenuRow> {
         let mut rows = Vec::new();
         let hint = |id: &str| shortcut_hint(keys, id);

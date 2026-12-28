@@ -22,7 +22,7 @@ pub struct Snapshot {
     pub remember: bool,
     pub relative: bool,
     pub can_relative: bool,
-    revision: u64,
+    pub(super) revision: u64,
 }
 pub enum Action {
     Play(Tab, usize),
@@ -41,6 +41,7 @@ struct NativeRow {
     position: *const u16,
 }
 unsafe extern "C" {
+    fn canopy_remember_stream(path: *const u16, title: *const u16);
     fn canopy_library_load(
         context: *mut c_void,
         visitor: unsafe extern "C" fn(*mut c_void, i32, *const u16, *const u16, *const u16),
@@ -104,6 +105,22 @@ unsafe extern "C" fn visit(
 pub fn load() -> Snapshot {
     read_view(0)
 }
+pub(super) fn start_screen() -> Snapshot {
+    read_view(3)
+}
+
+pub(super) fn remember_stream(source: &str, title: &str) {
+    let Some(path) = crate::recent::original(source) else {
+        return;
+    };
+    if title.chars().any(char::is_control) || title.contains("://") {
+        return;
+    }
+    if let (Ok(path), Ok(title)) = (wide(&path), wide(title)) {
+        // The native history owns its copies and enforces Keep history and its limit.
+        unsafe { canopy_remember_stream(path.as_ptr(), title.as_ptr()) }
+    }
+}
 pub fn quick(tab: Tab) -> Snapshot {
     match tab {
         Tab::History => read_view(1),
@@ -138,14 +155,18 @@ pub(super) fn report(path: &std::path::Path) -> Result<(), String> {
     }
     let library = load();
     let recent = quick(Tab::History);
+    let start = start_screen();
     let favorites = quick(Tab::Files);
     let report = serde_json::json!({
         "history": library.history,
         "recent": recent.history,
+        "start": start.history,
         "files": favorites.files,
         "dvds": favorites.dvds,
         "separate": recent.files.is_empty() && recent.dvds.is_empty() && favorites.history.is_empty()
-            && library.revision != recent.revision && recent.revision != favorites.revision,
+            && start.files.is_empty() && start.dvds.is_empty()
+            && library.revision != recent.revision && recent.revision != favorites.revision
+            && start.revision != recent.revision && start.revision != library.revision,
     });
     std::fs::write(path, report.to_string()).map_err(|e| e.to_string())
 }

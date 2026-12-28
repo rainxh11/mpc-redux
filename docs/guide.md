@@ -6,6 +6,8 @@ MPC-REDUX is an English Windows x64 GPUI frontend for the supplied MPC-BE 1.9.3 
 
 Run `target/player/MPC-REDUX.exe` after building. Use Ctrl+Q for a file, Ctrl+O for **Open media** with optional audio and subtitle files, or drop a video, ZIP, RAR or torrent onto the player. Ctrl+V opens a copied HTTP link or magnet URI immediately. Pasting ordinary local files from Explorer or a quoted path list starts playback when the queue is empty. Otherwise it appends them in clipboard order to the current regular playlist without interrupting playback. Drop a subtitle onto an open video to switch tracks, or select a video and its subtitles together. You can also drop a subtitle while a torrent, archive or link is opening. It follows the first video you choose. Cancelling or switching to a different video clears the pending subtitles. Command-line media arguments also work.
 
+Launch without a file to see **Last opened** and a scrollable **Recent files** list below the open buttons. Press Play beside the filename to reopen it. For torrents and archives, MPC-REDUX remembers the selected video and prompts again if it cannot uniquely match that video. The start screen follows the history switch and the recent file count. It omits temporary playback addresses, URLs with credentials, and most URLs with query parameters. Magnet history keeps the info hash and public discovery details.
+
 To start a new player with a copied link, run `MPC-REDUX.exe /new /clipboard`. Add `/start 12000` to begin 12 seconds in, or use `/startpos 00:00:12`. These offsets also apply after a torrent resolves. Use `/volume 37` for 37% volume, `/dub "audio.flac"` for external audio and `/sub "captions.srt"` for a subtitle file.
 
 With **Multiple instances** set to **Use same process for every file**, opening a torrent, magnet link, archive or HTTP video goes through the running player's chooser and download controls. Use `/fullscreen` to enter fullscreen once the video opens. Press Enter to return to windowed playback. Opening a local video in the same player releases the previous stream.
@@ -280,6 +282,8 @@ Run `python scripts/compare-subtitles.py --reference PATH_TO_ORIGINAL_EXE` with 
 Use `python -B scripts/check-archives.py` for a two-video Deflate ZIP and forward and backward playback checks. Add `--rar PATH` for a local RAR file or a directory containing one first volume. The test checks the seekbar on synthetic footage, exercises a 1 MiB limit, and checks the temporary player profile for extracted video files. It repeats the optional RAR check with the default settings.
 
 With a secondary display connected and `$env:MPC_TEST_SECONDARY = "1"`, run `python -B scripts/check-picker.py` to check the subtitle picker’s owner, filters, multi-file selection, cancellation and rendered captions. The script uses an isolated profile and generated video. Run `./scripts/check-subtitle-tracks.ps1` for the native track and error handling checks without displaying the player.
+
+Run `python -B scripts/check-start-screen.py` on a secondary display to check scrolling, reopening a ZIP member and disabling history.
 
 Run `python -B scripts/check-torrent-controls.py` to verify the live speed limit, custom cache folder and partial download resume through a matching magnet on the secondary display. Add `--output PATH` to save toolbar screenshots.
 

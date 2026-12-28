@@ -4,6 +4,8 @@ pub const APP_NAME: &str = "MPC-REDUX";
 mod backend;
 pub use mpc_preferences::hotkeys;
 pub mod media;
+#[cfg(any(test, feature = "native"))]
+mod recent;
 #[cfg(feature = "native")]
 mod player;
 #[cfg(all(windows, any(test, feature = "native")))]

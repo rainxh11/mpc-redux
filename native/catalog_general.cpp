@@ -8,6 +8,7 @@
 
 extern HWND canopy_player_window();
 extern bool canopy_audio_compact();
+extern BOOL canopy_queue(UINT);
 
 struct CatalogGeneral {
     static void logo(CMainFrame* f) { if (f) f->m_wndView.LoadLogo(); }
@@ -114,10 +115,16 @@ void catalog_general(Catalog& c)
         c.action(id, label, true, [&s,limit]() {
             s.nHistoryEntriesMax = limit;
             AfxGetMyApp()->m_HistoryFile.TrunkFile(limit);
+            canopy_queue(0x1001a);
             return CString();
         }).help = L"Keeps the newest entries and discards older history.";
     }
-    c.action(L"general.clearhistory", L"Clear history", true, []() { return AfxGetMyApp()->m_HistoryFile.Clear() ? CString() : CString(L"Could not clear history."); });
+    c.action(L"general.clearhistory", L"Clear history", true, []() {
+        if (!AfxGetMyApp()->m_HistoryFile.Clear()) return CString(L"Could not clear history.");
+        AfxGetAppSettings().strLastOpenFile.Empty();
+        canopy_queue(0x1001a);
+        return CString();
+    });
     c.group = L"Interface";
     BOOL_ROW(L"dark", "Use dark theme", bUseDarkTheme).help = L"Use the dark player interface and enable its theme controls.";
     const CString themeDisabled = s.bUseDarkTheme ? L"" : L"Turn on Use dark theme first.";

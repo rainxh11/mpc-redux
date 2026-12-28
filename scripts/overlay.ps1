@@ -577,8 +577,8 @@ Write-OverlayFile 'FGManagerBDA.cpp' $bda
 $main = $main.Replace('void CMainFrame::OnFavoritesQuickAdd()', "#include ""session_library.inc""`nvoid CMainFrame::OnFavoritesQuickAdd()")
 $main = $main.Replace('AddFavorite(true, false);','if (CanopyLibrary::supported(this)) AddFavorite(true, false);')
 $main = $main -replace '(?s)if \(bShowDialog\) \{\s*CFavoriteAddDlg dlg.*?\} else \{\s*sesInfo.Title = descList.front\(\);\s*\}', 'if (bShowDialog || descList.empty()) { canopy_queue(ID_FAVORITES_ADD); return; } sesInfo.Title = descList.front();'
-$main = $main -replace 'if \(s.bKeepHistory\) \{(\s*// read file position from history)', 'if (s.bKeepHistory && !CanopyLibrary::private_url(m_SessionInfo.Path)) {$1'
-$main = $main -replace '(void CMainFrame::SaveHistory\(\)\s*\{)', '$1 if (CanopyLibrary::private_url(m_SessionInfo.Path)) return;'
+$main = $main -replace 'if \(s.bKeepHistory\) \{(\s*// read file position from history)', 'if (s.bKeepHistory && CanopyLibrary::history_allowed(m_SessionInfo.Path)) {$1'
+$main = $main -replace '(void CMainFrame::SaveHistory\(\)\s*\{)', '$1 if (!CanopyLibrary::history_allowed(m_SessionInfo.Path)) return;'
 # Preserve the selected item when MediaInfo is requested from the backing playlist.
 $playlist = [IO.File]::ReadAllText("$original/PlayerPlaylistBar.cpp")
 $loadFiles = 'void CPlaylistItem::AutoLoadFiles()'

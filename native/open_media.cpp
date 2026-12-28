@@ -17,10 +17,14 @@
 // and the GPUI consumer run on the same window thread.
 struct Launch {
     std::list<CString> files, audio;
+    CString member;
     CSubtitleItemList subtitles;
     UINT64 flags;
     LONGLONG start;
     int volume;
+
+    explicit Launch(const SessionInfo& item)
+        : files{item.Path}, member(item.Title), flags(0), start(-1), volume(-1) {}
 
     explicit Launch(CAppSettings& s)
         : files(s.slFiles), audio(s.slDubs), subtitles(s.slSubs), flags(s.nCLSwitches),
@@ -34,6 +38,11 @@ struct Launch {
 static std::deque<Launch> forwarded;
 extern "C" int canopy_managed_path(LPCWSTR path, size_t length);
 extern BOOL canopy_queue(UINT);
+
+void canopy_forward_recent(const SessionInfo& item) {
+    forwarded.emplace_back(item);
+    canopy_queue(0x10014);
+}
 
 bool canopy_forward_launch() {
     auto& s = AfxGetAppSettings();
@@ -60,6 +69,7 @@ extern "C" int mpc_take_launch(int queued, void* context, void (*visit)(void*, i
     }
     for (const auto& path : launch.audio) visit(context, 1, path, path.GetLength());
     for (const auto& sub : launch.subtitles) visit(context, 2, sub.GetPath(), sub.GetPath().GetLength());
+    if (!launch.member.IsEmpty()) visit(context, 3, launch.member, launch.member.GetLength());
     return ((flags & CLSW_CLIPBOARD) ? 1 : 0) | ((flags & CLSW_ADD) ? 2 : 0) |
         ((flags & CLSW_FULLSCREEN) ? 4 : 0);
 }

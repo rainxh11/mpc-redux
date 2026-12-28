@@ -81,7 +81,7 @@ def exercise(root, sample, output):
     (config / "appearance.json").write_text(json.dumps({"appearance": {
         "palette": "canopy", "color_mode": "dark", "reduce_motion": True, "overlay": "always"}}))
     exe.with_suffix(".ini").write_text(
-        f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nShowOSD=0\nOnTop=1\n"
+        f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=1\nShowOSD=0\nOnTop=1\n"
         "WindowModeStartup=2\nSpecifiedWindowSize=2268;1274\n[Settings\\Updater]\nUpdaterAutoCheck=0\n"
         "[OSD]\nShowOSD=0\n[Video]\nVideoRenderer=5\n", encoding="utf-16")
     profile = exe.with_suffix(".ini").read_bytes()
@@ -89,11 +89,11 @@ def exercise(root, sample, output):
     env.pop("MPC_REDUX_CONFIG_DIR", None)
     expected = cache / ("mpc-stream-" + seed.info_hash.hex())
     try:
-        for source in (str(torrent), magnet):
-            first = source != magnet
+        for source in (str(torrent), magnet, None):
+            first = source == str(torrent)
             exe.with_suffix(".ini").write_bytes(profile)
             seed.requests.clear()
-            proc = subprocess.Popen([exe, "/new", source], env=env, cwd=root)
+            proc = subprocess.Popen([exe, "/new"] + ([source] if source else []), env=env, cwd=root)
             ui = None
             try:
                 def find(cls):
@@ -101,8 +101,6 @@ def exercise(root, sample, output):
                     return next((h for h, c, _ in windows(proc.pid) if c == cls), None)
                 ui = wait_for(lambda: find("Zed::Window"), 25)
                 check_display(ui)
-                frame = wait_for(lambda: find("MPC-BE"), 35)
-                check_display(frame)
                 def row(name):
                     reveal(ui)
                     return next((r for r in buttons(ui) if r["name"] == name), None)
@@ -113,7 +111,13 @@ def exercise(root, sample, output):
                         print("Blocks", len(seed.requests), "first", seed.requests[:1], "sample title", any(sample.name in title for _, _, title in windows(proc.pid)))
                         print("Expected", name, "found", [r["name"] for r in buttons(ui)])
                         raise
-                button = require("Download limit: Unlimited" if first else "Download limit: 512 KiB/s")
+                if source is None:
+                    play = require(f"Play {sample.name} · Magnet link")
+                    assert play["y"] < require(f"Play {sample.name} · {torrent.name}")["y"]
+                    click(ui, play)
+                frame = wait_for(lambda: find("MPC-BE"), 35)
+                check_display(frame)
+                button = require("Download limit: 512 KiB/s" if source == magnet else "Download limit: Unlimited")
                 assert expected.is_dir() and list(cache.iterdir()) == [expected], list(cache.iterdir())
                 if first:
                     time.sleep(2)
@@ -134,12 +138,15 @@ def exercise(root, sample, output):
                     time.sleep(7)
                     speed = sum(n for _, _, n in seed.requests[start:]) / (1024 * (time.monotonic() - before))
                     print(f"Received {speed:.1f} KiB/s with a 512 KiB/s limit")
+                    if not speed:
+                        print("Block count at start and end", start, len(seed.requests), "file size", len(data))
+                        print("Toolbar", [r["name"] for r in buttons(ui)][:9])
                     assert 0 < speed < 620
                     reveal(ui)
                     if output:
                         shoot(proc, ui, output / "limited.png")
                     assert json.loads(settings.read_text())["torrent_limit_kib"] == 512
-                else:
+                elif source == magnet:
                     wait_for(lambda: seed.requests, 15)
                     assert not any(i == 0 for i, _, _ in seed.requests), "Re-downloaded the verified header"
                     print("Reopened as a magnet without requesting metadata or piece zero")
@@ -147,6 +154,9 @@ def exercise(root, sample, output):
                     click(ui, require("Unlimited"))
                     require("Download limit: Unlimited")
                     assert json.loads(settings.read_text())["torrent_limit_kib"] == 0
+                else:
+                    assert not any(i == 0 for i, _, _ in seed.requests)
+                    print("Reopened the last magnet from the start screen using the same cache")
                 assert USER.PostMessageW(ui, 16, 0, 0)
                 assert proc.wait(20) == 0
             finally:

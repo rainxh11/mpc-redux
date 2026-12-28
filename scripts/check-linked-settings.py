@@ -616,7 +616,9 @@ def quick_library(exe):
         f"[003]\nPath={url}\nTitle=Film & music\n"
         "[004]\nPath=D:\\VIDEO_TS\\VIDEO_TS.IFO\nTitle=Disc\n"
         "[005]\nPath=D:\\Film\\BDMV\\index.bdmv\n"
-        "[006]\nPath=D:\\five.mkv\n[007]\nPath=D:\\six.mkv\n", encoding="utf-8-sig")
+        "[006]\nPath=D:\\five.mkv\n[007]\nPath=D:\\six.mkv\n"
+        "[008]\nPath=https://user:secret@example.org/private.mp4\n"
+        "[009]\nPath=https://example.org/private.mp4?token=secret\n", encoding="utf-8-sig")
     favorites.write_text(
         f"[001]\nPath={private}\n[002]\nPath=D:\\favorite.mkv\nTitle=Film & music\nPosition=00:12:34\n"
         "[003]\nPath=D:\\other.mkv\n"
@@ -626,7 +628,8 @@ def quick_library(exe):
         report(exe, "[Settings]\nKeepHistory=1\nRecentFilesNumber=5\n"
                f"RecentFilesMenuEllipsis={formatted}\nRecentFilesShowUrlTitle={formatted}\n", library=True)
         data = json.loads((folder / "library.json").read_text(encoding="utf-8"))
-        assert data["separate"] and private not in str(data), data
+        assert data["separate"] and private not in str(data) and "secret" not in str(data), data
+        assert data["start"] == data["history"][:5], data
         assert len(data["history"]) == 6 and data["history"][0]["title"] == "Local", data
         rows = data["recent"]
         assert [r["path"] for r in rows] == [r["path"] for r in data["history"][:5]], rows
@@ -636,6 +639,9 @@ def quick_library(exe):
         assert [(r["title"], r["position"]) for r in data["files"]] == [
             ("Film & music", "00:12:34"), ("D:\\other.mkv", "")], data
         assert [(r["title"], r["position"]) for r in data["dvds"]] == [("DVD", "01,00:02:34")], data
+    report(exe, "[Settings]\nKeepHistory=0\nRecentFilesNumber=5\n", library=True)
+    data = json.loads((folder / "library.json").read_text(encoding="utf-8"))
+    assert not data["start"] and not data["recent"], data
     history.unlink()
     favorites.unlink()
     print("Verified Recent files limits, URL and disc labels, favorites, resume times and private streams")

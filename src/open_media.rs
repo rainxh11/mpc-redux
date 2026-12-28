@@ -80,23 +80,6 @@ unsafe extern "C" {
 
 type History = [Vec<String>; 3];
 
-fn temporary_url(value: &str) -> bool {
-    let Some((_, host)) = value.split_once("://") else {
-        return false;
-    };
-    let host = host
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    ["127.0.0.1", "localhost", "[::1]"].into_iter().any(|name| {
-        host == name
-            || host
-                .strip_prefix(name)
-                .is_some_and(|suffix| suffix.starts_with(':'))
-    })
-}
-
 fn options() -> (History, bool) {
     extern "C" fn visit(context: *mut c_void, field: i32, path: *const u16, len: usize) {
         // SAFETY: The callback is synchronous. MPC owns the string and
@@ -104,7 +87,7 @@ fn options() -> (History, bool) {
         let history = unsafe { &mut *context.cast::<History>() };
         let value = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(path, len) });
         if let Some(list) = history.get_mut(field as usize)
-            && !temporary_url(&value)
+            && crate::recent::allowed(&value)
             && !list.contains(&value)
         {
             list.push(value);
@@ -150,7 +133,7 @@ pub(super) struct Tracks {
 }
 
 pub(super) fn launch(player: &mut Player, queued: bool, cx: &App) {
-    type Paths = [Vec<PathBuf>; 3];
+    type Paths = [Vec<PathBuf>; 4];
     extern "C" fn visit(ctx: *mut c_void, field: i32, value: *const u16, len: usize) {
         use std::{ffi::OsString, os::windows::ffi::OsStringExt};
         // SAFETY: MPC borrows the paths and supplies a live UTF-16 string
@@ -171,7 +154,7 @@ pub(super) fn launch(player: &mut Player, queued: bool, cx: &App) {
             &mut start,
         )
     };
-    let [mut sources, audio, subtitles] = paths;
+    let [mut sources, audio, subtitles, member] = paths;
     if flags & 1 != 0 {
         sources = media::read_clipboard(cx).unwrap_or_default();
     }
@@ -191,6 +174,9 @@ pub(super) fn launch(player: &mut Player, queued: bool, cx: &App) {
     // Subtitle-only launches and failed appends leave the current session intact.
     if generation != player.session.generation && player.error.is_empty() {
         player.session.fullscreen = fullscreen;
+        if media::is_torrent(&player.source) || media::is_archive(&player.source) {
+            player.session.recent_member = member.first().map(|p| p.to_string_lossy().into_owned());
+        }
     }
 }
 
@@ -1513,7 +1499,7 @@ mod tests {
         assert!(clipboard_link("magnet:?xt=urn:btih:abc\r\nextra text").is_none());
         assert!(clipboard_link("https://site/video extra text").is_none());
         assert!(clipboard_link("https://site/video\nextra text").is_none());
-        assert!(temporary_url("http://127.0.0.1:4444/media"));
-        assert!(!temporary_url("https://localhost.example/video"));
+        assert!(!crate::recent::allowed("http://127.0.0.1:4444/media"));
+        assert!(crate::recent::allowed("https://localhost.example/video"));
     }
 }
