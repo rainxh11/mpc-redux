@@ -1,5 +1,5 @@
 {
-    "version": "0.1.27",
+    "version": "0.1.28",
     "description": "Windows media player with a Rust and GPUI interface built around MPC-BE.",
     "homepage": "https://github.com/rainxh11/mpc-redux",
     "license": {
@@ -8,8 +8,8 @@
     },
     "architecture": {
         "64bit": {
-            "url": "https://github.com/rainxh11/mpc-redux/releases/download/v0.1.27/MPC-REDUX-0.1.27-portable.zip",
-            "hash": "fe756a28b992c6c6ec147f4456ccca1158eba8d1435d42a4f3ce780df80202e4"
+            "url": "https://github.com/rainxh11/mpc-redux/releases/download/v0.1.28/MPC-REDUX-0.1.28-portable.zip",
+            "hash": "eb8064404a9ae51f77a068a26e8a373f65eeb043c9125e564c07eeb538b1a183"
         }
     },
     "bin": "MPC-REDUX.exe",
