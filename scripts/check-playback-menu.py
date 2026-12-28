@@ -1,4 +1,4 @@
-"""Exercise the GPUI Playback menu with a disposable two-video-stream file.
+"""Exercise the GPUI player menu with a disposable two-video-stream file.
 
 Windows only. Requires ffmpeg on PATH and a connected secondary monitor. The
 player and its profile are copied to a temporary directory; input is posted
@@ -22,10 +22,14 @@ from smoke import ROOT, USER, buttons, check_display, dimensions, display_settin
 def fixture(folder):
     # MPC-BE's internal Matroska splitter deliberately ignores extra video
     # tracks. Its MPEG splitter exposes both PIDs through IAMStreamSelect.
+    # A white square advances through four positions, identifying adjacent
+    # decoded frames even when the graph clock stays still during frame steps.
+    marker = ",".join(f"drawbox=x={128 + 96 * i}:y=120:w=96:h=120:"
+                      f"color=white:t=fill:enable='eq(mod(n,4),{i})'" for i in range(4))
     clip = folder / "streams.ts"
     subprocess.run([
         "ffmpeg", "-v", "error", "-y",
-        "-f", "lavfi", "-i", "color=c=red:s=640x360:r=24:d=180",
+        "-f", "lavfi", "-i", f"color=c=red:s=640x360:r=24:d=180,{marker}",
         "-f", "lavfi", "-i", "color=c=blue:s=640x360:r=24:d=180",
         "-map", "0:v:0", "-map", "1:v:0", "-an", "-c:v", "libx264",
         "-preset", "ultrafast", "-g", "24", "-f", "mpegts", str(clip),
@@ -71,7 +75,7 @@ def run(folder, clip):
             assert USER.PostMessageW(ui, 0x100, vk, 1 | scan)
             assert USER.PostMessageW(ui, 0x101, vk, 0xc0000001 | scan)
 
-        def row(name):
+        def row(name, drag=0):
             check_display(ui, frame)
             entries = buttons(ui)
             matches = [b for b in entries if b["name"] == name or b["name"].startswith(name + " · ")]
@@ -82,9 +86,17 @@ def run(folder, clip):
             x, y = int(matches[0]["x"] * width), int(matches[0]["y"] * height)
             assert 0 <= x < width and 0 <= y < height, (name, x, y)
             xy = x | (y << 16)
-            for msg in (0x200, 0x201, 0x202):
-                assert USER.PostMessageW(ui, msg, int(msg == 0x201), xy)
+            for msg, pressed, point in [(0x200, 0, xy), (0x201, 1, xy),
+                                        (0x200, 1, xy + drag), (0x202, 0, xy + drag)]:
+                assert USER.PostMessageW(ui, msg, pressed, point)
                 time.sleep(.08)
+
+        def phase():
+            rgb = snapshot(folder, ui, str(time.monotonic_ns()))
+            green = [rgb[(180 * 640 + 176 + i * 96) * 3 + 1] for i in range(4)]
+            white = [i for i, value in enumerate(green) if value > 160]
+            assert len(white) == 1, green
+            return white[0]
 
         def captured_color():
             # GPUI's transparent window and the renderer have separate HWNDs.
@@ -127,26 +139,35 @@ def run(folder, clip):
         paused = status()[1]
         time.sleep(1)
         assert abs(status()[1] - paused) < 250, (paused, status())
+        # The native graph uses queued renderer samples going forward but
+        # seeks from the graph clock going back. Compare adjacent frames in
+        # each direction once the graph has switched modes.
+        for direction, step in (("Next frame", 1), ("Previous frame", -1)):
+            row(direction)
+            first = phase()
+            row(direction)
+            second = phase()
+            print(direction, "decoded markers", first, second)
+            assert second == (first + step) % 4, (direction, first, second)
+        assert status()[0] == 1
+        print("Next frame and Previous frame stepped the decoded image forward and back")
         row("Play")
         wait_for(lambda: (s if (s := status()) and s[0] == 2 else None))
-        row("Playback")
-        wait_for(lambda: any(b["name"].startswith("Stop") for b in buttons(ui)))
         row("Stop")
         wait_for(lambda: (s if (s := status()) and s[0] == 0 else None))
-        print("Playback menu pause, play and stop passed")
+        print("Player menu pause, play and stop passed")
 
-        menu()
+        if not any(b["name"].startswith("Open file") for b in buttons(ui)):
+            menu()
         row("Play")
         wait_for(lambda: (s if (s := status()) and s[0] == 2 else None))
 
-        key(0x1b)
-        wait_for(lambda: not any(b["name"].startswith("Open file") for b in buttons(ui)))
-
-        def action(name, count=1):
-            for _ in range(count):
-                menu("Speed" if name in ("Slower", "Faster", "Normal speed") else None)
-                row(name)
-                time.sleep(.2)
+        def displayed_speed():
+            names = [b["name"] for b in buttons(ui)]
+            reset = next((name for name in names if name.startswith("Normal speed")), "")
+            value = re.search(r"(\d+(?:\.\d+)?)×", reset)
+            assert value, names
+            return float(value[1])
 
         def rate(label, low, high):
             start = status()
@@ -159,13 +180,20 @@ def run(folder, clip):
             assert low <= measured <= high, (label, measured, start, end)
             print(f"{label}: observed {measured:.2f}x")
 
-        action("Slower")
-        rate("Slower", .35, .85)
-        action("Faster", 3)
-        rate("Faster", 1.15, 1.85)
-        action("Normal speed")
+        assert displayed_speed() == 1
+        for action, expected in (("Slower", .95), ("Faster", 1), ("Faster", 1.05)):
+            row(action)
+            actual = displayed_speed()
+            assert actual == expected, (action, expected, actual)
+        print("Inline speed adjustments passed at 0.95×, 1× and 1.05×")
+        row("Playback speed", drag=24)
+        value = displayed_speed()
+        assert value > 1.05 and abs(value * 20 - round(value * 20)) < 1e-6, value
+        rate("Speed slider", value - .25, value + .25)
+        row("Normal speed")
+        assert displayed_speed() == 1
         rate("Normal speed", .8, 1.2)
-        action("Repeat forever")
+        row("Repeat forever")
         USER.PostMessageW(ui, 16, 0, 0)
         assert proc.wait(15) == 0
         settings = exe.with_suffix(".ini").read_text(encoding="utf-8-sig")
