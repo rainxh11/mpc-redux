@@ -10,6 +10,8 @@ mod context_menu;
 mod disc_menu;
 #[path = "jump_menu.rs"]
 mod jump_menu;
+#[path = "loading.rs"]
+mod loading;
 #[path = "playlist_menu.rs"]
 mod playlist_menu;
 #[path = "renderer_menu.rs"]
@@ -1958,6 +1960,9 @@ impl Player {
         // A wheel or auxiliary button gesture consumes the pending right
         // click even if its chord is unassigned in the current profile.
         self.right_press = None;
+        if self.session.opening.loading(self.state.load) && self.panel == Panel::None {
+            return;
+        }
         let command = mouse_binding(
             self.state.load,
             action,
@@ -1989,6 +1994,11 @@ impl Player {
         let shortcuts = &self.services.prefs.read(cx).snapshot().shortcuts;
         match key {
             "escape" if self.panel != Panel::None => self.show(Panel::None, w, cx),
+            "escape" if self.session.opening.loading(self.state.load)
+                && !e.keystroke.modifiers.modified() =>
+            {
+                self.dispatch(Command::Cancel, w, cx);
+            }
             "escape" if self.overlay.cancel() => {}
             "enter" if self.panel.editing() => {
                 if !e.keystroke.modifiers.alt {
@@ -2015,6 +2025,7 @@ impl Player {
             }
             "tab"
                 if self.panel == Panel::None
+                    && !self.session.opening.loading(self.state.load)
                     && self.error.is_empty()
                     && self.message.is_empty()
                     && flybar_available(&self.state, w.is_fullscreen())
@@ -2071,11 +2082,12 @@ impl Render for Player {
         };
         let appearance = store.appearance();
         let opaque = appearance.reduce_transparency;
-        let loaded = self.state.load == 2;
+        let loading = self.error.is_empty() && self.session.opening.loading(self.state.load);
+        let loaded = self.state.load == 2 && !loading;
         let fullscreen = w.is_fullscreen();
         let maximized = w.is_maximized();
         let archive = media::is_archive(&self.source);
-        let model = Model {
+        let mut model = Model {
             title: self.display_title.clone(),
             media_title: self.media_title.clone(),
             generation: self.session.generation,
@@ -2159,6 +2171,32 @@ impl Render for Player {
             hide_backdrop: !appearance.overlay.visible(fullscreen),
             ..Default::default()
         };
+        if loading {
+            // The previous graph may still be reporting position, chapters
+            // and artwork. Only carry forward the window and volume settings.
+            model = Model {
+                title: APP_NAME.into(),
+                loading: true,
+                visible: true,
+                generation: model.generation,
+                fullscreen,
+                maximized,
+                volume: model.volume,
+                muted: model.muted,
+                toolbar_size: model.toolbar_size,
+                reduce_motion: true,
+                hide_backdrop: true,
+                accent: model.accent,
+                ink: model.ink,
+                scrim: model.scrim,
+                icon_face: model.icon_face,
+                icon_outline: model.icon_outline,
+                ..Default::default()
+            };
+        }
+        let loading_view = loading.then(|| {
+            loading::view(self, &model, &t, appearance.reduce_motion || cx.reduce_motion(), w, cx)
+        });
         let weak = cx.weak_entity();
         let overlay = self.overlay.render(model, w, cx, move |action, w, cx| {
             let _ = weak.update(cx, |p, cx| p.dispatch(Command::Ui(action), w, cx));
@@ -2279,7 +2317,9 @@ impl Render for Player {
                     }),
                 );
         }
-        if !loaded {
+        if let Some(view) = loading_view {
+            root = root.child(view);
+        } else if !loaded {
             root = root.child(self.empty(&t, w, cx).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|p, e: &MouseDownEvent, w, cx| {
@@ -2414,7 +2454,7 @@ impl Render for Player {
             }
             root = root.child(card);
         }
-        if flybar_available(&self.state, fullscreen) {
+        if !loading && flybar_available(&self.state, fullscreen) {
             root = root.child(Self::flybar_strip(cx));
         }
         if !matches!(self.panel, Panel::More | Panel::Short) {
@@ -2430,7 +2470,7 @@ impl Render for Player {
                     .border_color(rgba(0xffffff24)),
             );
         }
-        if !self.error.is_empty() || !self.message.is_empty() {
+        if !self.error.is_empty() || (!loading && !self.message.is_empty()) {
             let t = self.services.prefs.read(cx).theme().clone();
             let failed = !self.error.is_empty();
             let archive_choices = failed && archive && self.session.opening == Opening::Choosing;

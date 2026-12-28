@@ -37,7 +37,9 @@ pub struct Model {
     pub torrent: Option<TorrentStatus>,
     pub generation: u64,
     pub visible: bool,
-    pub loaded: bool, // false omits the footer and disables Properties
+    pub loaded: bool,
+    /// Keep the window buttons live but paint an inert footer while opening.
+    pub loading: bool,
     pub fullscreen: bool,
     pub flybar_visible: bool, // host resolves fullscreen/compact eligibility and reveal
     pub flybar_pinned: bool,
@@ -473,7 +475,7 @@ impl Overlay {
             &dispatch,
             self.clock.width,
         );
-        let show_footer = model.loaded && layout.footer_height(&model) > 0.;
+        let show_footer = (model.loaded || model.loading) && layout.footer_height(&model) > 0.;
         // Keep Flybar focus and opacity independent of both fading rows.
         self.flybar_focused = false;
         let flybar = model.flybar_visible.then(|| {
@@ -527,6 +529,11 @@ impl Overlay {
             overlay = overlay.child(header(&model, layout, offset, scrubbing, &dispatch));
         }
         if show_footer {
+            // The hidden controls path paints the same glyphs and rails without
+            // attaching pointer, scroll, focus or keyboard handlers.
+            if model.loading {
+                model.visible = false;
+            }
             overlay = overlay
                 .child(footer(
                     &model,
@@ -536,7 +543,7 @@ impl Overlay {
                     &self.state,
                     &dispatch,
                     &self.clock,
-                ))
+                ).when(model.loading, |bar| bar.opacity(0.38)))
                 .children(preview);
         }
         root.child(overlay).children(flybar).into_any_element()

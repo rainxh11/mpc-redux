@@ -223,6 +223,14 @@ enum Opening {
 }
 
 impl Opening {
+    fn loading(self, load: i32) -> bool {
+        match self {
+            Self::Idle => load == 1,
+            Self::Choosing => false,
+            Self::Resolving | Self::Waiting(_) | Self::Native(_) => true,
+        }
+    }
+
     fn opened(self, previous: &State, next: &State) -> bool {
         // Until the new graph is submitted, even a load transition or playlist
         // advance belongs to the previous source.
@@ -715,6 +723,7 @@ impl Player {
     }
     fn flybar_visible(&self, state: &State, w: &Window, cx: &App) -> bool {
         flybar_available(state, w.is_fullscreen())
+            && !self.session.opening.loading(state.load)
             && !self.force_hide
             && self.panel == Panel::None
             && self.error.is_empty()
@@ -834,7 +843,6 @@ impl Player {
         self.session.pending_tracks = tracks;
         self.session.opening = Opening::Resolving;
         if media::is_archive(&source) {
-            self.message = "Reading archive…".into();
             let cfg = self.services.engine.downloads();
             self.services.stream.send(Request::Archive {
                 path: PathBuf::from(source),
@@ -842,10 +850,8 @@ impl Player {
                 cap_mib: cfg.archive_cap_mib,
             });
         } else if media::is_torrent(&source) {
-            self.message = "Reading torrent metadata…".into();
             self.services.stream.send(Request::Open { source });
         } else if media::direct_download(&source) {
-            self.message = "Checking download support…".into();
             let cfg = self.services.engine.downloads();
             self.services.stream.send(Request::Http {
                 source,
@@ -1001,12 +1007,7 @@ impl Player {
             return;
         }
         self.error.clear();
-        self.message = if media::is_archive(&self.source) {
-            "Buffering video from archive…"
-        } else {
-            "Connecting to the stream…"
-        }
-        .into();
+        self.message.clear();
         self.set_panel(Panel::None);
         self.services.stream.send(Request::SelectVideo { id });
         // SelectVideo cancels the worker's previous subtitle request, including
@@ -1332,9 +1333,6 @@ impl Player {
                 }
                 self.fail_opening(message);
                 dirty = true;
-            } else if self.message.is_empty() && since.elapsed() > Duration::from_millis(300) {
-                self.message = "Opening media…".into();
-                dirty = true;
             }
         }
         if !loaded && self.state.load == 2 {
@@ -1347,14 +1345,14 @@ impl Player {
             (true, n) if n > 0 => self.last_input.elapsed() >= Duration::from_secs(n as u64),
             _ => self.last_input.elapsed() >= Duration::from_millis(2200),
         };
-        let hide = self.force_hide
+        let hide = !self.session.opening.loading(next.load) && (self.force_hide
             || !self.compact_audio
                 && next.play == 2
                 && self.panel == Panel::None
                 && self.error.is_empty()
                 && self.message.is_empty()
                 && !self.overlay.busy()
-                && (w.is_fullscreen() && next.show_bars == 0 || idle);
+                && (w.is_fullscreen() && next.show_bars == 0 || idle));
         // Windows reports mouse leave via the window hover flag, even when
         // the last hitbox was an occluding button. Require fresh movement on open.
         if opened || !w.is_window_hovered() || !flybar_available(&next, w.is_fullscreen()) {

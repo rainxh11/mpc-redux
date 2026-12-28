@@ -778,6 +778,25 @@ fn toolbar_colors_are_independent_of_caption_and_flybar_colors() {
 
 #[test]
 #[cfg(debug_assertions)]
+fn loading_shows_inert_playback_controls_and_an_active_caption() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.loading = true;
+    player.model.loaded = false;
+    let actions = player.commands.clone();
+    let (_, cx) = app.add_window_view(move |_, _| player);
+    cx.simulate_resize(size(px(1120.), px(630.)));
+    draw(cx);
+    for id in ["transport-play", "transport-subtitles", "transport-time", "transport-close"] {
+        let target = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_mouse_move(target, None, Modifiers::default());
+        cx.simulate_click(target, Modifiers::default());
+    }
+    assert_eq!(actions.take(), [Action::Close]);
+}
+
+#[test]
+#[cfg(debug_assertions)]
 fn custom_toolbar_and_light_header_keep_bounds_and_click_targets() {
     let mut app = TestAppContext::single();
     let mut player = player();
