@@ -86,6 +86,47 @@ pub fn open_page(store: Entity<Store>, page: Page, cx: &mut App) -> anyhow::Resu
     open_page_for(store, page, None, cx)
 }
 
+/// Standalone file associations editor for /adminoption. The caller owns the
+/// application lifetime. Opening this window never changes the saved page.
+pub async fn open_formats(
+    store: Entity<Store>,
+    display_id: Option<DisplayId>,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    cx.update(|cx| {
+        let options = settings_options(display_id, "MPC-REDUX · Formats", cx);
+        open_dialog(cx, options, move |window, cx| {
+            cx.new(|cx| {
+                let mut settings = Settings::new(store, Page::Player, window, cx);
+                settings.formats_only = true;
+                settings
+            })
+        })
+    })
+    .await?;
+    Ok(())
+}
+
+fn settings_options(display_id: Option<DisplayId>, title: &'static str, cx: &App) -> WindowOptions {
+    // GPUI interprets explicit bounds using the target display's DPI.
+    WindowOptions {
+        display_id,
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            display_id,
+            size(px(660.), px(680.)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(420.), px(420.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        window_background: WindowBackgroundAppearance::Blurred,
+        ..Default::default()
+    }
+}
+
 fn open_page_for(
     store: Entity<Store>,
     page: Page,
@@ -108,24 +149,7 @@ fn open_page_for(
         return Ok(());
     }
 
-    // GPUI interprets explicit bounds using the target display's DPI.
-    let display_id = owner.and_then(|owner| owner.display_id);
-    let options = WindowOptions {
-        display_id,
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            display_id,
-            size(px(660.), px(680.)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(420.), px(420.))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Settings".into()),
-            appears_transparent: true,
-            ..Default::default()
-        }),
-        window_background: WindowBackgroundAppearance::Blurred,
-        ..Default::default()
-    };
+    let options = settings_options(owner.and_then(|owner| owner.display_id), "Settings", cx);
     let pending = store.update(cx, |s, cx| {
         // The link switch is local to one settings session.
         if let Some(link) = s
@@ -200,6 +224,7 @@ enum Mode {
 
 pub(super) struct Settings {
     store: Entity<Store>,
+    formats_only: bool,
     page: Page,
     input_group: &'static str,
     winlirc: Option<winlirc::Monitor>,
@@ -328,6 +353,8 @@ impl Settings {
                 this.clear_interface_preview(cx);
                 this.clear_logo(window);
                 this.mode = Mode::Browse;
+                // A removed editor's input can no longer receive Escape or Tab.
+                window.focus(&this.focus, cx);
             }
             cx.notify();
         })
@@ -378,6 +405,7 @@ impl Settings {
         .detach();
         Self {
             store,
+            formats_only: false,
             page,
             input_group: "Keyboard",
             winlirc: None,
@@ -404,6 +432,16 @@ impl Settings {
             surface: None,
             page_changed: None,
             error: None,
+        }
+    }
+
+    // The standalone scope survives Escape and catalog replacements, even
+    // when there are temporarily no matching settings.
+    fn active_section(&self) -> Option<&str> {
+        if self.formats_only {
+            Some("Formats")
+        } else {
+            self.section.as_deref()
         }
     }
 
@@ -572,9 +610,13 @@ impl Settings {
             }
             "f" if stroke.modifiers.control && self.mode == Mode::Browse => {
                 self.menu = false;
-                self.global
-                    .update(cx, |q, cx| q.reset(q.content.clone(), cx));
-                window.focus(&self.global.read(cx).focus.clone(), cx);
+                let field = if self.formats_only {
+                    &self.query
+                } else {
+                    &self.global
+                };
+                field.update(cx, |q, cx| q.reset(q.content.clone(), cx));
+                window.focus(&field.read(cx).focus.clone(), cx);
                 cx.notify();
             }
             _ => return,
@@ -610,9 +652,10 @@ impl Settings {
                     .child(icon("settings", 21., t.text))
                     .child(div().typeset(Type::WindowTitle).child("Settings")),
             )
-            .when(self.mode == Mode::Browse && !self.menu, |d| {
-                d.child(self.global_search(t, cx))
-            })
+            .when(
+                !self.formats_only && self.mode == Mode::Browse && !self.menu,
+                |d| d.child(self.global_search(t, cx)),
+            )
             .child(
                 button_base("close", "Close Settings", t)
                     .w(px(46.))
@@ -697,14 +740,15 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
-        let compact = width < px(580.);
+        let compact = !self.formats_only && width < px(580.);
+        let sidebar = !self.formats_only && !compact;
         // Swatches (48), check (17), two gaps (16), padding (20), border (4).
         let longest = THEMES
             .iter()
             .map(|theme| Type::PaletteName.width(window, &theme.name))
             .fold(0_f32, f32::max)
             .ceil();
-        let content_width = width - if compact { px(50.) } else { px(218.) };
+        let content_width = width - if sidebar { px(218.) } else { px(50.) };
         let single = content_width < px(2. * (105. + longest) + 10.);
         let searching = self.searching(cx);
         self.watch_winlirc(window, cx);
@@ -841,7 +885,7 @@ impl Render for Settings {
                     .items_stretch()
                     .min_h_0()
                     .flex_1()
-                    .when(!compact, |r| {
+                    .when(sidebar, |r| {
                         r.child(
                             self.navigation(t, cx)
                                 .w(px(168.))

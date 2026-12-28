@@ -33,7 +33,9 @@ const CAppSettings& canopy_defaults() { static CAppSettings defaults; return def
 void catalog_mouse(Catalog&) {}
 void catalog_network(Catalog&) {}
 void catalog_av(Catalog&) {}
-void catalog_formats(Catalog&) {}
+void catalog_formats(Catalog& c, bool only) {
+    if (only) c.action(L"formats.icons", L"Icons", false, [] { return CString(); });
+}
 void catalog_readers(Catalog&) {}
 void catalog_decoders(Catalog&) {}
 void catalog_videodec(Catalog&) {}
@@ -80,7 +82,7 @@ extern "C" int mpc_pick_paths(HWND owner, LPCWSTR title, LPCWSTR initial, int hi
     CHECK(!wcscmp(filters->pszSpec, L"*.png;*.jpg"));
     if (result == Result::ReplaceCatalog) {
         auto old = callback;
-        CHECK(mpc_catalog_open() == 4);
+        CHECK(mpc_catalog_open(0) == 4);
         CHECK(!old.expired()); // The dispatcher's copy must still own the original callback.
     }
     if (result == Result::Missing) return 1;
@@ -144,7 +146,7 @@ static HRESULT propertyFrame(HWND owner, UINT, UINT, LPCOLESTR title, ULONG obje
 }
 
 static CString properties(HRESULT response) {
-    CHECK(mpc_catalog_open() == 4);
+    CHECK(mpc_catalog_open(0) == 4);
     frameResult = response;
     active = new Pages;
     current->activeFilter.Attach(active);
@@ -167,8 +169,11 @@ static void rejectOwner(HWND owner) {
 }
 
 int main() {
+    CHECK(mpc_catalog_open(1) == 1);
+    CHECK(!mpc_catalog_set(L"normal", L"1") && writes == 0);
+    CHECK(!mpc_catalog_is_dialog(L"file"));
     settings = hiddenWindow();
-    CHECK(mpc_catalog_open() == 4);
+    CHECK(mpc_catalog_open(0) == 4);
     Info row{};
     CHECK(mpc_catalog_get(1, &row) && row.kind == 5 && mpc_catalog_is_dialog(row.id));
     CHECK(mpc_catalog_get(2, &row) && row.kind == 6 && mpc_catalog_is_dialog(row.id));

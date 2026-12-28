@@ -1867,7 +1867,12 @@ impl Player {
             }
             1160 => Command::Page(Page::Audio),
             1170 => Command::Page(Page::Subtitles),
-            0x10000 => Command::Page(Page::Player),
+            0x10000 => {
+                // The separate Formats editor closed and the native profile
+                // has been merged. Refresh the existing window in place.
+                self.refresh(false, cx);
+                return;
+            }
             0x10001 => {
                 let (position, duration, rate, frame) = self.services.engine.goto_info();
                 self.jump = crate::jump::Jump {

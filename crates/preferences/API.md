@@ -7,6 +7,7 @@ Use `mpc_preferences` in Rust. Keep one `Entity<Store>` in the player and observ
 ```rust
 pub fn open(store: Entity<Store>, cx: &mut App) -> anyhow::Result<()>
 pub fn open_page(store: Entity<Store>, page: Page, cx: &mut App) -> anyhow::Result<()>
+pub async fn open_formats(store: Entity<Store>, display_id: Option<gpui::DisplayId>, cx: &mut gpui::AsyncApp) -> anyhow::Result<()>
 impl Store {
     pub fn new(path: PathBuf, snapshot: Snapshot, handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static) -> Self
     pub fn with_reload(self, read: impl Fn() -> Snapshot + 'static) -> Self
@@ -70,6 +71,8 @@ pub enum Change {
 ```
 
 The player passes a reload callback to refresh dependent controls after dynamic edits. Native group paths use a spaced chevron (for example, `Mouse › Wheel up`) to nest repeated controls beneath a single section. The GPUI window owns all top-level settings navigation.
+
+Use `open_formats` once at standalone startup with a store containing the Player page's Formats groups. Ctrl+F searches only those groups. This window leaves the saved page unchanged. The caller handles application shutdown on close.
 
 The optional WinLIRC callbacks run on the UI thread. Return `Off` when the client is disabled. The visible, unfiltered WinLIRC tab polls the client independently of the settings snapshot once per second and retries silently while disconnected. The Reconnect button also works when connected and displays any returned error in Settings.
 

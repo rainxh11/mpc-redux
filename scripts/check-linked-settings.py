@@ -510,6 +510,82 @@ def winlirc_settings(exe):
     print("Verified live WinLIRC events, reconnect, aliases and repeat intervals across restart")
 
 
+
+def standalone_formats(exe):
+    # This isolated profile is opened in the standalone /adminoption path. The
+    # report hook never invokes registration actions or creates a player window.
+    folder = exe.parent
+    ini_path = exe.with_suffix(".ini")
+    report_path = folder / "standalone-formats.json"
+    profile = ("; MPC-BE\n[Settings]\nKeepHistory=0\nTrayIcon=0\nUseGlobalMedia=0\n"
+               "UpdaterAutoCheck=0\nAssociatedWithIcon=1\nShowContextFiles=1\n"
+               "ShowContextDir=0\nUnknownFutureSetting=keep-me\n"
+               "[WebServer]\nEnableWebServer=0\n"
+               "[FileFormats]\nmkv=mkv mk3d custommkv\n"
+               "[UnknownFutureSection]\nUnknownKey=preserve this value\n")
+    ini_path.write_text(profile, encoding="utf-16")
+
+    def run(edit=False):
+        report_path.unlink(missing_ok=True)
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("MPC_REDUX_")}
+        env.update(LOCALAPPDATA=str(folder), APPDATA=str(folder), TEMP=str(folder),
+                   TMP=str(folder), MPC_REDUX_REPORT_ONLY="1",
+                   MPC_REDUX_FORMATS_REPORT=str(report_path))
+        if edit:
+            env["MPC_REDUX_EDIT_FORMATS"] = "1"
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = subprocess.SW_HIDE
+        subprocess.run([exe, "/adminoption", "10102"], cwd=folder, env=env,
+                       timeout=60, startupinfo=startup, check=True)
+        assert report_path.is_file(), "Missing standalone Formats report"
+        data = json.loads(report_path.read_text(encoding="utf-8-sig"))
+        assert isinstance(data, dict) and all(isinstance(k, str) and isinstance(v, str)
+                                               for k, v in data.items()), data
+        return data
+
+    def parse_ini():
+        raw = ini_path.read_bytes()
+        text = raw.decode("utf-16") if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else raw.decode("utf-8-sig")
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string(text)
+        return {section: dict(parser.items(section)) for section in parser.sections()}
+
+    prefix = "catalog.formats."
+    expected = {prefix + f"category.{i}.{suffix}" for i in range(55)
+                for suffix in ("extensions", "reset", "association")}
+    expected |= {prefix + item for item in (
+        "default_apps", "open_with.torrent", "open_with.zip", "open_with.rar",
+        "context.files", "context.directories", "icons", "apply_shell")}
+    expected |= {prefix + f"{kind}.{i}" for kind, count in (("bulk", 4), ("autoplay", 4))
+                 for i in range(count)}
+    toggles = {prefix + f"category.{i}.association" for i in range(55)}
+    toggles |= {prefix + item for item in ("open_with.torrent", "open_with.zip", "open_with.rar",
+                                           "context.files", "context.directories", "icons")}
+    toggles |= {prefix + f"autoplay.{i}" for i in range(4)}
+    original_bytes = ini_path.read_bytes()
+    original_ini = parse_ini()
+    first = run()
+    assert set(first) == expected, ("missing", expected - first.keys(), "unexpected", first.keys() - expected)
+    assert all(first[key] in ("true", "false") for key in toggles), first
+    assert first[prefix + "category.4.extensions"] == "mkv mk3d custommkv"
+    assert first[prefix + "context.files"] == "true"
+    assert first[prefix + "context.directories"] == "false"
+    assert first[prefix + "icons"] == "true"
+    assert ini_path.read_bytes() == original_bytes, "Opening Formats rewrote the INI"
+    before_edit = run(edit=True)
+    assert before_edit == first, "Edit-mode report should describe the pre-edit state"
+    reopened = run()
+    assert reopened == {**first, prefix + "icons": "false"}, (first, reopened)
+    wanted_ini = {section: dict(values) for section, values in original_ini.items()}
+    wanted_ini["Settings"]["associatedwithicon"] = "0"
+    assert parse_ini() == wanted_ini, "Toggling icons changed unrelated profile entries"
+    saved = ini_path.read_bytes()
+    assert run() == reopened
+    assert ini_path.read_bytes() == saved, "Reopening edited Formats rewrote the INI"
+    print(f"Verified {len(expected)} standalone Formats rows, no-edit profile, icon toggle and restart")
+
 def main():
     player = ROOT / "target/player/MPC-REDUX.exe"
     if b"MPC_REDUX_REPORT_ONLY" not in player.read_bytes():
@@ -517,6 +593,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="redux-linked-") as temp:
         exe = Path(temp) / player.name
         shutil.copyfile(player, exe)
+        standalone_formats(exe)
         seek_settings(exe, Path(temp))
         interface_settings(exe, Path(temp))
         display_settings(exe)
@@ -529,6 +606,8 @@ def main():
         subtitle_search(exe)
         settings, bindings = report(exe, dialogs=True)
         dialogs = json.loads((exe.parent / "dialogs.json").read_text(encoding="utf-8"))
+        if "catalog.formats.admin" in settings.read_text(encoding="utf-8"):
+            assert dialogs.pop("catalog.formats.admin") is True
         assert dialogs == {
             "catalog.av.audio_properties": False,
             "catalog.av.video_properties": False,
@@ -538,7 +617,7 @@ def main():
             "catalog.network.dvd.browse": False,
             "catalog.network.online.browse": False,
         }, dialogs
-        print("Verified seven Settings dialogs, confirmation flags and missing-owner rejection")
+        print("Verified Settings dialogs, confirmation flags and missing-owner rejection")
         verify_bindings(bindings)
         print(f"Verified {verify_settings(settings)} linked settings rows")
         advanced(settings)

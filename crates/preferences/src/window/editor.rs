@@ -140,7 +140,7 @@ impl Settings {
     }
 
     pub(super) fn search(&self, t: &Theme, cx: &Context<Self>) -> Stateful<Div> {
-        let target = self.section.as_deref().unwrap_or(self.page.name());
+        let target = self.active_section().unwrap_or(self.page.name());
         let hint = format!("Search {}", target.to_lowercase());
         let empty = self.query.read(cx).content.is_empty();
         self.field(&self.query, &hint, t, cx)
@@ -831,11 +831,7 @@ impl Settings {
             query,
             global,
         } = filter;
-        let section = if global {
-            None
-        } else {
-            self.section.as_deref()
-        };
+        let section = if global { None } else { self.active_section() };
         let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(query);
         let mut rows = Vec::new();
         let style_section = page == Page::Subtitles

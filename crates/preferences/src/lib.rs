@@ -16,7 +16,7 @@ mod interface;
 pub use gpuikit::{Input, switch_row};
 pub use interface::{InterfaceStyle, InterfaceThemes};
 mod window;
-pub use window::{PathPicker, open, open_dialog, open_page};
+pub use window::{PathPicker, open, open_dialog, open_formats, open_page};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]

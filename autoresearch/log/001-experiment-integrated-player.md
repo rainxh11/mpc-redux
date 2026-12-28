@@ -625,6 +625,12 @@ Three loopback regressions failed before the change. A 503 on one range terminat
 
 Range workers now retry temporary failures in their existing connection slot and publish only complete blocks. Nine HTTP tests passed, including overwriting a truncated response, exact request counts for unaffected blocks, bounded retries, hiding signed query parameters on errors, rejecting conflicting ETags and encoded data, and seeking after a chunked transfer to an extensionless URL. The existing fallback and three- and eight-connection tests passed too.
 
+### Standalone administrator Formats window
+
+MPC-BE started a restricted Formats page before creating a playback frame. The earlier overlay instead queued the entire Player page in a second instance and saved the full profile on exit. The new GPUI route creates only the Formats editor. The calling player polls the process handle without blocking playback, temporarily disables the corresponding controls and refreshes them on completion.
+
+The linked report checked all 181 standalone controls in a temporary INI. Opening the page without editing preserved its bytes. Toggling associated icons changed only that key across restart, preserving custom extensions and unknown profile entries. The MSVC handoff fixture tested changed-key merging and completion using simulated registry and INI profiles. The dialog fixture rejected unrelated commands in the standalone catalog. The two new headless GPUI tests covered the compact window, search, confirmation, editing, keyboard focus and the saved preferences. The workspace passed 177 tests, the native-feature suite passed 171, and the live updater test and all eight evaluation areas passed. Real elevation, Explorer changes and physical monitor placement remain untested.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

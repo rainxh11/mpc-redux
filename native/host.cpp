@@ -17,6 +17,7 @@ static CRect startup, lastNormal;
 
 extern "C" int canopy_run();
 extern "C" void canopy_release_catalog();
+extern bool canopy_formats_closed();
 
 extern "C" void mpc_update_checked() {
     AfxGetAppSettings().tUpdaterLastCheck = std::time(nullptr);
@@ -26,6 +27,7 @@ int CMPlayerCApp::Run() {
     // GPUI owns the STA message pump. Graph events, MFC timers and window
     // messages continue on the same thread as InitInstance.
     int status = canopy_run();
+    canopy_formats_closed();
     canopy_release_catalog();
     if (m_pMainWnd && IsWindow(m_pMainWnd->GetSafeHwnd())) {
         m_pMainWnd->SendMessage(WM_CLOSE);
@@ -89,6 +91,7 @@ static bool switched_on_player_display() {
 }
 
 extern "C" int mpc_next_command() {
+    if (canopy_formats_closed()) return 0x10000;
     if (playbackChanged) {
         playbackChanged = false;
         return 0x10013; // Refresh the overlay without replaying the command.

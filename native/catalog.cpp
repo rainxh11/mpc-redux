@@ -88,7 +88,7 @@ void catalog_mouse(Catalog&);
 void catalog_general(Catalog&);
 void catalog_network(Catalog&);
 void catalog_av(Catalog&);
-void catalog_formats(Catalog&);
+void catalog_formats(Catalog&, bool);
 void catalog_readers(Catalog&);
 void catalog_decoders(Catalog&);
 void catalog_videodec(Catalog&);
@@ -107,17 +107,22 @@ struct Info {
 // Drop retained COM interfaces while the player thread is still initialized.
 extern "C" void canopy_release_catalog() { current.reset(); }
 
-extern "C" int mpc_catalog_open() {
+extern "C" int mpc_catalog_open(int formatsOnly) {
     try {
-        auto next = std::make_unique<Catalog>(AfxGetAppSettings(), canopy_defaults(), AfxGetMainFrame());
-        catalog_general(*next);
-        catalog_mouse(*next);
-        catalog_network(*next);
-        catalog_av(*next);
-        catalog_formats(*next);
-        catalog_readers(*next);
-        catalog_decoders(*next);
-        catalog_videodec(*next);
+        auto next = std::make_unique<Catalog>(AfxGetAppSettings(), canopy_defaults(),
+            formatsOnly ? nullptr : AfxGetMainFrame());
+        if (formatsOnly) {
+            catalog_formats(*next, true);
+        } else {
+            catalog_general(*next);
+            catalog_mouse(*next);
+            catalog_network(*next);
+            catalog_av(*next);
+            catalog_formats(*next, false);
+            catalog_readers(*next);
+            catalog_decoders(*next);
+            catalog_videodec(*next);
+        }
         std::set<CString> ids;
         for (const auto& row : next->rows) {
             if (row.id.IsEmpty() || !ids.insert(row.id).second) {

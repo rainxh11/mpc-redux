@@ -3,6 +3,7 @@
 #include "catalog.h"
 #include "settings_dialogs.h"
 #include "PPageFormats.h"
+#include "MultiMonitor.h"
 #include "PPageInternalFilters.h"
 #include "PPageExternalFilters.h"
 #include "FakeFilterMapper2.h"
@@ -204,19 +205,123 @@ bool canopy_unregister_stream_formats() {
  return ok;
 }
 
-void catalog_formats(Catalog& c) {
+// The elevated editor runs before creating an MFC frame. Its profile is
+// independent of the main player and only changed format keys are written.
+extern "C" int canopy_start_formats(uintptr_t monitor);
+extern "C" void canopy_release_catalog();
+
+namespace {
+HANDLE formatsEditor = nullptr;
+
+struct FormatFlags {
+ LPCWSTR key;
+ bool CAppSettings::*member;
+};
+constexpr FormatFlags formatFlags[] = {
+ {IDS_RS_ASSOCIATED_WITH_ICON, &CAppSettings::bAssociatedWithIcons},
+ {IDS_RS_CONTEXTFILES, &CAppSettings::bSetContextFiles},
+ {IDS_RS_CONTEXTDIR, &CAppSettings::bSetContextDir},
+};
+
+// INI profiles cache a complete document, including unrelated changes in
+// the player. Read a fresh copy for the handoff even within the cache TTL.
+template<class Action> bool withFormatProfile(Action action) {
+ auto& active = AfxGetProfile();
+ if (active.GetSettingsLocation() == SETS_REGISTRY) return action(active);
+ CProfile disk;
+ if (disk.GetIniPath().CompareNoCase(active.GetIniPath()) != 0) return false;
+ return action(disk);
+}
+
+CString openFormatEditor(CAppSettings& s, HWND owner) {
+ if (formatsEditor) return L"The administrator Formats window is already open.";
+ wchar_t exe[MAX_PATH]{};
+ const auto length = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+ if (!length || length >= MAX_PATH) return L"Could not locate the player.";
+ CString args;
+ args.Format(L"/new /adminoption %d", IDD_PPAGEFORMATS);
+ const auto display = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+ CMonitors monitors;
+ for (int i = 0; i < monitors.GetCount(); ++i) {
+  if (monitors.GetMonitor(i) == display) {
+   args.AppendFormat(L" /monitor %d", i + 1);
+   break;
+  }
+ }
+ // The editor should see changes made in this session before elevation.
+ s.SaveFormats();
+ AfxGetProfile().Flush(false);
+ SHELLEXECUTEINFOW info{};
+ info.cbSize = sizeof(info);
+ info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+ info.hwnd = owner;
+ info.lpVerb = L"runas";
+ info.lpFile = exe;
+ info.lpParameters = args;
+ info.nShow = SW_SHOWNORMAL;
+ if (!ShellExecuteExW(&info)) {
+  return GetLastError() == ERROR_CANCELLED ? CString() : CString(L"Could not open administrator settings.");
+ }
+ if (!info.hProcess) return L"Could not track the administrator Formats window.";
+ formatsEditor = info.hProcess;
+ return {};
+}
+}
+
+int canopy_run_formats(CAppSettings& s, HMONITOR display) {
+ const bool before[] = {s.bAssociatedWithIcons, s.bSetContextFiles, s.bSetContextDir};
+ static_assert(_countof(before) == _countof(formatFlags));
+ std::vector<CString> extensions;
+ for (const auto& category : s.m_Formats) extensions.push_back(category.GetExts());
+ const int status = canopy_start_formats(reinterpret_cast<uintptr_t>(display));
+ canopy_release_catalog();
+ if (status || extensions.size() != s.m_Formats.size()) return 1;
+ const bool saved = withFormatProfile([&](CProfile& profile) {
+  bool ok = true;
+  for (size_t i = 0; i < _countof(formatFlags); ++i) {
+   const auto& flag = formatFlags[i];
+   const bool value = s.*(flag.member);
+   if (before[i] != value) ok = profile.WriteBool(IDS_R_SETTINGS, flag.key, value) && ok;
+  }
+  for (size_t i = 0; i < extensions.size(); ++i) {
+   const auto& category = s.m_Formats[i];
+   const CString value = category.GetExts();
+   if (extensions[i] != value) ok = profile.WriteString(IDS_R_FILEFORMATS, category.GetLabel(), value) && ok;
+  }
+  profile.Flush(false);
+  return ok;
+ });
+ return saved ? 0 : 1;
+}
+
+// Called by the regular player's command pump, including when Settings
+// has closed. Never block the STA while a separate process is editing.
+bool canopy_formats_closed() {
+ if (!formatsEditor || WaitForSingleObject(formatsEditor, 0) == WAIT_TIMEOUT) return false;
+ CloseHandle(formatsEditor);
+ formatsEditor = nullptr;
+ auto& s = AfxGetAppSettings();
+ withFormatProfile([&](CProfile& profile) {
+  for (auto flag : formatFlags) profile.ReadBool(IDS_R_SETTINGS, flag.key, s.*(flag.member));
+  for (auto& category : s.m_Formats) {
+   CString value;
+   if (profile.ReadString(IDS_R_FILEFORMATS, category.GetLabel(), value)) category.SetExts(value);
+  }
+  return true;
+ });
+ // Merge into any dirty INI cache before a later player save can flush it.
+ if (AfxGetProfile().GetSettingsLocation() != SETS_REGISTRY) s.SaveFormats();
+ return true;
+}
+
+void catalog_formats(Catalog& c, bool formatsOnly) {
  auto& s = c.s;
+ const auto first = c.rows.size();
  c.group = L"Formats";
- if (!IsUserAnAdmin()) {
-  c.action(L"formats.admin", L"Open settings as administrator", true, []() -> CString {
-   CString args;
-   args.Format(L"/new /adminoption %d", IDD_PPAGEFORMATS);
-   wchar_t exe[MAX_PATH]{};
-   if (GetModuleFileNameW(nullptr, exe, MAX_PATH) >= MAX_PATH ||
-       reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"runas", exe, args, nullptr, SW_SHOWNORMAL)) <= 32)
-    return L"Could not open administrator settings.";
-   return {};
-  }).help=L"Opens a second player with permission to change system file associations.";
+ if (!formatsOnly && !IsUserAnAdmin()) {
+  c.dialog(L"formats.admin", L"Open Formats as administrator", true, [&s](HWND owner) {
+   return openFormatEditor(s, owner);
+  }).help=L"Open a separate Formats window to change system file associations.";
  }
  for (size_t i = 0; i < s.m_Formats.size(); ++i) {
   auto& fmt = s.m_Formats[i]; CString id; id.Format(L"formats.category.%zu", i);
@@ -284,6 +389,11 @@ void catalog_formats(Catalog& c) {
  const wchar_t* autoplayNames[] = {L"Autoplay video",L"Autoplay music",L"Autoplay audio CDs",L"Autoplay DVD and Blu-ray movies"};
  for (int i=0;i<4;++i) { auto kind=autoplay[i]; CString id; id.Format(L"formats.autoplay.%d",i);
   c.toggle(id,autoplayNames[i],CPPageFormats::IsAutoPlayRegistered(kind),false,[kind](bool v) { CPPageFormats::AddAutoPlayToRegistry(kind,v); if(kind==CPPageFormats::AP_DVDMOVIE) CPPageFormats::AddAutoPlayToRegistry(CPPageFormats::AP_BDMOVIE,v); return CPPageFormats::IsAutoPlayRegistered(kind)==v ? CString() : CString(L"Unable to change autoplay registration."); });
+ }
+ if (formatsOnly) return;
+ if (formatsEditor) {
+  for (size_t i = first; i < c.rows.size(); ++i)
+   c.rows[i].disabled = L"Close the administrator Formats window to edit these settings here.";
  }
  c.group = L"External filters";
  c.dialog(L"formats.external.add_file", L"Add filters from file", false, [&s](HWND owner) {

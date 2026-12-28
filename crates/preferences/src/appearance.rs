@@ -543,6 +543,179 @@ fn section_filter_and_choice_search_preserve_dynamic_option_indices() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn standalone_formats_limits_search_and_discards_edits_without_writing_appearance() {
+    let app = TestAppContext::single();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("appearance.json");
+    let original = r#"{"page":"audio","appearance":{"palette":"fjord"}}"#;
+    fs::write(&path, original).unwrap();
+    let data = Snapshot {
+        options: vec![
+            option(
+                Page::Player,
+                "Interface",
+                "Dark dialogs",
+                Value::Bool(false),
+            ),
+            option(Page::Audio, "Audio", "Audio renderer", Value::Bool(false)),
+            option(
+                Page::Player,
+                "Formats › Matroska",
+                "Extensions",
+                Value::Text("mkv".into()),
+            ),
+            option(
+                Page::Player,
+                "Formats › Matroska",
+                "Show in Open with",
+                Value::Bool(false),
+            ),
+            option(
+                Page::Player,
+                "Formats",
+                "Autoplay music",
+                Value::Bool(false),
+            ),
+        ],
+        ..Snapshot::default()
+    };
+    let store = app.update(|cx| {
+        let store = cx.new(|_| Store::new(path.clone(), data, |_, _| Ok(())));
+        let root = store.clone();
+        cx.spawn(async move |cx| open_formats(root, None, cx).await.unwrap())
+            .detach();
+        store
+    });
+    app.run_until_parked();
+    assert_eq!(app.windows().len(), 1);
+    app.update(|cx| {
+        assert_eq!(store.read(cx).prefs.page, Page::Audio);
+        assert_eq!(store.read(cx).theme().id, "fjord");
+    });
+    let mut cx = VisualTestContext::from_window(app.windows()[0], &app);
+    for width in [420., 660.] {
+        cx.simulate_resize(size(px(width), px(680.)));
+        draw(&mut cx);
+        assert!(cx.debug_bounds("Search formats").is_some());
+        assert!(cx.debug_bounds("Autoplay music").is_some());
+        for hidden in [
+            "Settings page",
+            "Player",
+            "Choose section",
+            "Search all settings",
+            "Dark dialogs",
+            "Audio renderer",
+        ] {
+            assert!(cx.debug_bounds(hidden).is_none(), "{hidden} at {width}");
+        }
+    }
+    search_all(&mut cx, "dark dialogs");
+    assert!(
+        cx.debug_bounds("No matches. Try a different search.")
+            .is_some()
+    );
+    search_all(&mut cx, "mkv");
+    assert!(cx.debug_bounds("Autoplay music").is_none());
+    click(&mut cx, "Extensions · mkv");
+    cx.simulate_keystrokes("m p 4 escape");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Extensions · mkv").is_some());
+    click(&mut cx, "Show in Open with");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[3].value.clone()),
+        Value::Bool(true)
+    );
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Autoplay music").is_some());
+    assert!(cx.debug_bounds("Dark dialogs").is_none());
+    click(&mut cx, "Extensions · mkv");
+    cx.simulate_keystrokes("m p 4");
+    cx.update(|_, cx| {
+        store.update(cx, |s, cx| {
+            let mut updated = s.snapshot.clone();
+            updated.options.remove(2);
+            s.replace(updated, cx);
+        })
+    });
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Save").is_none());
+    assert!(cx.debug_bounds("Search formats").is_some());
+    cx.simulate_keystrokes("escape");
+    app.run_until_parked();
+    assert!(app.windows().is_empty());
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn standalone_formats_confirms_actions_and_stays_scoped_on_reload() {
+    use std::{cell::Cell, rc::Rc};
+    let app = TestAppContext::single();
+    let dir = tempfile::tempdir().unwrap();
+    let calls = Rc::new(Cell::new(0));
+    let mut action = option(
+        Page::Player,
+        "Formats",
+        "Register all media formats",
+        Value::Action { confirm: true },
+    );
+    action.id = "catalog.formats.bulk.0".into();
+    let data = Snapshot {
+        options: vec![action],
+        ..Snapshot::default()
+    };
+    app.update(|cx| {
+        let log = calls.clone();
+        let store = cx.new(|_| {
+            Store::new(
+                dir.path().join("appearance.json"),
+                data,
+                move |change, _| {
+                    assert_eq!(
+                        change,
+                        Change::Set {
+                            id: "catalog.formats.bulk.0".into(),
+                            value: Value::Action { confirm: true }
+                        }
+                    );
+                    log.set(log.get() + 1);
+                    Ok(())
+                },
+            )
+            .with_reload(|| Snapshot {
+                options: vec![option(
+                    Page::Player,
+                    "Interface",
+                    "Dark dialogs",
+                    Value::Bool(false),
+                )],
+                ..Snapshot::default()
+            })
+        });
+        cx.spawn(async move |cx| open_formats(store, None, cx).await.unwrap())
+            .detach();
+    });
+    app.run_until_parked();
+    let mut cx = VisualTestContext::from_window(app.windows()[0], &app);
+    cx.simulate_resize(size(px(420.), px(420.)));
+    click(&mut cx, "Register all media formats");
+    click(&mut cx, "Cancel");
+    assert_eq!(calls.get(), 0);
+    click(&mut cx, "Register all media formats");
+    click(&mut cx, "Confirm");
+    assert_eq!(calls.get(), 1);
+    assert!(cx.debug_bounds("Dark dialogs").is_none());
+    assert!(cx.debug_bounds("Search formats").is_some());
+    assert!(
+        cx.debug_bounds("No settings available in this section.")
+            .is_some()
+    );
+    assert!(!dir.path().join("appearance.json").exists());
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn scrollbar_reaches_last_format_and_extension_search_keeps_its_actions() {
     use gpui::{MouseButton, point};
     let mut data = Snapshot::default();

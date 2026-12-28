@@ -101,7 +101,7 @@ Assign the remote button name to a command, or send the numeric MPC-BE command I
 
 ### Open files from Explorer
 
-In **Settings → Player → Formats**, choose **Open settings as administrator** if prompted. Enable **Show in Open with** for the formats you want. BitTorrent, ZIP and RAR each have a separate switch and are excluded from bulk media registration. Choose **Open Windows default app settings** to make MPC-REDUX the default for a file type.
+In **Settings → Player → Formats**, choose **Open Formats as administrator** if needed. A separate window opens on the same display. Use Ctrl+F there to find an extension. The original player keeps playing and refreshes the file associations when the window closes. Enable **Show in Open with** for the formats you want. BitTorrent, ZIP and RAR each have a separate switch and are excluded from bulk media registration. Choose **Open Windows default app settings** to make MPC-REDUX the default for a file type.
 
 After changing file icons or context menu actions, select **Apply shell integration settings**. **Remove all associations** also removes the three optional handlers. These actions affect machine-wide registration. The player leaves your Windows default app choices alone.
 
@@ -188,6 +188,7 @@ python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-tray.ps1
 ./scripts/check-profile-export.ps1
 ./scripts/check-settings-dialogs.ps1
+./scripts/check-formats.ps1
 ./scripts/check-folder-actions.ps1
 ./scripts/check-subtitle-tracks.ps1
 ./scripts/check-subtitle-export.ps1
@@ -216,6 +217,8 @@ python -B scripts/check-track-controls.py
 python -B scripts/check-resync.py
 python -B scripts/check-click-latency.py
 ```
+
+Use `./scripts/check-formats.ps1` to check how the player merges file associations after the separate editor closes. The test simulates both registry and INI profiles. `python -B scripts/check-linked-settings.py` also exercises the standalone editor with an isolated INI and no Windows association changes.
 
 Use `./scripts/check-settings-dialogs.ps1` to test native dialog routing with hidden owner windows and simulated providers. On a secondary display, `python -B scripts/check-paths.py --case native-pickers` checks the DVD, web root, yt-dlp and DirectShow filter pickers, including closing and cancelling without changing saved values.
 

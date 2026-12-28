@@ -193,6 +193,7 @@ impl Settings {
 
     pub(super) fn page_heading(&self, t: &Theme, data: &Snapshot, cx: &Context<Self>) -> Div {
         let title = match &self.mode {
+            _ if self.formats_only => "Formats",
             Mode::Edit(s) | Mode::Choices(s) | Mode::Confirm(s) => s.page.name(),
             Mode::Capture(_) | Mode::Conflict { .. } => Page::Hotkeys.name(),
             Mode::FilterGroup { .. } => Page::Filters.name(),
@@ -221,7 +222,7 @@ impl Settings {
             && !data.shortcuts.is_empty()
         {
             heading = heading.justify_between().child(self.select_bindings(t, cx));
-        } else if self.section.is_some() || self.topics(data).len() > 1 {
+        } else if !self.formats_only && (self.section.is_some() || self.topics(data).len() > 1) {
             let name = self.section.as_deref().unwrap_or("All sections");
             heading = heading.justify_between().child(
                 button("sections", "Choose section", t)

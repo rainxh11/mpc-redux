@@ -1,5 +1,6 @@
 //! Copy all descriptors before the next refresh. Only owned strings cross into GPUI.
 use super::{label, wide};
+use gpui::AppContext;
 use mpc_preferences::{Page, Setting, Snapshot, Value};
 
 #[repr(C)]
@@ -16,7 +17,7 @@ struct Info {
     count: i32,
 }
 unsafe extern "C" {
-    fn mpc_catalog_open() -> i32;
+    fn mpc_catalog_open(formats_only: i32) -> i32;
     fn mpc_catalog_get(i: i32, out: *mut Info) -> i32;
     fn mpc_catalog_choice(i: i32, j: i32) -> *const u16;
     fn mpc_catalog_error() -> *const u16;
@@ -53,14 +54,22 @@ fn decode(kind: i32, s: String) -> Value {
 }
 
 pub(super) fn append(snapshot: &mut Snapshot) {
+    append_catalog(snapshot, false);
+}
+
+fn append_catalog(snapshot: &mut Snapshot, formats_only: bool) {
     // SAFETY: each string is borrowed from the current catalog on this STA.
     unsafe {
-        let count = mpc_catalog_open();
+        let count = mpc_catalog_open(formats_only.into());
         if count < 0 {
             snapshot.options.push(Setting {
                 id: "catalog.retry".into(),
-                page: Page::Advanced,
-                group: "Player".into(),
+                page: if formats_only {
+                    Page::Player
+                } else {
+                    Page::Advanced
+                },
+                group: if formats_only { "Formats" } else { "Player" }.into(),
                 label: "Reload settings".into(),
                 description: label(mpc_catalog_error()),
                 value: Value::Action { confirm: false },
@@ -94,6 +103,103 @@ pub(super) fn append(snapshot: &mut Snapshot) {
         }
     }
 }
+
+// Startup Formats has no playback graph or main window. Read only the native
+// association catalog and keep the same setting identifiers as normal Settings.
+fn formats_snapshot() -> Snapshot {
+    let mut snapshot = Snapshot::default();
+    append_catalog(&mut snapshot, true);
+    snapshot
+}
+
+fn formats_change(change: mpc_preferences::Change) -> Result<(), String> {
+    if let mpc_preferences::Change::Set { id, value } = change
+        && let Some(key) = id.strip_prefix("catalog.")
+        && (key == "retry" || key.starts_with("formats."))
+    {
+        return set(key, value);
+    }
+    Err("This setting is unavailable in the Formats window.".into())
+}
+
+fn formats_report() -> Result<(), String> {
+    let path = std::env::var_os("MPC_REDUX_FORMATS_REPORT")
+        .map(std::path::PathBuf::from)
+        .ok_or("Missing Formats report path")?;
+    super::Backend::isolated_profile(&path)?;
+    let snapshot = formats_snapshot();
+    let mut rows = std::collections::BTreeMap::new();
+    for row in snapshot.options {
+        let text = match row.value {
+            Value::Text(text) => text,
+            Value::Bool(enabled) => enabled.to_string(),
+            _ => String::new(),
+        };
+        rows.insert(row.id, text);
+    }
+    if std::env::var_os("MPC_REDUX_EDIT_FORMATS").is_some() {
+        let id = "catalog.formats.icons";
+        let enabled = rows.get(id).ok_or("Missing icons switch")? == "true";
+        formats_change(mpc_preferences::Change::Set {
+            id: id.into(),
+            value: Value::Bool(!enabled),
+        })?;
+    }
+    std::fs::write(path, serde_json::json!(rows).to_string()).map_err(|e| e.to_string())
+}
+
+#[cfg_attr(not(test), unsafe(no_mangle))]
+#[cfg_attr(test, allow(dead_code))]
+pub extern "C" fn canopy_start_formats(monitor: usize) -> i32 {
+    std::panic::catch_unwind(|| {
+        if std::env::var_os("MPC_REDUX_REPORT_ONLY").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            return i32::from(formats_report().is_err());
+        }
+        let status = std::rc::Rc::new(std::cell::Cell::new(1));
+        let result = status.clone();
+        gpui_platform::application()
+            .with_assets(crate::assets::Assets)
+            .run(move |cx| {
+                if cx.graphical_environment().is_none() {
+                    cx.quit();
+                    return;
+                }
+                mpc_typography::fonts::register(cx);
+                let path =
+                    std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
+                        .join(crate::APP_NAME)
+                        .join("appearance.json");
+                let store = cx.new(|_| {
+                    mpc_preferences::Store::new(path, formats_snapshot(), |change, _| {
+                        formats_change(change)
+                    })
+                    .with_reload(formats_snapshot)
+                });
+                let display = cx
+                    .find_display(gpui::DisplayId::new(monitor as u64))
+                    .map(|d| d.id());
+                cx.on_window_closed(|cx, _| {
+                    if cx.windows().is_empty() {
+                        cx.quit();
+                    }
+                })
+                .detach();
+                cx.spawn(async move |cx| {
+                    match mpc_preferences::open_formats(store, display, cx).await {
+                        Ok(()) => {
+                            result.set(0);
+                            cx.update(|cx| cx.activate(true));
+                        }
+                        Err(_) => cx.update(|cx| cx.quit()),
+                    }
+                })
+                .detach();
+            });
+        status.get()
+    })
+    .unwrap_or(1)
+}
+
 pub(super) fn set(key: &str, value: Value) -> Result<(), String> {
     if key == "retry" {
         return Ok(());

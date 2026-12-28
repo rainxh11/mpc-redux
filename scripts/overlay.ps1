@@ -203,12 +203,27 @@ $cpp = $cpp.Substring(0, $beginRemote) + [IO.File]::ReadAllText("$root/native/wi
 # The elevated formats command also uses the GPUI settings window.
 $cpp = $cpp -replace '(?s)if \(m_s.nCLSwitches & CLSW_ADMINOPTION\) \{.*?\r?\n\t\}', @'
 if (m_s.nCLSwitches & CLSW_ADMINOPTION) {
-        // Save the full profile because all settings are editable in GPUI.
-        m_s.nCLSwitches |= CLSW_NEW;
-        extern BOOL canopy_queue(UINT);
-        canopy_queue(0x10000);
+        m_bRunAdmin = true;
+        commandHelpExit = 1;
+        if (m_s.iAdminOption == IDD_PPAGEFORMATS) {
+            m_s.LoadFormats(true);
+            m_s.iMultipleInst = m_s.GetMultiInst();
+            HMONITOR display = nullptr;
+            if ((m_s.nCLSwitches & CLSW_MONITOR) && m_s.iMonitor > 0) {
+                CMonitors monitors;
+                if (m_s.iMonitor <= monitors.GetCount()) display = monitors.GetMonitor(m_s.iMonitor - 1);
+            }
+            extern int canopy_run_formats(CAppSettings&, HMONITOR);
+            commandHelpExit = canopy_run_formats(m_s, display);
+        }
+        return FALSE;
     }
 '@
+# The early GPUI editor persists only changed associations to a fresh profile.
+$cpp = $cpp -replace 'if \(m_bRunAdmin\) \{\s*m_s.SaveFormats\(\);\s*\} else \{', 'if (!m_bRunAdmin) {'
+if (!$cpp.Contains('if (!m_bRunAdmin) {') -or !$cpp.Contains('commandHelpExit = canopy_run_formats(')) {
+    throw 'Unexpected MPC-BE administrator profile route'
+}
 if ($cpp.Contains('CPPageSheet options(')) { throw 'Unexpected legacy options entry point' }
 $cpp = $cpp -replace '(?s)void CMPlayerCApp::OnAppAbout\(\).*?\r?\n\}', "void CMPlayerCApp::OnAppAbout() { extern BOOL canopy_queue(UINT); canopy_queue(ID_APP_ABOUT); }"
 # Keep the original opt-in, idle startup and interval checks. GPUI owns
