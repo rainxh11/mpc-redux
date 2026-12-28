@@ -124,6 +124,15 @@ fn open_page_for(
         ..Default::default()
     };
     let pending = store.update(cx, |s, cx| {
+        // The link switch is local to one settings session.
+        if let Some(link) = s
+            .snapshot
+            .options
+            .iter_mut()
+            .find(|s| s.id == "subtitle.link")
+        {
+            link.value = Value::Bool(false);
+        }
         if s.prefs.page != page {
             s.prefs.page = page;
             s.changed(cx);

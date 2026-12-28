@@ -3,7 +3,12 @@
 #include "MainFrm.h"
 #include "options.h"
 #include "mplayerc.h"
+#include "MiniDump.h"
+#include <clsids.h>
+#include "DSUtil/DSUtil.h"
+#include "DSUtil/FileHandle.h"
 #include "DSUtil/HTTPAsync.h"
+#include "DSUtil/text.h"
 #include <cmath>
 #include <cwctype>
 void canopy_apply_audio();
@@ -202,13 +207,25 @@ static const Option options[] = {
 #undef BOOL_OPT
 #undef INT_OPT
 #undef CHOICE_OPT
+void apply_minidumps(bool enabled) {
+    // ParseCommandLine disables dumps for this process without changing the profile.
+    for (int i = 1; enabled && i < __argc; ++i) {
+        const auto* arg = __wargv[i];
+        if ((*arg == L'/' || *arg == L'-') && !_wcsicmp(arg + 1, L"nominidump")) enabled = false;
+    }
+    CMiniDump::SetState(enabled);
+}
 const CAppSettings& factory_settings() {
-    // Construction resets shared HTTP defaults. Keep the active profile intact.
-    const auto connect = http::connectTimeout;
-    const auto receive = http::readTimeout;
-    static const CAppSettings defaults;
-    http::connectTimeout = connect;
-    http::readTimeout = receive;
+    // ResetSettings changes process-wide state even for a temporary profile.
+    static const auto& defaults = []() -> const CAppSettings& {
+        const auto connect = http::connectTimeout;
+        const auto receive = http::readTimeout;
+        static const CAppSettings profile;
+        http::connectTimeout = connect;
+        http::readTimeout = receive;
+        apply_minidumps(AfxGetAppSettings().fMiniDump);
+        return profile;
+    }();
     return defaults;
 }
 const Option* get_option(int index) {
@@ -232,7 +249,25 @@ extern "C" int32_t mpc_option_choice(int32_t index, int32_t choice_index, int32_
     const auto* option = get_option(index);
     if (!option || !value || !label || choice_index < 0 || choice_index >= option->choice_count) return 0;
     *value = option->choices[choice_index].value; *label = option->choices[choice_index].label;
-    if (option->choices == videoRenderer) {
+    if (option->choices == codepages && *value == CP_ACP) {
+        static const CString system = [] {
+            CString name;
+            name.Format(L"System default (%u)", GetSystemCodePage());
+            return name;
+        }();
+        *label = system;
+    } else if (option->choices == subRenderer) {
+        const auto& s = AfxGetAppSettings();
+        if (*value == SUBRNDT_ISR && !s.IsISRSelect()) {
+            *label = L"Internal subtitle renderer (unavailable)";
+        } else if (*value == SUBRNDT_VSFILTER && !IsCLSIDRegistered(CLSID_VSFilter_autoloading)) {
+            *label = L"VSFilter (not installed)";
+        } else if (*value == SUBRNDT_XYSUBFILTER) {
+            if (!IsCLSIDRegistered(CLSID_XySubFilter)) *label = L"XySubFilter (not installed)";
+            else if (!s.IsISRSelect() || s.m_VRSettings.iVideoRenderer == VIDRNDT_DXR)
+                *label = L"XySubFilter (unavailable)";
+        }
+    } else if (option->choices == videoRenderer) {
         static CString labels[std::size(videoRenderer)];
         auto& name = labels[choice_index];
         if (name.IsEmpty()) {
@@ -257,6 +292,7 @@ extern "C" int32_t mpc_option_set(int32_t index, int32_t value) {
     const bool global = !wcscmp(option->id, L"bGlobalMedia");
     if (global) AfxGetMyApp()->UnregisterHotkeys();
     option->write(settings, value);
+    if (!wcscmp(option->id, L"fMiniDump")) apply_minidumps(settings.fMiniDump);
     canopy_apply_option(option->id);
     if (global) AfxGetMyApp()->RegisterHotkeys();
     if (!wcscmp(option->id, L"bWinLirc")) {
@@ -309,6 +345,8 @@ extern "C" int32_t mpc_option_set_text(int32_t index, const wchar_t* value) {
     auto& settings = AfxGetAppSettings();
     if (option->text) {
         settings.*option->text = value;
+        if (option->text == &CAppSettings::strFFmpegExePath || option->text == &CAppSettings::strYdlExePath)
+            CleanPath(settings.*option->text);
         if (option->text == &CAppSettings::strWinLircAddr && settings.bWinLirc)
             settings.WinLircClient.Connect(settings.strWinLircAddr);
         return 1;

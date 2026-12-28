@@ -774,6 +774,117 @@ fn click(cx: &mut VisualTestContext, label: &'static str) {
 
 #[cfg(debug_assertions)]
 #[test]
+fn update_interval_requires_automatic_checks_even_in_search_results() {
+    let data = Snapshot {
+        options: vec![
+            option(
+                Page::Advanced,
+                "Advanced",
+                "Check for updates automatically",
+                Value::Bool(false),
+            ),
+            option(
+                Page::Advanced,
+                "Advanced",
+                "Update check interval (days)",
+                Value::Int(7),
+            ),
+        ],
+        ..Snapshot::default()
+    };
+    let (_dir, store, mut cx) = show(data);
+    search_all(&mut cx, "interval");
+    click(&mut cx, "Update check interval (days) · 7");
+    assert!(cx.debug_bounds("Save").is_none());
+    search_all(&mut cx, "automatic");
+    click(&mut cx, "Check for updates automatically");
+    search_all(&mut cx, "interval");
+    click(&mut cx, "Update check interval (days) · 7");
+    cx.simulate_keystrokes("ctrl-a 1 4");
+    click(&mut cx, "Save");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[1].value.clone()),
+        Value::Int(14)
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn linked_subtitle_opacity_survives_catalog_and_player_refresh_until_reset() {
+    let mut data = Snapshot::default();
+    for (label, alpha) in [
+        ("Primary opacity", 255),
+        ("Secondary opacity", 200),
+        ("Outline opacity", 100),
+        ("Shadow opacity", 0),
+    ] {
+        data.options.push(option(
+            Page::Subtitles,
+            "Subtitle colors",
+            label,
+            Value::Int(alpha),
+        ));
+    }
+    data.options.push(Setting {
+        id: "subtitle.link".into(),
+        ..option(
+            Page::Subtitles,
+            "Subtitle colors",
+            "Link opacity controls",
+            Value::Bool(false),
+        )
+    });
+    data.options.push(Setting {
+        id: "catalog.general.resetjumps".into(),
+        ..option(
+            Page::Advanced,
+            "Advanced",
+            "Reset seek distances",
+            Value::Action { confirm: false },
+        )
+    });
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events = sent.clone();
+    let (_dir, store, mut cx) = show_with(data.clone(), move |change, _| {
+        events.borrow_mut().push(change);
+        Ok(())
+    });
+    search_all(&mut cx, "link opacity");
+    click(&mut cx, "Link opacity controls");
+    assert_eq!(sent.borrow()[0], Change::SetSubtitleOpacity(138));
+    data.accept(Change::SetSubtitleOpacity(138));
+    cx.update(|_, cx| {
+        store.update(cx, |s, cx| {
+            s.replace(data.clone(), cx);
+            assert_eq!(s.snapshot.options[4].value, Value::Bool(true));
+            s.reload = Some(Box::new(move || data.clone()));
+        });
+    });
+    search_all(&mut cx, "reset seek distances");
+    click(&mut cx, "Reset seek distances");
+    search_all(&mut cx, "primary opacity");
+    click(&mut cx, "Primary opacity · 138");
+    cx.simulate_keystrokes("ctrl-a 4 2");
+    click(&mut cx, "Save");
+    assert_eq!(sent.borrow()[2], Change::SetSubtitleOpacity(42));
+    cx.update(|_, cx| {
+        assert!(
+            store.read(cx).snapshot.options[..4]
+                .iter()
+                .all(|s| s.value == Value::Int(42))
+        );
+    });
+    search_all(&mut cx, "reset subtitle style");
+    click(&mut cx, "Reset subtitle style");
+    cx.update(|_, cx| {
+        let rows = &store.read(cx).snapshot.options;
+        assert_eq!(rows[4].value, Value::Bool(false));
+        assert!(rows[..4].iter().all(|s| s.value == s.default));
+    });
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn global_search_ranks_literal_labels_before_related_commands_and_retains_group_actions() {
     let data = Snapshot {
         options: vec![

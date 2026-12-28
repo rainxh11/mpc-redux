@@ -405,8 +405,9 @@ impl Settings {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let choices = data.choices(s);
+        let reason = s.unavailable.as_deref().or_else(|| data.disabled_reason(s));
         let disabled =
-            s.unavailable.is_some() || (matches!(s.value, Value::Choice(_)) && choices.is_empty());
+            reason.is_some() || (matches!(s.value, Value::Choice(_)) && choices.is_empty());
         let id = s.id.clone();
         let reset_visible = !disabled && s.value != s.default;
         let caption = column()
@@ -421,9 +422,7 @@ impl Settings {
             .when_some(data.collision(&s.id, &s.value), |d, other| {
                 d.child(support(&format!("Also assigned to {other}"), t))
             })
-            .when_some(s.unavailable.as_deref(), |d, reason| {
-                d.child(support(reason, t))
-            });
+            .when_some(reason, |d, reason| d.child(support(reason, t)));
         let setting = row().id(("setting", i)).flex_none();
         let setting = match &s.value {
             Value::Action { confirm } => {

@@ -127,6 +127,12 @@ void catalog_general(Catalog& c)
     c.choice(L"general.scale", L"Video scale", s.nAutoScaleFactor == 50 ? 0 : s.nAutoScaleFactor == 200 ? 2 : 1, d.nAutoScaleFactor == 50 ? 0 : d.nAutoScaleFactor == 200 ? 2 : 1,
         {L"50%", L"100%", L"200%"}, [&s](int v) { static const int scales[] = {50, 100, 200}; s.nAutoScaleFactor = scales[v]; return CString(); });
     c.group = L"Advanced";
+    c.action(L"general.resetjumps", L"Reset seek distances", false, [&s, &d]() {
+        s.nJumpDistS = d.nJumpDistS;
+        s.nJumpDistM = d.nJumpDistM;
+        s.nJumpDistL = d.nJumpDistL;
+        return CString();
+    }).help = L"Restore the default small, medium and large jumps.";
     c.action(L"general.reset", L"Reset settings and playlists on exit", true, [&s, f]() { s.bResetSettings = true; CatalogGeneral::reset(f); return CString(); }).help = L"Deletes saved playlists and resets settings when the player exits.";
 #undef BOOL_ROW
 #undef NUM_ROW

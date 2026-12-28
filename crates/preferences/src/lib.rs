@@ -261,6 +261,54 @@ impl Setting {
 }
 
 impl Snapshot {
+    // These options are in the fixed native table. Resolve their dependencies
+    // against the full snapshot even when only one search result is visible.
+    fn disabled_reason(&self, row: &Setting) -> Option<&'static str> {
+        let parent = |label: &str| {
+            self.options
+                .iter()
+                .find(|s| s.group == row.group && s.label == label)
+                .map(|s| &s.value)
+        };
+        match (row.group.as_str(), row.label.as_str()) {
+            ("Advanced", "Update check interval (days)")
+                if parent("Check for updates automatically") == Some(&Value::Bool(false)) =>
+            {
+                Some("Turn on automatic update checks to set the interval.")
+            }
+            ("Rendering", "Horizontal position (%)" | "Vertical position (%)")
+                if parent("Override placement") == Some(&Value::Bool(false)) =>
+            {
+                Some("Turn on Override placement to set the position.")
+            }
+            ("Rendering", "Allow dropping subpictures")
+                if parent("Buffered subpictures") == Some(&Value::Int(0)) =>
+            {
+                Some("Buffer at least one subpicture to allow dropping.")
+            }
+            (
+                "Subtitles",
+                "Reload changed files" | "Use Subresync" | "Disable internal subtitles",
+            ) if matches!(parent("Renderer"), Some(Value::Choice(index)) if *index != 1) => {
+                Some("Choose the internal subtitle renderer to use this option.")
+            }
+            _ => None,
+        }
+    }
+
+    // Linking belongs to the open editor. A native snapshot only carries the
+    // four saved channel values and initializes its synthetic link row to off.
+    fn retain_opacity_link(&mut self, previous: &Self) {
+        if previous
+            .options
+            .iter()
+            .any(|s| s.id == "subtitle.link" && s.value == Value::Bool(true))
+            && let Some(link) = self.options.iter_mut().find(|s| s.id == "subtitle.link")
+        {
+            link.value = Value::Bool(true);
+        }
+    }
+
     // MPC-BE links the four alpha sliders for this edit session. Start at
     // their mean before applying subsequent changes to all four colors.
     fn linked_opacity(&self, change: &Change) -> Result<Option<u8>, String> {
@@ -506,7 +554,8 @@ impl Store {
         &self.snapshot
     }
 
-    pub fn replace(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+    pub fn replace(&mut self, mut snapshot: Snapshot, cx: &mut Context<Self>) {
+        snapshot.retain_opacity_link(&self.snapshot);
         if self.snapshot != snapshot {
             self.snapshot = snapshot;
             cx.notify();
@@ -514,7 +563,21 @@ impl Store {
     }
 
     fn apply(&mut self, mut change: Change, cx: &mut Context<Self>) -> Result<(), String> {
+        let mut refresh = false;
         if let Change::Set { id, value } = &mut change {
+            if let Some(row) = self.snapshot.options.iter().find(|s| s.id == *id) {
+                if let Some(reason) = self.snapshot.disabled_reason(row) {
+                    return Err(reason.into());
+                }
+                // Native path cleanup and subtitle renderer availability can
+                // change more than the value submitted by the editor.
+                refresh = matches!(
+                    (row.group.as_str(), row.label.as_str()),
+                    ("Advanced", "FFmpeg executable")
+                        | ("Online video", "yt-dlp executable")
+                        | ("Video", "Video renderer")
+                );
+            }
             if let Value::Text(text) = value {
                 if id.starts_with("alias.") {
                     *text = text.trim().replace(' ', "_");
@@ -539,14 +602,16 @@ impl Store {
         } else if !matches!(&change,Change::Set{id,..} if id=="subtitle.link") {
             (self.handler)(change.clone(), cx)?;
         }
-        if (matches!(&change,Change::Set{id,..} if id.starts_with("catalog."))
+        if (refresh
+            || matches!(&change,Change::Set{id,..} if id.starts_with("catalog."))
             || matches!(
                 &change,
                 Change::ResetBindings(_) | Change::FilterGroup { .. }
             ))
             && let Some(reload) = &self.reload
         {
-            self.snapshot = reload();
+            self.replace(reload(), cx);
+            return Ok(());
         } else {
             self.snapshot.accept(change);
         }

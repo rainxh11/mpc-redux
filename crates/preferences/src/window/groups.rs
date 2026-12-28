@@ -126,9 +126,10 @@ pub(super) fn section_for(s: &Setting) -> &str {
             | "Prefer high audio bitrate"
             | "Preferred audio language",
         ) => "Stream preferences",
-        ("Advanced", "Small jump (ms)" | "Medium jump (ms)" | "Large jump (ms)") => {
-            "Seek distances"
-        }
+        (
+            "Advanced",
+            "Small jump (ms)" | "Medium jump (ms)" | "Large jump (ms)" | "Reset seek distances",
+        ) => "Seek distances",
         ("Advanced", "FFmpeg executable" | "Merge streams with FFmpeg") => "FFmpeg",
         ("Advanced", "Minimum playlist duration (minutes)" | "Do not search in folders") => {
             "Playlists"
