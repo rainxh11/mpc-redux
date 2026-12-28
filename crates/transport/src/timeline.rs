@@ -164,6 +164,7 @@ struct Player {
     film: Rc<std::cell::Cell<usize>>,
     middle: Rc<RefCell<Vec<&'static str>>>,
     global_scrolls: Rc<std::cell::Cell<usize>>,
+    global_presses: Rc<std::cell::Cell<usize>>,
 }
 
 impl Render for Player {
@@ -173,7 +174,7 @@ impl Render for Player {
         let down = self.middle.clone();
         let up = self.middle.clone();
         let scrolls = self.global_scrolls.clone();
-        div()
+        let mut root = div()
             .relative()
             .size_full()
             .on_scroll(move |_, _, _| scrolls.set(scrolls.get() + 1))
@@ -182,20 +183,27 @@ impl Render for Player {
             })
             .on_mouse_up(MouseButton::Middle, move |_, _, _| {
                 up.borrow_mut().push("up")
-            })
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .id("film")
-                    .on_click(move |_, _, _| film.set(film.get() + 1)),
-            )
-            .child(
-                self.overlay
-                    .render(self.model.clone(), window, cx, move |a, _, _| {
-                        commands.borrow_mut().push(a)
-                    }),
-            )
+            });
+        for button in [MouseButton::Left, MouseButton::Right] {
+            let down = self.global_presses.clone();
+            let up = self.global_presses.clone();
+            root = root
+                .on_mouse_down(button, move |_, _, _| down.set(down.get() + 1))
+                .on_mouse_up(button, move |_, _, _| up.set(up.get() + 1));
+        }
+        root.child(
+            div()
+                .absolute()
+                .size_full()
+                .id("film")
+                .on_click(move |_, _, _| film.set(film.get() + 1)),
+        )
+        .child(
+            self.overlay
+                .render(self.model.clone(), window, cx, move |a, _, _| {
+                    commands.borrow_mut().push(a)
+                }),
+        )
     }
 }
 
@@ -390,6 +398,7 @@ fn enabled_controls_request_a_pointing_hand() {
         "transport-play",
         "transport-mute",
         "transport-volume",
+        "transport-time",
         "transport-seek",
         "transport-subtitles",
         "transport-settings",
@@ -949,7 +958,7 @@ fn seekbar_owns_middle_press_and_release_even_after_dragging_onto_video() {
         cx.simulate_mouse_move(end, MouseButton::Middle, mods);
         draw(cx);
         cx.simulate_mouse_up(end, MouseButton::Middle, mods);
-        assert!(!state.borrow().preview_pressed);
+        assert!(state.borrow().consumed_buttons.is_empty());
         assert!(global.borrow().is_empty());
         assert!(actions.borrow().is_empty());
     }
@@ -970,7 +979,7 @@ fn seekbar_owns_middle_press_and_release_even_after_dragging_onto_video() {
     });
     draw(cx);
     cx.simulate_mouse_up(video, MouseButton::Middle, mods);
-    assert!(!state.borrow().preview_pressed);
+    assert!(state.borrow().consumed_buttons.is_empty());
     assert!(global.borrow().is_empty());
     assert_eq!(actions.take(), [Action::TogglePreview]);
 }
@@ -1147,6 +1156,118 @@ fn hidden_rows_shrink_the_scrim_and_preserve_compact_rail_bounds() {
         assert_eq!(m.footer_height(width, height), 0.);
         m.hide_status = false;
         assert_eq!(rail.status_bottom(&m), 8.);
+    }
+}
+
+#[test]
+fn status_clock_cache_tracks_displayed_precision_and_countdown_boundaries() {
+    let mut app = TestAppContext::single();
+    let (_, cx) = app.add_window_view(|_, _| player());
+    cx.update(|window, _| {
+        let mut label = ClockLabel::default();
+        let mut model = Model {
+            duration_ms: Some(9500),
+            position_ms: 1500,
+            remaining_time: true,
+            ..Default::default()
+        };
+        let mut check = |m: &Model, expected: &str| {
+            label.update(m, window);
+            assert_eq!(readout(m), expected);
+            assert_eq!(&*label.text, format!("\u{2066}{expected}\u{2069}"));
+            assert_eq!(&*label.name, format!("Playback time {expected}"));
+            label.width
+        };
+        check(&model, "- 00:08 / 00:09");
+        model.position_ms += 1;
+        check(&model, "- 00:07 / 00:09");
+        model.show_milliseconds = true;
+        let width = check(&model, "- 00:07.999 / 00:09.500");
+        model.position_ms += 1;
+        assert_eq!(check(&model, "- 00:07.998 / 00:09.500"), width);
+        model.duration_ms = None;
+        check(&model, "00:01.502 / --:--");
+        model.live = true;
+        check(&model, "LIVE");
+    });
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn clock_owns_mouse_gestures_and_keyboard_activation() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.hide_caption = true;
+    player.model.hide_transport = true;
+    player.model.hide_seekbar = true;
+    let actions = player.commands.clone();
+    let film = player.film.clone();
+    let presses = player.global_presses.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    cx.simulate_resize(size(px(360.), px(216.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    draw(cx);
+    let at = cx.debug_bounds("transport-time").unwrap().center();
+    let mods = Modifiers::default();
+    for (button, action) in [
+        (MouseButton::Left, Action::ToggleRemainingTime),
+        (MouseButton::Right, Action::TimeMenu),
+    ] {
+        for end in [at, pos(180., 80.)] {
+            cx.simulate_mouse_down(at, button, mods);
+            assert_eq!(actions.take(), [action]);
+            draw(cx);
+            cx.simulate_mouse_up(end, button, mods);
+            assert!(actions.borrow().is_empty());
+            assert_eq!(film.get(), 0);
+            assert_eq!(presses.get(), 0);
+        }
+    }
+    let scope = view.update(cx, |root, _| root.overlay.focus.clone().unwrap());
+    cx.update(|window, cx| {
+        window.focus(&scope, cx);
+        window.focus_next(cx);
+    });
+    draw(cx);
+    for key in ["space", "enter"] {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+        assert_eq!(actions.take(), [Action::ToggleRemainingTime]);
+    }
+    view.update(cx, |p, cx| {
+        p.model.hide_status = true;
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("transport-time").is_none());
+    cx.simulate_click(at, mods);
+    assert_eq!(film.get(), 1);
+    assert!(actions.borrow().is_empty());
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn precise_clock_and_transfer_keep_separate_bounds() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.duration_ms = Some(360_000_999);
+    player.model.show_milliseconds = true;
+    player.model.zero_hours = true;
+    player.model.remaining_time = true;
+    player.model.transfer = "Downloading at 1234 KB/s ".repeat(4);
+    let (_, cx) = app.add_window_view(move |_, _| player);
+    for width in [360., 519., 520., 800.] {
+        cx.simulate_resize(size(px(width), px(216.)));
+        draw(cx);
+        let clock = cx.debug_bounds("transport-time").unwrap();
+        let transfer = cx.debug_bounds("transport-transfer").unwrap();
+        let rail = cx.debug_bounds("transport-seek").unwrap();
+        assert!(clock.bottom() <= rail.top());
+        assert!(clock.left() == rail.left() && clock.right() <= rail.right());
+        assert!(transfer.bottom() <= clock.top() || transfer.left() >= clock.right() + px(12.));
     }
 }
 

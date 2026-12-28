@@ -42,6 +42,7 @@ pub struct Model {
     pub hide_status: bool, // omit time and transfer labels
     pub zero_hours: bool, // pad the current time on hour-long files
     pub remaining_time: bool, // countdown for known-duration media
+    pub show_milliseconds: bool, // show .mmm in the readout and seekbar's accessible value
     pub loaded: bool, // false omits the footer and disables Properties
     pub fullscreen: bool,
     pub flybar_visible: bool, // host resolves fullscreen/compact eligibility and reveal
@@ -85,7 +86,7 @@ pub enum Action {
     TogglePlay, Previous, Next, Back10, Forward10,
     Seek(u64), SetVolume(u8), VolumeWheel(i8), ToggleMute, Subtitles, ToggleFlybarPin, Properties, Settings,
     Fullscreen, More, Minimize, Maximize, Close,
-    TogglePreview, Preview(Option<u64>),
+    TogglePreview, Preview(Option<u64>), ToggleRemainingTime, TimeMenu,
 }
 
 impl Overlay {
@@ -96,6 +97,8 @@ impl Overlay {
 ```
 
 Handle TogglePlay as replay when ended. Previous/Next select chapter or playlist depending on chapter availability. More must include Previous, Next, Subtitles, Settings and Fullscreen. Preview can be ignored without a separate thumbnail decoder. Never seek to generate previews. Supply the same generation's matching frame only. Use `..Default::default()` for optional fields.
+
+The status clock is a button with accessibility ID `transport-time` and name `Playback time {readout}`. Left-button down, Space, Enter or accessible activation sends `ToggleRemainingTime`. Right-button down or the accessibility context menu action sends `TimeMenu`. The overlay consumes the matching mouse release even outside the clock. The host owns the menu and returns the active `remaining_time` and `show_milliseconds` values. For unknown duration the readout keeps elapsed time and `--:--`, or `LIVE` for a confirmed live source. Hiding the status row removes the button.
 
 Middle-button down on the visible seekbar sends `TogglePreview` immediately. The overlay consumes the matching release, including over the video. The volume rail blocks middle clicks. Middle clicks on video retain the host binding. The host toggles the current media's preview engine when available and returns its effective state in `seek_previews`. Enabling previews requests the current pointer target without another mouse move. Disabling clears an outstanding preview with `Preview(None)`. Compact windows keep their time-only behavior.
 

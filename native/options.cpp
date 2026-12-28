@@ -185,6 +185,8 @@ static const Option options[] = {
     BOOL_OPT("Advanced", "Prevent minimize", fPreventMinimize),
     BOOL_OPT("Advanced", "Do not search in folders", fDontUseSearchInFolder),
     BOOL_OPT("Advanced", "Show zero hours", bShowZeroHours),
+    BOOL_OPT("Advanced", "Show remaining time", bRemainingTime),
+    BOOL_OPT("Advanced", "Show milliseconds", bShowMilliSecs),
     INT_OPT("Advanced", "Minimum playlist duration (minutes)", nMinMPlsDuration, 0, 20),
     BOOL_OPT("Advanced", "Windows media controls", bWinMediaControls),
     BOOL_OPT("Advanced", "Check for updates automatically", bUpdaterAutoCheck),

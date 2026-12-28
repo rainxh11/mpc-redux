@@ -114,6 +114,25 @@ pub fn status_time(
     zero_hours: bool,
     remaining: bool,
 ) -> String {
+    status_time_precise(ms, duration, live, zero_hours, remaining, false)
+}
+
+pub fn status_time_precise(
+    ms: u64,
+    duration: Option<u64>,
+    live: bool,
+    zero_hours: bool,
+    remaining: bool,
+    milliseconds: bool,
+) -> String {
+    let stamp = |time, width_hint| {
+        let mut value = clock(time, width_hint);
+        if milliseconds {
+            use std::fmt::Write;
+            write!(value, ".{:03}", time % 1000).unwrap();
+        }
+        value
+    };
     match duration {
         Some(d) if d > 0 => {
             let position = if remaining {
@@ -122,17 +141,41 @@ pub fn status_time(
                 ms.min(d)
             };
             let prefix = if remaining { "- " } else { "" };
-            let now = clock(position, if zero_hours { d } else { position });
-            format!("{prefix}{now} / {}", clock(d, d))
+            let now = stamp(position, if zero_hours { d } else { position });
+            format!("{prefix}{now} / {}", stamp(d, d))
         }
         _ if live => "LIVE".into(),
-        _ => format!("{} / --:--", clock(ms, ms)),
+        _ => format!("{} / --:--", stamp(ms, ms)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn precise_playback_time_preserves_fractional_countdown_and_hours() {
+        let stamp =
+            |ms, d, pad, remaining| status_time_precise(ms, Some(d), false, pad, remaining, true);
+        assert_eq!(stamp(1_002, 9_750, true, false), "00:01.002 / 00:09.750");
+        assert_eq!(stamp(1_998, 9_007, false, true), "- 00:07.009 / 00:09.007");
+        assert_eq!(
+            stamp(1, 3_600_000, true, true),
+            "- 00:59:59.999 / 01:00:00.000"
+        );
+        assert_eq!(
+            stamp(1, 3_600_000, false, true),
+            "- 59:59.999 / 01:00:00.000"
+        );
+        assert_eq!(stamp(9_050, 9_000, true, true), "- 00:00.000 / 00:09.000");
+        assert_eq!(
+            status_time_precise(12, None, false, true, true, true),
+            "00:00.012 / --:--"
+        );
+        assert_eq!(
+            status_time_precise(12, None, true, false, false, true),
+            "LIVE"
+        );
+    }
     #[test]
     fn playlist_sizes_scale_font_and_line_height() {
         assert_eq!(Type::Label.scaled_size(1.), (14., 20.));

@@ -15,7 +15,7 @@ PROFILE = ("; MPC-BE\n[Settings]\nKeepHistory=0\nTrayIcon=0\nUseGlobalMedia=0\n"
            "UpdaterAutoCheck=0\n[WebServer]\nEnableWebServer=0\n")
 
 
-def report(exe, custom="", interface=False, volume=False):
+def report(exe, custom="", interface=False, volume=False, clock=False):
     folder = exe.parent
     settings, bindings = folder / "settings.tsv", folder / "bindings.tsv"
     for path in (settings, bindings):
@@ -33,6 +33,10 @@ def report(exe, custom="", interface=False, volume=False):
         path = folder / "volume.json"
         path.unlink(missing_ok=True)
         env["MPC_REDUX_VOLUME_REPORT"] = str(path)
+    if clock:
+        path = folder / "clock.json"
+        path.unlink(missing_ok=True)
+        env["MPC_REDUX_CLOCK_REPORT"] = str(path)
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = subprocess.SW_HIDE
@@ -239,6 +243,28 @@ def interface_settings(player, root):
     print(f"Verified interface theme surfaces, profile colors and restarts across {len(cases)} profiles")
 
 
+def clock_settings(exe):
+    for remaining, precise in [(0, 0), (0, 1), (1, 0), (1, 1)]:
+        # OSD remaining time uses the same key in a different section.
+        profile = PROFILE.replace("[WebServer]", f"RemainingTime={remaining}\n"
+                                   f"ShowMilliseconds={precise}\n[WebServer]")
+        exe.with_suffix(".ini").write_text(
+            profile + f"[OSD]\nRemainingTime={1 - remaining}\n", encoding="utf-16")
+        initial = [remaining, precise, precise]
+        expected = [initial, [remaining, precise, 1], initial, [1 - remaining, precise, precise],
+                    [1 - remaining, 1 - precise, 1 - precise], initial]
+        for run in ("initial", "restart"):
+            report(exe, None, clock=True)
+            actual = json.loads((exe.parent / "clock.json").read_text(encoding="utf-8"))
+            assert actual == expected, (run, expected, actual)
+            saved = configparser.ConfigParser(interpolation=None)
+            saved.read(exe.with_suffix(".ini"), encoding="utf-8-sig")
+            assert saved.getboolean("Settings", "RemainingTime") == remaining
+            assert saved.getboolean("Settings", "ShowMilliseconds") == precise
+            assert saved.getboolean("OSD", "RemainingTime") != remaining
+    print("Verified linked playback clock settings and temporary subtitle resync precision across four profiles and restarts")
+
+
 def volume_settings(exe):
     for step, muted in [(1, 0), (4, 1), (5, 0), (7, 1), (10, 0)]:
         profile = PROFILE.replace("[WebServer]", f"ShowOSD=0\nVolumeStep={step}\n[WebServer]")
@@ -264,6 +290,7 @@ def main():
         shutil.copyfile(player, exe)
         seek_settings(exe, Path(temp))
         interface_settings(exe, Path(temp))
+        clock_settings(exe)
         volume_settings(exe)
         settings, bindings = report(exe)
         verify_bindings(bindings)

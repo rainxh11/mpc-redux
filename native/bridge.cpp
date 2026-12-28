@@ -593,6 +593,8 @@ struct CanopyBridge {
         s->caption_mode = settings.iCaptionMenuMode;
         s->zero_hours = settings.bShowZeroHours;
         s->remaining_time = settings.bRemainingTime;
+        s->show_milliseconds = settings.bShowMilliSecs;
+        s->resync_open = f->m_wndSubresyncBar.canopyEditors != 0;
         s->timeout = settings.nShowBarsWhenFullScreenTimeOut;
         s->title_style = settings.iTitleBarTextStyle;
         s->seek_style = settings.iSeekBarTextStyle;
@@ -1033,6 +1035,13 @@ int32_t mpc_logo(const wchar_t* path, uint8_t* bgra, size_t capacity, uint32_t* 
 void mpc_toggle_flybar_pin() {
     auto& settings = AfxGetAppSettings();
     settings.fFlybarOnTop = !settings.fFlybarOnTop;
+}
+int32_t mpc_toggle_clock(int32_t milliseconds) {
+    auto& settings = AfxGetAppSettings();
+    // Ctrl+I changes the OSD timer, which has a separate profile setting.
+    auto& flag = milliseconds ? settings.bShowMilliSecs : settings.bRemainingTime;
+    flag = !flag;
+    return flag;
 }
 void mpc_seek_defaults(int* previews, int* markers) {
     auto& profile = AfxGetProfile();

@@ -24,12 +24,13 @@ pub(super) struct Rail {
 
 pub(super) use mpc_typography::clock;
 pub(super) fn readout(m: &Model) -> String {
-    mpc_typography::status_time(
+    mpc_typography::status_time_precise(
         m.position_ms,
         m.duration_ms,
         m.live,
         m.zero_hours,
         m.remaining_time,
+        m.show_milliseconds,
     )
 }
 
@@ -350,7 +351,7 @@ impl Rail {
                 cx.stop_propagation();
                 window.prevent_default();
                 let mut s = press.borrow_mut();
-                s.preview_pressed = true;
+                s.consumed_buttons.insert(MouseButton::Middle);
                 if enabled && s.dragging.is_none() {
                     let value = target(
                         event.position.x.into(),

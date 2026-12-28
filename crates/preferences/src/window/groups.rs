@@ -134,9 +134,10 @@ pub(super) fn section_for(s: &Setting) -> &str {
         ("Advanced", "Minimum playlist duration (minutes)" | "Do not search in folders") => {
             "Playlists"
         }
-        ("Advanced", "Hide pointer in windowed mode" | "Prevent minimize" | "Show zero hours") => {
-            "Player window"
+        ("Advanced", "Show zero hours" | "Show remaining time" | "Show milliseconds") => {
+            "Playback time"
         }
+        ("Advanced", "Hide pointer in windowed mode" | "Prevent minimize") => "Player window",
         (
             "Advanced",
             "Check for updates automatically"
@@ -296,7 +297,7 @@ fn symbol(name: &str) -> &'static str {
         "Color palette" | "Subtitle colors" | "Subtitle opacity" => "appearance",
         "Window and motion" | "Window position" | "Player window" | "Window size" => "window",
         "Fullscreen" | "Aspect ratio and scaling" => "fullscreen",
-        "History" | "Timing" | "Audio timing" => "clock",
+        "History" | "Timing" | "Audio timing" | "Playback time" => "clock",
         "Repeat and finish" => "repeat",
         "Track" | "Languages and tracks" | "Playlists" => "tracks",
         "Downloads" | "Updates and diagnostics" => "download",

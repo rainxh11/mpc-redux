@@ -147,6 +147,67 @@ pub(super) fn ring(s: StyleRefinement, accent: u32) -> StyleRefinement {
     ])
 }
 
+pub(super) fn time_button(
+    clock: &ClockLabel,
+    m: &Model,
+    layout: Layout,
+    state: &Shared,
+    dispatch: &Dispatch,
+) -> Stateful<Div> {
+    let id = "transport-time";
+    let label = div()
+        .id(id)
+        .debug_selector(|| id.to_owned())
+        .absolute()
+        .left(px(layout.inset))
+        .bottom(px(layout.status_bottom(m)))
+        .typeset(Type::ElapsedTotal)
+        .w(px(clock.width.min(layout.rail_width())))
+        .truncate()
+        .child(clock.text.clone());
+    if !m.visible {
+        return label;
+    }
+    let press = state.clone();
+    let mouse = dispatch.clone();
+    let toggle = dispatch.clone();
+    let invoke = dispatch.clone();
+    let menu = dispatch.clone();
+    label
+        .occlude()
+        .role(Role::Button)
+        .accessibility_id(id)
+        .aria_label(clock.name.clone())
+        .aria_description("Toggle elapsed or remaining time. Right-click for time options.")
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(|s| ring(s, m.accent))
+        .capture_any_mouse_down(move |event, window, cx| {
+            let action = match event.button {
+                MouseButton::Left => Action::ToggleRemainingTime,
+                MouseButton::Right => Action::TimeMenu,
+                _ => return,
+            };
+            window.prevent_default();
+            cx.stop_propagation();
+            press.borrow_mut().consumed_buttons.insert(event.button);
+            mouse(action, window, cx);
+        })
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            if !matches!(event, gpui::ClickEvent::Mouse(_)) {
+                toggle(Action::ToggleRemainingTime, window, cx);
+            }
+        })
+        .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+            invoke(Action::ToggleRemainingTime, window, cx)
+        })
+        .on_a11y_action(
+            gpui::AccessibleAction::ShowContextMenu,
+            move |_, window, cx| menu(Action::TimeMenu, window, cx),
+        )
+}
+
 pub(super) fn gpu_chip(m: &Model) -> impl IntoElement {
     div()
         .id("transport-gpu")

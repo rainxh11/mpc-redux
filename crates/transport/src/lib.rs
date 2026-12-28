@@ -7,8 +7,8 @@ mod timeline;
 
 use controls::{button, hint, wheel};
 use gpui::{
-    AnyElement, App, Div, FocusHandle, Window, WindowControlArea, div, linear_color_stop,
-    linear_gradient, prelude::*, px, rgb, solid_background,
+    AnyElement, App, Div, FocusHandle, MouseButton, Window, WindowControlArea, div,
+    linear_color_stop, linear_gradient, prelude::*, px, rgb, solid_background,
 };
 use mpc_typography::{Type, Typeset};
 use rail::{Rail, Track};
@@ -70,6 +70,7 @@ pub struct Model {
     pub hide_status: bool,
     pub zero_hours: bool,
     pub remaining_time: bool,
+    pub show_milliseconds: bool,
     pub shortcuts: Vec<(Action, String)>, // optional overrides, empty string hides shortcut
     pub preview: Option<(u64, std::sync::Arc<gpui::RenderImage>)>, // exact target ms, optional
 }
@@ -96,6 +97,8 @@ pub enum Action {
     Close,
     TogglePreview,
     Preview(Option<u64>),
+    ToggleRemainingTime,
+    TimeMenu,
 }
 
 #[derive(Default)]
@@ -109,33 +112,50 @@ pub struct Overlay {
     clock: ClockLabel,
 }
 
+#[derive(PartialEq, Eq)]
+struct ClockKey {
+    tick: u64,
+    duration: Option<u64>,
+    live: bool,
+    zero_hours: bool,
+    remaining: bool,
+    milliseconds: bool,
+}
+
 #[derive(Default)]
 struct ClockLabel {
-    key: Option<(u64, Option<u64>, bool, bool, bool)>,
+    key: Option<ClockKey>,
     text: gpui::SharedString,
+    name: gpui::SharedString,
     width: f32,
 }
 impl ClockLabel {
     fn update(&mut self, model: &Model, window: &Window) {
         // With a fractional duration the countdown changes between elapsed
-        // second boundaries. Key the cache by the second actually displayed.
-        let second = if model.remaining_time
-            && let Some(d) = model.duration_ms.filter(|d| *d > 0)
-        {
-            d.saturating_sub(model.position_ms) / 1000
-        } else {
-            model.position_ms / 1000
+        // second boundaries. Key the cache by the displayed unit.
+        let ms = match model.duration_ms.filter(|d| *d > 0) {
+            Some(d) if model.remaining_time => d.saturating_sub(model.position_ms),
+            Some(d) => model.position_ms.min(d),
+            None if model.live => 0,
+            None => model.position_ms,
         };
-        let key = (
-            second,
-            model.duration_ms,
-            model.live,
-            model.zero_hours,
-            model.remaining_time,
-        );
-        if self.key != Some(key) {
+        let key = ClockKey {
+            tick: if model.show_milliseconds {
+                ms
+            } else {
+                ms / 1000
+            },
+            duration: model.duration_ms,
+            live: model.live,
+            zero_hours: model.zero_hours,
+            remaining: model.remaining_time,
+            milliseconds: model.show_milliseconds,
+        };
+        if self.key.as_ref() != Some(&key) {
             self.key = Some(key);
-            self.text = format!("\u{2066}{}\u{2069}", rail::readout(model)).into();
+            let value = rail::readout(model);
+            self.text = format!("\u{2066}{value}\u{2069}").into();
+            self.name = format!("Playback time {value}").into();
         }
         // The GPUI line cache reuses a single shape across time changes and
         // invalidates it on font changes. Reserve the full zero-filled pair.
@@ -153,7 +173,7 @@ struct Interaction {
     pending: Option<(u64, Instant)>,
     flyout: bool,
     volume_hover: bool,
-    preview_pressed: bool,
+    consumed_buttons: std::collections::HashSet<MouseButton>,
     preview_sent: Option<(u64, Instant)>,
 }
 
@@ -372,7 +392,7 @@ impl Overlay {
         if state.generation != model.generation || !model.loaded {
             *state = Interaction {
                 generation: model.generation,
-                preview_pressed: state.preview_pressed,
+                consumed_buttons: std::mem::take(&mut state.consumed_buttons),
                 ..Default::default()
             };
         }
@@ -448,25 +468,25 @@ impl Overlay {
             controls::flybar(&model, layout, focus, &dispatch)
         });
         // The zero-size root receives every outside release in capture, even
-        // if the seekbar hides between press and release. A new press clears
+        // if the clock or seekbar hides between press and release. A new press clears
         // stale ownership when Windows delivered the last release elsewhere.
         let down = self.state.clone();
-        let up = self.state.clone();
-        let root = div()
+        let mut root = div()
             .absolute()
             .top_0()
             .left_0()
             .size(px(0.))
             .on_mouse_down_out(move |event, _, _| {
-                if event.button == gpui::MouseButton::Middle {
-                    down.borrow_mut().preview_pressed = false;
-                }
-            })
-            .on_mouse_up_out(gpui::MouseButton::Middle, move |_, _, cx| {
-                if std::mem::take(&mut up.borrow_mut().preview_pressed) {
+                down.borrow_mut().consumed_buttons.remove(&event.button);
+            });
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            let up = self.state.clone();
+            root = root.on_mouse_up_out(button, move |_, _, cx| {
+                if up.borrow_mut().consumed_buttons.remove(&button) {
                     cx.stop_propagation();
                 }
             });
+        }
         if (model.hide_caption && !show_footer) || (opacity == 0. && !model.visible) {
             self.focused = false;
             return root.children(flybar).into_any_element();
@@ -638,25 +658,22 @@ fn footer(
     let duration = m.duration_ms.unwrap_or_default();
     if !m.hide_status {
         let status_bottom = l.status_bottom(m);
-        footer = footer.child(
-            div()
-                .absolute()
-                .left(px(l.inset))
-                .bottom(px(status_bottom))
-                .typeset(Type::ElapsedTotal)
-                .w(px(clock.width))
-                .whitespace_nowrap()
-                .child(clock.text.clone()),
-        );
+        footer = footer.child(controls::time_button(clock, m, l, state, dispatch));
         if !m.transfer.is_empty() {
             let narrow = l.width < 520.;
+            let width = if narrow {
+                l.rail_width()
+            } else {
+                (l.rail_width() - clock.width - 12.).max(0.)
+            };
             footer = footer.child(
                 div()
+                    .debug_selector(|| "transport-transfer".to_owned())
                     .absolute()
                     .right(px(l.inset))
                     .bottom(px(status_bottom + if narrow { 22. } else { 0. }))
                     .typeset(Type::Speed)
-                    .max_w(px(l.width - 2. * l.inset))
+                    .max_w(px(width))
                     .truncate()
                     .whitespace_nowrap()
                     .child(m.transfer.clone()),

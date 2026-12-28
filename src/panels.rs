@@ -623,6 +623,23 @@ impl Player {
                 }
                 "DVD navigation"
             }
+            Panel::Clock => {
+                rows.extend([
+                    (
+                        "clock",
+                        "Show remaining time".into(),
+                        String::new(),
+                        Command::Clock(ClockOption::Remaining),
+                    ),
+                    (
+                        "timeline",
+                        "Show milliseconds".into(),
+                        String::new(),
+                        Command::Clock(ClockOption::Milliseconds),
+                    ),
+                ]);
+                "Playback time"
+            }
             Panel::Volume => {
                 rows = volume_rows(&self.state, self.menu_keys.menu_parent(), keys);
                 "Volume"
@@ -1207,6 +1224,7 @@ impl Player {
                     Panel::AfterPlayback => "after",
                     Panel::Repeat => "repeat",
                     Panel::Volume => "volume-controls",
+                    Panel::Clock => "playback-time",
                     Panel::VideoFrame => "video-frame",
                     Panel::AspectRatio => "aspect-ratio",
                     Panel::PanScan => "pan-scan",
@@ -1321,6 +1339,7 @@ impl Player {
                 );
             }
             let choice_state = match &cmd {
+                Command::Clock(option) => Some((Role::CheckBox, self.state.clock_checked(*option))),
                 Command::JumpTarget(i) => jump_menu::choice(&self.destinations.targets, *i),
                 Command::Frame(id) => frame_choice(self.framing, *id),
                 Command::View(id) => view_menu::choice(&self.state, *id),
@@ -2079,6 +2098,7 @@ impl Render for Player {
             hide_status: self.state.control_bars & 16 == 0,
             zero_hours: self.state.zero_hours != 0,
             remaining_time: self.state.remaining_time != 0,
+            show_milliseconds: self.state.precise_clock(),
             hide_tooltip: self.state.tooltip == 0,
             tooltip_below: self.state.tooltip_position != 0,
             preview_percent: self.state.preview_size,

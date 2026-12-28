@@ -2,8 +2,8 @@ use crate::{
     APP_NAME,
     assets::Assets,
     backend::{
-        Backend, PlaybackMenu, PlaylistOptions, RendererControls, State, TrackControls,
-        VideoFraming,
+        Backend, ClockOption, PlaybackMenu, PlaylistOptions, RendererControls, State,
+        TrackControls, VideoFraming,
     },
     file_info, media,
 };
@@ -90,6 +90,7 @@ enum Panel {
     AfterPlayback,
     Playback,
     Volume,
+    Clock,
     Renderer,
     Stereo,
     ResetRenderer,
@@ -319,6 +320,7 @@ enum Command {
     AfterPlayback(u32),
     Playback(u32),
     Volume(u32),
+    Clock(ClockOption),
     Renderer(u32),
     Frame(u32),
     View(u32),
@@ -1733,6 +1735,7 @@ impl Player {
                     | Command::Frame(861..=876)
                     | Command::Adjust(_)
                     | Command::Volume(_)
+                    | Command::Clock(_)
                     | Command::Renderer(_)
                     | Command::PlaylistEdit(_)
                     | Command::PlaylistItem(_)
@@ -1763,6 +1766,8 @@ impl Player {
                     .seek((self.state.pos + 10000).min(self.state.duration)),
                 Action::SetVolume(v) => self.services.engine.volume(v),
                 Action::VolumeWheel(direction) => self.services.engine.volume_wheel(direction),
+                Action::TimeMenu => self.show(Panel::Clock, w, cx),
+                Action::ToggleRemainingTime => self.toggle_clock(ClockOption::Remaining, cx),
                 Action::ToggleMute => self.services.engine.command(909),
                 Action::Subtitles => self.show(Panel::Captions, w, cx),
                 Action::More => self.show(Panel::More, w, cx),
@@ -1877,6 +1882,7 @@ impl Player {
             }
             Command::Help => command_help::open(self.services.prefs.clone(), w, cx),
             Command::AfterPlayback(id) => self.services.engine.command(id),
+            Command::Clock(option) => self.toggle_clock(option, cx),
             Command::Volume(id) => {
                 if (907..=909).contains(&id) {
                     self.services.engine.command(id);
@@ -2127,6 +2133,17 @@ impl Player {
         }
         cx.notify();
     }
+    fn toggle_clock(&mut self, option: ClockOption, cx: &mut Context<Self>) {
+        let value = self.services.engine.toggle_clock(option);
+        match option {
+            ClockOption::Remaining => self.state.remaining_time = value,
+            ClockOption::Milliseconds => self.state.show_milliseconds = value,
+        }
+        if self.services.prefs.read(cx).is_open(cx) {
+            self.refresh(false, cx);
+        }
+    }
+
     fn show_about(&self, show_updates: bool, w: &Window, cx: &mut Context<Self>) {
         about::open(
             self.services.prefs.clone(),

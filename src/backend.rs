@@ -38,6 +38,8 @@ pub struct State {
     pub caption_mode: i32,
     pub zero_hours: i32,
     pub remaining_time: i32,
+    pub show_milliseconds: i32,
+    pub resync_open: i32,
     pub playlist_id: u32,
     pub timeout: i32,
     pub title_style: i32,
@@ -64,6 +66,24 @@ pub struct State {
     pub can_repeat: i32,
     pub repeat_a_ms: i64,
     pub repeat_b_ms: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ClockOption {
+    Remaining,
+    Milliseconds,
+}
+
+impl State {
+    pub fn clock_checked(&self, option: ClockOption) -> bool {
+        match option {
+            ClockOption::Remaining => self.remaining_time != 0,
+            ClockOption::Milliseconds => self.show_milliseconds != 0,
+        }
+    }
+    pub fn precise_clock(&self) -> bool {
+        self.show_milliseconds != 0 || self.resync_open != 0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -547,6 +567,7 @@ unsafe extern "C" {
     ) -> f64;
     fn mpc_get_snapshot(s: *mut State) -> i32;
     fn mpc_toggle_flybar_pin();
+    fn mpc_toggle_clock(milliseconds: i32) -> i32;
     fn mpc_logo(
         path: *const u16,
         bgra: *mut u8,
@@ -666,6 +687,9 @@ impl Backend {
     pub fn toggle_flybar_pin(&self) {
         unsafe { mpc_toggle_flybar_pin() }
     }
+    pub fn toggle_clock(&self, option: ClockOption) -> i32 {
+        unsafe { mpc_toggle_clock((option == ClockOption::Milliseconds).into()) }
+    }
     pub fn player_logo(&self) -> Option<std::sync::Arc<gpui::RenderImage>> {
         Self::logo(None)
     }
@@ -784,6 +808,32 @@ impl Backend {
                 .iter()
                 .any(|option| option.id == "catalog.retry");
         let store = backend.preferences(snapshot, |_, _| unreachable!());
+        if let Some(path) = std::env::var_os("MPC_REDUX_CLOCK_REPORT") {
+            let clock = || {
+                let state = backend.state();
+                [
+                    state.remaining_time,
+                    state.show_milliseconds,
+                    state.precise_clock().into(),
+                ]
+            };
+            let initial = clock();
+            let editor = backend.cue_session();
+            let editing = clock();
+            drop(editor);
+            let closed = clock();
+            backend.toggle_clock(ClockOption::Remaining);
+            let countdown = clock();
+            backend.toggle_clock(ClockOption::Milliseconds);
+            let precision = clock();
+            backend.toggle_clock(ClockOption::Milliseconds);
+            backend.toggle_clock(ClockOption::Remaining);
+            let report =
+                serde_json::json!([initial, editing, closed, countdown, precision, clock()]);
+            if std::fs::write(path, report.to_string()).is_err() {
+                return 1;
+            }
+        }
         if let Some(path) = std::env::var_os("MPC_REDUX_VOLUME_REPORT") {
             // Exercise the actual toolbar on the hidden report frame. No GPUI
             // render or profile reload occurs between consecutive wheel inputs.
@@ -1208,6 +1258,8 @@ impl Backend {
                     "strWinLircAddr" => "Host and port, for example 127.0.0.1:8765".into(),
                     "bPauseMinimizedVideo" => "Resume on restore only if minimizing paused playback.".into(),
                     "fPreventMinimize" => "Applies when fullscreen moves the player to another monitor.".into(),
+                    "bRemainingTime" => "Count down to the end of the video. Click the playback time to switch modes.".into(),
+                    "bShowMilliSecs" => "Show three decimal places. Subtitle resync always shows milliseconds while open.".into(),
                     "fUseDefaultSubtitlesStyle" => "Override styles defined by the subtitle file.".into(),
                     "bSubtitleAutoDetectCodePage" => "Detect the character encoding of external text subtitles.".into(),
                     "iSubtitleDefaultCodePage" => "Used when detection is off or fails. Reopen the subtitle file after changing this.".into(),
