@@ -268,7 +268,10 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
                 USER.SetFocus(ui)
                 assert USER.SetKeyboardState((ctypes.c_ubyte * 256)())
                 scan = USER.MapVirtualKeyW(code, 4)  # MAPVK_VK_TO_VSC_EX
-                flags = 1 | ((scan & 255) << 16) | ((1 << 24) if scan & 0xff00 else 0)
+                # Some layouts return legacy keypad scan codes without E0.
+                # Navigation-cluster packets must still identify extended keys.
+                extended = (scan & 0xff00 == 0xe000) or code in (*range(0x21, 0x29), 0x2d, 0x2e)
+                flags = 1 | ((scan & 255) << 16) | ((1 << 24) if extended else 0)
                 USER.PostMessageW(ui, 0x100, code, flags)
                 USER.PostMessageW(ui, 0x101, code, flags | 0xc0000000)
             finally:
