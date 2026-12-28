@@ -437,10 +437,10 @@ fn large_toolbar_keeps_play_centered_and_volume_operable() {
         assert_eq!(mute.size, size(px(60.), px(60.)));
         assert_eq!(play.center().x, px(width / 2.));
         assert!(seek.bottom() <= play.top() && play.bottom() <= px(height));
-        assert_eq!(
-            cx.debug_bounds("transport-close").unwrap().size,
-            size(px(46.), px(40.))
-        );
+        let close = cx.debug_bounds("transport-close").unwrap();
+        assert_eq!(close.size, size(px(46.), px(48.)));
+        assert_eq!(close.top(), px(0.));
+        assert_eq!(close.right(), px(width));
         let last = cx
             .debug_bounds("transport-next")
             .or_else(|| cx.debug_bounds("transport-forward-10"))

@@ -515,7 +515,7 @@ pub(super) fn item_action(
                 cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.end_press();
-                    this.right_menu = false;
+                    this.right_press = None;
                     this.right_button = false;
                 }),
             )
@@ -523,7 +523,7 @@ pub(super) fn item_action(
                 MouseButton::Right,
                 cx.listener(move |this, _, w, cx| {
                     cx.stop_propagation();
-                    this.right_menu = false;
+                    this.right_press = None;
                     this.right_button = false;
                     this.dispatch(Command::PlaylistItem(id), w, cx);
                 }),

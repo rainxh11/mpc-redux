@@ -486,9 +486,24 @@ static bool adjust_drag(HWND hwnd, UINT msg, WPARAM edge, LPARAM param) {
         r.bottom = current.bottom;
     } else if (msg==WM_SIZING && movie.cx>0 && movie.cy>0 &&
                (s.bLimitWindowProportions != (GetKeyState(VK_CONTROL)<0))) {
-        if (edge==WMSZ_TOP || edge==WMSZ_BOTTOM) r.right = r.left+MulDiv(r.Height(),movie.cx,movie.cy);
-        else if (edge==WMSZ_TOPLEFT || edge==WMSZ_TOPRIGHT) r.top = r.bottom-MulDiv(r.Width(),movie.cy,movie.cx);
-        else r.bottom = r.top+MulDiv(r.Width(),movie.cy,movie.cx);
+        CRect current, client;
+        if (!GetWindowRect(hwnd, &current) || !GetClientRect(hwnd, &client)) return false;
+        const CSize frame = current.Size() - client.Size();
+        const bool left = edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT;
+        const bool top = edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT;
+        const bool corner = left || top || edge == WMSZ_BOTTOMRIGHT;
+        // A mostly vertical pull on a corner must also resize the player.
+        // Apply the aspect ratio to the video, excluding the invisible frame.
+        if (edge == WMSZ_TOP || edge == WMSZ_BOTTOM ||
+            (corner && abs(r.Height() - current.Height()) > abs(r.Width() - current.Width()))) {
+            const int width = frame.cx + MulDiv(r.Height() - frame.cy, movie.cx, movie.cy);
+            if (left) r.left = r.right - width;
+            else r.right = r.left + width;
+        } else {
+            const int height = frame.cy + MulDiv(r.Width() - frame.cx, movie.cy, movie.cx);
+            if (top) r.top = r.bottom - height;
+            else r.bottom = r.top + height;
+        }
     } else return false;
     *reinterpret_cast<RECT*>(param)=r;
     return true;
@@ -642,7 +657,7 @@ static int resize_hit(HWND hwnd, LPARAM point) {
     CRect client;
     if (!ScreenToClient(hwnd, &p) || !GetClientRect(hwnd, &client) || !client.PtInRect(p)) return 0;
     const UINT dpi = GetDpiForWindow(hwnd);
-    const int edge = MulDiv(5, dpi, 96), corner = MulDiv(playerRadius, dpi, 96);
+    const int edge = MulDiv(6, dpi, 96), corner = MulDiv(16, dpi, 96);
     const int right = client.right - 1 - p.x, bottom = client.bottom - 1 - p.y;
     if (p.y < corner && p.x < corner) return HTTOPLEFT;
     if (p.y < corner && right < corner) return HTTOPRIGHT;
@@ -651,8 +666,45 @@ static int resize_hit(HWND hwnd, LPARAM point) {
     if (p.x < edge) return HTLEFT;
     if (right < edge) return HTRIGHT;
     if (bottom < edge) return HTBOTTOM;
-    // GPUI already supplies HTTOP and the caption controls.
+    if (p.y < edge) return HTTOP;
     return 0;
+}
+
+// GPUI captures the mouse on button down. Once the player recognizes a drag,
+// follow that same capture, including right-button drags which the standard
+// Windows caption move loop cannot handle. Never pump messages inside GPUI.
+static struct {
+    UINT button = 0;
+    CPoint anchor{0, 0};
+} playerMove;
+
+extern "C" void mpc_begin_move(int x, int y, int right) {
+    if (!chrome || GetCapture() != chrome || wasFullscreen) return;
+    playerMove.anchor = CPoint(x, y);
+    playerMove.button = right ? MK_RBUTTON : MK_LBUTTON;
+}
+
+static void move_player(HWND hwnd, LPARAM point) {
+    CPoint p(static_cast<short>(LOWORD(point)), static_cast<short>(HIWORD(point)));
+    CRect window;
+    if (!GetWindowRect(hwnd, &window)) return;
+    if (IsZoomed(hwnd)) {
+        // Keep the same relative grab point when restoring a maximized player.
+        CRect before, after;
+        GetClientRect(hwnd, &before);
+        ClientToScreen(hwnd, &p);
+        ShowWindow(hwnd, SW_RESTORE);
+        ScreenToClient(hwnd, &p);
+        GetClientRect(hwnd, &after);
+        GetWindowRect(hwnd, &window);
+        playerMove.anchor.x = MulDiv(playerMove.anchor.x, after.Width(), before.Width());
+        playerMove.anchor.y = MulDiv(playerMove.anchor.y, after.Height(), before.Height());
+    }
+    window.OffsetRect(p - playerMove.anchor);
+    adjust_drag(hwnd, WM_MOVING, 0, reinterpret_cast<LPARAM>(&window));
+    SetWindowPos(hwnd, nullptr, window.left, window.top, 0, 0,
+                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE | SWP_NOOWNERZORDER);
+    SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
 }
 
 // GPUI handles OLE drops. Older shell clients can also send WM_DROPFILES.
@@ -744,6 +796,28 @@ extern "C" int mpc_taskbar_light() {
 }
 
 static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (playerMove.button && (msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE ||
+            msg == WM_KILLFOCUS || msg == WM_NCDESTROY || msg == WM_LBUTTONUP ||
+            msg == WM_RBUTTONUP || (msg == WM_MOUSEMOVE && !(w & playerMove.button)))) {
+        playerMove.button = 0;
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    }
+    if (msg == WM_SETCURSOR && playerMove.button) {
+        SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+        return TRUE;
+    }
+    if (msg == WM_MOUSEMOVE && (w & (MK_LBUTTON | MK_RBUTTON))) {
+        const auto result = playerMove.button ? 0 : DefSubclassProc(hwnd, msg, w, l);
+        if ((w & playerMove.button) && GetCapture() == hwnd) move_player(hwnd, l);
+        return result;
+    }
+    if (msg == WM_MOVING) SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+    // A GPUI caption button consumes left presses, including non-client ones.
+    // Route the actual sizing border directly to Windows, even over Close.
+    if ((msg == WM_NCLBUTTONDOWN || msg == WM_NCLBUTTONDBLCLK) &&
+            w >= HTLEFT && w <= HTBOTTOMRIGHT) {
+        return DefWindowProcW(hwnd, msg, w, l);
+    }
     if ((taskbarCreated && msg == taskbarCreated) || msg == WM_SETTINGCHANGE || msg == WM_DPICHANGED) {
         ++taskbarEpoch;
         taskbarButtons = 0;

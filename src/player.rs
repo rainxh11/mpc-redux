@@ -542,7 +542,7 @@ struct Player {
     next_diagnostics: Option<Instant>,
     press: Option<Point<Pixels>>,
     right_button: bool,
-    right_menu: bool,
+    right_press: Option<Point<Pixels>>,
     preview: Option<(u64, std::sync::Arc<RenderImage>)>,
     preview_request: Option<(u64, u64, Instant)>,
     force_hide: bool,
@@ -670,7 +670,7 @@ impl Player {
             next_diagnostics: None,
             press: None,
             right_button: false,
-            right_menu: false,
+            right_press: None,
             preview: None,
             preview_request: None,
             force_hide: false,
@@ -1061,7 +1061,7 @@ impl Player {
         if self.was_active && !active {
             self.press = None;
             self.right_button = false;
-            self.right_menu = false;
+            self.right_press = None;
             self.services.engine.hold(false, 0);
             self.click_restore = None;
             self.overlay.cancel();

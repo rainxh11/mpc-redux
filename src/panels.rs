@@ -2051,7 +2051,7 @@ impl Player {
     ) {
         // A wheel or auxiliary button gesture consumes the pending right
         // click even if its chord is unassigned in the current profile.
-        self.right_menu = false;
+        self.right_press = None;
         let command = mouse_binding(
             self.state.load,
             action,
@@ -2285,18 +2285,27 @@ impl Render for Player {
             .capture_key_down(cx.listener(Self::menu_key))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|p, e: &MouseMoveEvent, w, cx| {
-                if let Some(start) = p.press
-                    && ((e.position.x - start.x).abs() > px(5.)
-                        || (e.position.y - start.y).abs() > px(5.))
-                {
+                let dragged = |start: &Point<Pixels>| {
+                    (e.position.x - start.x).abs() > px(5.)
+                        || (e.position.y - start.y).abs() > px(5.)
+                };
+                if let Some(start) = p.press.filter(dragged) {
                     p.end_press();
                     if !w.is_fullscreen()
                         && p.services.engine.mouse(0, 0) != 0
                         && e.pressed_button == Some(MouseButton::Left)
                     {
                         p.restore_click(cx);
-                        w.start_window_move();
+                        p.services.engine.begin_move(start, false, w);
                     }
+                }
+                if e.pressed_button == Some(MouseButton::Right)
+                    && p.panel == Panel::None
+                    && !w.is_fullscreen()
+                    && let Some(start) = p.right_press.filter(dragged)
+                {
+                    p.right_press = None;
+                    p.services.engine.begin_move(start, true, w);
                 }
                 if (e.position.x - p.last_mouse.x).abs() + (e.position.y - p.last_mouse.y).abs()
                     > px(3.)
@@ -2311,17 +2320,17 @@ impl Render for Player {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|p, _, _, _| {
+                cx.listener(|p, e: &MouseDownEvent, _, _| {
                     p.end_press();
                     p.right_button = true;
-                    p.right_menu = true;
+                    p.right_press = Some(e.position);
                 }),
             )
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(|p, e: &MouseUpEvent, w, cx| {
                     p.right_button = false;
-                    if p.right_menu {
+                    if p.right_press.take().is_some() {
                         p.mouse_command(4, e.modifiers, w, cx)
                     }
                 }),
@@ -2360,6 +2369,8 @@ impl Render for Player {
                 MouseButton::Left,
                 cx.listener(|p, e: &MouseDownEvent, w, cx| {
                     if p.panel == Panel::None {
+                        p.press = Some(e.position);
+                        p.click_restore = None;
                         let action = if e.click_count == 2 { 2 } else { 1 };
                         p.mouse_command(action, e.modifiers, w, cx)
                     }

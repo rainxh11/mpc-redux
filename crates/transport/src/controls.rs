@@ -449,7 +449,7 @@ fn icon_button(
         };
         (FLYBAR_TARGET, FLYBAR_TARGET, ink)
     } else if caption.is_some() {
-        (46., 40., 16.)
+        (46., 48., 16.)
     } else {
         let target = if action == TogglePlay {
             layout.play_size()

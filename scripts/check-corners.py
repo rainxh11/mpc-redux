@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from smoke import (ROOT, USER, check_display, dimensions, display_settings,
+from smoke import (ROOT, USER, buttons, check_display, dimensions, display_settings,
                    secondary_display, wait_for, windows)
 
 USER.CreateWindowExW.restype = w.HWND
@@ -101,12 +101,33 @@ def check_resize(ui, x, y, width, height, scale):
     # The original invisible resize border is outside the new window region.
     inset = round(7 * scale)
     for dx, dy, hit in [(2, height // 2, 10), (width - 3, height // 2, 11),
+                        (width - 3, round(24 * scale), 11), (width - round(23 * scale), 2, 12),
                         (width // 2, 2, 12), (width // 2, height - 3, 15),
                         (inset, inset, 13), (width - inset, inset, 14),
                         (inset, height - inset, 16), (width - inset, height - inset, 17)]:
         point = ((x + dx) & 65535) | (((y + dy) & 65535) << 16)
         actual = USER.SendMessageW(ui, 0x84, 0, point)
         assert actual == hit, (dx, dy, hit, actual)
+
+
+def check_moves(ui, frame):
+    # Send captured client coordinates, without moving the user's pointer.
+    x, y, width, height = client(ui)
+    pt = (width // 3) | ((height // 2) << 16)
+    for down, mask, dx, dy in [(0x204, 2, 45, 32), (0x201, 1, -45, -32)]:
+        check_display(ui, *([frame] if frame else []))
+        USER.SendMessageW(ui, down, mask, pt)
+        try:
+            USER.SendMessageW(ui, 0x200, mask, pt + dx + (dy << 16))
+            x, y = x + dx, y + dy
+            wait_for(lambda: client(ui) == (x, y, width, height), 3)
+        finally:
+            USER.SendMessageW(ui, down + 1, 0, pt)
+        settle()
+        assert not any(r["name"].startswith("Audio tracks") for r in buttons(ui))
+        if frame:
+            check_region(frame, ui, True)
+    print("Right and left drags moved the player without opening the menu")
 
 
 def run(root, media=None):
@@ -136,6 +157,7 @@ def run(root, media=None):
         wait_for(lambda: not USER.IsZoomed(ui))
         settle()
         verify(ui, frame, backdrop, "playing" if media else "idle", True)
+        check_moves(ui, frame)
         if media:
             x, y, width, height = client(ui)
             USER.SetWindowPos(ui, None, x, y, width - 112, height - 63, 0x14)

@@ -727,6 +727,7 @@ unsafe extern "C" {
     fn mpc_open(path: *const u16) -> i32;
     fn mpc_reset_bindings(ids: *const i32, count: usize) -> i32;
     fn mpc_mouse(action: i32, flags: i32) -> i32;
+    fn mpc_begin_move(x: i32, y: i32, right: i32);
     fn mpc_dvd_pointer(hwnd: *mut c_void, x: i32, y: i32, activate: i32) -> i32;
     fn mpc_dvd_commands() -> u32;
     fn mpc_hold(start: i32, flags: i32) -> i32;
@@ -1442,6 +1443,11 @@ impl Backend {
     }
     pub fn mouse(&self, action: i32, flags: i32) -> i32 {
         unsafe { mpc_mouse(action, flags) }
+    }
+    pub fn begin_move(&self, start: gpui::Point<gpui::Pixels>, right: bool, window: &Window) {
+        let physical = |v| (f32::from(v) * window.scale_factor()).round() as i32;
+        // The native input subclass finishes dispatching this mouse move before repositioning.
+        unsafe { mpc_begin_move(physical(start.x), physical(start.y), right.into()) }
     }
     pub fn dvd_commands(&self) -> Vec<u32> {
         // The native mask starts at ID_NAVIGATE_TITLEMENU and ends at MENU_LEAVE.
