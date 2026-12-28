@@ -9,8 +9,38 @@ struct Menu<'a, 'app> {
     keys: &'a mut menu_keys::MenuKeys,
     items: Vec<MenuRow>,
     index: usize,
-    compact: bool,
+    spacing: Spacing,
     narrow: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Spacing {
+    compact: bool,
+    row: f32,
+    gap: f32,
+    padding: f32,
+    transport: f32,
+}
+
+impl Spacing {
+    fn for_viewport(width: f32, height: f32) -> Self {
+        // Leave room for all twelve standard commands and the four group dividers.
+        // Short windows omit the shortcut line beneath each file action.
+        let (row, gap, padding, transport) = if height >= 600. {
+            (32., 10., 16., 36.)
+        } else if height >= 510. {
+            (27., 7., 13., 32.)
+        } else {
+            (24., 5., 10., 28.)
+        };
+        Self {
+            compact: height < 510.,
+            row,
+            gap,
+            padding,
+            transport: if width < 640. { 26. } else { transport },
+        }
+    }
 }
 
 fn line(t: &Theme) -> Div {
@@ -121,13 +151,17 @@ impl Menu<'_, '_> {
         let (_, name, hint, _) =
             self.take(&cmd)
                 .unwrap_or((image, label.into(), String::new(), cmd.clone()));
-        let compact = self.compact;
+        let spacing = self.spacing;
         let narrow = self.narrow;
         let accent = rgb(t.accent);
         let control = self
             .button(&name, &hint, enabled.then_some(cmd))
             .flex_1()
-            .h(px(if compact { 38. } else { 46. }))
+            .h(px(if spacing.compact {
+                40.
+            } else {
+                spacing.row + 21.
+            }))
             .gap(px(if narrow { 5. } else { 9. }))
             .bg(linear_gradient(
                 145.,
@@ -159,9 +193,9 @@ impl Menu<'_, '_> {
 
     fn heading(&self, image: &'static str, name: &'static str) -> Div {
         row()
-            .h(px(if self.compact { 21. } else { 25. }))
-            .pl(px(5.))
-            .gap(px(7.))
+            .h(px(self.spacing.row))
+            .pl(px(7.))
+            .gap(px(9.))
             .child(icon(image, self.t.accent, 16.))
             .child(
                 div()
@@ -180,7 +214,7 @@ impl Menu<'_, '_> {
         active: Option<bool>,
     ) -> Stateful<Div> {
         let t = self.t;
-        let compact = self.compact;
+        let compact = self.spacing.compact;
         let on = active == Some(true);
         let (name, hint) = item
             .as_ref()
@@ -203,10 +237,12 @@ impl Menu<'_, '_> {
         } else {
             label
         };
-        let height = match (compact, tool) {
-            (true, _) => 41.,
-            (false, true) => 46.,
-            (false, false) => 57.,
+        let height = if compact {
+            45.
+        } else if tool {
+            self.spacing.row + 22.
+        } else {
+            self.spacing.row + 36.
         };
         let tile = self
             .button(name, hint, command)
@@ -217,7 +253,7 @@ impl Menu<'_, '_> {
             })
             .h(px(height))
             .when(on, |s| s.bg(rgb(t.accent).opacity(0.13)))
-            .gap(px(if compact { 1. } else { 2. }))
+            .gap(px(if compact { 3. } else { 4. }))
             .child(icon(
                 image,
                 if on { t.accent } else { t.text },
@@ -270,7 +306,7 @@ impl Menu<'_, '_> {
             cmd,
             Command::Show(_) | Command::MediaInfo | Command::Library(_)
         );
-        let compact = self.compact;
+        let spacing = self.spacing;
         let label = match name.as_str() {
             "Playback tools" => "Video tools",
             "About MPC-REDUX" if self.narrow => "About",
@@ -279,16 +315,10 @@ impl Menu<'_, '_> {
         self.button(&name, &hint, Some(cmd))
             .w_full()
             .flex_none()
-            .h(px(if detail.is_some() {
-                if compact { 35. } else { 40. }
-            } else if compact {
-                21.
-            } else {
-                25.
-            }))
-            .px(px(5.))
-            .gap(px(7.))
-            .child(icon(image, t.text, if compact { 15. } else { 16. }))
+            .h(px(spacing.row + if detail.is_some() { 16. } else { 0. }))
+            .px(px(if self.narrow { 5. } else { 7. }))
+            .gap(px(if self.narrow { 7. } else { 10. }))
+            .child(icon(image, t.text, if spacing.compact { 15. } else { 16. }))
             .child(
                 div()
                     .flex_1()
@@ -331,7 +361,7 @@ impl Menu<'_, '_> {
         let cmd = Command::Ui(action);
         let hint = self.take(&cmd).map(|r| r.2).unwrap_or_default();
         let main = action == Action::TogglePlay;
-        let size = if self.compact { 26. } else { 30. };
+        let size = self.spacing.transport;
         let button = self
             .button(label, &hint, enabled.then_some(cmd))
             .flex_none()
@@ -344,7 +374,7 @@ impl Menu<'_, '_> {
             .child(icon(
                 image,
                 if main { t.on_accent } else { t.text },
-                if self.compact { 16. } else { 18. },
+                if size < 30. { 16. } else { 18. },
             ));
         choice_hint(
             button,
@@ -362,13 +392,14 @@ impl Player {
     pub(super) fn context_menu(&mut self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
         let width = f32::from(w.viewport_size().width);
         let height = f32::from(w.viewport_size().height);
-        let narrow = width < 577.;
+        let narrow = width < 616.;
         let stacked = width < 478.;
-        let compact = height < 500.;
+        let spacing = Spacing::for_viewport(width, height);
         let short = self.panel == Panel::Short;
-        let pad = if compact { 7. } else { 11. };
-        let gap = if compact { 4. } else { 7. };
-        let size = (width - 16.).min(618.);
+        let pad_x = if narrow { 8. } else { spacing.padding };
+        let gap_x = if narrow { 5. } else { 10. };
+        let tile_gap = if narrow { 2. } else { 6. };
+        let size = (width - 16.).min(704.);
         let state = &self.state;
         let loaded = state.load == 2;
         let video = loaded && state.audio_only == 0;
@@ -381,13 +412,13 @@ impl Player {
             keys: &mut self.menu_keys,
             items,
             index: 0,
-            compact,
+            spacing,
             narrow,
         };
         let tracks = row()
             .w_full()
             .flex_none()
-            .gap(px(gap))
+            .gap(px(gap_x))
             .child(menu.track(Panel::Captions, "Subtitles", "subtitles", 0.34, loaded))
             .child(menu.track(Panel::Audio, "Audio tracks", "headphones", 0.245, loaded))
             .child(menu.track(Panel::VideoTracks, "Video tracks", "filmstrip", 0.16, video));
@@ -405,7 +436,7 @@ impl Player {
             ("play", "Play")
         };
         let buttons = row()
-            .gap(px(if compact { 1. } else { 3. }))
+            .gap(px(if width < 440. { 1. } else { 5. }))
             .child(menu.transport_button("previous", "Previous", Action::Previous, loaded))
             .child(menu.transport_button("back-10", "Back 10 seconds", Action::Back10, seek))
             .child(menu.transport_button(toggle, play_label, Action::TogglePlay, loaded))
@@ -420,7 +451,7 @@ impl Player {
         let time = |ms| {
             div()
                 .flex_none()
-                .typeset_scaled(Type::ChapterTime, if compact { 0.92 } else { 1. })
+                .typeset_scaled(Type::ChapterTime, if narrow { 0.92 } else { 1. })
                 .child(clock(ms, duration))
         };
         let time_display = row()
@@ -486,7 +517,7 @@ impl Player {
         let bar = column().w_full().flex_none().child(
             row()
                 .w_full()
-                .gap(px(gap))
+                .gap(px(if width < 680. { 5. } else { gap_x }))
                 .justify_between()
                 .child(buttons)
                 .when(width >= 550., |s| {
@@ -499,7 +530,7 @@ impl Player {
         );
 
         let mut left = column()
-            .gap(px(if compact { 2. } else { 5. }))
+            .gap(px(spacing.gap - 2.))
             .child(menu.heading("folder", "Open & Manage"));
         let archive = media::is_archive(&self.source) && !self.entries.is_empty();
         let open_items = [
@@ -537,7 +568,7 @@ impl Player {
             }
         }
         for chunk in tiles.chunks_mut(columns) {
-            let mut group = row().w_full().gap(px(2.));
+            let mut group = row().w_full().gap(px(tile_gap));
             for (img, label, item) in chunk {
                 group = group.child(menu.tile(img, label, item.take(), false, None));
             }
@@ -568,7 +599,7 @@ impl Player {
         });
         let mut tools = row()
             .w_full()
-            .gap(px(2.))
+            .gap(px(tile_gap))
             .child(menu.tile("ab-repeat", "A–B repeat", ab, true, None))
             .child(menu.tile(
                 "repeat",
@@ -653,7 +684,7 @@ impl Player {
             for cmd in group {
                 if let Some(item) = menu.take(&cmd) {
                     if first && added {
-                        right = right.child(line(t).my(px(if compact { 2. } else { 4. })));
+                        right = right.child(line(t).my(px(spacing.gap * 0.6)));
                     }
                     right = right.child(menu.list_item(item, None));
                     added = true;
@@ -671,7 +702,7 @@ impl Player {
             .flex()
             .w_full()
             .flex_none()
-            .gap(px(gap))
+            .gap(px(gap_x))
             .when(stacked, |s| s.flex_col())
             .child(left.when(!stacked, |s| s.w(relative(0.58)).flex_none()))
             .child(
@@ -689,8 +720,9 @@ impl Player {
             .max_h(px((height - 18.).max(1.)))
             .overflow_y_scroll()
             .track_scroll(&self.menu_keys.scroll)
-            .gap(px(gap))
-            .p(px(pad))
+            .gap(px(spacing.gap))
+            .px(px(pad_x))
+            .py(px(spacing.padding))
             .child(tracks)
             .child(bar)
             .child(line(t))
