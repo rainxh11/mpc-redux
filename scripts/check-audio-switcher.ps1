@@ -17,12 +17,21 @@ $paths = foreach ($dir in 'original', '外部') {
     if ($LASTEXITCODE) { throw 'Could not generate WAV fixture' }
     $path
 }
+$multi = Join-Path $out 'two streams.mka'
+& ffmpeg -v error -y -i $paths[0] -map 0:a -map 0:a -c:a copy -metadata:s:a:0 title=Main -metadata:s:a:1 title=Commentary $multi
+if ($LASTEXITCODE) { throw 'Could not generate multi-stream Matroska fixture' }
+$bridge = [IO.File]::ReadAllText("$root/native/bridge.cpp")
+$start = $bridge.IndexOf('    static bool activate_audio(')
+$end = $bridge.IndexOf('    static void load_audio(', $start)
+if ($start -lt 0 -or $end -le $start) { throw 'Audio activation anchors changed' }
+[IO.File]::WriteAllText("$out/activate_audio.inc", $bridge.Substring($start, $end - $start))
 Push-Location $root
 try {
-    $compile = 'cl.exe /nologo /std:c++17 /EHsc /MT /DUNICODE /D_UNICODE /DNDEBUG /D_WIN32_WINNT=0x0A00 /DNOMINMAX /D_HAS_STD_BYTE=0 /I"{0}\..\vctools\atlmfc\include" /I"{0}\include" /I"{0}\src" /I"{0}\src\ExtLib\ffmpeg" tests\audio_switcher.cpp /Fo"{1}\audio_switcher.obj" /Fe"{1}\audio_switcher.exe" /link /LTCG /LIBPATH:"{0}\..\vctools\atlmfc\lib\x64" /LIBPATH:"{2}" "{3}" AudioTools.lib DSUtil.lib BaseClasses.lib ffmpeg.lib libsoxr.lib zlib.lib strmiids.lib shlwapi.lib ole32.lib winmm.lib dxguid.lib /LIBPATH:"{0}\..\msys\mingw\mpcbe_libs\lib64" libucrt.lib libgcc.a libmingwex.a' -f $native,$out,$lib,$AudioSwitcherLib
+    $compile = 'cl.exe /nologo /std:c++17 /EHsc /MT /DUNICODE /D_UNICODE /DNDEBUG /D_WIN32_WINNT=0x0A00 /DNOMINMAX /D_HAS_STD_BYTE=0 /I"{0}\..\vctools\atlmfc\include" /I"{1}" /I"{0}\include" /I"{0}\src" /I"{0}\src\ExtLib\ffmpeg" tests\audio_switcher.cpp /Fo"{1}\audio_switcher.obj" /Fe"{1}\audio_switcher.exe" /link /LTCG /LIBPATH:"{0}\..\vctools\atlmfc\lib\x64" /LIBPATH:"{2}" "{3}" MatroskaSplitter.lib BaseSplitter.lib Filters.lib AudioTools.lib DSUtil.lib BaseClasses.lib ffmpeg.lib libsoxr.lib zlib.lib strmiids.lib shlwapi.lib ole32.lib winmm.lib dxguid.lib /LIBPATH:"{0}\..\msys\mingw\mpcbe_libs\lib64" libucrt.lib libgcc.a libmingwex.a' -f $native,$out,$lib,$AudioSwitcherLib
     & cmd.exe /d /c ('call "{0}" -arch=amd64 -host_arch=amd64 >nul && {1}' -f $dev,$compile)
     if ($LASTEXITCODE) { throw 'Audio switcher fixture failed to compile or link' }
-    & "$out/audio_switcher.exe" @paths
+    Set-Content -LiteralPath "$out/audio_switcher.ini" -Value '; isolated audio switcher test' -Encoding Unicode
+    & "$out/audio_switcher.exe" @paths $multi
     if ($LASTEXITCODE) { throw 'Audio switcher fixture failed' }
 } finally {
     Pop-Location

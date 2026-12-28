@@ -58,8 +58,9 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - When saving a VobSub track, keep the exported `.idx` and `.sub` files together. You can continue viewing and seeking through the original track after export.
 - Choose **Settings → Audio → Audio renderer properties** to reach the built-in MPC Audio Renderer controls, including WASAPI mode and sound device. External renderers can provide their own property pages. DirectSound system default and null outputs have no property page.
 - If a track switch fails, the chooser stays open and shows the current selection. Choose another track or retry. A rejected subtitle switch leaves any pending torrent subtitle download in progress.
+- If playback advances while you are choosing audio files, the player discards the pending choices for the previous video.
 - **Alt+A** groups attached files under **External audio**. Check the folder under each filename to distinguish copies. You can also search for the folder name in **Settings → Audio**.
-- Open **Alt+A → Load audio file…** to attach one or more external audio files to the playing video. The last newly added track becomes active. **Audio controls** adjusts delay in 10 ms steps and switches the saved delay on or off. It also shows the gain and center level in dB. Automatic volume control hides the manual gain commands.
+- Open **Alt+A → Load audio file…** to attach one or more external audio files to the playing video. The player selects the last track in each newly attached file. Reopening an attached file keeps the current selection. If automatic selection fails, the chooser keeps the attached tracks available. **Audio controls** adjusts delay in 10 ms steps and switches the saved delay on or off. It also shows the gain and center level in dB. Automatic volume control hides the manual gain commands.
 - Right-click and choose **Open disc**. Ctrl+D opens the DVD or Blu-ray folder picker directly. Select the disc root, `VIDEO_TS` or `BDMV`. The image picker lists formats supported by your active disc image driver. Choose **Refresh drives** after inserting a disc. Hidden optical drives stay hidden.
 - During DVD title playback, Alt+S lists the disc’s subtitle languages and Alt+A lists its audio streams. Choosing a subtitle enables it. **Off** disables DVD subtitles without changing your file playback preference. A disc can restrict changes during menus or specific scenes.
 - Hover over a DVD menu button to highlight it and click to activate it. Right-click and choose **DVD navigation** to open disc menus, move the selection or resume a title. The available actions depend on the disc. Alt+R opens the root menu, Alt+T opens the title menu and Alt+arrow keys move between buttons. Enter still toggles fullscreen.
@@ -168,6 +169,7 @@ python scripts/check-taskbar.py --renderer evr-cp
 python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-audio-processing.ps1
 ./scripts/check-audio-tracks.ps1
+./scripts/check-audio-load.ps1
 ./scripts/check-audio-switcher.ps1
 ./scripts/check-compact-audio.ps1
 ./scripts/check-tray.ps1

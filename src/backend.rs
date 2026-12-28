@@ -168,6 +168,29 @@ impl RendererControls {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AudioLoad {
+    Failed,
+    Selected,
+    AlreadyAttached,
+    NotSelected,
+    Stale,
+}
+
+impl From<u8> for AudioLoad {
+    fn from(value: u8) -> Self {
+        // mpc_audio_load in native/bridge.h. Never assume an FFI byte is a
+        // valid Rust discriminant, even when the native call was interrupted.
+        match value {
+            1 => Self::Selected,
+            2 => Self::AlreadyAttached,
+            3 => Self::NotSelected,
+            4 => Self::Stale,
+            _ => Self::Failed,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct TrackControls {
@@ -704,7 +727,7 @@ unsafe extern "C" {
     fn mpc_get_video_framing(framing: *mut VideoFraming) -> i32;
     fn mpc_get_renderer_controls(controls: *mut RendererControls) -> i32;
     fn mpc_get_track_controls(controls: *mut TrackControls) -> i32;
-    fn mpc_load_audio(playlist_id: u32, paths: *const *const u16, count: usize) -> usize;
+    fn mpc_load_audio(playlist_id: u32, paths: *const *const u16, count: usize, results: *mut u8);
     fn mpc_playback_menu(
         context: *mut c_void,
         visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, i32),
@@ -1363,15 +1386,25 @@ impl Backend {
         let mut controls = TrackControls::default();
         (unsafe { mpc_get_track_controls(&mut controls) } != 0).then_some(controls)
     }
-    pub fn load_audio(&self, playlist_id: u32, paths: &[std::path::PathBuf]) -> usize {
+    pub fn load_audio(&self, playlist_id: u32, paths: &[std::path::PathBuf]) -> Vec<AudioLoad> {
         use std::os::windows::ffi::OsStrExt;
         let names: Vec<Vec<u16>> = paths
             .iter()
             .map(|p| p.as_os_str().encode_wide().chain([0]).collect())
             .collect();
         let pointers: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
-        // SAFETY: callbacks finish and the playlist copies the filenames before return.
-        unsafe { mpc_load_audio(playlist_id, pointers.as_ptr(), pointers.len()) }
+        let mut results = vec![0u8; pointers.len()];
+        // SAFETY: Both arrays have one entry per path. The call is synchronous
+        // and the playlist copies the UTF-16 filenames before returning.
+        unsafe {
+            mpc_load_audio(
+                playlist_id,
+                pointers.as_ptr(),
+                pointers.len(),
+                results.as_mut_ptr(),
+            )
+        };
+        results.into_iter().map(AudioLoad::from).collect()
     }
     pub fn playback_menu(&self) -> PlaybackMenu {
         let mut menu = PlaybackMenu::default();

@@ -1,6 +1,6 @@
 //! The graph owns track IDs. Folder discovery must never block the graph thread.
 use super::*;
-use crate::backend::SubtitleSearch;
+use crate::backend::{AudioLoad, SubtitleSearch};
 use std::time::SystemTime;
 
 #[derive(Default)]
@@ -15,6 +15,80 @@ pub(super) struct Picker {
     show_progress: bool,
     pub(super) search: Vec<PathBuf>,
     pub(super) error: Option<String>,
+}
+
+pub(super) struct AudioReport {
+    // This also covers duplicates. Only the graph can say which track is active.
+    pub attached: bool,
+    pub notice: Option<String>,
+}
+
+pub(super) fn audio_report(files: &[PathBuf], results: &[AudioLoad]) -> Option<AudioReport> {
+    if files.is_empty() || files.len() != results.len() {
+        return None;
+    }
+    let mut failed = 0;
+    let mut inactive = 0;
+    let mut already = 0;
+    let mut problem = None;
+    let mut duplicate = None;
+    for (file, result) in files.iter().zip(results) {
+        match result {
+            // Even a partial result belongs to the previous video.
+            AudioLoad::Stale => return None,
+            AudioLoad::Selected => continue,
+            AudioLoad::AlreadyAttached => {
+                already += 1;
+                duplicate = file.file_name();
+                continue;
+            }
+            AudioLoad::NotSelected => inactive += 1,
+            AudioLoad::Failed => failed += 1,
+        }
+        problem = file.file_name();
+    }
+    let total = files.len();
+    // Give one affected leaf name, never a directory or a list of paths.
+    let name = match (failed + inactive, already) {
+        (1, _) => problem,
+        (0, 1) => duplicate,
+        _ => None,
+    }
+    .map(|s| format!("“{}”", s.to_string_lossy()));
+    let mut messages = Vec::new();
+    if failed > 0 {
+        messages.push(match (total, &name) {
+            (1, Some(file)) => format!("Could not load audio file {file}."),
+            (_, Some(file)) => format!("Could not load {failed} of {total} audio files ({file})."),
+            _ => format!("Could not load {failed} of {total} audio files."),
+        });
+    }
+    if inactive > 0 {
+        messages.push(match (total, &name) {
+            (1, Some(file)) => format!("Audio attached. Could not switch to {file}."),
+            (_, Some(file)) => format!("Could not switch to the attached file {file}."),
+            _ if inactive == 1 => "Could not select one attached track.".to_owned(),
+            _ => format!("Could not select {inactive} attached tracks."),
+        });
+    }
+    if already > 0 {
+        messages.push(if total == 1 {
+            "Audio already attached.".to_owned()
+        } else {
+            format!("{already} already attached.")
+        });
+    }
+    if already > 0 && failed + inactive == 0 {
+        // Keep the guidance visible even when the filename is long.
+        messages.push(match name {
+            Some(track) => format!("In the list below, choose {track}."),
+            None => "Choose a track below.".to_owned(),
+        });
+    }
+    Some(AudioReport {
+        attached: failed < total,
+        notice: (!messages.is_empty()).then(|| messages.join(" ")),
+    })
 }
 
 impl SourceSession {
@@ -315,10 +389,76 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::{
-        Opening, Panel, Picker, SourceSession, State, TrackControls, TrackKind, exclude_neighbors,
-        local_source, neighbors, prefs, same_track,
+        AudioLoad, Opening, Panel, Picker, SourceSession, State, TrackControls, TrackKind,
+        audio_report, exclude_neighbors, local_source, neighbors, prefs, same_track,
     };
     use std::{fs, path::Path, time::SystemTime};
+
+    #[test]
+    fn audio_load_distinguishes_rejection_activation_failure_and_duplicates() {
+        use AudioLoad::*;
+        let files = [r"\\server\private\Français.flac".into()];
+        let selected = audio_report(&files, &[Selected]).unwrap();
+        assert!(selected.attached);
+        assert!(selected.notice.is_none());
+        for (status, attached, message) in [
+            (Failed, false, "Could not load audio file “Français.flac”."),
+            (
+                NotSelected,
+                true,
+                "Audio attached. Could not switch to “Français.flac”.",
+            ),
+            (
+                AlreadyAttached,
+                true,
+                "Audio already attached. In the list below, choose “Français.flac”.",
+            ),
+        ] {
+            let report = audio_report(&files, &[status]).unwrap();
+            assert_eq!(report.attached, attached);
+            assert_eq!(report.notice.as_deref(), Some(message));
+        }
+    }
+
+    #[test]
+    fn mixed_audio_load_counts_each_outcome_and_names_only_the_single_problem() {
+        use AudioLoad::*;
+        let files = ["one/a.wav", "two/b.wav", "three/c.wav", "four/d.wav"].map(Into::into);
+        let report =
+            audio_report(&files, &[Selected, Failed, NotSelected, AlreadyAttached]).unwrap();
+        assert!(report.attached);
+        assert_eq!(
+            report.notice.as_deref(),
+            Some(
+                "Could not load 1 of 4 audio files. Could not select one attached track. 1 already attached."
+            )
+        );
+        let report = audio_report(&files, &[Selected, AlreadyAttached, Failed, Selected]).unwrap();
+        assert_eq!(
+            report.notice.as_deref(),
+            Some("Could not load 1 of 4 audio files (“c.wav”). 1 already attached.")
+        );
+        let report = audio_report(&files, &[Selected, NotSelected, Selected, Selected]).unwrap();
+        assert_eq!(
+            report.notice.as_deref(),
+            Some("Could not switch to the attached file “b.wav”.")
+        );
+    }
+
+    #[test]
+    fn stale_audio_load_discards_even_partial_success_and_errors() {
+        use AudioLoad::*;
+        let files = ["a.wav", "b.wav", "c.wav"].map(Into::into);
+        for results in [
+            [Selected, Stale, Failed],
+            [NotSelected, AlreadyAttached, Stale],
+            [Stale, Stale, Stale],
+        ] {
+            assert!(audio_report(&files, &results).is_none());
+        }
+        assert!(audio_report(&files, &[Selected]).is_none());
+        assert!(audio_report(&[], &[]).is_none());
+    }
 
     #[test]
     fn failed_switch_reports_the_backend_message_and_shows_only_native_selection() {

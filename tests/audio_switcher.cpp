@@ -2,6 +2,12 @@
 #include <memory>
 #include "DSUtil/DSUtil.h"
 #include "filters/switcher/AudioSwitcher/AudioSwitcher.h"
+#include "filters/parser/MatroskaSplitter/MatroskaSplitter.h"
+#include "activate_audio.inc"
+#include "DSUtil/Profile.h"
+
+// The internal Matroska source reads the same application profile as MPC-BE.
+static CModApp app;
 
 
 #define REGISTER_FILTER
@@ -53,7 +59,34 @@ static int exercise(wchar_t** paths) {
             CHECK(flags == original && (flags != 0) == (i == selected));
         }
     }
+    CHECK(activate_audio(legacy, paths[1], 1));
+    CHECK(activate_audio(legacy, paths[0], 2));
+    CHECK(!activate_audio(legacy, L"absent.wav", 1));
     puts("Verified two same-name WAV sources, legacy labels, and selection in MPC AudioSwitcher");
+
+    CComPtr<IBaseFilter> matroska = static_cast<IBaseFilter*>(new CMatroskaSourceFilter(nullptr, &hr));
+    OK(hr);
+    OK(graph->AddFilter(matroska, L"Matroska"));
+    CComQIPtr<IFileSourceFilter> file = matroska.p;
+    CHECK(file);
+    OK(file->Load(paths[2], nullptr));
+    for (int i = 0; i < 2; ++i) {
+        IPin* output = GetFirstDisconnectedPin(matroska, PINDIR_OUTPUT);
+        IPin* input = GetFirstDisconnectedPin(filter, PINDIR_INPUT);
+        CHECK(output && input);
+        OK(graph->ConnectDirect(output, input, nullptr));
+    }
+    OK(legacy->Count(&count));
+    CHECK(count == 4);
+    CHECK(activate_audio(legacy, paths[2], 2));
+    for (long i = 0; i < 4; ++i) {
+        DWORD flags = 0;
+        CComHeapPtr<WCHAR> origin;
+        OK(tracks->InfoWithSource(i, nullptr, &flags, nullptr, nullptr, nullptr, nullptr, nullptr, &origin));
+        CHECK(origin && !wcscmp(origin, paths[i < 2 ? i : 2]));
+        CHECK((flags != 0) == (i == 3));
+    }
+    puts("Verified last track activation for a two-stream file through MPC Matroska Source");
     return 0;
 }
 
@@ -172,7 +205,7 @@ static int exerciseNestedSelection() {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    CHECK(argc == 3);
+    CHECK(argc == 4);
     CHECK(AfxWinInit(GetModuleHandle(nullptr), nullptr, GetCommandLine(), 0));
     OK(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
     int result = exercise(argv + 1);

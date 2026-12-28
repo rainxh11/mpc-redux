@@ -1543,13 +1543,15 @@ impl Player {
             let _ = cx.update(|w, cx| {
                 weak.update(cx, |this, cx| {
                     this.picking_media = false;
-                    let current = this.services.engine.state();
-                    if !this.session.picker_matches(
-                        generation,
-                        target,
-                        &current,
-                        this.services.engine.path() == source,
-                    ) {
+                    let still_current = |player: &Player| {
+                        player.session.picker_matches(
+                            generation,
+                            target,
+                            &player.services.engine.state(),
+                            player.services.engine.path() == source,
+                        )
+                    };
+                    if !still_current(this) {
                         return;
                     }
                     match result {
@@ -1565,23 +1567,27 @@ impl Player {
                                 return;
                             }
                             let Some(playlist_id) = target else { return };
-                            let accepted = this.services.engine.load_audio(playlist_id, &files);
+                            let results = this.services.engine.load_audio(playlist_id, &files);
+                            // The native graph can change during RenderAudioFile.
+                            // Never show results or open a menu on the next item.
+                            let Some(report) = track_picker::audio_report(&files, &results) else {
+                                return;
+                            };
+                            if !still_current(this) {
+                                return;
+                            }
                             if this.panel == Panel::Audio {
                                 this.picker.error = None;
                                 this.read_track_controls();
                                 this.refresh_picker(true, cx);
-                            } else if accepted != 0 {
+                            } else if report.attached {
                                 this.show(Panel::Audio, w, cx);
                             }
-                            if accepted != 0 && this.services.prefs.read(cx).is_open(cx) {
+                            if report.attached && this.services.prefs.read(cx).is_open(cx) {
                                 this.refresh(false, cx);
                             }
-                            if accepted != files.len() {
-                                this.track_notice(format!(
-                                    "Could not load {} of {} audio files.",
-                                    files.len() - accepted,
-                                    files.len()
-                                ));
+                            if let Some(message) = report.notice {
+                                this.track_notice(message);
                             }
                         }
                         _ => this.track_notice(

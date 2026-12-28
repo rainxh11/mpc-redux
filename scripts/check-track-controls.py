@@ -72,10 +72,20 @@ def fixture(root):
     assert duplicate_audio[0].name == duplicate_audio[1].name
     assert duplicate_audio[0].parent != duplicate_audio[1].parent
     assert all(p.is_file() and p.stat().st_size == external.stat().st_size for p in duplicate_audio)
-    return clip, external, external_sub, sibling, duplicate_audio
+    multi_audio = external_dir / "two-stream external audio.mka"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(external),
+                    "-map", "0:a", "-map", "0:a", "-c:a", "aac", "-b:a", "64k",
+                    "-metadata:s:a:0", "title=External multi Alpha",
+                    "-metadata:s:a:1", "title=External multi Beta", str(multi_audio)], check=True)
+    multi_streams = json.loads(subprocess.check_output(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type:stream_tags=title",
+         "-of", "json", str(multi_audio)], encoding="utf-8"))["streams"]
+    assert [s["codec_type"] for s in multi_streams] == ["audio", "audio"], multi_streams
+    assert [s["tags"]["title"] for s in multi_streams] == ["External multi Alpha", "External multi Beta"], multi_streams
+    return clip, external, external_sub, sibling, duplicate_audio, multi_audio
 
 
-def exercise(root, clip, external, external_sub, sibling, duplicate_audio):
+def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi_audio):
     app = root / "app"
     app.mkdir()
     exe = app / "MPC-REDUX.exe"
@@ -312,6 +322,64 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio):
         selected(duplicate_names[0], False)
         assert row("Audio controls") is not None, "Native audio shortcuts dismissed the chooser"
         print("Duplicate external audio paths remained distinct, selectable and keyboard navigable")
+
+        # Record the real native rows in order. Splitters can use different
+        # names for the two streams, so do not infer identities from titles.
+        def audio_rows():
+            return [r for r in rows() if isinstance(r["selected"], bool)]
+
+        before_multi = audio_rows()
+        before_names = [r["name"] for r in before_multi]
+        click("Load audio file…")
+        fill_picker("Choose audio files", multi_audio)
+        def loaded_multi():
+            current = audio_rows()
+            return current if len(current) == len(before_multi) + 2 else None
+
+        multi_rows = wait_for(loaded_multi, 20)
+        multi_names = [r["name"] for r in multi_rows]
+        assert multi_names[:len(before_names)] == before_names, (before_names, multi_names)
+        assert [r["selected"] for r in multi_rows] == [False] * (len(multi_rows) - 1) + [True], multi_rows
+        first_multi = len(before_multi)
+        second_multi = first_multi + 1
+
+        def select_audio_ordinal(index):
+            # The chooser keeps native audio order, followed by action rows.
+            # Navigation by index also works when stream names are identical.
+            key(0x24)  # Home: first audio row.
+            for _ in range(index):
+                key(0x28)  # Down
+            key(0x0d)
+            wait_for(lambda: row("Audio controls") is None)
+            command(1000)
+            shown("Audio controls")
+            def selected_ordinal():
+                current = audio_rows()
+                return current if (len(current) == len(multi_names)
+                    and [r["name"] for r in current] == multi_names
+                    and [i for i, r in enumerate(current) if r["selected"]] == [index]) else None
+            wait_for(selected_ordinal, 15)
+
+        select_audio_ordinal(first_multi)
+        key(0x7b)  # Native next advances to the second connected stream.
+        wait_for(lambda: (current if len(current := audio_rows()) > second_multi
+                          and current[second_multi]["selected"] is True else None))
+        key(0x7a)  # Native previous returns to the first.
+        wait_for(lambda: (current if len(current := audio_rows()) > first_multi
+                          and current[first_multi]["selected"] is True else None))
+        select_audio_ordinal(second_multi)
+        select_audio_ordinal(first_multi)
+        # Reattaching an already loaded file must neither add streams nor
+        # silently reselect the last stream of that file.
+        click("Load audio file…")
+        fill_picker("Choose audio files", multi_audio)
+        wait_for(lambda: any("already attached" in r["name"].lower() and multi_audio.name in r["name"]
+                             for r in rows()))
+        after_repeat = audio_rows()
+        assert [r["name"] for r in after_repeat] == multi_names, (multi_names, after_repeat)
+        assert [i for i, r in enumerate(after_repeat) if r["selected"]] == [first_multi], after_repeat
+        print("Multi-stream external audio preserved native order, selection and idempotent reattachment")
+
         click("Audio controls")
         shown("Audio delay 0 ms")
         click("Audio later by 10 ms")
@@ -465,11 +533,11 @@ def main():
         secondary_display()  # Fail before creating or launching any player.
     with tempfile.TemporaryDirectory(prefix="redux-track-controls-") as temp:
         root = Path(temp)
-        clip, external, external_sub, sibling, duplicate_audio = fixture(root)
+        clip, external, external_sub, sibling, duplicate_audio, multi_audio = fixture(root)
         if args.fixture_only:
-            print("Fixture has video, titled tracks, external SRTs and duplicate-name WAVs in separate folders")
+            print("Fixture has video, titled tracks, external SRTs, duplicate-name WAVs and two-stream MKA")
             return
-        exercise(root, clip, external, external_sub, sibling, duplicate_audio)
+        exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi_audio)
 
 
 if __name__ == "__main__":

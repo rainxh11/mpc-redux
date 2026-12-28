@@ -95,8 +95,16 @@ typedef struct mpc_track_controls {
     double gain, center;
 } mpc_track_controls;
 int32_t mpc_get_track_controls(mpc_track_controls* controls);
-/* Returns how many files were already present or successfully rendered. */
-size_t mpc_load_audio(uint32_t playlist_id, const wchar_t* const* paths, size_t count);
+/* One result byte per input path, in picker order. A connected file can
+   remain in the playlist even if the switcher rejected its activation. */
+enum mpc_audio_load {
+    MPC_AUDIO_FAILED = 0,
+    MPC_AUDIO_SELECTED = 1,
+    MPC_AUDIO_ALREADY_ATTACHED = 2,
+    MPC_AUDIO_NOT_SELECTED = 3,
+    MPC_AUDIO_STALE = 4
+};
+void mpc_load_audio(uint32_t playlist_id, const wchar_t* const* paths, size_t count, uint8_t* results);
 /* Enumerate enabled commands and the current source's video streams/angles.
    Plain commands have a null label. The return value is the playback rate. */
 typedef void (*mpc_playback_visitor)(void*, uint32_t, const wchar_t*, int32_t);

@@ -478,35 +478,93 @@ struct CanopyBridge {
         }
         return 1;
     }
-    static size_t load_audio(uint32_t playlistId, LPCWSTR const* paths, size_t count) {
-        auto f = frame();
-        if (!loaded(f) || f->m_bAudioOnly || f->GetPlaybackMode() != PM_FILE || !paths || !count) return 0;
-        auto& playlist = f->m_wndPlaylistBar;
-        auto item = playlist.GetCur();
-        if (!item || item->m_id != playlistId || !item->m_fi.Valid()) return 0;
-        CComQIPtr<IGraphBuilderAudio> graph = f->m_pGB.p;
-        if (!graph) return 0;
-        // Same graph, playlist and last-stream selection as OnFileLoadAudio.
-        size_t accepted = 0;
-        for (size_t i = 0; i < count; ++i) {
-            const auto path = paths[i];
-            if (!path || !*path) continue;
-            if (!playlist.CheckAudioInCurrent(path)) {
-                if (FAILED(graph->RenderAudioFile(path))) continue;
-                playlist.AddAudioToCurrent(path);
-                f->AddAudioPathsAddons(path);
-                CComQIPtr<IAMStreamSelect> streams = f->FindSwitcherFilter();
-                DWORD n = 0;
-                if (streams && SUCCEEDED(streams->Count(&n)) && n) {
-                    streams->Enable(n - 1, AMSTREAMSELECTENABLE_ENABLE);
+    static bool activate_audio(IAMStreamSelect* streams, LPCWSTR path, DWORD before) {
+        DWORD count = 0;
+        if (!streams || FAILED(streams->Count(&count)) || !count || count > INT32_MAX) return false;
+        // The switcher can reuse a disconnected pin. The last track of the
+        // new file is not necessarily the last track of the whole graph.
+        long target = -1;
+        bool unnamedTail = true;
+        CComQIPtr<ICanopyAudioTracks> origins = streams;
+        if (origins) {
+            for (long i = static_cast<long>(count) - 1; i >= 0; --i) {
+                CComHeapPtr<WCHAR> origin;
+                if (FAILED(origins->InfoWithSource(i, nullptr, nullptr, nullptr, nullptr,
+                                                   nullptr, nullptr, nullptr, &origin))) return false;
+                if (!origin || !*origin) continue;
+                if (i == static_cast<long>(count) - 1) unnamedTail = false;
+                if (CompareStringOrdinal(origin, -1, path, -1, TRUE) == CSTR_EQUAL) {
+                    target = i;
+                    break;
                 }
             }
-            ++accepted;
         }
-        f->m_pSwitcherFilter.Release();
-        f->m_pSwitcherFilter = f->FindSwitcherFilter();
+        const bool matchedSource = target >= 0;
+        if (!matchedSource) {
+            // Older switchers have no per-pin source. Use MPC-BE's append
+            // convention only if the switcher actually gained a stream.
+            if (!unnamedTail || count <= before) return false;
+            target = static_cast<long>(count) - 1;
+        }
+        if (FAILED(streams->Enable(target, AMSTREAMSELECTENABLE_ENABLE))) return false;
+        // A reconnect can reuse the ordinal during Enable. Read identity and
+        // selection together, using the same switcher lock as enumeration.
+        DWORD flags = 0;
+        if (origins) {
+            CComHeapPtr<WCHAR> actual;
+            if (FAILED(origins->InfoWithSource(target, nullptr, &flags, nullptr, nullptr,
+                                              nullptr, nullptr, nullptr, &actual))) return false;
+            if (actual && *actual) {
+                if (CompareStringOrdinal(actual, -1, path, -1, TRUE) != CSTR_EQUAL) return false;
+            } else if (matchedSource) return false;
+        } else if (FAILED(streams->Info(target, nullptr, &flags, nullptr, nullptr, nullptr, nullptr, nullptr))) {
+            return false;
+        }
+        return (flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE)) != 0;
+    }
+    static void load_audio(uint32_t playlistId, LPCWSTR const* paths, size_t count, uint8_t* results) {
+        auto f = frame();
+        if (!loaded(f) || f->m_bAudioOnly || f->GetPlaybackMode() != PM_FILE || !paths || !count) return;
+        const auto owner = f->m_pGB;
+        // Graph operations can pump messages. Check both identities after
+        // returning, before touching a playlist entry or the replacement graph.
+        const auto current = [&] {
+            if (frame() != f || !loaded(f) || f->m_pGB.p != owner.p) return false;
+            const auto item = f->m_wndPlaylistBar.GetCur();
+            return item && item->m_id == playlistId && item->m_fi.Valid();
+        };
+        const auto stale = [&] { std::fill_n(results, count, MPC_AUDIO_STALE); };
+        if (!current()) return stale();
+        CComQIPtr<IGraphBuilderAudio> graph = owner.p;
+        if (!graph) return;
+        auto& playlist = f->m_wndPlaylistBar;
+        for (size_t i = 0; i < count; ++i) {
+            if (!current()) return stale();
+            const auto path = paths[i];
+            if (!path || !*path) continue;
+            if (playlist.CheckAudioInCurrent(path)) {
+                results[i] = MPC_AUDIO_ALREADY_ATTACHED;
+                continue;
+            }
+            DWORD before = 0;
+            if (CComQIPtr<IAMStreamSelect> previous = f->FindSwitcherFilter()) {
+                if (FAILED(previous->Count(&before))) before = UINT32_MAX;
+            }
+            if (!current()) return stale();
+            const auto rendered = graph->RenderAudioFile(path);
+            if (!current()) return stale();
+            if (FAILED(rendered)) continue;
+            playlist.AddAudioToCurrent(path);
+            results[i] = MPC_AUDIO_NOT_SELECTED;
+            f->AddAudioPathsAddons(path);
+            CComPtr<IBaseFilter> filter = f->FindSwitcherFilter();
+            if (!current()) return stale();
+            f->m_pSwitcherFilter = filter;
+            CComQIPtr<IAMStreamSelect> streams = filter.p;
+            if (activate_audio(streams, path, before)) results[i] = MPC_AUDIO_SELECTED;
+            if (!current()) return stale();
+        }
         f->SetToolBarAudioButton();
-        return accepted;
     }
     static int video_framing(mpc_video_framing* out) {
         auto f = frame();
@@ -1212,11 +1270,12 @@ int32_t mpc_command(uint32_t id) { return CanopyBridge::command(id); }
 int32_t mpc_get_video_framing(mpc_video_framing* out) { return CanopyBridge::video_framing(out); }
 int32_t mpc_get_renderer_controls(mpc_renderer_controls* out) { return CanopyBridge::renderer_controls(out); }
 int32_t mpc_get_track_controls(mpc_track_controls* out) { return CanopyBridge::track_controls(out); }
-size_t mpc_load_audio(uint32_t id, LPCWSTR const* paths, size_t count) {
-    try { return CanopyBridge::load_audio(id, paths, count); }
+void mpc_load_audio(uint32_t id, LPCWSTR const* paths, size_t count, uint8_t* results) {
+    if (!results) return;
+    std::fill_n(results, count, MPC_AUDIO_FAILED);
+    try { CanopyBridge::load_audio(id, paths, count, results); }
     catch (CException* e) { e->Delete(); }
     catch (...) {}
-    return 0;
 }
 double mpc_playback_menu(void* ctx, mpc_playback_visitor visit) {
     try { return CanopyBridge::playback_menu(ctx, visit); }

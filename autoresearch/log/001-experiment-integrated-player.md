@@ -587,6 +587,12 @@ A running DirectShow test with two synthetic splitters and the production audio 
 
 The x64 build, 158 workspace tests, 166 native-feature tests, live update check, eight evaluation areas, linked settings and 6,144 accelerator comparisons passed. The VobSub rendering, subtitle style, resync and ASS, SSA and SRT round trips passed. The new empty subtitle and retry scenario in check-track-controls.py has generated fixtures only. No secondary display was present.
 
+### External audio file loading during graph changes
+
+The old loader counted a rejected switch as a success, attached two files to a replacement playlist item and chose the wrong stream when a splitter reused a pin. The bridge now checks the graph and playlist before and after rendering and activation. It resolves the final stream of each file by source, then verifies the active flag and path after the switch. GPUI distinguishes files already attached, failures to load and failures to activate. It discards stale results.
+
+The MSVC fixture reproduced all three failures before the fix. It also caught a reused ordinal during activation and passed after the readback change. The production Matroska source and audio switcher selected the second stream of a generated two-track MKA. Two same-name WAVs, a rejected splitter switch and a retry passed in DirectShow. The secondary-display script now includes duplicate MKA selection and native keyboard navigation. Only its fixture generation ran here. The current x64 build passed linked settings, icons, licenses and update checks. There were 158 workspace and 169 native-feature test passes. One additional evaluation timed out on the private torrent caption test. That test passed eight consecutive isolated runs, and all eight evaluation areas passed on rerun.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
