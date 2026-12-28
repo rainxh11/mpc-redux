@@ -151,7 +151,9 @@ struct Interaction {
 
 impl Interaction {
     fn cancel(&mut self) -> bool {
-        let consumed = self.dragging.take().is_some() || self.flyout || self.hover.is_some();
+        // A time preview has no pending user action. Clear it without
+        // swallowing the player's fullscreen Escape shortcut.
+        let consumed = self.dragging.take().is_some() || self.flyout;
         self.hover = None;
         self.flyout = false;
         self.volume_hover = false;

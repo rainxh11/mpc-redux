@@ -323,6 +323,12 @@ The initial implementation called Explorer on the GPUI thread. Two rapid-input r
 
 With the worker and taskbar controls enabled, five consecutive runs passed all 220 checks. The final linked player passed 96 synchronous mouse-down state checks. All 16 fullscreen pause and resume pairs met the one-frame limit at 60 fps with silent audio on the default presenter. Visible resume took 3.89–13.65 ms (median 9.08 ms), with sequential first and second frames in all pairs. The two-second capture observed 120 changes with no skipped numbers. Formatting, 118 workspace tests, 43 overlapping native-feature tests, native compilation, all eight evaluation areas and 740 license entries passed.
 
+### Fullscreen Escape over a seek preview
+
+One default shortcut check timed out while waiting for Escape to pause and leave fullscreen. It passed twice on repeat. Sending mouse moves over the timeline reproduced the same symptom. The rendered GPUI test demonstrated that cancelling a passive preview consumed Escape. The transport now clears the preview and passes the key to the player. An active drag still consumes Escape, and releasing the button after cancellation does not seek.
+
+The rendered test failed before the change and passed afterward. Stock MPC-BE and the rebuilt player both returned to windowed playback in the paused state on the first Escape in `scripts/check-hotkeys.py --reference .cache/baseline.exe --case hover`. Four more runs passed on the secondary display. All 118 workspace tests, 43 overlapping native-feature tests and eight evaluation areas passed.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

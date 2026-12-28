@@ -339,7 +339,7 @@ def check(folder, binary, clip, redux, case):
                 key(32)
                 wait_for(lambda: state() == (2, 1))
             print(exe.name, case, "playback completion passed")
-        if case in ("default", "custom"):
+        if case in ("default", "custom", "hover"):
             if redux and case == "default":
                 alt_enter_is_ignored()
             fullscreen()
@@ -349,9 +349,21 @@ def check(folder, binary, clip, redux, case):
                 key(13, held=True)
                 time.sleep(.3)
                 assert dimensions(ui)[0] > normal[0], "Held Enter toggled fullscreen twice"
+            if case == "hover":
+                # Hover the timeline without starting a drag. Showing a time
+                # or chapter preview must not take the first Escape.
+                width, height = dimensions(ui)
+                y = height - round(76 * USER.GetDpiForWindow(ui) / 96)
+                for dx in (0, 5, 10):
+                    USER.SendMessageW(ui, 0x200, 0, (width // 3 + dx) | (y << 16))
+                    time.sleep(.06)
+                time.sleep(.2)
             key(27)
             time.sleep(.6)
-        if case in ("taskbar", "taskbar-off"):
+        if case == "hover":
+            assert dimensions(ui) == normal and state() == (1, 1), (normal, dimensions(ui), state())
+            print(exe.name, "Escape exits fullscreen and pauses while hovering")
+        elif case in ("taskbar", "taskbar-off"):
             def thumbnail(button):
                 # Send Explorer's THBN_CLICKED to the window that actually
                 # owns the taskbar entry. Never move the desktop pointer.
@@ -515,7 +527,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, help="Also run against a stock MPC-BE 1.9.3 executable")
     parser.add_argument("--player", type=Path, default=ROOT / "target/player/MPC-REDUX.exe")
-    cases = ["default", "idle", "custom", "mouse", "taskbar", "taskbar-off",
+    cases = ["default", "idle", "custom", "hover", "mouse", "taskbar", "taskbar-off",
              "startup", "startup-fullscreen", "minimize", "continue", "tray",
              *FINISH, *MANUAL, *FOCUS]
     parser.add_argument("--case", choices=cases, action="append")

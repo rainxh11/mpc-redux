@@ -717,6 +717,23 @@ fn hover_preview_never_seeks_and_media_change_cancels_a_drag() {
     state.borrow_mut().hover = Some((500, Instant::now() - Duration::from_millis(111)));
     draw(cx);
     assert_eq!(state.borrow().preview_sent.map(|(at, _)| at), Some(500));
+    view.update(cx, |root, cx| {
+        assert!(
+            !root.overlay.cancel(),
+            "A passive preview must let Escape reach the player"
+        );
+        cx.notify();
+    });
+    assert!(state.borrow().hover.is_none());
+    draw(cx);
+    assert!(state.borrow().preview_sent.is_none());
+    cx.simulate_mouse_down(pos(524., 554.), MouseButton::Left, mods);
+    view.update(cx, |root, cx| {
+        assert!(root.overlay.cancel(), "A drag must consume Escape");
+        cx.notify();
+    });
+    cx.simulate_mouse_up(pos(700., 554.), MouseButton::Left, mods);
+    assert!(state.borrow().pending.is_none());
     cx.simulate_mouse_down(pos(524., 554.), MouseButton::Left, mods);
     assert_eq!(state.borrow().dragging, Some(Track::Time));
     view.update(cx, |root, cx| {
