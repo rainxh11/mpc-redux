@@ -15,7 +15,7 @@ PROFILE = ("; MPC-BE\n[Settings]\nKeepHistory=0\nTrayIcon=0\nUseGlobalMedia=0\n"
            "UpdaterAutoCheck=0\n[WebServer]\nEnableWebServer=0\n")
 
 
-def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None):
+def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None, video=None):
     folder = exe.parent
     settings, bindings = folder / "settings.tsv", folder / "bindings.tsv"
     for path in (settings, bindings):
@@ -37,6 +37,11 @@ def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts
         path = folder / "clock.json"
         path.unlink(missing_ok=True)
         env["MPC_REDUX_CLOCK_REPORT"] = str(path)
+    if video:
+        path = folder / "subtitle-search.json"
+        path.unlink(missing_ok=True)
+        env["MPC_REDUX_SUBTITLE_SEARCH_REPORT"] = str(path)
+        env["MPC_REDUX_SUBTITLE_VIDEO"] = str(video)
     if shortcuts:
         path = folder / "shortcuts.json"
         path.unlink(missing_ok=True)
@@ -121,6 +126,45 @@ def imported(bindings):
     assert commands[1002] == (0x6b | (12 << 16), ord("G") | (16 << 16), 11, 0), commands[1002]
     assert [cmd for cmd, row in commands.items() if row[0] == 13] == [831]
     assert all(row[0] != (13 | (16 << 16)) for row in commands.values())
+
+
+def subtitle_search(exe):
+    folder = exe.parent / "Video"
+    video = folder / "Show.mkv"
+    dedicated = folder / "Subs" / "Show"
+    absolute = exe.parent / "Captions 日本語"
+    english = folder / "English Subs"
+    french = folder / "French Subs"
+    for path in [dedicated, absolute, english, french]:
+        path.mkdir(parents=True)
+    video.touch()
+    for name in ["Show.en.srt", "Show.commentary.ass", "Show.02.mkv", "Show.02.en.srt",
+                 "Show.02.fr.ass", "Showcase.srt", "Show.en.srt.style", "Other.srt"]:
+        (english / name).touch()
+    (english / "Show.folder.srt").mkdir()
+    (french / "Show.en.srt").touch()
+    (absolute / "Show.sub").touch()
+    (absolute / "Show.idx").touch()
+    (dedicated / "Any name.vtt").touch()
+    (dedicated / "Any name.txt").touch()
+    profile = "[Settings]\nSubtitlePaths=.\\* Subs;.\\English Subs;Missing;" + str(absolute) + "\n"
+
+    def scan(settings, source=video):
+        report(exe, settings, video=source)
+        paths = json.loads((exe.parent / "subtitle-search.json").read_text(encoding="utf-8"))
+        assert len(set(map(Path, paths))) == len(paths), paths
+        return set(map(Path, paths))
+
+    expected = {english / "Show.en.srt", english / "Show.commentary.ass",
+                french / "Show.en.srt", absolute / "Show.idx", dedicated / "Any name.vtt"}
+    found = scan(profile)
+    assert found == expected, (found - expected, expected - found)
+    added = dedicated / "Новое.srt"
+    added.touch()
+    assert scan(None) == expected | {added}
+    assert scan("[Settings]\nSubtitlePaths=\n") == {added, dedicated / "Any name.vtt"}
+    assert not scan(profile, "https://example.invalid/Show.mkv")
+    print("Verified native subtitle search paths, wildcard and episode matching, paired files and rescan")
 
 
 def shortcut_edits(exe):
@@ -319,6 +363,7 @@ def main():
         clock_settings(exe)
         volume_settings(exe)
         shortcut_edits(exe)
+        subtitle_search(exe)
         settings, bindings = report(exe)
         verify_bindings(bindings)
         print(f"Verified {verify_settings(settings)} linked settings rows")

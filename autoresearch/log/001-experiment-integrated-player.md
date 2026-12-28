@@ -497,6 +497,12 @@ The Windows message-only test covered rearming, modifier and repeat suppression,
 
 The empty GPUI surface sent only the left-click action. It now queries the double-click binding for a second press. Open file, Open link and Settings consume the background press, and the loaded video still toggles immediately on mouse-down. The two Rust tests passed with default, alternate and unassigned actions, both recent-file preferences and the loading guard. The new check-hotkeys.py --case idle-double compares the two players on a secondary monitor. Only the primary display was present, so this desktop check remains pending.
 
+### Subtitle search paths in the chooser
+
+The chooser used to list only files beside the video, even when the native profile included other folders. It now snapshots the search paths on the player thread, posts the existing local results first and runs the original StringToExistDirPaths and Subtitle::GetSubFileNames on a worker. Loaded tracks replace their source rows and retain the source folder. The extra scan does not change native autoload or watch settings.
+
+The linked x64 check found Unicode absolute folders, wildcard folders and an arbitrary caption under Subs\Show. It excluded another episode's caption and a directory named like a subtitle, collapsed overlapping paths and the IDX/SUB pair, and picked up a new file after restart. It also verified an empty profile path list and rejection of a remote URL. The 142 workspace tests, 140 overlapping native tests, live updater check, eight evaluation areas, icon inventory and linked license catalog passed. The picker test now adds two same-name captions after the graph opens and checks the rendered cue and selection. This desktop test still needs a secondary display.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

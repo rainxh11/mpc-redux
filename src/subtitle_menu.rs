@@ -46,6 +46,7 @@ pub(super) fn choices(
     entries: &[Entry],
     cached: &HashMap<usize, PathBuf>,
     local: &[PathBuf],
+    search: &[PathBuf],
     archive: bool,
 ) -> Choices {
     // Keep the picker order independent of the order in which MPC opened streams.
@@ -65,25 +66,34 @@ pub(super) fn choices(
             ));
         }
     }
-    let torrent_count = files.len();
-    for path in local {
-        // A cached file discovered beside a saved video still belongs to its torrent.
-        let std::collections::hash_map::Entry::Vacant(slot) =
-            by_path.entry(media::subtitle_key(path))
-        else {
-            continue;
-        };
-        slot.insert(files.len());
-        files.push((
-            "folder",
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            String::new(),
-            Command::Sidecar(path.clone()),
-        ));
-    }
+    // First source wins when the same file is also found in a search folder.
+    let mut add_sidecars = |paths: &[PathBuf], show_folder: bool| {
+        let start = files.len();
+        for path in paths {
+            let std::collections::hash_map::Entry::Vacant(slot) =
+                by_path.entry(media::subtitle_key(path))
+            else {
+                continue;
+            };
+            slot.insert(files.len());
+            // Search results span multiple directories. Keep the full path as
+            // context even after a native provider replaces this file row.
+            let label = if show_folder {
+                path.as_os_str()
+            } else {
+                path.file_name().unwrap_or_default()
+            };
+            files.push((
+                "folder",
+                label.to_string_lossy().into_owned(),
+                String::new(),
+                Command::Sidecar(path.clone()),
+            ));
+        }
+        start
+    };
+    let local_start = add_sidecars(local, false);
+    let search_start = add_sidecars(search, true);
 
     let mut menu = Choices::default();
     let mut embedded = Vec::new();
@@ -111,7 +121,10 @@ pub(super) fn choices(
         }
     }
     for (index, file) in files.into_iter().enumerate() {
-        if index == torrent_count {
+        if index == search_start {
+            menu.headings
+                .push((menu.rows.len(), "Subtitle search paths"));
+        } else if index == local_start {
             menu.headings.push((
                 menu.rows.len(),
                 if archive {
@@ -175,7 +188,7 @@ mod tests {
             track(-1, "Off", None),
         ];
         let local = ["movies/first.srt", "movies/Film.mks", "movies/last.ass"].map(PathBuf::from);
-        let menu = choices(&tracks, &[], &HashMap::new(), &local, false);
+        let menu = choices(&tracks, &[], &HashMap::new(), &local, &[], false);
         assert_eq!(
             menu.headings,
             [
@@ -224,7 +237,7 @@ mod tests {
             PathBuf::from("movie.en.srt"),
             PathBuf::from("private-cache/subtitle.srt"),
         ];
-        let menu = choices(&tracks, &entries, &cached, &local, false);
+        let menu = choices(&tracks, &entries, &cached, &local, &[], false);
         assert_eq!(
             menu.headings,
             [
@@ -247,8 +260,71 @@ mod tests {
         assert_eq!(menu.rows[2].1, "English");
         assert_eq!(menu.rows[2].2, "two/movie.en.srt");
         assert!(matches!(menu.rows[3].3, Command::Sidecar(_)));
-        let unloaded = choices(&[], &entries, &cached, &[], false);
+        let unloaded = choices(&[], &entries, &cached, &[], &[], false);
         assert!(matches!(unloaded.rows[1].3, Command::TorrentSub(9)));
+    }
+
+    #[test]
+    fn search_results_keep_directory_context_when_streams_replace_files() {
+        let search = ["one/subs/Film.idx", "two/subs/Film.idx"].map(PathBuf::from);
+        let files = choices(&[], &[], &HashMap::new(), &[], &search, false);
+        assert_eq!(files.headings, [(0, "Subtitle search paths")]);
+        assert_eq!(files.rows.len(), search.len());
+        for (row, path) in files.rows.iter().zip(&search) {
+            assert_eq!(row.1, path.to_string_lossy());
+            assert!(row.3 == Command::Sidecar(path.clone()));
+        }
+        let tracks = [
+            track(9, "External  ·  English", Some("TWO/subs/film.idx")),
+            track(41, "External  ·  Commentary", Some("two/subs/Film.idx")),
+            track(2, "External  ·  English", Some("one/subs/Film.idx")),
+        ];
+        let menu = choices(&tracks, &[], &HashMap::new(), &[], &search, false);
+        assert_eq!(menu.headings, files.headings);
+        assert_eq!(menu.rows.len(), 3);
+        assert_eq!(menu.selected, Some(2));
+        for (row, (track, source)) in menu.rows.iter().zip([(2, 0), (0, 1), (1, 1)]) {
+            let native = &tracks[track];
+            assert_eq!(row.2, search[source].to_string_lossy());
+            assert!(row.3 == Command::Track(TrackKind::Subtitle, native.id, native.path.clone()));
+        }
+    }
+
+    #[test]
+    fn search_skips_cached_local_and_repeated_paths_without_empty_headings() {
+        let entries = [entry(3, "torrent/Film.srt")];
+        let cached = HashMap::from([(3, PathBuf::from("cache/Film.srt"))]);
+        let local = [PathBuf::from("movie/Film.srt")];
+        let search = [
+            "CACHE/film.srt",
+            "movie/FILM.SRT",
+            "other/Film.srt",
+            "Other/film.srt",
+        ]
+        .map(PathBuf::from);
+        let menu = choices(&[], &entries, &cached, &local, &search, false);
+        assert_eq!(
+            menu.headings,
+            [
+                (0, "From this torrent"),
+                (1, "In the video folder"),
+                (2, "Subtitle search paths"),
+            ]
+        );
+        assert_eq!(menu.rows.len(), 3);
+        assert!(matches!(menu.rows[0].3, Command::TorrentSub(3)));
+        assert_eq!(menu.rows[1].1, "Film.srt");
+        assert!(menu.rows[2].3 == Command::Sidecar(search[2].clone()));
+        let duplicates = choices(&[], &entries, &cached, &local, &search[..2], false);
+        assert_eq!(duplicates.headings, &menu.headings[..2]);
+        assert_eq!(duplicates.rows.len(), 2);
+        let archive = choices(&[], &entries, &cached, &local, &search, true);
+        assert_eq!(
+            archive.headings,
+            [(0, "Beside the archive"), (1, "Subtitle search paths")]
+        );
+        assert_eq!(archive.rows.len(), 3);
+        assert!(archive.rows[1].3 == Command::Sidecar(search[0].clone()));
     }
 
     #[test]
@@ -265,6 +341,7 @@ mod tests {
             &entries,
             &cached,
             &[PathBuf::from("Film.idx")],
+            &[],
             true,
         );
         assert_eq!(

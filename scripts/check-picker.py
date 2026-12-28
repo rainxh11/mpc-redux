@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-from smoke import ROOT, USER, check_display, display_settings, wait_for, windows
+from smoke import ROOT, USER, buttons as choices, dimensions, check_display, display_settings, wait_for, windows
 
 USER.GetDlgCtrlID.argtypes = [win.HWND]
 USER.GetDlgCtrlID.restype = ctypes.c_int
@@ -51,8 +51,10 @@ def main():
         (app / "MPC-REDUX.ini").write_text(
             f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}"
             f"SnapShotPath={app}\\\nSnapShotExt=.png\nSnapShotSubtitles=1\nShowOSD=0\n"
+            f"SubtitlePaths={subs}\n"
             "EnableSubtitles=1\nKeepHistory=0\n[Video]\nVideoRenderer=5\n"
             '[Commands2]\nCommandMod0=809 3 7b "" 5 0 0 0\n'
+            'CommandMod2=1001 3 79 "" 5 0 0 0\n'
             'CommandMod1=956 3 7a "" 5 0 0 0\n', encoding="utf-16")
         env = dict(os.environ, TEMP=str(root), TMP=str(root), LOCALAPPDATA=str(root))
         proc = subprocess.Popen([str(exe), "/new", str(media)], cwd=app, env=env)
@@ -142,6 +144,36 @@ def main():
             USER.PostMessageW(frame, 0x111, 888, 0)
             time.sleep(.5)
             assert snapshot("playlist") == loaded, "Opening multiple videos lost the explicit LRC caption"
+
+            # Add matching captions after graph creation to exclude native autoload.
+            # Both filenames have to remain visible with their own source context.
+            dedicated = media_dir / "Subs" / media.stem
+            dedicated.mkdir(parents=True)
+            first, other = subs / "blank.en.srt", dedicated / "blank.en.srt"
+            first.write_text(sub.read_text(encoding="utf-8-sig").replace("Custom picker", "Search path"),
+                             encoding="utf-8-sig")
+            shutil.copyfile(sub, other)
+            key(0x79)
+            def found():
+                rows = {b["name"]: b for b in choices(ui)}
+                if str(first) in rows and str(other) in rows:
+                    return rows[str(first)]
+            row = wait_for(found)
+            check_display(ui, frame)
+            width, height = dimensions(ui)
+            point = int(width * row["x"]) | (int(height * row["y"]) << 16)
+            for msg in (0x200, 0x201, 0x202):
+                USER.PostMessageW(ui, msg, int(msg == 0x201), point)
+                time.sleep(.1)
+            time.sleep(.6)
+            assert snapshot("search") not in (before, loaded), "Search result did not render its own cue"
+            key(0x79)
+            def selected():
+                rows = choices(ui)
+                return any(b["selected"] and b["name"].endswith(" · " + str(first)) for b in rows)
+            wait_for(selected)
+            key(0x1b)
+            print("Late subtitle search results kept their folder, rendered and stayed selected")
             USER.PostMessageW(ui, 0x10, 0, 0)
             assert proc.wait(15) == 0
             print("The first playlist item rendered the LRC text identically to the SRT")

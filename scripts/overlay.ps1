@@ -452,6 +452,10 @@ $main = $main -replace 'if \(s.bKeepHistory\) \{(\s*// read file position from h
 $main = $main -replace '(void CMainFrame::SaveHistory\(\)\s*\{)', '$1 if (CanopyLibrary::private_url(m_SessionInfo.Path)) return;'
 # Preserve the selected item when MediaInfo is requested from the backing playlist.
 $playlist = [IO.File]::ReadAllText("$original/PlayerPlaylistBar.cpp")
+$loadFiles = 'void CPlaylistItem::AutoLoadFiles()'
+if (!$playlist.Contains($loadFiles)) { throw 'Subtitle search insertion point missing' }
+Write-OverlayFile 'subtitle_search.inc' ([IO.File]::ReadAllText("$root/native/subtitle_search.inc"))
+$playlist = $playlist.Replace($loadFiles, '#include "subtitle_search.inc"' + [Environment]::NewLine + $loadFiles)
 $playlist = $playlist.Replace('CString sCurrentPath;', 'CString sCurrentPath; UINT canopyItem = 0;')
 $playlist = $playlist.Replace('sCurrentPath = pli.m_fi.GetPath();','sCurrentPath = pli.m_fi.GetPath(); canopyItem = pli.m_id;')
 $playlist = $playlist -replace '(?s)case M_MEDIAINFO:\s*\{.*?\}\s*break;', 'case M_MEDIAINFO: { extern BOOL canopy_queue(UINT); if (canopyItem < 0x40000000) canopy_queue(0x40000000 | canopyItem); } break;'

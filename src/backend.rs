@@ -5,6 +5,8 @@ mod catalog;
 mod cues;
 #[path = "playlist_delete.rs"]
 mod playlist_delete;
+#[path = "subtitle_search.rs"]
+mod subtitle_search;
 pub use playlist_delete::Deletion;
 #[path = "taskbar.rs"]
 mod taskbar;
@@ -859,6 +861,14 @@ impl Backend {
             return 1;
         }
         let backend = Self::from_window(frame);
+        if let Some(path) = std::env::var_os("MPC_REDUX_SUBTITLE_SEARCH_REPORT")
+            && backend
+                .subtitle_search()
+                .report(std::path::Path::new(&path))
+                .is_err()
+        {
+            return 1;
+        }
         if let Some(path) = std::env::var_os("MPC_REDUX_SHORTCUT_REPORT")
             && backend
                 .shortcut_report(std::path::Path::new(&path))

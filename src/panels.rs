@@ -1089,6 +1089,7 @@ impl Player {
                     &self.entries,
                     &self.session.torrent_subtitles,
                     &self.local,
+                    &self.picker.search,
                     archive,
                 );
                 rows = choices.rows;
@@ -1288,7 +1289,10 @@ impl Player {
                 matches!(cmd, Command::Track(TrackKind::Subtitle, ..)) && !info.is_empty();
             let (name, folder) = if subtitle_source {
                 (label.as_str(), Some(info.as_str()))
-            } else if matches!(cmd, Command::Video(_) | Command::TorrentSub(_)) {
+            } else if matches!(
+                cmd,
+                Command::Video(_) | Command::TorrentSub(_) | Command::Sidecar(_)
+            ) {
                 label
                     .rsplit_once(['/', '\\'])
                     .map(|(dir, file)| (file, Some(dir)))

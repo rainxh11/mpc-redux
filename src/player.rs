@@ -695,6 +695,7 @@ impl Player {
         self.chapters.clear();
         self.tracks.clear();
         self.local.clear();
+        self.picker = Default::default();
         self.display_title.clone_from(&title);
         self.media_title.clear();
         self.title = title;
@@ -1041,6 +1042,7 @@ impl Player {
                     self.reset_opening();
                 }
                 self.local.clear();
+                self.picker = Default::default();
                 self.tracks.clear();
             }
             if self.panel == Panel::Playlist {

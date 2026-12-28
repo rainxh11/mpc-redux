@@ -7,6 +7,7 @@ pub(super) struct Picker {
     next_read: Option<Instant>,
     folder: Option<PathBuf>,
     scan: Option<Task<()>>,
+    pub(super) search: Vec<PathBuf>,
 }
 
 impl Panel {
@@ -59,7 +60,11 @@ fn same_track(before: &[prefs::Track], now: &[prefs::Track], kind: TrackKind, id
 impl Player {
     pub(super) fn valid_sidecar(&self, path: &Path) -> bool {
         self.panel == Panel::Captions
-            && self.local.iter().any(|p| p == path)
+            && self
+                .local
+                .iter()
+                .chain(&self.picker.search)
+                .any(|p| p == path)
             && self.picker.folder.as_deref()
                 == local_source(&self.source, self.saved.as_deref(), self.selected.is_some())
             && (self
@@ -108,21 +113,45 @@ impl Player {
             if changed || self.picker.folder.as_deref() != file {
                 self.picker.scan = None;
                 self.local.clear();
+                self.picker.search.clear();
                 self.picker.folder = file.map(Path::to_owned);
                 dirty = true;
                 if let Some(path) = self.picker.folder.clone() {
+                    let profile = self.services.engine.subtitle_search();
                     let request = path.clone();
                     let scan = cx
                         .background_executor()
                         .spawn(async move { media::subtitles_for(&request) });
                     self.picker.scan = Some(cx.spawn(async move |weak, cx| {
-                        let files = scan.await;
-                        let _ = weak.update(cx, |this, cx| {
-                            if this.panel == Panel::Captions
+                        // Publish neighbors immediately. A configured folder may be
+                        // a slow network share or a wildcard matching many directories.
+                        let current = |this: &Player| {
+                            this.panel == Panel::Captions
                                 && this.picker.graph == graph
                                 && this.picker.folder.as_ref() == Some(&path)
-                            {
+                        };
+                        let files = scan.await;
+                        if !weak
+                            .update(cx, |this, cx| {
+                                if !current(this) {
+                                    return false;
+                                }
                                 this.local = files;
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false)
+                        {
+                            return;
+                        }
+                        let request = path.clone();
+                        let found = cx
+                            .background_executor()
+                            .spawn(async move { profile.find(&request) })
+                            .await;
+                        let _ = weak.update(cx, |this, cx| {
+                            if current(this) {
+                                this.picker.search = found;
                                 this.picker.scan = None;
                                 cx.notify();
                             }
