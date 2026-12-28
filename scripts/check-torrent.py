@@ -539,15 +539,30 @@ def main():
                 USER.PostMessageW(ui, 0x100, code, 1)
                 USER.PostMessageW(ui, 0x101, code, 0xc0000001)
 
-            def choose_caption(loaded=False):
+            def caption_rows(loaded=False, selected=None):
                 key(0x7b)
                 time.sleep(.7)
                 rows = buttons(ui)
                 names = [b["name"] for b in rows]
+                source = "subtitles/movie.en.hi.LRC"
+                alternate = "alternate/movie.en.hi.LRC"
+                assert len([name for name in names if name.startswith(alternate + " · ")]) == 1, names
+                assert all("mpc-stream-" not in name and "caption-" not in name for name in names), names
                 if loaded:
+                    matches = [b for b in rows if b["name"].endswith(" · " + source)]
+                    assert len(matches) == 1, ("Loaded torrent subtitle name", names)
                     title = "movie.en.hi.LRC [English] [hearing impaired]  ·  subtitles"
-                    assert names.count(title) == 1, ("Loaded torrent subtitle name", names)
-                row, = [b for b in rows if b["name"].startswith("subtitles/movie.en.hi.LRC · ")]
+                    assert matches[0]["name"] == f"{title} · {source}", names
+                    assert not any(name.startswith(source + " · ") for name in names), names
+                    if selected is not None:
+                        assert matches[0]["selected"] is selected, matches
+                else:
+                    matches = [b for b in rows if b["name"].startswith(source + " · ")]
+                    assert len(matches) == 1, names
+                return matches[0]
+
+            def choose_caption(loaded=False, selected=None):
+                row = caption_rows(loaded, selected)
                 width, height = dimensions(ui)
                 scale = USER.GetDpiForWindow(ui) / 96
                 click((row["x"] - .5) * width / scale, (row["y"] - .5) * height / scale)
@@ -566,15 +581,19 @@ def main():
             time.sleep(1)
             loaded = snapshot(app, ui, "loaded")
             assert loaded != before, "Torrent subtitle did not change the frame"
+            caption_rows(loaded=True, selected=True)
+            key(0x1b)  # Dismiss chooser before toggling subtitles.
             key(0x7a)
             time.sleep(.5)
             assert snapshot(app, ui, "off") == before, "Disabling subtitles did not restore the original frame"
             cached = list(root.glob("mpc-stream-*/caption-*/subtitle.lrc"))
             assert len(cached) == 1, cached
-            choose_caption(loaded=True)
+            choose_caption(loaded=True, selected=False)
             time.sleep(.8)
             assert snapshot(app, ui, "reselected") == loaded, "Reselecting the torrent caption changed its pixels"
             assert list(root.glob("mpc-stream-*/caption-*/subtitle.lrc")) == cached
+            caption_rows(loaded=True, selected=True)
+            key(0x1b)
             assert tracker.announces and seed.requests
             print("Local torrent: downloaded the LRC on demand and reused the same file and pixels")
 

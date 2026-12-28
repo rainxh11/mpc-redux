@@ -119,6 +119,22 @@ pub(crate) fn is_subtitle(path: &Path) -> bool {
         .is_some_and(mpc_stream::is_subtitle_extension)
 }
 
+/// Compare MPC-BE's provider paths with the directory and torrent listings.
+/// Do not open files or resolve junctions on the GPUI thread (especially UNC).
+pub(crate) fn subtitle_key(path: &Path) -> String {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let key = absolute.to_string_lossy().replace('/', "\\").to_lowercase();
+    if let Some(tail) = key.strip_prefix(r"\\?\unc\") {
+        format!(r"\\{tail}")
+    } else if let Some(tail) = key.strip_prefix(r"\\?\")
+        && tail.as_bytes().get(1) == Some(&b':')
+    {
+        tail.to_owned()
+    } else {
+        key
+    }
+}
+
 pub fn subtitle_path(path: &Path) -> PathBuf {
     if path
         .extension()
@@ -226,6 +242,25 @@ pub fn fractions(spans: &[mpc_stream::Span], size: u64) -> Vec<(f64, f64)> {
 #[cfg(test)]
 mod subtitles {
     use super::*;
+    #[test]
+    fn subtitle_origins_match_windows_paths_without_combining_sibling_folders() {
+        let key = |p: &str| subtitle_key(Path::new(p));
+        assert_eq!(key("Subs/Épisode.en.SRT"), key("./subs/épisode.en.srt"));
+        assert_ne!(key("one/movie.srt"), key("two/movie.srt"));
+        assert_ne!(key("one/movie.srt"), key("one/movie.ass"));
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                key(r"\\?\D:\Subtitles\movie.srt"),
+                key("d:/subtitles/Movie.SRT")
+            );
+            assert_eq!(
+                key(r"\\?\UNC\server\share\file.srt"),
+                key(r"\\server\share\FILE.SRT")
+            );
+        }
+    }
+
     #[test]
     fn paste_keeps_links_and_prefers_explorer_files() {
         use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths};

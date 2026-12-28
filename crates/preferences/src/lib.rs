@@ -231,6 +231,9 @@ pub struct Track {
     pub id: i32,
     pub label: String,
     pub selected: bool,
+    /// The registered external file, if the renderer can identify it.
+    /// This can be an internal torrent cache path. Never display it as a track name.
+    pub path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

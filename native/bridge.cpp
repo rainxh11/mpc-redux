@@ -19,7 +19,7 @@ extern "C" int canopy_submit_thumbnail(HWND, int, UINT, UINT, const BYTE*, int, 
 
 // CMainFrame grants this adapter friendship in the build overlay.
 struct CanopyBridge {
-    struct Track { CString name; bool external; bool selected; };
+    struct Track { CString name; bool external; bool selected; CString path; };
     static CMainFrame* frame() {
         CWnd* wnd = AfxGetMainWnd();
         return wnd && ::IsWindow(wnd->GetSafeHwnd()) ? DYNAMIC_DOWNCAST(CMainFrame, wnd) : nullptr;
@@ -219,12 +219,14 @@ struct CanopyBridge {
             if (!stream) continue;
             // The overlay registers auto-loaded and manually loaded files,
             // including each provider created when loading an MKS file.
-            const bool external = f->canopySubtitlePaths.count(stream) != 0;
+            const auto origin = f->canopySubtitlePaths.find(stream);
+            const bool external = origin != f->canopySubtitlePaths.end();
+            const CString path = external ? origin->second : CString();
             const int count = stream->GetStreamCount();
             for (int i = 0; i < count; ++i) {
                 WCHAR* name = nullptr;
                 stream->GetStreamInfo(i, &name, nullptr);
-                tracks.push_back({name ? name : L"", external, false});
+                tracks.push_back({name ? name : L"", external, false, path});
                 CoTaskMemFree(name);
             }
         }
@@ -757,7 +759,8 @@ struct CanopyBridge {
         if (tracks.size() > static_cast<size_t>((std::numeric_limits<int32_t>::max)())) return 0;
         for (size_t i = 0; i < tracks.size(); ++i) {
             const auto& track = tracks[i];
-            visit(context, static_cast<int32_t>(i), track.name.GetString(), track.selected, track.external);
+            visit(context, static_cast<int32_t>(i), track.name.GetString(), track.selected, track.external,
+                  track.path.GetString());
         }
         return 1;
     }

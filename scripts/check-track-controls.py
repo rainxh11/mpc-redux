@@ -52,6 +52,8 @@ def fixture(root):
     external = external_dir / "distinct external audio.wav"
     external_sub = external_dir / "unmatched external caption.srt"
     external_sub.write_text("1\n00:00:00,000 --> 00:00:58,000\nExternal caption\n", encoding="utf-8")
+    sibling = root / "unmatched sibling caption.srt"
+    sibling.write_text("1\n00:00:00,000 --> 00:00:58,000\nSibling caption\n", encoding="utf-8")
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
                     "anullsrc=r=48000:cl=stereo:d=180", "-c:a", "pcm_s16le",
                     "-metadata", "title=Distinct external audio", str(external)], check=True)
@@ -59,10 +61,10 @@ def fixture(root):
         ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,channels",
          "-of", "json", str(external)], encoding="utf-8"))["streams"]
     assert len(external_streams) == 1 and external_streams[0] == {"codec_type": "audio", "channels": 2}, external_streams
-    return clip, external, external_sub
+    return clip, external, external_sub, sibling
 
 
-def exercise(root, clip, external, external_sub):
+def exercise(root, clip, external, external_sub, sibling):
     app = root / "app"
     app.mkdir()
     exe = app / "MPC-REDUX.exe"
@@ -342,6 +344,34 @@ def exercise(root, clip, external, external_sub):
         selected(external_name, True)
         assert [r["name"] for r in rows() if r["name"] in subtitle_names] == subtitle_names
         print("Open Audio and CC choosers refreshed after native stream changes and external subtitle load")
+
+        # An unrelated sibling is listed as a file until loaded, then as one
+        # native track with its source filename; selecting it again must not
+        # attach another copy of the same subtitle stream.
+        candidates = [r for r in rows() if sibling.name in r["name"]]
+        assert len(candidates) == 1 and candidates[0]["name"] == str(sibling), candidates
+        click(str(sibling))
+        command(1001)
+        def sibling_track():
+            candidates = [r for r in rows() if sibling.name in r["name"]]
+            if len(candidates) != 1:
+                return None
+            item = candidates[0]
+            name = item["name"]
+            native = name.removesuffix(" · " + sibling.name)
+            if (name == sibling.name or (name.endswith(" · " + sibling.name) and native)) and item["selected"] is True:
+                return item
+            return None
+        sibling_name = wait_for(sibling_track, 15)["name"]
+        original_tracks = [r["name"] for r in rows() if isinstance(r["selected"], bool)]
+        command(956)
+        selected("Off", True)
+        selected(sibling_name, False)
+        click(sibling_name)
+        command(1001)
+        wait_for(sibling_track, 15)
+        assert [r["name"] for r in rows() if isinstance(r["selected"], bool)] == original_tracks
+        print("Local sibling was selected as one existing track on reload and reselect")
         click("Subtitle controls")
         toggled("Enable subtitles", True)
         toggled("Forced subtitles only", False)
@@ -391,11 +421,11 @@ def main():
         secondary_display()  # Fail before creating or launching any player.
     with tempfile.TemporaryDirectory(prefix="redux-track-controls-") as temp:
         root = Path(temp)
-        clip, external, external_sub = fixture(root)
+        clip, external, external_sub, sibling = fixture(root)
         if args.fixture_only:
-            print("Fixture has video, two titled embedded subtitle and audio tracks, and external SRT and silent WAV")
+            print("Fixture has video, titled embedded tracks, two external SRTs and a silent WAV")
             return
-        exercise(root, clip, external, external_sub)
+        exercise(root, clip, external, external_sub, sibling)
 
 
 if __name__ == "__main__":

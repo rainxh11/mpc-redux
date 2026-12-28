@@ -455,6 +455,12 @@ MPC-BE's status bar distinguishes elapsed time, remaining time and millisecond p
 
 The x64 player loaded all four clock combinations twice in isolated profiles. The probe opened and closed a native subtitle timing session, toggled each option, restored the original values and verified the saved INI including the opposite OSD setting. Headless GPUI tests covered pressing and releasing over the clock and video, Space and Enter, millisecond boundaries and transfer text in narrow windows. The 134 workspace tests, 115 overlapping native tests, live updater and eight evaluation areas passed. The linked catalog contains 1,269 rows. The silent fixture for `scripts/check-clock.py` passed inspection. Only the primary monitor was connected, so the interactive playback comparison still needs the secondary display.
 
+### Subtitle file identity in the chooser
+
+The native collector now returns the registered source path for each stream in an external subtitle file. GPUI keeps loaded streams with their local file or torrent entry, numbers repeated names and checks the source again before applying a selection. Providers that report an external track without a reliable path, including DirectVobSub, keep their own rows under External tracks.
+
+The native collector fixture covered multiple streams per file. Two private rqbit sessions exercised seeking, paired VobSub files and switching between identically named translations in separate folders. One run timed out during the native build. Seven consecutive reruns passed, and the test now identifies the request on timeout. All 135 workspace tests, 120 overlapping native tests, the live updater and eight evaluation areas passed. The linked player exposed 1,269 settings and 192 default assignments. The fixture for `scripts/check-track-controls.py` passed. Only the primary display was connected, so the interactive checks in that script and `scripts/check-torrent.py` still need a secondary display.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

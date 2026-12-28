@@ -208,10 +208,11 @@ impl SubtitleRows {
         name: *const u16,
         selected: i32,
         external: i32,
+        path: *const u16,
     ) {
         // SAFETY: the caller passes a live SubtitleRows for the collection.
-        // The native string is borrowed only for the duration of this visit.
-        let (this, name) = unsafe { (&mut *ctx.cast::<Self>(), label(name)) };
+        // Both native strings are borrowed only for the duration of this visit.
+        let (this, name, path) = unsafe { (&mut *ctx.cast::<Self>(), label(name), label(path)) };
         let source = if external != 0 {
             "External"
         } else {
@@ -227,6 +228,7 @@ impl SubtitleRows {
             id,
             label: format!("{source}  ·  {name}"),
             selected: selected != 0,
+            path: (external != 0 && !path.is_empty()).then(|| path.into()),
         });
     }
 
@@ -234,12 +236,26 @@ impl SubtitleRows {
         if !complete {
             self.0.clear();
         }
+        // Native stream names are often just a language. Qualify repeated
+        // names within each group, keeping the actual selector ordinal.
+        let mut names = HashMap::new();
+        for row in &self.0 {
+            *names.entry(row.label.trim().to_lowercase()).or_insert(0) += 1;
+        }
+        for row in &mut self.0 {
+            if names[&row.label.trim().to_lowercase()] > 1
+                && let Some((source, name)) = row.label.split_once("  ·  ")
+            {
+                row.label = format!("{source}  ·  Track {} · {name}", row.id.saturating_add(1));
+            }
+        }
         let off = !self.0.iter().any(|row| row.selected);
         self.0.push(Track {
             kind: TrackKind::Subtitle,
             id: -1,
             label: "Off".into(),
             selected: off,
+            path: None,
         });
         self.0
     }
@@ -355,7 +371,7 @@ mod playback_bridge_tests {
         {
             let name = wide(label);
             unsafe {
-                SubtitleRows::visit(context, id, name.as_ptr(), selected, external);
+                SubtitleRows::visit(context, id, name.as_ptr(), selected, external, ptr::null());
             }
         }
         let rows = rows.finish(true);
@@ -374,6 +390,46 @@ mod playback_bridge_tests {
     }
 
     #[test]
+    fn duplicate_track_names_keep_native_ordinals_and_private_file_origins() {
+        use super::{SubtitleRows, wide};
+        let mut rows = SubtitleRows::default();
+        for (id, origin) in [
+            (0, ""),
+            (1, ""),
+            (2, "one/subtitle.srt"),
+            (3, "two/subtitle.srt"),
+        ] {
+            let name = wide(if id == 1 { "english" } else { "English" });
+            let path = wide(origin);
+            unsafe {
+                SubtitleRows::visit(
+                    ptr::from_mut(&mut rows).cast(),
+                    id,
+                    name.as_ptr(),
+                    i32::from(id == 3),
+                    i32::from(!origin.is_empty()),
+                    path.as_ptr(),
+                );
+            }
+        }
+        let tracks = rows.finish(true);
+        assert_eq!(tracks[0].label, "Embedded  ·  Track 1 · English");
+        assert_eq!(tracks[1].label, "Embedded  ·  Track 2 · english");
+        assert_eq!(tracks[2].label, "External  ·  Track 3 · English");
+        assert_eq!(tracks[3].label, "External  ·  Track 4 · English");
+        assert_eq!(
+            tracks[2].path.as_deref(),
+            Some(std::path::Path::new("one/subtitle.srt"))
+        );
+        assert_eq!(
+            tracks[3].path.as_deref(),
+            Some(std::path::Path::new("two/subtitle.srt"))
+        );
+        assert!(tracks[3].selected && !tracks[4].selected);
+        assert!(tracks[0].path.is_none() && tracks[4].path.is_none());
+    }
+
+    #[test]
     fn hidden_and_incomplete_subtitle_lists_do_not_claim_an_active_track() {
         use super::SubtitleRows;
         for complete in [false, true] {
@@ -385,6 +441,7 @@ mod playback_bridge_tests {
                     ptr::null(),
                     i32::from(!complete),
                     0,
+                    ptr::null(),
                 );
             }
             let rows = rows.finish(complete);
@@ -597,7 +654,7 @@ unsafe extern "C" {
     fn mpc_select_audio_track(i: i32) -> i32;
     fn mpc_subtitle_tracks(
         context: *mut c_void,
-        visit: unsafe extern "C" fn(*mut c_void, i32, *const u16, i32, i32),
+        visit: unsafe extern "C" fn(*mut c_void, i32, *const u16, i32, i32, *const u16),
     ) -> i32;
     fn mpc_audio_track_count() -> i32;
     fn mpc_audio_track(i: i32, b: *mut u16, n: usize, on: *mut i32) -> i32;
@@ -1192,6 +1249,7 @@ impl Backend {
                         name
                     },
                     selected: on != 0,
+                    path: None,
                 })
             }
         }

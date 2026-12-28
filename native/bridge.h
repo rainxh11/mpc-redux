@@ -117,7 +117,7 @@ int32_t mpc_chapter(int32_t index, int64_t *position_ms, wchar_t *name, size_t c
 int32_t mpc_audio_track_count(void);
 int32_t mpc_audio_track(int32_t index, wchar_t *name, size_t capacity, int32_t *selected);
 int32_t mpc_select_audio_track(int32_t index);
-typedef void (*mpc_subtitle_visitor)(void*, int32_t id, const wchar_t* name, int32_t selected, int32_t external);
+typedef void (*mpc_subtitle_visitor)(void*, int32_t id, const wchar_t* name, int32_t selected, int32_t external, const wchar_t* path);
 int32_t mpc_subtitle_tracks(void *context, mpc_subtitle_visitor visitor);
 int32_t mpc_select_subtitle_track(int32_t index);
 int32_t mpc_subtitle_off(void);

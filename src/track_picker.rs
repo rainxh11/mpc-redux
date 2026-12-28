@@ -53,7 +53,7 @@ fn same_track(before: &[prefs::Track], now: &[prefs::Track], kind: TrackKind, id
     let (Some(old), Some(new)) = (before.iter().find(matches), now.iter().find(matches)) else {
         return false;
     };
-    old.label == new.label
+    old.label == new.label && old.path == new.path
 }
 
 impl Player {
@@ -68,10 +68,14 @@ impl Player {
                 || (!self.picker.has_graph() && self.session.opening != Opening::Idle))
     }
 
-    pub(super) fn valid_track_choice(&self, kind: TrackKind, id: i32) -> bool {
+    pub(super) fn valid_track_choice(&self, kind: TrackKind, id: i32, path: Option<&Path>) -> bool {
         let engine = &self.services.engine;
         self.panel.track_kind() == Some(kind)
             && self.picker.matches(&self.session, &engine.state())
+            && self
+                .tracks
+                .iter()
+                .any(|t| t.kind == kind && t.id == id && t.path.as_deref() == path)
             && same_track(&self.tracks, &engine.tracks(kind), kind, id)
     }
 
@@ -194,6 +198,7 @@ mod tests {
             id: 2,
             label: "Embedded  ·  English".to_string(),
             selected: true,
+            path: None,
         }];
         let mut after = before.clone();
         after[0].selected = false;
@@ -202,5 +207,9 @@ mod tests {
         assert!(!same_track(&before, &[], kind, 2));
         after[0].label = "External  ·  English".to_string();
         assert!(!same_track(&before, &after, kind, 2));
+        let mut first = after.clone();
+        first[0].path = Some("one/english.srt".into());
+        after[0].path = Some("two/english.srt".into());
+        assert!(!same_track(&first, &after, kind, 2));
     }
 }

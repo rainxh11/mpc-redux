@@ -1131,9 +1131,24 @@ mod torrent {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn private_multifile_subtitles_download_during_playback() -> anyhow::Result<()> {
+        use anyhow::Context;
         let seed_dir = tempfile::tempdir()?;
         let root = seed_dir.path().join("fixture");
         tokio::fs::create_dir_all(root.join("captions")).await?;
+        tokio::fs::create_dir_all(root.join("alternate")).await?;
+        let translations = [
+            (
+                "captions/movie.en.srt",
+                "1\n00:00:00,000 --> 00:00:01,000\nOriginal\n",
+            ),
+            (
+                "alternate/movie.en.srt",
+                "1\n00:00:00,000 --> 00:00:01,000\nAlternate\n",
+            ),
+        ];
+        for (name, contents) in translations {
+            tokio::fs::write(root.join(name), contents).await?;
+        }
         let movie = vec![42u8; 500_000];
         let idx = b"# VobSub index file\n";
         let sub = vec![73u8; 100_000];
@@ -1269,7 +1284,8 @@ mod torrent {
                 }
             }
         })
-        .await?;
+        .await
+        .context("waiting for the initial video header")?;
         active.subtitle(subtitle, &events).await?;
         let response = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
@@ -1282,7 +1298,8 @@ mod torrent {
                 }
             }
         })
-        .await??;
+        .await
+        .context("waiting for both files in the VobSub pair")??;
         assert_eq!(tokio::fs::read(&response).await?, idx);
         assert_eq!(tokio::fs::read(response.with_extension("sub")).await?, sub);
         let again = Events {
@@ -1293,6 +1310,53 @@ mod torrent {
         assert!(rx.try_iter().any(|(_, revision, event)| {
             matches!(revision, Some(Revision::Subtitle(1))) && matches!(event, Event::SubtitleReady { id, path } if id == subtitle && path == response)
         }), "a complete pair should be reselected under its original path");
+        // Both SRT files have the same leaf and cache filename. Their entry IDs
+        // must still identify separate providers, including after a reselect.
+        let mut paths = Vec::new();
+        for (i, (name, expected)) in translations
+            .into_iter()
+            .chain([translations[0]])
+            .enumerate()
+        {
+            let id = active
+                .entries
+                .iter()
+                .find(|e| e.name.ends_with(name))
+                .unwrap()
+                .id;
+            let revision = i as u64 + 2;
+            active
+                .subtitle(
+                    id,
+                    &Events {
+                        subtitle_revision: revision,
+                        ..events.clone()
+                    },
+                )
+                .await?;
+            let path = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    match rx.try_recv() {
+                        Ok((
+                            _,
+                            Some(Revision::Subtitle(r)),
+                            Event::SubtitleReady { id: actual, path },
+                        )) => {
+                            assert_eq!((r, actual), (revision, id));
+                            break path;
+                        }
+                        Ok((_, _, Event::SubtitleFailed { message, .. })) => panic!("{message}"),
+                        _ => tokio::time::sleep(Duration::from_millis(20)).await,
+                    }
+                }
+            })
+            .await
+            .with_context(|| format!("waiting for {name} at revision {revision}"))?;
+            assert_eq!(tokio::fs::read_to_string(&path).await?, expected);
+            paths.push(path);
+        }
+        assert_ne!(paths[0], paths[1]);
+        assert_eq!(paths[0], paths[2]);
         let response = reqwest::Client::new()
             .get(&url)
             .header("Range", "bytes=100-199")
@@ -1320,7 +1384,8 @@ mod torrent {
                 }
             }
         })
-        .await?;
+        .await
+        .context("waiting for the reselected video's header")?;
         assert_ne!(url, new_url);
         assert_eq!(
             reqwest::Client::new()

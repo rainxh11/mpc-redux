@@ -158,6 +158,7 @@ fn track_selection_is_scoped_by_kind() {
             id,
             label: "track".into(),
             selected,
+            path: None,
         });
     }
     snapshot.accept(Change::SelectTrack {
@@ -1038,6 +1039,7 @@ fn global_search_includes_appearance_bindings_and_live_options_in_compact_window
             id: 1,
             label: "Film commentary".into(),
             selected: false,
+            path: None,
         }],
         chapters: vec![Chapter {
             start_ms: 1000,
@@ -1330,6 +1332,7 @@ fn rendered_media_callbacks_and_backend_veto_are_exact() {
         label: "Commentary".into(),
         selected: false,
         kind: TrackKind::Audio,
+        path: None,
     });
     data.options.push(Setting {
         id: "mode".into(),

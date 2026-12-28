@@ -214,6 +214,9 @@ struct SourceSession {
     opening: Opening,
     fullscreen: bool,
     subtitle_job: Option<usize>,
+    // Match native providers to the original torrent entry without parsing a
+    // cache directory name. A new video/session drops the old associations.
+    torrent_subtitles: std::collections::HashMap<usize, PathBuf>,
     // A torrent caption may finish before its video graph opens. Retain its
     // entry ID so the cache filename never becomes the visible track title.
     pending_subtitles: Vec<(PathBuf, Option<usize>)>,
@@ -293,7 +296,7 @@ enum Command {
     Video(usize),
     TorrentSub(usize),
     Sidecar(PathBuf),
-    Track(TrackKind, i32),
+    Track(TrackKind, i32, Option<PathBuf>),
     LoadAudio,
     Adjust(u32),
     Page(Page),
@@ -865,6 +868,8 @@ impl Player {
                     original.into()
                 }
             ));
+        } else if let Some(id) = torrent_id {
+            self.session.torrent_subtitles.insert(id, path);
         }
     }
     fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1712,7 +1717,14 @@ impl Player {
         self.wake();
         self.click_restore = None;
         let stale = match &cmd {
-            Command::Track(kind, id) => !self.valid_track_choice(*kind, *id),
+            Command::Track(kind, id, path) => !self.valid_track_choice(*kind, *id, path.as_deref()),
+            Command::TorrentSub(id) => {
+                self.panel != Panel::Captions
+                    || !self
+                        .entries
+                        .iter()
+                        .any(|e| e.id == *id && e.kind == EntryKind::Subtitle)
+            }
             Command::Sidecar(path) => !self.valid_sidecar(path),
             _ => false,
         };
@@ -2100,7 +2112,7 @@ impl Player {
                 }
             }
             Command::Sidecar(path) => self.load_sub(path),
-            Command::Track(kind, id) => {
+            Command::Track(kind, id, _) => {
                 if kind == TrackKind::Subtitle {
                     self.stop_subtitle_job();
                 }
@@ -2439,6 +2451,7 @@ mod opening_tests {
             let mut session = SourceSession {
                 opening,
                 subtitle_job: Some(7),
+                torrent_subtitles: [(7, PathBuf::from("old/subtitle.srt"))].into(),
                 pending_subtitles: vec![(PathBuf::from("old.srt"), None)],
                 ..SourceSession::default()
             };
@@ -2446,6 +2459,7 @@ mod opening_tests {
             session.reset();
             assert_ne!(session.generation, picker);
             assert_eq!(session.opening, Opening::Idle);
+            assert!(session.torrent_subtitles.is_empty());
             assert!(session.pending_subtitles.is_empty());
             assert_eq!(session.subtitle_job, None);
         }

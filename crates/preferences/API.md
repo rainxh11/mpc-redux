@@ -54,7 +54,7 @@ pub enum Value { Bool(bool), Int(i64), Float(f64), Text(String), Choice(usize), 
 pub struct Shortcut { pub id: String, pub label: String, pub key: String, pub default: String }
 pub struct Chapter { pub start_ms: u64, pub title: String }
 pub enum TrackKind { Audio, Subtitle }
-pub struct Track { pub kind: TrackKind, pub id: i32, pub label: String, pub selected: bool }
+pub struct Track { pub kind: TrackKind, pub id: i32, pub label: String, pub selected: bool, pub path: Option<std::path::PathBuf> }
 pub enum Change {
     ResetBindings(Vec<String>),
     FilterGroup { group: String, enabled: bool },

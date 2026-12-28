@@ -10,6 +10,8 @@ mod jump_menu;
 mod playlist_menu;
 #[path = "renderer_menu.rs"]
 mod renderer_menu;
+#[path = "subtitle_menu.rs"]
+mod subtitle_menu;
 #[path = "track_menu.rs"]
 mod track_menu;
 #[path = "view_menu.rs"]
@@ -1084,88 +1086,16 @@ impl Player {
                 }
             }
             Panel::Captions => {
-                // The backend owns track IDs and the active track, including Off.
-                // A local or torrent file becomes an external track once loaded.
-                let mut off = Vec::new();
-                let mut embedded = Vec::new();
-                let mut external = Vec::new();
-                for tr in self
-                    .tracks
-                    .iter()
-                    .filter(|tr| tr.kind == TrackKind::Subtitle)
-                {
-                    if tr.id == -1 {
-                        off.push((tr, "Off"));
-                    } else if let Some(name) = tr.label.strip_prefix("External  ·  ") {
-                        external.push((tr, name));
-                    } else {
-                        let name = tr.label.strip_prefix("Embedded  ·  ").unwrap_or(&tr.label);
-                        embedded.push((tr, name));
-                    }
-                }
-                for (heading, image, tracks) in [
-                    (None, "off", off),
-                    (Some("Embedded"), "subtitles", embedded),
-                    (Some("External tracks"), "tracks", external),
-                ] {
-                    if let Some(title) = heading
-                        && !tracks.is_empty()
-                    {
-                        headings.push((rows.len(), title));
-                    }
-                    for (tr, label) in tracks {
-                        if tr.selected {
-                            selected_row = Some(rows.len());
-                        }
-                        rows.push((
-                            if tr.selected { "check" } else { image },
-                            if label.trim().is_empty() {
-                                format!("Track {}", tr.id + 1)
-                            } else {
-                                label.to_owned()
-                            },
-                            String::new(),
-                            Command::Track(TrackKind::Subtitle, tr.id),
-                        ));
-                    }
-                }
-                let first = rows.len();
-                for e in self
-                    .entries
-                    .iter()
-                    .filter(|e| !archive && e.kind == EntryKind::Subtitle)
-                {
-                    rows.push((
-                        "download",
-                        e.name.clone(),
-                        media::size_label(e.bytes),
-                        Command::TorrentSub(e.id),
-                    ));
-                }
-                if first < rows.len() {
-                    headings.push((first, "From this torrent"));
-                }
-                if !self.local.is_empty() {
-                    headings.push((
-                        rows.len(),
-                        if archive {
-                            "Beside the archive"
-                        } else {
-                            "In the video folder"
-                        },
-                    ));
-                }
-                for path in &self.local {
-                    rows.push((
-                        "folder",
-                        path.file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned(),
-                        String::new(),
-                        Command::Sidecar(path.clone()),
-                    ));
-                }
+                let choices = subtitle_menu::choices(
+                    &self.tracks,
+                    &self.entries,
+                    &self.session.torrent_subtitles,
+                    &self.local,
+                    archive,
+                );
+                rows = choices.rows;
+                headings = choices.headings;
+                selected_row = choices.selected;
                 "Subtitles"
             }
             Panel::Audio => {
@@ -1177,7 +1107,7 @@ impl Player {
                         if tr.selected { "check" } else { "volume" },
                         tr.label.clone(),
                         String::new(),
-                        Command::Track(TrackKind::Audio, tr.id),
+                        Command::Track(TrackKind::Audio, tr.id, None),
                     ));
                 }
                 rows.extend(track_menu::audio_actions(&self.track_controls, keys));
@@ -1327,7 +1257,7 @@ impl Player {
                         .when(
                             matches!(
                                 self.panel,
-                                Panel::Playback | Panel::OpenDisc | Panel::JumpTo
+                                Panel::Playback | Panel::OpenDisc | Panel::JumpTo | Panel::Captions
                             ) || framing
                                 || window_menu
                                 || renderer_menu
@@ -1356,7 +1286,11 @@ impl Player {
                     _ => false,
                 };
             // Keep the extension and the folder hierarchy independently legible.
-            let (name, folder) = if matches!(cmd, Command::Video(_) | Command::TorrentSub(_)) {
+            let subtitle_source =
+                matches!(cmd, Command::Track(TrackKind::Subtitle, ..)) && !info.is_empty();
+            let (name, folder) = if subtitle_source {
+                (label.as_str(), Some(info.as_str()))
+            } else if matches!(cmd, Command::Video(_) | Command::TorrentSub(_)) {
                 label
                     .rsplit_once(['/', '\\'])
                     .map(|(dir, file)| (file, Some(dir)))
@@ -1390,7 +1324,7 @@ impl Player {
                         };
                         let row = row
                             .role(Role::Button)
-                            .when(video_choice || matches!(cmd, Command::Track(_, _)), |row| {
+                            .when(video_choice || matches!(cmd, Command::Track(..)), |row| {
                                 row.role(Role::RadioButton).aria_toggled(current.into())
                             })
                             .when(matches!(cmd, Command::Playback(967)), |row| {
@@ -1420,8 +1354,13 @@ impl Player {
                                 playlist_menu::item_hint(full, path, img == "folder"),
                                 |row, text| choice_hint(row, text, t.scrim),
                             )
-                        } else if chooser && !matches!(cmd, Command::Track(_, -1)) {
-                            choice_hint(row, full, t.scrim)
+                        } else if chooser && !matches!(cmd, Command::Track(_, -1, _)) {
+                            let hint = if subtitle_source {
+                                format!("{full} · {info}")
+                            } else {
+                                full
+                            };
+                            choice_hint(row, hint, t.scrim)
                         } else {
                             row
                         }
@@ -1493,7 +1432,7 @@ impl Player {
                                 )
                             }),
                     )
-                    .when(!stack_duration, |row| {
+                    .when(!stack_duration && !subtitle_source, |row| {
                         row.child(
                             div()
                                 .typeset_scaled(

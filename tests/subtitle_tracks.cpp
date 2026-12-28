@@ -82,7 +82,7 @@ struct CMainFrame {
 };
 #include "subtitle_getter_fixture.inc"
 struct CanopyBridge {
-    struct Track { CString name; bool external; bool selected; };
+    struct Track { CString name; bool external; bool selected; CString path; };
     static bool loaded(CMainFrame* f) { return f && f->ready; }
 #include "subtitle_collector_fixture.inc"
 };
@@ -107,9 +107,22 @@ int main() {
         require(tracks.size() == 5 && tracks[0].name == L"English" && tracks[1].name == L"French" &&
                 tracks[2].name == L"Arabic" && tracks[3].name == L"External English" &&
                 tracks[4].name == L"External French", "track order and names");
-        require(!tracks[0].external && tracks[3].external && tracks[4].external, "external classification");
+        require(!tracks[0].external && tracks[0].path.empty() && tracks[3].external && tracks[4].external,
+                "external classification");
+        require(tracks[3].path == L"external.srt" && tracks[4].path == L"external.srt",
+                "multi-stream provider retains a path for each track");
         selectedMatchesGetter(f, tracks);
     }
+    ISubStream otherFile{{L"External English", L"Other language"}};
+    f.m_pSubStreams.push_back(&otherFile);
+    f.canopySubtitlePaths[&otherFile] = L"different.mks";
+    std::vector<CanopyBridge::Track> origins;
+    require(CanopyBridge::subtitles(&f, origins) && origins.size() == 7, "provenance snapshot");
+    require(origins[3].name == origins[5].name && origins[3].path == L"external.srt" &&
+            origins[5].path == L"different.mks" && origins[6].path == L"different.mks",
+            "identically named tracks retain distinct file paths");
+    selectedMatchesGetter(f, origins);
+    f.m_pSubStreams.pop_back();
     source.rows.push_back({2, 0, L"Haali sentinel"});
     f.m_pMainSourceFilter.clsid = CLSID_HaaliSplitter;
     f.m_iSubtitleSel = 0;
@@ -170,7 +183,8 @@ int main() {
     std::vector<CanopyBridge::Track> dvsTracks;
     require(CanopyBridge::subtitles(&f, dvsTracks) && dvsTracks.size() == 4, "DVS collection");
     require(source.infoCalls == 4 && dvsTracks[0].external && dvsTracks[0].name == L"External DVS" &&
-            dvsTracks[2].selected && !dvsTracks[0].selected, "DVS embedded selection and bounded scan");
+            dvsTracks[0].path.empty() && dvsTracks[2].selected && !dvsTracks[0].selected,
+            "DVS embedded selection, unknown origin and bounded scan");
     IAMStreamSelect empty;
     f.m_pMainSourceFilter.p = &empty;
     dvs.current = 1;
