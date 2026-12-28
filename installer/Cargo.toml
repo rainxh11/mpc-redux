@@ -1,6 +1,6 @@
 [package]
 name = "mpc-redux-setup"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 publish = false
 build = "build.rs"
