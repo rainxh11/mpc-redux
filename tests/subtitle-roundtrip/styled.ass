@@ -1,0 +1,17 @@
+[Script Info]
+Title: Original roundtrip fixture
+ScriptType: v4.00+
+Collisions: Reverse
+PlayResX: 1280
+PlayResY: 720
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Tahoma,32,&H0038220C,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,1,2,20,30,24,1
+Style: Accent,Tahoma,28,&H0000CCFF,&H0000FFFF,&H00112233,&H60000000,0,-1,0,0,110,95,1,0,1,3,2,8,40,50,35,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 2,0:00:01.23,0:00:04.56,Accent,Guide,0010,0020,0030,,A quiet test line\NSecond line
+Dialogue: 0,0:00:05.00,0:00:06.70,Default,Guide,0000,0000,0000,,Café arrives at noon.
