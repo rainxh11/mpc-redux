@@ -11,7 +11,8 @@ import subprocess
 import tempfile
 import time
 
-from smoke import ROOT, USER, dimensions, wait_for, windows
+from smoke import (ROOT, USER, check_display, dimensions, display_settings,
+                   secondary_display, wait_for, windows)
 
 USER.CreateWindowExW.restype = w.HWND
 gdi = c.windll.gdi32
@@ -56,6 +57,7 @@ def check_region(hwnd, ui, rounded):
 
 
 def verify(ui, frame, backdrop, label, rounded):
+    check_display(ui, *([frame] if frame else []))
     check_region(ui, ui, rounded)
     if frame:
         check_region(frame, ui, rounded)
@@ -109,9 +111,11 @@ def check_resize(ui, x, y, width, height, scale):
 
 def run(root, media=None):
     exe = root / "MPC-REDUX.exe"
-    exe.with_suffix(".ini").write_text("; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nShowOSD=0\nOnTop=1\n", encoding="utf-16")
+    exe.with_suffix(".ini").write_text(f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nShowOSD=0\nOnTop=1\n", encoding="utf-16")
     env = dict(os.environ, TMP=str(root), TEMP=str(root), LOCALAPPDATA=str(root))
-    backdrop = USER.CreateWindowExW(0x08000088, "STATIC", "", 0x80000006, 0, 0, 40, 40,
+    _, display = secondary_display()
+    backdrop = USER.CreateWindowExW(0x08000088, "STATIC", "", 0x80000006,
+                                    display.work.left + 48, display.work.top + 48, 40, 40,
                                     None, None, None, None)
     assert backdrop
     proc = subprocess.Popen([str(exe), "/new"] + ([str(media)] if media else []), cwd=root, env=env)
@@ -162,6 +166,8 @@ def run(root, media=None):
 
 
 def main():
+    os.environ["MPC_TEST_SECONDARY"] = "1"
+    secondary_display()  # Resolve before creating any visible player or backdrop.
     with tempfile.TemporaryDirectory(prefix="redux-corners-") as tmp:
         root = Path(tmp)
         shutil.copy2(ROOT / "target/player/MPC-REDUX.exe", root)

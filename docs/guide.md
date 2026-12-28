@@ -283,3 +283,8 @@ The startup check measures the rendered seekbar and transport controls at a spec
 The smoke runner needs FFmpeg on PATH for silent test footage. It launches isolated player copies with temporary profiles, checks fullscreen, command bindings, dialog order and the live settings catalog, and compares completed downloads against a local fixture. Add `--sample PATH` to exercise a local file and `--torrent PATH_OR_MAGNET` to exercise a single-video torrent. These optional inputs may use the network. Set `CANOPY_FONT_REPORT` to a writable file path before launching to record the resolved GPUI faces and advances.
 
 The experiment record in [autoresearch](../autoresearch/MEMORY.md) separates automated results from Windows checks and remaining parity work.
+
+
+For a secondary-display check of all ten palettes in Light, Dark and System, run `python -B scripts/check-color-modes.py`. Add `--output .cache/color-mode-captures` to save Settings images. It checks the current Windows app mode without changing it. The script requires `MPC_TEST_SECONDARY=1`. Run it separately from other visible tests.
+
+`python -B scripts/check-paths.py` checks actual file/folder selections, discarded drafts, cancellation, invalid download paths and clean-restart persistence using a disposable profile. It targets the secondary display and leaves the user's associations intact. The corner check now requires a connected non-primary display even when the environment variable was omitted.

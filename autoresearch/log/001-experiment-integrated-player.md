@@ -669,3 +669,18 @@ A separate opt-in allocation test measured 536,870,912 bytes of cache pages at t
 ### Decision summary
 
 Keep the added cancellation and allocation checks as acceptance coverage. No production streaming behavior changed. These headless results do not establish visible buffer ranges, settings interaction, public swarm behavior, physical paste/drop, standalone or damaged RAR recovery, or every subtitle provider. Continue the serialized player checks on the connected secondary monitor.
+
+
+## Secondary-display UI acceptance on 2026-12-28
+
+Windows exposed the non-primary DISPLAY1 at (-3840, -156, 0, 2004), with 3840 by 2160 pixels. Every visible run used `MPC_TEST_SECONDARY=1` and disposable profiles. The corner driver now resolves that display before creating either player or backdrop and asserts placement throughout resizing, maximization and fullscreen.
+
+The published v0.1.21 executable passed all ten palettes in Light, Dark and System. The driver compares rendered settings and preview colors with the supplied theme tokens, verifies selected state and persisted choices, and verifies a restart. Windows stayed in its existing Dark app mode, so this does not establish response to a live Windows mode change. The driver normalizes UI Automation coordinates across the PowerShell and Python DPI contexts. Captures are retained locally under `.cache/resume-color-mode-captures`.
+
+Path acceptance passed real selections and cancellation for FFmpeg, external audio and subtitle search paths, the Unicode download folder, DVD path, web root and yt-dlp executable, including persistence after a clean restart. Draft cancellation and invalid relative download paths leave saved values intact. Native pickers have the Settings owner and disable/re-enable it around the operation. The driver activates the test window's input queue before posted clicks, matching real click activation without moving the pointer or sending desktop keys. External filter cancellation leaves the filter list intact.
+
+The linked dialog run exercised startup help and errors, MediaInfo, resource export, shader chains, subtitle tools, library, capture/tuner surfaces without hardware, saving video/subtitles/images/thumbnails/playlists, playlist creation, owned confirmations and global settings search. Rounded transparent corners, resize hit regions and fullscreen edges passed. Filename plus muted title, logo fallbacks and control/text sizing passed. The GPU badge followed H.264 and the supplied HEVC sample through hardware decode, software fallback and restoration. Those checks do not establish HDR passthrough or real capture/tuner operation.
+
+### Decision summary
+
+Keep the secondary-placement guard and expanded color/picker acceptance drivers. No player appearance or playback implementation was changed for these checks. Remaining acceptance includes live system-theme changes, installed third-party property pages, elevated file associations in a disposable account, actual capture/tuner devices and clean Windows installation.
