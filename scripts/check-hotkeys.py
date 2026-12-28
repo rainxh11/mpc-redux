@@ -124,6 +124,16 @@ def check(folder, binary, clip, redux, case):
             time.sleep(.4)
             check_display(ui, frame)
 
+        def alt_enter_is_ignored():
+            before = dimensions(ui), state()
+            scan = USER.MapVirtualKeyW(13, 0) << 16
+            # WM_SYSKEYDOWN carries the Alt context bit even when no physical
+            # modifier is pressed, so this does not alter desktop input state.
+            USER.PostMessageW(ui, 0x104, 13, 1 | scan | (1 << 29))
+            USER.PostMessageW(ui, 0x105, 13, 0xe0000001 | scan)
+            time.sleep(.4)
+            assert (dimensions(ui), state()) == before, "Alt+Enter changed the player"
+
         def minimize_and_restore(action, minimized_state, restored_state):
             action()
             tray = case == "tray"
@@ -231,7 +241,11 @@ def check(folder, binary, clip, redux, case):
                 wait_for(lambda: state() == (2, 1))
             print(exe.name, case, "playback completion passed")
         if case in ("default", "custom"):
+            if redux and case == "default":
+                alt_enter_is_ignored()
             fullscreen()
+            if redux and case == "default":
+                alt_enter_is_ignored()
             if redux:
                 key(13, held=True)
                 time.sleep(.3)
