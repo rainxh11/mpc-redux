@@ -395,6 +395,12 @@ The GPUI playlist now edits the active MPC-BE tab. Commands resolve a stable ite
 
 The x64 link, 120 workspace tests, 85 overlapping native-feature tests, all eight evaluation areas, embedded icons and license checks passed. The new tests cover menu choices, stale IDs, move boundaries, confirmation, search hints and path normalization. The disposable four-file fixture was generated successfully. The live check in scripts/check-playlist-edit.py needs a secondary display and remains pending.
 
+### Playlist keyboard behavior and selection
+
+Comparison with CPlayerPlaylistBar::PreTranslateMessage exposed two differences in 0.1.6. Typing hid nonmatching rows and Enter played the first match. Search now keeps the complete list visible and cycles through matches with Enter or F3. Escape returns to the selected row. Selection follows native IDs across sorting and supports range selection, inversion, removal, label editing, copying and appending. The native input hook gives the list its local keys and preserves ordinary player shortcuts outside it.
+
+The x64 link, 120 workspace tests, 91 overlapping offline native-feature tests and all eight evaluation areas passed. Focused tests cover wraparound, Unicode labels, shift ranges, empty selection, stale IDs and key modifiers. The disposable playlist test now checks the focused selection independently of playback and checks file hashes after editing. Windows reported only its primary display, so live keyboard, clipboard and Explorer behavior remains pending.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

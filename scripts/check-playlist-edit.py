@@ -111,10 +111,20 @@ def run(folder, paths):
         def order():
             names = [entry["name"] for entry in buttons(ui)
                      if entry["name"].startswith("Item options · ")]
-            return [next((name for name in NAMES if name in label), label) for label in names]
+            return [name.removeprefix("Item options · ") for name in names]
 
         def expect(expected):
             wait_for(lambda: order() == list(expected), 15)
+
+        def selected(expected):
+            def matches():
+                entries = buttons(ui)
+                names = [entry["name"].removeprefix("Item options · ") for entry in entries
+                         if entry["name"].startswith("Item options · ")]
+                rows = [entry for entry in entries if entry["name"].split(" · ")[0] in names]
+                actual = {entry["name"].split(" · ")[0] for entry in rows if entry["selected"] is True}
+                return len(rows) == len(names) and actual == set(expected)
+            wait_for(matches, 15)
 
         def options():
             row("Playlist options")
@@ -164,15 +174,70 @@ def run(folder, paths):
         wait_for(lambda: len(order()) == 3 and set(order()) == set(NAMES) - {"Bravo.mkv"})
         assert find("Zed::Window") and status() == 1, "Removing a non-playing item changed playback"
 
-        # F3 focuses the search input; WM_CHAR targets only the player's window.
+        command("Sort by name")
+        expect(("Alpha.mkv", "Charlie.mkv", "Delta.mkv"))
+
+        # Search highlights matches while retaining the complete playlist.
         key(0x72)
         wait_for(lambda: lookup("Search playlist"))
-        for ch in "Alpha":
+        assert USER.PostMessageW(ui, 0x102, ord("a"), 1)
+        expect(("Alpha.mkv", "Charlie.mkv", "Delta.mkv"))
+        selected(("Alpha.mkv",))
+        key(0x72)  # Next search result, without starting playback.
+        selected(("Charlie.mkv",))
+        key(0x0d)  # Enter in search advances, rather than playing.
+        selected(("Delta.mkv",))
+        assert find("Zed::Window") and status() == 1, "Search changed playback"
+        key(0x1b)  # Clear search and retain the list selection.
+        selected(("Delta.mkv",))
+        expect(("Alpha.mkv", "Charlie.mkv", "Delta.mkv"))
+
+        # Navigate the focused list and play a different item with Enter.
+        key(0x24)  # Home
+        selected(("Alpha.mkv",))
+        key(0x28)  # Down
+        selected(("Charlie.mkv",))
+        key(0x23)  # End
+        selected(("Delta.mkv",))
+        key(0x26)  # Up
+        selected(("Charlie.mkv",))
+        key(0x23)
+        selected(("Delta.mkv",))
+        key(0x0d)
+        wait_for(lambda: any(c == "Zed::Window" and "Delta.mkv" in title
+                             for _, c, title in windows(proc.pid)), 20)
+        wait_for(lambda: status() == 2, 20)
+        assert USER.PostMessageW(frame, 0x111, 888, 0)
+        wait_for(lambda: status() == 1)
+        key(0x7b)
+        wait_for(lambda: lookup("Playlist options"))
+        key(0x24)
+        selected(("Alpha.mkv",))
+
+        # Rename the playlist label only; the media file must remain untouched.
+        key(0x71)  # F2
+        wait_for(lambda: lookup("Playlist entry name"))
+        key(0x24)  # Start of the existing label.
+        for _ in "Alpha.mkv":
+            key(0x2e)
+        for ch in "Renamed Alpha":
             assert USER.PostMessageW(ui, 0x102, ord(ch), 1)
-        wait_for(lambda: order() == ["Alpha.mkv"])
-        for _ in "Alpha":
-            key(0x08)
-        wait_for(lambda: len(order()) == 3)
+        key(0x0d)
+        expect(("Renamed Alpha", "Charlie.mkv", "Delta.mkv"))
+        assert digest(paths) == original_files
+
+        command("Select all")
+        selected(("Renamed Alpha", "Charlie.mkv", "Delta.mkv"))
+        command("Invert selection")
+        selected(())
+        key(0x23)  # Select the playing item, then invert to select only the others.
+        selected(("Delta.mkv",))
+        command("Invert selection")
+        selected(("Renamed Alpha", "Charlie.mkv"))
+        key(0x2e)  # Delete selected entries, leaving the playing item.
+        expect(("Delta.mkv",))
+        assert status() == 1 and any(c == "Zed::Window" and "Delta.mkv" in title
+                                    for _, c, title in windows(proc.pid))
 
         options()
         row("Clear playlist")
@@ -180,7 +245,7 @@ def run(folder, paths):
         row("Playlist options")  # Cancel confirmation through its back action.
         wait_for(lambda: lookup("Sort by name"))
         row("Playlist")
-        wait_for(lambda: len(order()) == 3)
+        expect(("Delta.mkv",))
         options()
         row("Clear playlist")
         wait_for(lambda: lookup("Playlist options"))
@@ -191,7 +256,7 @@ def run(folder, paths):
         USER.PostMessageW(ui, 16, 0, 0)
         assert proc.wait(15) == 0
         assert digest(paths) == original_files
-        print("Playlist reorder, sort, shuffle, removal, search and clear passed; files unchanged")
+        print("Playlist editing, keyboard navigation, search, rename and clear passed; files unchanged")
     finally:
         if proc.poll() is None:
             proc.terminate()

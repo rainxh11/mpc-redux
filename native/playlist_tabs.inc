@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <vector>
+
 // Appended to PlayerPlaylistBar.cpp. GPUI only keeps tab IDs across events,
 // never a pointer or index into either of the player's two parallel vectors.
 using TabVisitor = void (*)(void*, UINT, UINT, size_t, LPCWSTR);
@@ -92,6 +95,54 @@ struct CanopyPlaylistTabs {
         return bar->CanopyChangeTab(action, id, name);
     }
 
+    static bool safePlaylistFile(CPlayerPlaylistBar* bar) {
+        const CString& file = bar->GetCurTab().mpcpl_fn;
+        return !file.IsEmpty() && file.FindOneOf(L"/\\:") < 0 &&
+            !GetFileExt(file).CompareNoCase(L".mpcpl") &&
+            std::count_if(bar->m_tabs.begin(), bar->m_tabs.end(), [&file](const CPlayerPlaylistBar::tab_t& t) {
+                return !t.mpcpl_fn.CompareNoCase(file);
+            }) == 1;
+    }
+
+    static POSITION findItem(CPlaylist& list, UINT id) {
+        for (POSITION pos = list.GetHeadPosition(); pos;) {
+            const POSITION candidate = pos;
+            if (list.GetNext(pos).m_id == id) return candidate;
+        }
+        return nullptr;
+    }
+
+    struct ResolvedItem {
+        POSITION pos;
+        int index;
+    };
+
+    // Resolve all IDs before mutation, retaining playlist order without repeated scans.
+    static int resolveItems(CPlayerPlaylistBar* bar, const UINT* ids, UINT count,
+                            std::vector<ResolvedItem>& result) {
+        if (!ids || !count) return 0;
+        auto& list = bar->GetCurPlayList();
+        if (count > static_cast<UINT>(list.GetCount())) return -1;
+        std::vector<UINT> requested(ids, ids + count);
+        std::sort(requested.begin(), requested.end());
+        if (std::adjacent_find(requested.begin(), requested.end()) != requested.end()) return 0;
+        result.reserve(count);
+        std::vector<bool> matched(count, false);
+        int index = 0;
+        for (POSITION pos = list.GetHeadPosition(); pos; ++index) {
+            const POSITION item = pos;
+            const auto& entry = list.GetNext(pos);
+            const auto found = std::lower_bound(requested.begin(), requested.end(), entry.m_id);
+            if (found != requested.end() && *found == entry.m_id) {
+                const size_t n = static_cast<size_t>(found - requested.begin());
+                if (matched[n] || bar->FindPos(index) != item) return 0;
+                matched[n] = true;
+                result.push_back({item, index});
+            }
+        }
+        return result.size() == count ? 1 : -1;
+    }
+
     static int options(UINT* tab_id, UINT* flags, UINT* sort) {
         auto* bar = current();
         if (!bar || !tab_id || !flags || !sort) return 0;
@@ -128,10 +179,7 @@ struct CanopyPlaylistTabs {
         if (!explorer && !basic) return 0;
         POSITION item = nullptr;
         if (action == 13 || action == 20 || action == 21) {
-            for (POSITION pos = list.GetHeadPosition(); pos;) {
-                const POSITION candidate = pos;
-                if (list.GetNext(pos).m_id == item_id) { item = candidate; break; }
-            }
+            item = findItem(list, item_id);
             if (!item) return -1;
         }
         // SavePlaylist writes (and may delete) this profile file. Reject imported
@@ -139,12 +187,7 @@ struct CanopyPlaylistTabs {
         if (basic && (action == 1 || action == 5 || action == 6 || action == 7 ||
                       action == 8 || action == 11 || action == 12 || action == 13 ||
                       action == 20 || action == 21)) {
-            const CString& file = tab.mpcpl_fn;
-            if (file.IsEmpty() || file.FindOneOf(L"/\\:") >= 0 ||
-                GetFileExt(file).CompareNoCase(L".mpcpl") ||
-                std::count_if(bar->m_tabs.begin(), bar->m_tabs.end(), [&file](const CPlayerPlaylistBar::tab_t& t) {
-                    return !t.mpcpl_fn.CompareNoCase(file);
-                }) != 1) return 0;
+            if (!safePlaylistFile(bar)) return 0;
         }
         if (action >= 1 && action <= 4 && explorer) {
             if (list.IsEmpty()) return 0;
@@ -202,21 +245,7 @@ struct CanopyPlaylistTabs {
             if (bar->Empty()) bar->CloseMedia();
             return closes ? 2 : 1;
         }
-        if (basic && action == 13) {
-            const int index = bar->FindItem(item);
-            if (index < 0) return 0;
-            const bool closes = list.GetPos() == item && bar->m_nCurPlaybackListId == tab.id &&
-                bar->m_pMainFrame->GetLoadState() == MLS_LOADED;
-            const bool wasPlaying = list.RemoveAt(item);
-            bar->m_list.DeleteItem(index);
-            bar->m_list.SetItemState(-1, 0, LVIS_SELECTED);
-            bar->m_list.SetItemState(std::max(std::min(index, bar->m_list.GetItemCount() - 1), 0), LVIS_SELECTED, LVIS_SELECTED);
-            bar->ResizeListColumn();
-            bar->SavePlaylist();
-            bar->UpdateList();
-            if (wasPlaying) bar->CloseMedia();
-            return closes ? 2 : 1;
-        }
+        if (basic && action == 13) return remove(tab_id, &item_id, 1);
         if (action == 14) s.bPlaylistNextOnError = !s.bPlaylistNextOnError;
         else if (action == 15) s.bPlaylistSkipInvalid = !s.bPlaylistSkipInvalid;
         else if (action == 16 && basic) s.bPlaylistDetermineDuration = !s.bPlaylistDetermineDuration;
@@ -245,6 +274,129 @@ struct CanopyPlaylistTabs {
             return 1;
         } else return 0;
         return 1;
+    }
+
+    static int rename(UINT tab_id, UINT item_id, LPCWSTR label) {
+        auto* bar = current();
+        if (!bar || !label) return 0;
+        if (bar->GetCurTab().id != tab_id) return -1;
+        if (CString(label).FindOneOf(L"\r\n") >= 0) return 0;
+        auto& list = bar->GetCurPlayList();
+        const POSITION item = findItem(list, item_id);
+        if (!item) return -1;
+        const int index = bar->FindItem(item);
+        if (index < 0) return 0;
+        const bool basic = bar->GetCurTab().type == CPlayerPlaylistBar::PL_BASIC;
+        if (basic && !safePlaylistFile(bar)) return 0;
+        auto& entry = list.GetAt(item);
+        entry.m_label = label;
+        entry.m_autolabel = false;
+        bar->m_list.SetItemText(index, 0, entry.GetLabel(0));
+        if (basic) bar->SavePlaylist();
+        return 1;
+    }
+
+    static int remove(UINT tab_id, const UINT* ids, UINT count) {
+        auto* bar = current();
+        if (!bar) return 0;
+        if (bar->GetCurTab().id != tab_id) return -1;
+        std::vector<ResolvedItem> items;
+        const int resolved = resolveItems(bar, ids, count, items);
+        if (resolved != 1) return resolved;
+        auto& list = bar->GetCurPlayList();
+        if (bar->GetCurTab().type != CPlayerPlaylistBar::PL_BASIC || !safePlaylistFile(bar)) return 0;
+        const bool loaded = bar->m_nCurPlaybackListId == tab_id &&
+            bar->m_pMainFrame->GetLoadState() == MLS_LOADED;
+        bool wasPlaying = false;
+        bar->m_list.SetRedraw(FALSE);
+        for (auto it = items.rbegin(); it != items.rend(); ++it) {
+            if (list.RemoveAt(it->pos)) wasPlaying = true;
+            bar->m_list.DeleteItem(it->index);
+        }
+        bar->m_list.SetItemState(-1, 0, LVIS_SELECTED);
+        bar->m_list.SetItemState(std::max(std::min(items.front().index, bar->m_list.GetItemCount() - 1), 0),
+                                 LVIS_SELECTED, LVIS_SELECTED);
+        bar->ResizeListColumn();
+        bar->SavePlaylist();
+        bar->UpdateList();
+        bar->m_list.SetRedraw();
+        if (wasPlaying) bar->CloseMedia();
+        return wasPlaying && loaded ? 2 : 1;
+    }
+
+    static bool privateStream(const CString& path) {
+        if (!::PathIsURLW(path)) return false;
+        CUrlParser url(path);
+        // Do not copy URL-shaped values whose authority cannot be verified.
+        if (!url.IsValid()) return true;
+        CString host(url.GetHostName());
+        host.MakeLower();
+        host.TrimRight(L'.');
+        return host == L"localhost" || host.Right(10) == L".localhost" ||
+            host.Find(L"127.") >= 0 || host == L"2130706433" || host == L"[::1]" || host == L"::1" ||
+            host == L"[0:0:0:0:0:0:0:1]" || host == L"0:0:0:0:0:0:0:1";
+    }
+
+    static int copy(UINT tab_id, const UINT* ids, UINT count) {
+        auto* bar = current();
+        if (!bar) return 0;
+        if (bar->GetCurTab().id != tab_id) return -1;
+        std::vector<ResolvedItem> items;
+        const int resolved = resolveItems(bar, ids, count, items);
+        if (resolved != 1) return resolved;
+        auto& list = bar->GetCurPlayList();
+        if (bar->GetCurTab().type != CPlayerPlaylistBar::PL_BASIC) return 0;
+        CString text;
+        for (const auto& item : items) {
+            const auto& entry = list.GetAt(item.pos);
+            const CString path = entry.m_fi.GetPath();
+            if (privateStream(path)) return 0;
+            if (!text.IsEmpty()) text += L"\r\n";
+            text += path;
+            if (count == 1) {
+                for (const auto& audio : entry.m_auds) {
+                    if (privateStream(audio.GetPath())) return 0;
+                    text += L"\r\n" + audio.GetPath();
+                }
+            }
+        }
+        if (text.IsEmpty()) return 0;
+        CopyStringToClipboard(bar->GetSafeHwnd(), text);
+        return 1;
+    }
+
+    static int paste(UINT tab_id) {
+        auto* bar = current();
+        if (!bar) return 0;
+        if (bar->GetCurTab().id != tab_id) return -1;
+        if (bar->GetCurTab().type != CPlayerPlaylistBar::PL_BASIC || !safePlaylistFile(bar) ||
+            !(::IsClipboardFormatAvailable(CF_UNICODETEXT) || ::IsClipboardFormatAvailable(CF_HDROP))) return 0;
+        const auto count = bar->GetCurPlayList().GetCount();
+        bar->PasteFromClipboard();
+        return bar->GetCurTab().id == tab_id && bar->GetCurPlayList().GetCount() > count ? 1 : 0;
+    }
+
+    static int reveal(UINT tab_id, UINT item_id) {
+        auto* bar = current();
+        if (!bar) return 0;
+        if (bar->GetCurTab().id != tab_id) return -1;
+        auto& list = bar->GetCurPlayList();
+        const POSITION item = findItem(list, item_id);
+        if (!item) return -1;
+        const auto& entry = list.GetAt(item);
+        if (entry.m_type != CPlaylistItem::file || !entry.m_fi.Valid() || entry.m_bDirectory) return 0;
+        const CString path = entry.m_fi.GetPath();
+        if (path.GetLength() < 3 || !iswalpha(path[0]) || path[1] != L':' ||
+            (path[2] != L'\\' && path[2] != L'/') || ::PathIsURLW(path)) return 0;
+        const UINT drive = ::GetDriveTypeW(path.Left(3));
+        if (drive == DRIVE_REMOTE || drive == DRIVE_UNKNOWN || drive == DRIVE_NO_ROOT_DIR) return 0;
+        const DWORD attributes = ::GetFileAttributesW(path);
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        if (FAILED(::SHParseDisplayName(path, nullptr, &pidl, 0, nullptr)) || !pidl) return 0;
+        const HRESULT result = ::SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+        ::CoTaskMemFree(pidl);
+        return SUCCEEDED(result) ? 1 : 0;
     }
 
     static bool navigate(UINT id) {
@@ -289,6 +441,36 @@ extern "C" int mpc_playlist_options(UINT* tab_id, UINT* flags, UINT* sort) {
 
 extern "C" int mpc_playlist_edit(UINT tab_id, UINT action, UINT item_id) {
     try { return CanopyPlaylistTabs::edit(tab_id, action, item_id); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
+}
+
+extern "C" int mpc_playlist_rename(UINT tab_id, UINT item_id, LPCWSTR label) {
+    try { return CanopyPlaylistTabs::rename(tab_id, item_id, label); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
+}
+
+extern "C" int mpc_playlist_remove(UINT tab_id, const UINT* ids, UINT count) {
+    try { return CanopyPlaylistTabs::remove(tab_id, ids, count); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
+}
+
+extern "C" int mpc_playlist_paste(UINT tab_id) {
+    try { return CanopyPlaylistTabs::paste(tab_id); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
+}
+
+extern "C" int mpc_playlist_reveal(UINT tab_id, UINT item_id) {
+    try { return CanopyPlaylistTabs::reveal(tab_id, item_id); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
+}
+
+extern "C" int mpc_playlist_copy(UINT tab_id, const UINT* ids, UINT count) {
+    try { return CanopyPlaylistTabs::copy(tab_id, ids, count); }
     catch (CException* error) { error->Delete(); } catch (...) {}
     return 0;
 }

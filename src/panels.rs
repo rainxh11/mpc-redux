@@ -953,9 +953,6 @@ impl Player {
             }
             Panel::Playlist => {
                 for (id, name, duration, folder) in &self.playlist {
-                    if search && !self.playlist_matches(name) {
-                        continue;
-                    }
                     rows.push((
                         if *folder {
                             "folder"
@@ -971,6 +968,7 @@ impl Player {
                 }
                 "Playlist"
             }
+            Panel::RenamePlaylistItem => "Rename entry",
             Panel::PlaylistOptions => {
                 rows = playlist_menu::options_rows(
                     &self.playlist_options,
@@ -987,6 +985,7 @@ impl Player {
                     self.playlist_item
                         .and_then(|id| self.playlist_paths.get(&id))
                         .map(String::as_str),
+                    self.playlist_selection.len(),
                 );
                 "Playlist item"
             }
@@ -1157,6 +1156,7 @@ impl Player {
                     Panel::ResetRenderer => "reset-renderer",
                     Panel::Playlist => "playlist-items",
                     Panel::PlaylistItem => "playlist-item",
+                    Panel::RenamePlaylistItem => "playlist-rename",
                     Panel::PlaylistOptions => "playlist-options-menu",
                     Panel::ClearPlaylist => "clear-playlist",
                     Panel::AudioControls => "audio-controls",
@@ -1166,6 +1166,7 @@ impl Player {
                 }
             })
             .overflow_y_scroll()
+            .when(playlist, |el| el.track_scroll(&self.playlist_scroll))
             .max_h(
                 (w.viewport_size().height - px(reserved)).max(px(if playlist { 44. } else { 68. })),
             )
@@ -1178,9 +1179,7 @@ impl Player {
             1.
         };
         if playlist && rows.is_empty() {
-            let message = if search && !self.playlist_query.is_empty() {
-                "No matching playlist items"
-            } else if self.playlist_options.explorer() {
+            let message = if self.playlist_options.explorer() {
                 "This folder is empty."
             } else {
                 "Add files or drop videos here to start a playlist."
@@ -1213,6 +1212,9 @@ impl Player {
                 Command::PlaylistEdit(11) => Some("Cleanup".into()),
                 Command::PlaylistEdit(9) => Some("Playback".into()),
                 Command::PlaylistEdit(17) => Some("Display".into()),
+                Command::CopyPlaylistPath if self.playlist_selection.len() > 1 => {
+                    Some(format!("{} items selected", self.playlist_selection.len()).into())
+                }
                 Command::PlaylistEdit(12) => {
                     Some("Remove all items from this playlist? Files on disk will be kept.".into())
                 }
@@ -1260,7 +1262,7 @@ impl Player {
             let current = selected_row == Some(index)
                 || choice_state.is_some_and(|(_, selected)| selected)
                 || match &cmd {
-                    Command::PlayItem(id) => playlist && *id == self.state.playlist_id,
+                    Command::PlayItem(id) => playlist && self.playlist_selection.contains(*id),
                     Command::Video(id) => self.selected.is_some_and(|(active, _)| active == *id),
                     _ => false,
                 };
@@ -1438,8 +1440,14 @@ impl Player {
                             )
                         },
                     )
-                    .on_click(cx.listener(move |this, _, w, cx| {
+                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                         cx.stop_propagation();
+                        if let Command::PlayItem(id) = cmd
+                            && playlist
+                            && this.playlist_click(id, e.modifiers(), w, cx)
+                        {
+                            return;
+                        }
                         this.dispatch(cmd.clone(), w, cx)
                     })),
             );
@@ -1461,7 +1469,9 @@ impl Player {
                     .child(status),
             );
         }
-        if self.panel.editing() {
+        if self.panel == Panel::RenamePlaylistItem {
+            content = content.child(playlist_menu::rename_field(self, t, w, cx));
+        } else if self.panel.editing() {
             let link = self.panel == Panel::Link;
             let frames = self.panel == Panel::GoFrame;
             if !link {

@@ -58,6 +58,9 @@ BOOL canopy_queue(UINT command) {
 }
 
 static bool editing = false;
+static bool playlistKeys = false;
+static bool explorerKeys = false;
+static bool multiRow = false;
 extern "C" void mpc_hide_cursor(HWND ui) {
     POINT point;
     if (GetCursorPos(&point) && WindowFromPoint(point)==ui && GetForegroundWindow()==ui) SetCursor(nullptr);
@@ -95,7 +98,30 @@ extern "C" int mpc_next_command() {
     return id;
 }
 
-extern "C" void mpc_editing(int active) { editing = active != 0; }
+extern "C" void mpc_editing(int active, int playlist, int explorer, int multiple) {
+    editing = active != 0;
+    playlistKeys = playlist != 0;
+    explorerKeys = explorer != 0;
+    multiRow = multiple != 0;
+}
+
+// The native frame has no focused list control in GPUI. Give its local keys
+// to the visible list before consulting playback accelerators.
+static bool playlist_key(WPARAM key, int mods) {
+    if (!playlistKeys || (mods & FALT)) return false;
+    if (mods == FCONTROL) {
+        return key == 'C' || (!explorerKeys && (key == 'A' || key == 'I' || key == 'V'));
+    }
+    if (mods & FCONTROL) return false;
+    switch (key) {
+        case VK_UP: case VK_DOWN: case VK_HOME: case VK_END:
+        case VK_PRIOR: case VK_NEXT: return multiRow;
+        case VK_RETURN: case VK_APPS: return !mods;
+        case VK_DELETE: case VK_F2: return !explorerKeys && !mods;
+        case VK_BACK: return explorerKeys && !mods;
+        default: return false;
+    }
+}
 
 extern "C" int mpc_key(int index, int* active, int* original, wchar_t* name, size_t size) {
     const auto& commands = AfxGetAppSettings().wmcmds;
@@ -615,7 +641,9 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
         return 0;
     }
     if (msg == WM_PASTE && !editing) {
-        pending.push_back(ID_ADDTOPLAYLISTROMCLIPBOARD);
+        if (!playlistKeys || !explorerKeys) {
+            pending.push_back(playlistKeys ? 0x10017 : ID_ADDTOPLAYLISTROMCLIPBOARD);
+        }
         return 0;
     }
     if ((msg == WM_MOVING || msg == WM_SIZING) && adjust_drag(hwnd,msg,w,l)) return TRUE;
@@ -646,6 +674,9 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
             | ((GetKeyState(VK_SHIFT) < 0) ? FSHIFT : 0)
             | ((GetKeyState(VK_MENU) < 0 || (msg == WM_SYSKEYDOWN && (l & (1LL<<29)))) ? FALT : 0);
         if (w == VK_RETURN && mods == FALT) return 0;
+        if (msg == WM_KEYDOWN && playlist_key(w, mods)) {
+            return DefSubclassProc(hwnd, msg, w, l);
+        }
         if (w == VK_RETURN && !mods) {
             if (!(l & (1LL<<30))) pending.push_back(ID_VIEW_FULLSCREEN_2);
             return 0;

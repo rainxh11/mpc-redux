@@ -1,7 +1,9 @@
 use super::{
-    Command, MenuRow, Panel, Player, PlaylistOptions, Role, Theme, button, choice_hint, icon, prefs,
+    Command, Input, MenuRow, Panel, Player, PlaylistOptions, Role, Theme, button, choice_hint,
+    icon, prefs,
 };
 use gpui::{prelude::*, *};
+use mpc_typography::{Type, Typeset};
 
 fn back(label: &str, target: Panel) -> MenuRow {
     (
@@ -37,6 +39,30 @@ pub(super) fn options_rows(
     keys: &[prefs::Shortcut],
 ) -> Vec<MenuRow> {
     let mut rows = vec![back("Playlist", Panel::Playlist)];
+    if options.valid && !options.explorer() {
+        rows.push((
+            "plus",
+            "Paste into playlist".into(),
+            "Ctrl+V".into(),
+            Command::PastePlaylist,
+        ));
+        if has_items {
+            rows.extend([
+                (
+                    "check",
+                    "Select all".into(),
+                    "Ctrl+A".into(),
+                    Command::SelectPlaylist(true),
+                ),
+                (
+                    "layers",
+                    "Invert selection".into(),
+                    "Ctrl+I".into(),
+                    Command::SelectPlaylist(false),
+                ),
+            ]);
+        }
+    }
     for (id, image, label) in [
         (1, "type", "Sort by name"),
         (2, "clock", "Sort by modified date"),
@@ -84,9 +110,30 @@ pub(super) fn item_rows(
     playlist: &[(u32, String, String, bool)],
     selected: Option<u32>,
     path: Option<&str>,
+    selection_count: usize,
 ) -> Vec<MenuRow> {
     let mut rows = vec![back("Playlist", Panel::Playlist)];
-    if !options.valid {
+    let multiple = selection_count > 1;
+    if !options.valid || (multiple && options.explorer()) {
+        return rows;
+    }
+    let copy = (
+        "link",
+        if multiple { "Copy paths" } else { "Copy path" }.into(),
+        "Ctrl+C".into(),
+        Command::CopyPlaylistPath,
+    );
+    let remove = (
+        "close",
+        "Remove from playlist".into(),
+        "Delete".into(),
+        Command::PlaylistEdit(13),
+    );
+    if multiple {
+        rows.push(copy);
+        if options.allows(13) {
+            rows.push(remove);
+        }
         return rows;
     }
     // An item can move or disappear while the menu is open. Resolve it against
@@ -105,12 +152,7 @@ pub(super) fn item_rows(
     };
     rows.push((image, label.into(), String::new(), Command::PlayItem(*id)));
     if path.is_some_and(available_path) {
-        rows.push((
-            "link",
-            "Copy path".into(),
-            String::new(),
-            Command::CopyPlaylistPath,
-        ));
+        rows.push(copy);
     }
     if !*folder {
         rows.push((
@@ -119,6 +161,23 @@ pub(super) fn item_rows(
             String::new(),
             Command::Properties(Some(*id)),
         ));
+        if !options.explorer() {
+            rows.push((
+                "edit",
+                "Rename entry".into(),
+                "F2".into(),
+                Command::Show(Panel::RenamePlaylistItem),
+            ));
+        }
+        // Command dispatch checks the file itself. Don't query the disk on every render.
+        if path.is_some_and(|path| std::path::Path::new(path).is_absolute()) {
+            rows.push((
+                "folder",
+                "Show in folder".into(),
+                String::new(),
+                Command::RevealPlaylistItem,
+            ));
+        }
     }
     if index > 0 && options.allows(20) {
         rows.push(edit(20, "arrow-up", "Move up"));
@@ -127,7 +186,7 @@ pub(super) fn item_rows(
         rows.push(edit(21, "arrow-down", "Move down"));
     }
     if options.allows(13) {
-        rows.push(edit(13, "close", "Remove from playlist"));
+        rows.push(remove);
     }
     rows
 }
@@ -197,7 +256,17 @@ pub(super) fn header_actions(player: &Player, t: &Theme, w: &Window, cx: &Contex
 }
 
 pub(super) fn search_field(player: &Player, t: &Theme, w: &Window, cx: &Context<Player>) -> Div {
-    let focus = player.playlist_search.read(cx).focus.clone();
+    input_field(&player.playlist_search, "search", t, w, cx)
+}
+
+fn input_field(
+    input: &Entity<Input>,
+    image: &str,
+    t: &Theme,
+    w: &Window,
+    cx: &Context<Player>,
+) -> Div {
+    let focus = input.read(cx).focus.clone();
     let focused = focus.is_focused(w);
     div()
         .flex()
@@ -212,13 +281,63 @@ pub(super) fn search_field(player: &Player, t: &Theme, w: &Window, cx: &Context<
         .border_color(rgb(if focused { t.accent } else { t.edge }))
         .cursor_text()
         .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
-        .child(icon("search", t.muted, 16.))
+        .child(icon(image, t.muted, 16.))
+        .child(div().flex_1().min_w_0().h(px(20.)).child(input.clone()))
+}
+
+pub(super) fn rename_field(player: &Player, t: &Theme, w: &Window, cx: &Context<Player>) -> Div {
+    let hint =
+        "Leave the name blank to restore the original label. The file on disk stays unchanged.";
+    let actions = [
+        (
+            "playlist-rename-cancel",
+            "close",
+            "Cancel",
+            Command::Show(Panel::PlaylistItem),
+            false,
+        ),
+        (
+            "playlist-rename-save",
+            "check",
+            "Save",
+            Command::SavePlaylistLabel,
+            true,
+        ),
+    ];
+    div()
+        .flex()
+        .flex_none()
+        .flex_col()
+        .gap(px(10.))
+        .px(px(4.))
+        .child(input_field(&player.playlist_label, "edit", t, w, cx))
         .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .h(px(20.))
-                .child(player.playlist_search.clone()),
+                .id("playlist-rename-hint")
+                .role(Role::Label)
+                .aria_label(hint)
+                .typeset(Type::Help)
+                .text_color(rgb(t.muted))
+                .child(hint),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(8.))
+                .children(actions.into_iter().map(|(id, image, label, cmd, primary)| {
+                    button(cx, id, image, label, cmd, t, primary)
+                        .role(Role::Button)
+                        .accessibility_id(id)
+                        .aria_label(label)
+                        .tab_index(0)
+                        .px(px(8.))
+                        .border_2()
+                        .border_color(transparent_black())
+                        .focus_visible(|s| {
+                            s.border_color(rgb(if primary { t.on_accent } else { t.accent }))
+                        })
+                })),
         )
 }
 
@@ -310,6 +429,13 @@ mod tests {
         };
         let rows = options_rows(&options, true, &[]);
         assert!(matches!(rows[0].3, Command::Show(Panel::Playlist)));
+        assert!(matches!(rows[1].3, Command::PastePlaylist));
+        assert!(matches!(rows[2].3, Command::SelectPlaylist(true)));
+        assert!(matches!(rows[3].3, Command::SelectPlaylist(false)));
+        assert_eq!(
+            [rows[1].2.as_str(), rows[2].2.as_str(), rows[3].2.as_str()],
+            ["Ctrl+V", "Ctrl+A", "Ctrl+I"]
+        );
         assert_eq!(edits(&rows), [1, 5, 6, 7, 8, 11, 9, 14, 15, 16, 17, 18, 19]);
         assert!(
             rows.iter()
@@ -326,6 +452,12 @@ mod tests {
         assert_eq!(clear_rows(&options, false).len(), 1);
         let empty = options_rows(&options, false, &[]);
         assert_eq!(edits(&empty), [9, 14, 15, 16, 17, 18, 19]);
+        assert!(matches!(empty[1].3, Command::PastePlaylist));
+        assert!(
+            !empty
+                .iter()
+                .any(|row| matches!(row.3, Command::SelectPlaylist(_)))
+        );
         assert!(
             !empty
                 .iter()
@@ -341,23 +473,27 @@ mod tests {
             flags: 1 | 4,
             ..PlaylistOptions::default()
         };
-        assert_eq!(
-            edits(&options_rows(&options, true, &[])),
-            [1, 2, 3, 4, 6, 10, 9, 14, 15, 17, 18, 19]
+        let menu = options_rows(&options, true, &[]);
+        assert!(
+            !menu
+                .iter()
+                .any(|row| matches!(row.3, Command::SelectPlaylist(_) | Command::PastePlaylist))
         );
+        assert_eq!(edits(&menu), [1, 2, 3, 4, 6, 10, 9, 14, 15, 17, 18, 19]);
         for id in 1..=4 {
             assert_eq!(choice(&options, id), Some((Role::RadioButton, id == 3)));
         }
         assert_eq!(choice(&options, 6), Some((Role::CheckBox, true)));
         assert_eq!(clear_rows(&options, true).len(), 1);
         let items = [(70, "Music".into(), String::new(), true)];
-        let rows = item_rows(&options, &items, Some(70), Some("D:/Music"));
+        let rows = item_rows(&options, &items, Some(70), Some("D:/Music"), 1);
         assert!(matches!(rows[1].3, Command::PlayItem(70)));
         assert_eq!(rows[1].1, "Open folder");
         assert!(matches!(rows[2].3, Command::CopyPlaylistPath));
         assert_eq!(rows.len(), 3);
-        let drives = item_rows(&options, &items, Some(70), Some(""));
+        let drives = item_rows(&options, &items, Some(70), Some(""), 1);
         assert_eq!(drives.len(), 2);
+        assert_eq!(item_rows(&options, &items, Some(70), None, 2).len(), 1);
         assert!(item_hint("Parent folder".into(), None, true).is_none());
     }
 
@@ -368,25 +504,63 @@ mod tests {
             ..PlaylistOptions::default()
         };
         let mut items = [30, 17, 42].map(|id| (id, "Duplicate".into(), String::new(), false));
-        let rows = item_rows(&options, &items, Some(17), Some("D:/a.mkv"));
+        let local = if cfg!(windows) { "D:/a.mkv" } else { "/a.mkv" };
+        let rows = item_rows(&options, &items, Some(17), Some(local), 1);
         assert!(matches!(rows[0].3, Command::Show(Panel::Playlist)));
         assert!(matches!(rows[1].3, Command::PlayItem(17)));
         assert!(matches!(rows[2].3, Command::CopyPlaylistPath));
+        assert_eq!(rows[2].2, "Ctrl+C");
         assert!(matches!(rows[3].3, Command::Properties(Some(17))));
+        assert!(matches!(
+            rows[4].3,
+            Command::Show(Panel::RenamePlaylistItem)
+        ));
+        assert_eq!(rows[4].2, "F2");
+        assert!(matches!(rows[5].3, Command::RevealPlaylistItem));
+        assert_eq!(rows.last().unwrap().2, "Delete");
         assert_eq!(edits(&rows), [20, 21, 13]);
+        let stream = item_rows(
+            &options,
+            &items,
+            Some(17),
+            Some("https://example.org/a.mkv"),
+            1,
+        );
+        assert!(
+            !stream
+                .iter()
+                .any(|row| matches!(row.3, Command::RevealPlaylistItem))
+        );
         items.swap(1, 0);
         assert_eq!(
-            edits(&item_rows(&options, &items, Some(17), None)),
+            edits(&item_rows(&options, &items, Some(17), None, 1)),
             [21, 13]
         );
         items.swap(0, 2);
         assert_eq!(
-            edits(&item_rows(&options, &items, Some(17), None)),
+            edits(&item_rows(&options, &items, Some(17), None, 1)),
             [20, 13]
         );
         for selected in [None, Some(99)] {
-            assert_eq!(item_rows(&options, &items, selected, None).len(), 1);
+            assert_eq!(item_rows(&options, &items, selected, None, 0).len(), 1);
         }
+    }
+
+    #[test]
+    fn multiple_items_expose_only_copy_and_remove() {
+        let options = PlaylistOptions {
+            valid: true,
+            ..PlaylistOptions::default()
+        };
+        let items = [8, 12, 5].map(|id| (id, "Duplicate".into(), String::new(), false));
+        let rows = item_rows(&options, &items, Some(12), Some("D:/a.mkv"), 2);
+        assert_eq!(rows.len(), 3);
+        assert!(matches!(rows[0].3, Command::Show(Panel::Playlist)));
+        assert!(matches!(rows[1].3, Command::CopyPlaylistPath));
+        assert_eq!(rows[1].1, "Copy paths");
+        assert_eq!(rows[1].2, "Ctrl+C");
+        assert!(matches!(rows[2].3, Command::PlaylistEdit(13)));
+        assert_eq!(rows[2].2, "Delete");
     }
 
     #[test]

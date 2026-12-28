@@ -100,6 +100,7 @@ enum Panel {
     Files,
     Playlist,
     PlaylistItem,
+    RenamePlaylistItem,
     PlaylistOptions,
     ClearPlaylist,
     Captions,
@@ -125,12 +126,19 @@ impl Panel {
     fn playlist_menu(self) -> bool {
         matches!(
             self,
-            Self::Playlist | Self::PlaylistItem | Self::PlaylistOptions | Self::ClearPlaylist
+            Self::Playlist
+                | Self::PlaylistItem
+                | Self::PlaylistOptions
+                | Self::ClearPlaylist
+                | Self::RenamePlaylistItem
         )
     }
 
     fn editing(self) -> bool {
-        matches!(self, Self::Link | Self::GoTime | Self::GoFrame)
+        matches!(
+            self,
+            Self::Link | Self::GoTime | Self::GoFrame | Self::RenamePlaylistItem
+        )
     }
 }
 
@@ -262,6 +270,10 @@ enum Command {
     PlaylistEdit(u32),
     PlaylistItem(u32),
     CopyPlaylistPath,
+    PastePlaylist,
+    RevealPlaylistItem,
+    SavePlaylistLabel,
+    SelectPlaylist(bool),
     Link,
     Video(usize),
     TorrentSub(usize),
@@ -338,6 +350,9 @@ struct Player {
     playlist_paths: std::collections::HashMap<u32, String>,
     playlist_options: PlaylistOptions,
     playlist_item: Option<u32>,
+    playlist_selection: playlist_edit::Selection,
+    playlist_scroll: ScrollHandle,
+    playlist_label: Entity<Input>,
     playlist_search: Entity<Input>,
     playlist_query: String,
     selected: Option<(usize, u64)>,
@@ -385,6 +400,11 @@ impl Player {
             input.set_placeholder("Search playlist", cx);
         });
         Self::init_playlist_search(&playlist_search, window, cx);
+        let playlist_label = cx.new(Input::new);
+        playlist_label.update(cx, |input, cx| {
+            input.set_theme(&theme, cx);
+            input.set_placeholder("Playlist entry name", cx);
+        });
         link.update(cx, |i, cx| {
             i.set_theme(&theme, cx);
             i.set_placeholder("Paste a magnet link or media URL", cx)
@@ -408,6 +428,8 @@ impl Player {
             let theme = store.read(cx).theme().clone();
             this.link.update(cx, |i, cx| i.set_theme(&theme, cx));
             this.playlist_search
+                .update(cx, |i, cx| i.set_theme(&theme, cx));
+            this.playlist_label
                 .update(cx, |i, cx| i.set_theme(&theme, cx));
             cx.notify();
         })
@@ -444,6 +466,9 @@ impl Player {
             playlist_paths: Default::default(),
             playlist_options: Default::default(),
             playlist_item: None,
+            playlist_selection: Default::default(),
+            playlist_scroll: ScrollHandle::new(),
+            playlist_label,
             playlist_search,
             playlist_query: String::new(),
             selected: None,
@@ -947,6 +972,7 @@ impl Player {
         self.services.engine.sync(
             loaded,
             self.panel.editing() || self.playlist_search_focused(w, cx),
+            self.playlist_input(),
             w,
             cx,
         );
@@ -1120,10 +1146,25 @@ impl Player {
             panel
         };
         if panel == Panel::Playlist {
-            self.read_playlist();
             if !self.panel.playlist_menu() {
+                self.playlist_selection = Default::default();
                 self.clear_playlist_search(cx);
             }
+            self.read_playlist();
+        }
+        if panel == Panel::RenamePlaylistItem {
+            let Some(id) = self.playlist_selection.single() else {
+                return;
+            };
+            let Some(row) = self.playlist.iter().find(|row| row.0 == id) else {
+                return;
+            };
+            if self.playlist_options.explorer() || row.3 || self.selected.is_some() {
+                return;
+            }
+            self.playlist_item = Some(id);
+            self.playlist_label
+                .update(cx, |input, cx| input.reset(row.1.clone(), cx));
         }
         if panel == Panel::Repeat && matches!(self.panel, Panel::More | Panel::Short) {
             self.repeat_back = self.panel;
@@ -1167,10 +1208,16 @@ impl Player {
             self.disc_scan = None;
         }
         self.panel = panel;
-        self.services
-            .engine
-            .sync(self.state.load == 2, panel.editing(), w, cx);
-        if panel.editing() {
+        self.services.engine.sync(
+            self.state.load == 2,
+            panel.editing(),
+            self.playlist_input(),
+            w,
+            cx,
+        );
+        if panel == Panel::RenamePlaylistItem {
+            w.focus(&self.playlist_label.read(cx).focus.clone(), cx);
+        } else if panel.editing() {
             self.jump.error = None;
             let (value, hint) = match panel {
                 Panel::GoTime => (self.jump.initial(false), "hh:mm:ss.mmm"),
@@ -1405,6 +1452,8 @@ impl Player {
     }
     fn native_command(&mut self, id: i32, w: &mut Window, cx: &mut Context<Self>) {
         let cmd = match id {
+            0x10017 if self.panel == Panel::Playlist => Command::PastePlaylist,
+            0x10017 => return,
             0x10013 => {
                 // The native input handler already changed playback. The
                 // snapshot after draining commands supplies the button state.
@@ -1618,6 +1667,10 @@ impl Player {
                     | Command::PlaylistEdit(_)
                     | Command::PlaylistItem(_)
                     | Command::CopyPlaylistPath
+                    | Command::SavePlaylistLabel
+                    | Command::PastePlaylist
+                    | Command::RevealPlaylistItem
+                    | Command::SelectPlaylist(_)
                     | Command::RefreshDiscs
             )
         {
@@ -1921,12 +1974,19 @@ impl Player {
                     && self.selected.is_none()
                     && self.playlist.iter().any(|row| row.0 == id)
                 {
+                    if !self.playlist_selection.contains(id) {
+                        self.playlist_selection.select(id);
+                    }
                     self.playlist_item = Some(id);
                     self.show(Panel::PlaylistItem, w, cx);
                 }
             }
             Command::PlaylistEdit(action) => self.edit_playlist(action, w, cx),
             Command::CopyPlaylistPath => self.copy_playlist_path(w, cx),
+            Command::SavePlaylistLabel => self.save_playlist_label(w, cx),
+            Command::RevealPlaylistItem => self.reveal_playlist_item(w, cx),
+            Command::PastePlaylist => self.paste_playlist(w, cx),
+            Command::SelectPlaylist(all) => self.select_playlist(all, w, cx),
             Command::PlayItem(id) => {
                 if self.selected.is_none() && playlist_tabs::navigate(id) {
                     self.show(Panel::Playlist, w, cx);

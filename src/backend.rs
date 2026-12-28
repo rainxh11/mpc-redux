@@ -410,6 +410,11 @@ unsafe extern "C" {
     fn mpc_files(paths: *const *const u16, count: usize, append: i32, start: i64) -> i32;
     fn mpc_playlist_options(tab_id: *mut u32, flags: *mut u32, sort: *mut u32) -> i32;
     fn mpc_playlist_edit(tab_id: u32, action: u32, item_id: u32) -> i32;
+    fn mpc_playlist_rename(tab_id: u32, item_id: u32, label: *const u16) -> i32;
+    fn mpc_playlist_remove(tab_id: u32, ids: *const u32, count: u32) -> i32;
+    fn mpc_playlist_copy(tab_id: u32, ids: *const u32, count: u32) -> i32;
+    fn mpc_playlist_paste(tab_id: u32) -> i32;
+    fn mpc_playlist_reveal(tab_id: u32, item_id: u32) -> i32;
     fn mpc_playlist(
         context: *mut c_void,
         visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, *const u16, i32, *const u16),
@@ -472,7 +477,7 @@ unsafe extern "C" {
     fn mpc_align(hwnd: *mut c_void, visible: i32, fullscreen: i32);
     fn mpc_minimize_window(hwnd: *mut c_void);
     fn mpc_bar(style: i32, out: *mut u16, size: usize) -> i32;
-    fn mpc_editing(active: i32);
+    fn mpc_editing(active: i32, playlist: i32, explorer: i32, multiple: i32);
     fn mpc_take_drop(ctx: *mut c_void, visit: unsafe extern "C" fn(*mut c_void, *const u16, usize));
     fn mpc_next_command() -> i32;
     fn mpc_key(i: i32, key: *mut i32, original: *mut i32, name: *mut u16, n: usize) -> i32;
@@ -662,10 +667,24 @@ impl Backend {
     pub fn bar(&self, style: i32) -> String {
         unsafe { text(|b, n| mpc_bar(style, b, n)) }
     }
-    pub fn sync(&self, visible: bool, editing: bool, window: &mut Window, cx: &mut App) {
+    pub fn sync(
+        &self,
+        visible: bool,
+        editing: bool,
+        playlist: Option<(PlaylistOptions, usize)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         // SAFETY: accessed only by Player on its owner thread, before window destruction.
         unsafe {
-            mpc_editing(editing.into());
+            mpc_editing(
+                editing.into(),
+                playlist.is_some().into(),
+                playlist
+                    .is_some_and(|(options, _)| options.explorer())
+                    .into(),
+                playlist.is_some_and(|(_, count)| count > 1).into(),
+            );
             mpc_align(self.0, visible.into(), window.is_fullscreen().into())
         }
         Self::sync_viewport(window, cx);
@@ -771,12 +790,39 @@ impl Backend {
             return Err("This action is unavailable for the current playlist.");
         }
         // The native side verifies the active tab and resolves item IDs again.
-        match unsafe { mpc_playlist_edit(options.tab_id, action, item.unwrap_or_default()) } {
+        Self::edit_result(unsafe {
+            mpc_playlist_edit(options.tab_id, action, item.unwrap_or_default())
+        })
+    }
+    fn edit_result(result: i32) -> Result<bool, &'static str> {
+        match result {
             1 => Ok(false),
             2 => Ok(true),
             -1 => Err("The playlist changed. Select an item and try again."),
             _ => Err("Could not edit the playlist."),
         }
+    }
+    pub fn playlist_rename(&self, tab: u32, item: u32, label: &str) -> Result<bool, &'static str> {
+        if label.contains(['\r', '\n', '\0']) {
+            return Err("Enter a single-line playlist name.");
+        }
+        Self::edit_result(unsafe { mpc_playlist_rename(tab, item, wide(label).as_ptr()) })
+    }
+    pub fn playlist_remove(&self, tab: u32, items: &[u32]) -> Result<bool, &'static str> {
+        let count = u32::try_from(items.len()).map_err(|_| "Too many entries selected.")?;
+        Self::edit_result(unsafe { mpc_playlist_remove(tab, items.as_ptr(), count) })
+    }
+    pub fn playlist_copy(&self, tab: u32, items: &[u32]) -> bool {
+        let Ok(count) = u32::try_from(items.len()) else {
+            return false;
+        };
+        unsafe { mpc_playlist_copy(tab, items.as_ptr(), count) == 1 }
+    }
+    pub fn playlist_paste(&self, tab: u32) -> bool {
+        unsafe { mpc_playlist_paste(tab) == 1 }
+    }
+    pub fn playlist_reveal(&self, tab: u32, item: u32) -> bool {
+        unsafe { mpc_playlist_reveal(tab, item) == 1 }
     }
     pub fn playlist(&self) -> PlaylistRows {
         unsafe extern "C" fn visit(
