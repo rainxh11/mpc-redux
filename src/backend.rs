@@ -77,6 +77,10 @@ pub enum ClockOption {
 }
 
 impl State {
+    pub fn can_go_to(&self) -> bool {
+        // can_repeat identifies loaded file and DVD graphs, excluding capture.
+        self.load == 2 && self.can_repeat != 0 && self.dvd_menu == 0
+    }
     pub fn clock_checked(&self, option: ClockOption) -> bool {
         match option {
             ClockOption::Remaining => self.remaining_time != 0,
@@ -362,6 +366,25 @@ impl PlaybackMenu {
 #[cfg(test)]
 mod playback_bridge_tests {
     use super::{PlaybackMenu, RendererControls, TrackControls, VideoFraming, ptr};
+
+    #[test]
+    fn goto_follows_the_graph_domain_even_without_duration_or_taskbar_buttons() {
+        let mut state = super::State {
+            load: 2,
+            can_repeat: 1,
+            ..Default::default()
+        };
+        assert!(state.can_go_to());
+        state.dvd = 1;
+        assert!(state.can_go_to());
+        state.dvd_menu = 1;
+        state.duration = 120_000;
+        assert!(!state.can_go_to());
+        state.dvd_menu = 0;
+        state.dvd = 0;
+        state.can_repeat = 0;
+        assert!(!state.can_go_to());
+    }
 
     #[test]
     fn subtitle_snapshot_copies_every_ordinal_and_keeps_the_selected_source() {

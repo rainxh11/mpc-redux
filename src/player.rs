@@ -1564,13 +1564,30 @@ impl Player {
                 self.open_paths(&paths, false);
                 return;
             }
+            1210 if self.panel == Panel::Playlist => Command::PastePlaylist,
             1210 => {
-                if let Some(paths) = media::read_clipboard(cx) {
+                let Some(paths) = media::read_clipboard(cx) else {
+                    self.services.engine.command(1210);
+                    return;
+                };
+                let state = self.services.engine.state();
+                if media::append_paste(&paths, state.has_playlist != 0 || state.load != 0) {
+                    let options = self.services.engine.playlist_options();
+                    if self.session.opening != Opening::Idle || !matches!(state.load, 0 | 2) {
+                        self.show_notice(
+                            "Wait until the player finishes opening or closing media.".into(),
+                        );
+                    } else if self.selected.is_some() || !options.valid || options.explorer() {
+                        self.show_notice("Switch to a regular playlist to add files.".into());
+                    } else if self.services.engine.files(&paths, true, -1) {
+                        self.show(Panel::Playlist, w, cx);
+                    } else {
+                        self.show_notice("Could not add these files to the playlist.".into());
+                    }
+                } else {
                     self.show(Panel::None, w, cx);
                     self.open_paths(&paths, false);
-                    return;
                 }
-                self.services.engine.command(1210);
                 return;
             }
             832..=834 | 968 | 1038 => {
@@ -1644,6 +1661,19 @@ impl Player {
             1090 => Command::DiscImage,
             1016 => Command::OpenFolder,
             1009 => Command::Navigation,
+            // OnFileOpenDevice requests Channels without dismissing another player panel.
+            0x10018 => {
+                if let Err(e) = navigation::open(
+                    navigation::Request::Device,
+                    self.services.prefs.clone(),
+                    self.services.engine.clone(),
+                    w,
+                    cx,
+                ) {
+                    self.show_notice(e.to_string());
+                }
+                return;
+            }
             0x10009..=0x1000d => Command::PlaylistTabs(id as u32),
             805 => Command::SaveCopy,
             0x10007 => Command::SavePlaylist,
@@ -2056,7 +2086,8 @@ impl Player {
                 }
             }
             Command::Navigation => {
-                if let Err(e) = navigation::toggle(
+                if let Err(e) = navigation::open(
+                    navigation::Request::Toggle,
                     self.services.prefs.clone(),
                     self.services.engine.clone(),
                     w,

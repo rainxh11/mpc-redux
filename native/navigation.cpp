@@ -148,3 +148,12 @@ extern "C" int mpc_navigation_guide(const ChannelKey* key, void* context, VisitG
 extern "C" void mpc_navigation_visible(int visible) {
     if (AfxGetApp()) AfxGetAppSettings().fHideNavigation = !visible;
 }
+
+// The player drains commands later. A close, another source, or a manual
+// hide may already have superseded OnFileOpenDevice's show request.
+extern "C" int mpc_navigation_auto_show() {
+    auto* f = AfxGetMainFrame();
+    const auto& s = AfxGetAppSettings();
+    return f && f->GetLoadState() == MLS_LOADED && f->GetPlaybackMode() == PM_CAPTURE
+        && s.iDefaultCaptureDevice == 1 && !s.fHideNavigation;
+}

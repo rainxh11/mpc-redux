@@ -350,6 +350,11 @@ struct CanopyBridge {
     }
     static int command(uint32_t id) {
         auto f = frame(); if (!f || id > 0xffff) return 0;
+        if (id == ID_PLAY_GOTO) {
+            Probe probe;
+            f->OnUpdateGoto(&probe);
+            if (!probe.enabled) return 0;
+        }
         // The original command map reserves three more IDs than its s_ar table.
         if (id > ID_ASPECTRATIO_185_100 && id <= ID_ASPECTRATIO_END) return 0;
         f->SendMessageW(WM_COMMAND, MAKEWPARAM(id, 0), 0); return 1;
@@ -625,12 +630,13 @@ struct CanopyBridge {
             }
         }
         s->taskbar_enabled = settings.fUseWin7TaskBar;
+        // Paste and Go to position also need these flags with taskbar buttons off.
+        const int count = f->m_wndPlaylistBar.m_pls.empty() ? 0 : f->m_wndPlaylistBar.GetCount();
+        s->has_playlist = count > 0;
+        s->dvd_menu = s->dvd && f->m_iDVDDomain != DVD_DOMAIN_Title;
         if (s->taskbar_enabled) {
-            const int count = f->m_wndPlaylistBar.m_pls.empty() ? 0 : f->m_wndPlaylistBar.GetCount();
-            s->has_playlist = count > 0;
             s->can_skip = loaded(f) && (!settings.fDontUseSearchInFolder || count > 1 ||
                                        !f->m_pCB || f->m_pCB->ChapGetCount() > 1);
-            s->dvd_menu = s->dvd && f->m_iDVDDomain != DVD_DOMAIN_Title;
         }
         s->exit_end = settings.fExitFullScreenAtTheEnd;
         s->show_bars = settings.fShowBarsWhenFullScreen;
@@ -1137,7 +1143,7 @@ void* mpc_video_hwnd(void) { return CanopyBridge::video(); }
 static int64_t gotoPosition = 0, gotoDuration = 0;
 static double gotoRate = 0;
 void canopy_goto(REFERENCE_TIME position, REFERENCE_TIME duration, double fps) {
-    if (duration <= 0) return;
+    if (duration < 0) return;
     gotoPosition = position;
     gotoDuration = duration;
     if (!(fps > 0)) {

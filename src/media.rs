@@ -86,6 +86,17 @@ pub fn is_torrent(source: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".torrent")
 }
 
+/// Keep MPC-BE's append shortcut for ordinary local files. A link, archive
+/// or video with sidecar captions needs the player's dedicated open path.
+pub fn append_paste(paths: &[PathBuf], has_media_or_playlist: bool) -> bool {
+    has_media_or_playlist
+        && !paths.is_empty()
+        && paths.iter().all(|path| {
+            let source = path.to_string_lossy();
+            !http(&source) && !is_torrent(&source) && !is_archive(&source) && !is_subtitle(path)
+        })
+}
+
 pub fn read_clipboard(cx: &gpui::App) -> Option<Vec<PathBuf>> {
     cx.read_from_clipboard().as_ref().and_then(clipboard_paths)
 }
@@ -259,6 +270,38 @@ mod subtitles {
                 key(r"\\server\share\FILE.SRT")
             );
         }
+    }
+
+    #[test]
+    fn ordinary_paste_preserves_the_current_queue_and_file_order() {
+        use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths};
+        let paths = ["episode 2.mkv", "episode 1.mp4"].map(PathBuf::from);
+        for count in 1..=2 {
+            let mut item = ClipboardItem::new_string("ignored".into());
+            item.entries
+                .push(ClipboardEntry::ExternalPaths(ExternalPaths(
+                    paths[..count].to_vec().into(),
+                )));
+            let pasted = clipboard_paths(&item).unwrap();
+            assert_eq!(pasted, paths[..count]);
+            assert!(append_paste(&pasted, true));
+            assert!(!append_paste(&pasted, false));
+        }
+        for source in [
+            "https://host/movie.mp4",
+            "magnet:?xt=urn:btih:123",
+            "video.torrent",
+            "video.rar",
+            "video.zip",
+            "track.srt",
+        ] {
+            assert!(!append_paste(&[source.into()], true), "{source}");
+        }
+        assert!(!append_paste(
+            &["video.mkv".into(), "video.ass".into()],
+            true
+        ));
+        assert!(!append_paste(&[], true));
     }
 
     #[test]

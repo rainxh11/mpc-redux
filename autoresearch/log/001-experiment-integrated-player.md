@@ -513,6 +513,14 @@ The original fullscreen commands pass different resolution flags. GPUI had combi
 
 The MSVC fixture compiles the overlaid native matcher, SetDispMode, transition code and alignment entry point with fake display calls. It passed media-rate and filter-pin detection, interlaced and double-rate inputs, rule boundaries, repeated updates, minimization, two monitor identities, unplugged and renamed outputs, delay timing, failed changes and temporary restoration. The 143 workspace tests, 140 overlapping native tests, live update test and eight evaluation areas passed. The linked build verified all 1,270 settings rows and round-tripped the delay and specified dimensions. No hardware display change was attempted. Live playback and timing on the secondary monitor still need a connected display.
 
+### Clipboard playback, Go to position and digital channels
+
+The shortcut audit compared MPC-BE's clipboard, Go to position and device handlers to GPUI command routing. A local paste with a regular queue now appends through the native playlist and leaves the current graph intact. The first selection in an empty player still starts playback. Streaming links, archives and sidecars keep their dedicated open paths. The queue and DVD domain are available with taskbar buttons off. Go to position uses the native mode check and accepts only the start of a zero-length range.
+
+A successful digital device open now routes the original navigation request to GPUI Channels. The window checks the active device and visibility preference again on creation, coalesces successive show requests and honors a later manual cancellation.
+
+All 145 workspace tests, 145 overlapping native tests, the live updater test and eight evaluation areas passed. Regression cases cover clipboard order and routing, zero-length time and frame entry, playback modes and delayed window requests. The private clipboard test in `scripts/check-input.ps1 -Case files` checks playlist rows and continued playback on a secondary monitor. Only the primary monitor was connected, so visible clipboard playback and physical tuner operation remain unverified.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

@@ -313,6 +313,11 @@ $main = $main -replace '(?s)CGoToDlg dlg\(m_wndSeekBar.GetPos\(\), dur, .*?SeekT
 if (!$main.Contains('canopy_goto(m_wndSeekBar.GetPos()')) { throw 'Missing native Go To rate detection' }
 # A native menu or remote must not unclip the old frame or open a hidden dock bar.
 $main = $main -replace '(?s)(void CMainFrame::OnFileOpenDevice\(\).*?ID_FILE_CLOSEMEDIA\);)\s*SetForegroundWindow\(\);\s*ShowWindow\(SW_SHOW\);', '$1'
+# Keep OnFileOpenDevice's loaded digital capture and HideNavigation checks.
+# Its automatic show must never toggle an already open GPUI Channels window.
+$deviceNavigation = 'm_wndNavigationBar\.m_navdlg\.UpdateElementList\(\);\s*ShowControlBarInternal\(&m_wndNavigationBar, !s\.fHideNavigation\);'
+if ([regex]::Matches($main, $deviceNavigation).Count -ne 1) { throw 'Unexpected device navigation handler' }
+$main = $main -replace $deviceNavigation, 'extern BOOL canopy_queue(UINT); canopy_queue(0x10018);'
 $main = $main.Replace('SendMessageW(WM_COMMAND, wc.cmd)', 'canopy_queue(wc.cmd)')
 # OnNavigateMenuItem receives command IDs. The stock Up case tests the string resource instead.
 $main = $main.Replace('case IDS_AG_DVD_MENU_UP:', 'case ID_NAVIGATE_MENU_UP:')

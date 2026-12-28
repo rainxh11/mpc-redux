@@ -90,6 +90,7 @@ type GuideCallback =
 
 unsafe extern "C" {
     fn mpc_navigation_visible(visible: i32);
+    fn mpc_navigation_auto_show() -> i32;
     fn mpc_navigation_read(
         out: *mut Reception,
         context: *mut c_void,
@@ -205,14 +206,68 @@ enum View {
     Guide([String; 5]),
 }
 
-pub(super) fn toggle(
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Request {
+    Toggle,
+    Device,
+}
+
+#[derive(Default)]
+enum Opening {
+    #[default]
+    Idle,
+    Pending(Request),
+    Cancelled,
+}
+impl Global for Opening {}
+
+impl Opening {
+    // Only the first request starts a GPUI task. A manual toggle can still
+    // cancel it while a batch of native commands is being drained.
+    fn begin(&mut self, request: Request) -> bool {
+        match (&*self, request) {
+            (Self::Idle, _) => {
+                *self = Self::Pending(request);
+                return true;
+            }
+            (Self::Pending(_), Request::Toggle) => *self = Self::Cancelled,
+            (Self::Cancelled, Request::Toggle) => *self = Self::Pending(Request::Toggle),
+            (_, Request::Device) => {}
+        }
+        false
+    }
+
+    fn finish(&mut self, device_enabled: bool) -> bool {
+        match std::mem::take(self) {
+            Self::Pending(Request::Toggle) => true,
+            Self::Pending(Request::Device) => device_enabled,
+            _ => false,
+        }
+    }
+}
+
+pub(super) fn open(
+    request: Request,
     store: Entity<Store>,
     engine: Rc<Backend>,
     player: &Window,
     cx: &mut App,
 ) -> anyhow::Result<()> {
+    if request == Request::Device && unsafe { mpc_navigation_auto_show() } == 0 {
+        return Ok(());
+    }
     if let Some(window) = cx.windows().iter().find_map(|w| w.downcast::<Navigation>()) {
-        window.update(cx, |_, w, _| w.remove_window())?;
+        window.update(cx, |this, w, cx| match request {
+            Request::Toggle => w.remove_window(),
+            Request::Device => this.poll(cx),
+        })?;
+        return Ok(());
+    }
+    let opening = cx.default_global::<Opening>();
+    if !opening.begin(request) {
+        if matches!(opening, Opening::Cancelled) {
+            unsafe { mpc_navigation_visible(0) };
+        }
         return Ok(());
     }
     let owner = Store::dialog_owner(player).capture(cx);
@@ -238,15 +293,23 @@ pub(super) fn toggle(
         }),
         ..Default::default()
     };
-    mpc_preferences::open_dialog(cx, options, move |w, cx| {
+    let task = mpc_preferences::open_dialog(cx, options, move |w, cx| {
         owner.attach(w, cx);
         cx.new(|cx| Navigation::new(store, engine, w, cx))
+    });
+    cx.spawn(async move |cx| {
+        if let Err(e) = task.await {
+            cx.update(|cx| *cx.default_global::<Opening>() = Opening::Idle);
+            return Err(e);
+        }
+        Ok(())
     })
     .detach_and_log_err(cx);
     Ok(())
 }
 
 struct Navigation {
+    _closed: Option<Subscription>,
     store: Entity<Store>,
     engine: Rc<Backend>,
     focus: FocusHandle,
@@ -257,12 +320,6 @@ struct Navigation {
     scroll: UniformListScrollHandle,
     view: View,
     error: String,
-}
-
-impl Drop for Navigation {
-    fn drop(&mut self) {
-        unsafe { mpc_navigation_visible(0) };
-    }
 }
 
 impl Navigation {
@@ -306,13 +363,30 @@ impl Navigation {
             }
         })
         .detach();
-        unsafe { mpc_navigation_visible(1) };
+        // Only an explicit close should disable future device auto-show.
+        // GPUI also drops open tool windows during application shutdown.
+        let closed = if cx
+            .default_global::<Opening>()
+            .finish(unsafe { mpc_navigation_auto_show() != 0 })
+        {
+            unsafe { mpc_navigation_visible(1) };
+            let id = w.window_handle().window_id();
+            Some(cx.on_window_closed(move |_, closed| {
+                if closed == id {
+                    unsafe { mpc_navigation_visible(0) };
+                }
+            }))
+        } else {
+            w.remove_window();
+            None
+        };
         let data = Snapshot::read();
         let radio = data.current().map_or_else(
             || !data.stations.is_empty() && data.stations.iter().all(|s| s.radio),
             |s| s.radio,
         );
         let mut this = Self {
+            _closed: closed,
             store,
             engine,
             focus,
@@ -910,6 +984,32 @@ impl Render for Navigation {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn device_requests_coalesce_and_recheck_visibility_before_opening() {
+        let mut opening = Opening::default();
+        assert!(opening.begin(Request::Device));
+        assert!(!opening.begin(Request::Device));
+        assert!(!opening.finish(false));
+        assert!(opening.begin(Request::Device));
+        assert!(opening.finish(true));
+        assert!(opening.begin(Request::Toggle));
+        assert!(!opening.begin(Request::Device));
+        assert!(opening.finish(false));
+    }
+
+    #[test]
+    fn pending_device_show_respects_later_manual_toggles() {
+        let mut opening = Opening::default();
+        assert!(opening.begin(Request::Device));
+        assert!(!opening.begin(Request::Toggle));
+        assert!(!opening.begin(Request::Device));
+        assert!(!opening.finish(true));
+        assert!(opening.begin(Request::Device));
+        assert!(!opening.begin(Request::Toggle));
+        assert!(!opening.begin(Request::Toggle));
+        assert!(opening.finish(false));
+    }
 
     #[test]
     fn filtered_rows_keep_the_saved_service_identity() {

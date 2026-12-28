@@ -982,7 +982,7 @@ impl Player {
                         hint("936"),
                         Command::Library(sessions::Tab::Files),
                     ));
-                    if self.state.load == 2 && self.state.duration > 0 {
+                    if self.state.can_go_to() {
                         rows.push(("goto", "Go to position".into(), hint("893"), Command::GoTo));
                     }
                     rows.push((

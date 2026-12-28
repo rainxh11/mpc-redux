@@ -78,6 +78,15 @@ mod tests {
         }
     }
     #[test]
+    fn zero_range_only_accepts_the_start() {
+        let jump = Jump::default();
+        assert_eq!(jump.target("00:00.000", false), Ok(0));
+        assert_eq!(jump.target("0, 25", true), Ok(0));
+        assert!(jump.target("00:00.001", false).is_err());
+        assert!(jump.target("1, 25", true).is_err());
+    }
+
+    #[test]
     fn time_respects_duration_and_format() {
         let mut jump = Jump {
             position: 12_340_000,

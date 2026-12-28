@@ -16,7 +16,7 @@ from threading import Thread
 import time
 import urllib.request
 
-from smoke import ROOT, USER, check_display, display_settings, http_origin, wait_for, windows
+from smoke import ROOT, USER, buttons, check_display, display_settings, http_origin, wait_for, windows
 
 
 def dispatch(ui, proc, action, text):
@@ -45,8 +45,8 @@ def drop(ui, proc, paths):
     dispatch(ui, proc, 2, file)
 
 
-def check_http(player, root):
-    """Paste two URLs into the same window, first idle then during playback."""
+def check_paste(player, root, local):
+    """Use a private clipboard for the local queue or two HTTP sources."""
     exe = root / "MPC-REDUX.exe"
     shutil.copy2(player, exe)
     with socket.socket() as probe:
@@ -81,7 +81,31 @@ def check_http(player, root):
 
         ui = wait_for(lambda: window("MPC-REDUX"), 20)
         time.sleep(.5)
-        for ranged, name in [(True, "parallel.mkv"), (False, "sequential.mkv")]:
+        if local:
+            paths = [root / name for name in ("Current.mkv", "Part 2.mkv", "Part 1.mkv", "Last.mkv")]
+            for path in paths:
+                path.write_bytes(data)
+            paste(ui, proc, f'"{paths[0]}"')
+            wait_for(lambda: window(paths[0].name), 15)
+            wait_for(position)
+
+            def order():
+                check_display(ui)
+                return [b["name"].removeprefix("Item options · ") for b in buttons(ui)
+                        if b["name"].startswith("Item options · ")]
+
+            for first, end in [(1, 2), (2, 4)]:
+                start = position()
+                paste(ui, proc, "\r\n".join(f'"{path}"' for path in paths[first:end]))
+                wait_for(lambda: order() == [p.name for p in paths[:end]], 12)
+                wait_for(lambda: position() > start + 500)
+                assert window(paths[0].name) == ui, "Pasting files replaced the playing item"
+                if end == 2:
+                    USER.PostMessageW(ui, 0x100, 0x1b, 1)
+                    USER.PostMessageW(ui, 0x101, 0x1b, 0xc0000001)
+                    wait_for(lambda: not order())
+            print("Ctrl+V preserved playback and appended files in clipboard order")
+        for ranged, name in ([] if local else [(True, "parallel.mkv"), (False, "sequential.mkv")]):
             requests = []
             origin = http_origin(data, ranged, requests)
             with ThreadingHTTPServer(("127.0.0.1", 0), origin) as server:
@@ -109,7 +133,7 @@ def check_http(player, root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=("ole", "magnet", "http"))
+    parser.add_argument("--case", choices=("ole", "magnet", "http", "files"))
     case = parser.parse_args().case
     os.environ["MPC_TEST_SECONDARY"] = "1"
     player = ROOT / ".cache/input-test.exe"
@@ -119,8 +143,11 @@ if __name__ == "__main__":
         os.environ["REDUX_TEST_INPUT"] = str(root / "input.txt")
         if case in (None, "ole"):
             torrent["check_delayed_seek"](player, drop)
-        if case in (None, "http"):
-            check_http(player, root)
+        for name in ("files", "http"):
+            if case in (None, name):
+                folder = root / name
+                folder.mkdir()
+                check_paste(player, folder, name == "files")
         if case in (None, "magnet"):
             for direct in (True, False):
                 torrent["check_magnet"](player, direct, paste=paste)

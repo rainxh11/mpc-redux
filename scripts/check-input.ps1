@@ -1,5 +1,5 @@
 <# Build the Windows input test executable without staging it as the player. #>
-param([ValidateRange(1,8)][int]$Jobs = 6, [ValidateSet('ole','magnet','http')][string]$Case)
+param([ValidateRange(1,8)][int]$Jobs = 6, [ValidateSet('ole','magnet','http','files')][string]$Case)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
