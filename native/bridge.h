@@ -109,6 +109,8 @@ void mpc_load_audio(uint32_t playlist_id, const wchar_t* const* paths, size_t co
    Plain commands have a null label. The return value is the playback rate. */
 typedef void (*mpc_playback_visitor)(void*, uint32_t, const wchar_t*, int32_t);
 double mpc_playback_menu(void* context, mpc_playback_visitor visitor);
+/* Positive playback rate in twentieths, from 3 (0.15x) to 80 (4x). */
+int32_t mpc_set_playback_rate(int32_t ticks);
 int32_t mpc_get_snapshot(mpc_snapshot *snapshot);
 int32_t mpc_get_title(wchar_t *buffer, size_t capacity);
 int32_t mpc_item_path(uint32_t id, wchar_t *buffer, size_t capacity);

@@ -97,9 +97,7 @@ enum Panel {
     Tools,
     Export,
     AfterPlayback,
-    Playback,
     VideoTracks,
-    Speed,
     Volume,
     Clock,
     TorrentLimit,
@@ -439,6 +437,7 @@ enum Command {
     SaveImage(bool),
     AfterPlayback(u32),
     Playback(u32),
+    RateStep(i32),
     Volume(u32),
     Clock(ClockOption),
     TorrentLimit(u32),
@@ -493,6 +492,7 @@ struct Player {
     playback: PlaybackMenu,
     menu_summary: String,
     menu_volume: prefs::Slider,
+    menu_rate: prefs::Slider,
     renderer: RendererControls,
     next_renderer_update: Option<Instant>,
     framing: VideoFraming,
@@ -634,6 +634,7 @@ impl Player {
             playback: PlaybackMenu::default(),
             menu_summary: String::new(),
             menu_volume: prefs::Slider::new(cx),
+            menu_rate: prefs::Slider::new(cx),
             framing: VideoFraming::default(),
             renderer: Default::default(),
             next_renderer_update: None,
@@ -1106,7 +1107,7 @@ impl Player {
             self.native_command(id, w, cx);
             if matches!(
                 self.panel,
-                Panel::Playback | Panel::VideoTracks | Panel::Speed | Panel::More | Panel::Short
+                Panel::VideoTracks | Panel::More | Panel::Short
             ) && matches!(id, 887..=896 | 967 | 2400..=2499 | 0x10013)
             {
                 self.playback = self.services.engine.playback_menu();
@@ -1143,7 +1144,7 @@ impl Player {
             // A stream ordinal belongs to one graph only.
             if matches!(
                 self.panel,
-                Panel::Playback | Panel::VideoTracks | Panel::Speed | Panel::Repeat | Panel::JumpTo
+                Panel::VideoTracks | Panel::Repeat | Panel::JumpTo
             ) || self.panel.framing()
                 || self.panel.renderer_menu()
                 || self.panel.adjusting_tracks()
@@ -1423,6 +1424,7 @@ impl Player {
 
     fn apply_panel(&mut self, panel: Panel) {
         self.menu_volume.stop();
+        self.menu_rate.stop();
         if matches!(panel, Panel::More | Panel::Short) {
             self.read_menu();
         }
@@ -1500,7 +1502,7 @@ impl Player {
             self.playlist_label
                 .update(cx, |input, cx| input.reset(row.1.clone(), cx));
         }
-        if matches!(panel, Panel::Playback | Panel::VideoTracks | Panel::Speed) {
+        if panel == Panel::VideoTracks {
             self.playback = self.services.engine.playback_menu();
         }
         if panel.renderer_menu() {
@@ -2135,7 +2137,8 @@ impl Player {
             && matches!(
                 cmd,
                 Command::Shuffle
-                    | Command::Playback(967)
+                    | Command::Playback(890..=892 | 967)
+                    | Command::RateStep(_)
                     | Command::Ui(
                         Action::TogglePlay
                             | Action::ToggleMute
@@ -2453,15 +2456,25 @@ impl Player {
                 self.playlist_options = self.services.engine.playlist_options();
                 self.refresh(false, cx);
             }
+            Command::RateStep(delta) => {
+                let ticks = if delta == 0 {
+                    20
+                } else {
+                    (self.playback.rate * 20.).round() as i32 + delta
+                };
+                self.set_menu_rate(ticks, cx);
+            }
             Command::Playback(id) => {
                 if self.playback.allows(id) {
                     if id == 889 {
                         self.toggle_playback(cx);
                     } else {
                         self.services.engine.command(id);
-                        if id == 967 {
+                        if matches!(id, 890..=892 | 967) {
                             self.playback = self.services.engine.playback_menu();
-                            self.refresh(false, cx);
+                            if id == 967 {
+                                self.refresh(false, cx);
+                            }
                         }
                     }
                 }
@@ -2841,7 +2854,7 @@ mod tray_tests {
             Command::Show(Panel::Captions),
             Command::Show(Panel::Link),
             Command::Show(Panel::Audio),
-            Command::Show(Panel::Playback),
+            Command::Show(Panel::VideoTracks),
             Command::Ui(Action::Fullscreen),
             Command::Ui(Action::Settings),
             Command::About,

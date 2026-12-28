@@ -109,6 +109,11 @@ impl MenuKeys {
         self.count = 0;
     }
 
+    pub(super) fn focus_rate(&mut self) {
+        self.focused = self.rows.iter().position(|r| r.command == Command::RateStep(0));
+        self.reveal = false;
+    }
+
     pub(super) fn clear_focus(&mut self) {
         self.focused = None;
         self.reveal = false;
@@ -131,6 +136,17 @@ impl MenuKeys {
     }
 
     fn press(&mut self, key: &str, held: bool) -> Option<Command> {
+        // The rate readout doubles as a reset button. Adjust it in place
+        // with the horizontal arrows, including held-key repeats.
+        if let Some(i) = self.focused
+            && matches!(self.rows.get(i)?.command, Command::RateStep(_))
+        {
+            match key {
+                "left" => return Some(Command::RateStep(-1)),
+                "right" => return Some(Command::RateStep(1)),
+                _ => {}
+            }
+        }
         if held && matches!(key, "enter" | "left" | "right" | "escape") {
             return None;
         }
@@ -248,9 +264,7 @@ mod tests {
                     Online(Step::Files),
                 ],
                 &[VideoTracks],
-                &[Playback],
                 &[Volume],
-                &[Speed],
                 &[Repeat],
                 &[Link],
                 &[OpenDisc],
@@ -336,6 +350,21 @@ mod tests {
         assert!(menu.parents == [Audio]);
         menu = menu.transition(AudioControls, More);
         assert!(menu.parent().is_none());
+    }
+
+    #[test]
+    fn rate_adjustment_keeps_menu_navigation_and_reset_available() {
+        let mut menu = MenuKeys::default();
+        menu.row(&Command::RateStep(0), "Normal speed", None);
+        menu.row(&Command::Playback(891), "Next frame", None);
+        menu.finish();
+        menu.focus_rate();
+        assert!(menu.press("left", false) == Some(Command::RateStep(-1)));
+        assert!(menu.press("right", true) == Some(Command::RateStep(1)));
+        assert!(menu.press("enter", false) == Some(Command::RateStep(0)));
+        menu.press("down", false);
+        assert!(menu.press("enter", false) == Some(Command::Playback(891)));
+        assert!(menu.press("left", false) == Some(Command::Show(Panel::None)));
     }
 
     #[test]

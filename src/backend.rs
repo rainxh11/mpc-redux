@@ -741,6 +741,7 @@ unsafe extern "C" {
         context: *mut c_void,
         visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, i32),
     ) -> f64;
+    fn mpc_set_playback_rate(ticks: i32) -> i32;
     fn mpc_get_snapshot(s: *mut State) -> i32;
     fn mpc_toggle_flybar_pin();
     fn mpc_toggle_clock(milliseconds: i32) -> i32;
@@ -1509,6 +1510,10 @@ impl Backend {
             )
         };
         results.into_iter().map(AudioLoad::from).collect()
+    }
+    pub fn set_playback_rate(&self, ticks: i32) -> bool {
+        // SAFETY: Synchronous on the frame thread, with no borrowed arguments.
+        unsafe { mpc_set_playback_rate(ticks) != 0 }
     }
     pub fn playback_menu(&self) -> PlaybackMenu {
         let mut menu = PlaybackMenu::default();

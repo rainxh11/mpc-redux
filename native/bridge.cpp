@@ -621,6 +621,22 @@ struct CanopyBridge {
         }
         return 1;
     }
+    // Match OnPlayChangeRate without changing the configured hotkey step
+    // or resuming a paused graph as SetPlayingRate would.
+    static bool set_playback_rate(int ticks) {
+        auto f = frame();
+        if (!loaded(f) || f->m_bIsLiveOnline || ticks < 3 || ticks > 80) return false;
+        const double rate = ticks / 20.0;
+        HRESULT result = E_FAIL;
+        if (f->GetPlaybackMode() == PM_FILE && f->m_pMS) {
+            result = f->m_pMS->SetRate(rate);
+        } else if (f->GetPlaybackMode() == PM_DVD && f->m_pDVDC && f->m_iDVDDomain == DVD_DOMAIN_Title) {
+            result = f->m_pDVDC->PlayForwards(rate, DVD_CMD_FLAG_Block, nullptr);
+        }
+        if (FAILED(result)) return false;
+        f->m_PlaybackRate = rate;
+        return true;
+    }
     static double playback_menu(void* ctx, mpc_playback_visitor visit) {
         auto f = frame();
         if (!loaded(f) || !visit) return 1.0;
@@ -1474,6 +1490,12 @@ double mpc_playback_menu(void* ctx, mpc_playback_visitor visit) {
     catch (CException* e) { e->Delete(); }
     catch (...) {}
     return 1.0;
+}
+int32_t mpc_set_playback_rate(int32_t ticks) {
+    try { return CanopyBridge::set_playback_rate(ticks); }
+    catch (CException* e) { e->Delete(); }
+    catch (...) {}
+    return 0;
 }
 int32_t mpc_get_snapshot(mpc_snapshot* s) { return CanopyBridge::snapshot(s); }
 int32_t mpc_get_title(wchar_t* b, size_t n) { return CanopyBridge::title(b,n); }

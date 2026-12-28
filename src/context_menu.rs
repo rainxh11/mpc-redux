@@ -25,17 +25,17 @@ struct Spacing {
 
 impl Spacing {
     fn for_viewport(width: f32, height: f32) -> Self {
-        // Leave room for all twelve standard commands and the four group dividers.
-        // Short windows omit the shortcut line beneath each file action.
-        let (row, gap, padding, transport) = if height >= 600. {
+        // Include the inline rate controls in the vertical budget. Short
+        // windows omit the shortcut line beneath each file action.
+        let (row, gap, padding, transport) = if height >= 686. {
             (32., 10., 16., 36.)
-        } else if height >= 510. {
+        } else if height >= 584. {
             (27., 7., 13., 32.)
         } else {
             (24., 5., 10., 28.)
         };
         Self {
-            compact: height < 510.,
+            compact: height < 584.,
             row,
             gap,
             padding,
@@ -134,7 +134,11 @@ impl Menu<'_, '_> {
             })
             .on_click(self.cx.listener(move |p, _, w, cx| {
                 cx.stop_propagation();
-                p.menu_keys.clear_focus();
+                if matches!(cmd, Command::RateStep(_)) {
+                    p.menu_keys.focus_rate();
+                } else {
+                    p.menu_keys.clear_focus();
+                }
                 p.dispatch(cmd.clone(), w, cx);
             }))
     }
@@ -222,7 +226,6 @@ impl Menu<'_, '_> {
             .map(|r| (r.1.as_str(), r.2.as_str()))
             .unwrap_or((label, ""));
         let command = item.as_ref().map(|r| r.3.clone());
-        let dropdown = !self.narrow && matches!(command, Some(Command::Show(Panel::Speed)));
         let title = if self.narrow {
             match label {
                 "Open file" => "File",
@@ -261,16 +264,10 @@ impl Menu<'_, '_> {
                 if compact { 17. } else { 19. },
             ))
             .child(
-                row()
-                    .justify_center()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .typeset(Type::Tooltip)
-                            .whitespace_nowrap()
-                            .child(title),
-                    )
-                    .when(dropdown, |el| el.child(icon("chevron-down", t.muted, 11.))),
+                div()
+                    .typeset(Type::Tooltip)
+                    .whitespace_nowrap()
+                    .child(title),
             )
             .when(!tool && !compact, |el| {
                 el.child(
@@ -288,8 +285,6 @@ impl Menu<'_, '_> {
                 tile,
                 if hint.is_empty() {
                     name.to_owned()
-                } else if label == "Speed" {
-                    hint.to_owned()
                 } else {
                     format!("{name}   {hint}")
                 },
@@ -351,6 +346,89 @@ impl Menu<'_, '_> {
             })
     }
 
+    fn frame_button(&mut self, id: u32, enabled: bool) -> Stateful<Div> {
+        let (label, image) = if id == 892 {
+            ("Previous frame", "previous-frame")
+        } else {
+            ("Next frame", "next-frame")
+        };
+        let hint = shortcut_hint(self.shortcuts, &id.to_string());
+        let control = self
+            .button(label, &hint, enabled.then_some(Command::Playback(id)))
+            .flex_1()
+            .h(px(self.spacing.row))
+            .bg(rgb(self.t.raised))
+            .gap(px(5.))
+            .typeset(Type::Tooltip)
+            .whitespace_nowrap()
+            .when(!self.narrow, |s| s.child(icon(image, self.t.text, 15.)))
+            .child(if self.narrow && id == 892 {
+                "Prev frame"
+            } else {
+                label
+            });
+        choice_hint(control, format!("{label}   {hint}"), self.t.scrim)
+    }
+
+    fn rate_controls(&mut self, slider: &prefs::Slider, rate: f64) -> Div {
+        let ticks = rate_ticks(rate);
+        let t = self.t;
+        let weak = self.cx.weak_entity();
+        let value = speed_label(rate);
+        let range = slider
+            .control(
+                "menu-rate",
+                "Playback speed",
+                ticks,
+                (MIN_TICKS, MAX_TICKS),
+                t,
+                move |ticks, _, cx| {
+                    let _ = weak.update(cx, |p, cx| {
+                        p.menu_keys.focus_rate();
+                        p.set_menu_rate(ticks, cx);
+                    });
+                },
+            )
+            .aria_numeric_value(ticks as f64 / 20.)
+            .aria_min_numeric_value(MIN_TICKS as f64 / 20.)
+            .aria_max_numeric_value(MAX_TICKS as f64 / 20.)
+            .aria_numeric_value_step(0.05)
+            .aria_value(value.clone())
+            .flex_1()
+            .h(px(28.));
+        let reset = self
+            .button("Normal speed", &value, Some(Command::RateStep(0)))
+            .h(px(26.))
+            .px(px(6.))
+            .gap(px(5.))
+            .bg(rgb(t.raised))
+            .text_color(rgb(t.accent))
+            .typeset(Type::ChapterTime)
+            .child(icon("reset", t.accent, 13.))
+            .child(value.trim_start_matches("Speed ").to_owned());
+        let heading = self
+            .heading("speed", "Playback speed")
+            .child(div().flex_1())
+            .child(choice_hint(reset, "Reset to 1×".into(), t.scrim));
+        let mut step = |delta, name, text: &'static str| {
+            let button = self
+                .button(name, "", Some(Command::RateStep(delta)))
+                .flex_none()
+                .size(px(26.))
+                .bg(rgb(t.raised))
+                .text_size(px(18.))
+                .child(text);
+            choice_hint(button, format!("{name} by 0.05×"), t.scrim)
+        };
+        column().child(heading).child(
+            row()
+                .gap(px(6.))
+                .child(step(-1, "Slower", "−"))
+                .child(range)
+                .child(step(1, "Faster", "+")),
+        )
+    }
+
     fn transport_button(
         &mut self,
         image: &'static str,
@@ -393,7 +471,33 @@ impl Menu<'_, '_> {
     }
 }
 
+// Integer twentieths avoid accumulated drift. 0.15 is the first 0.05 step
+// above the native 0.125 minimum. Faster and reverse hotkeys stay independent.
+const MIN_TICKS: i32 = 3;
+const MAX_TICKS: i32 = 80;
+
+fn rate_ticks(rate: f64) -> i32 {
+    ((rate * 20.).round() as i32).clamp(MIN_TICKS, MAX_TICKS)
+}
+
 impl Player {
+    pub(in crate::player) fn set_menu_rate(&mut self, ticks: i32, cx: &mut Context<Self>) {
+        if !matches!(self.panel, Panel::More | Panel::Short) {
+            return;
+        }
+        let ticks = ticks.clamp(MIN_TICKS, MAX_TICKS);
+        let rate = ticks as f64 / 20.;
+        if self.playback.rate == rate {
+            return;
+        }
+        if self.services.engine.set_playback_rate(ticks) {
+            self.playback.rate = rate;
+        } else {
+            self.show_notice("This playback speed is unavailable.".into());
+        }
+        cx.notify();
+    }
+
     pub(super) fn context_menu(&mut self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
         let width = f32::from(w.viewport_size().width);
         let height = f32::from(w.viewport_size().height);
@@ -595,12 +699,12 @@ impl Player {
             .playlist_options
             .allows(9)
             .then(|| ("shuffle", "Shuffle".into(), String::new(), Command::Shuffle));
-        let speed = (894..=896).any(|id| self.playback.allows(id)).then(|| {
+        let stop = self.playback.allows(890).then(|| {
             (
-                "speed",
-                "Speed".into(),
-                speed_label(self.playback.rate),
-                Command::Show(Panel::Speed),
+                "stop",
+                "Stop".into(),
+                shortcut_hint(shortcuts, "890"),
+                Command::Playback(890),
             )
         });
         let mut tools = row()
@@ -621,7 +725,7 @@ impl Player {
                 true,
                 Some(self.playlist_options.checked(9)),
             ))
-            .child(menu.tile("speed", "Speed", speed, true, None));
+            .child(menu.tile("stop", "Stop", stop, true, None));
         if playlist.is_some() {
             tools = tools.child(menu.tile("playlist", "Playlist", playlist, true, None));
         }
@@ -629,6 +733,12 @@ impl Player {
             .child(line(t))
             .child(menu.heading("play", "Playback Tools"))
             .child(tools);
+
+        if loaded && (894..=896).any(|id| self.playback.allows(id)) {
+            left = left
+                .child(line(t))
+                .child(menu.rate_controls(&self.menu_rate, self.playback.rate));
+        }
 
         if let Some(props) = menu.take(&Command::Properties(None)) {
             let mut heading = menu.heading("about", "Media Info");
@@ -663,14 +773,21 @@ impl Player {
             );
         }
 
-        if !(890..=892).any(|id| self.playback.allows(id)) {
-            menu.take(&Command::Show(Panel::Playback));
-        }
         let mut right = column();
         let mut added = false;
+        if video {
+            right = right.child(
+                row()
+                    .w_full()
+                    .flex_none()
+                    .gap(px(5.))
+                    .child(menu.frame_button(892, self.playback.allows(892)))
+                    .child(menu.frame_button(891, self.playback.allows(891))),
+            );
+            added = true;
+        }
         for group in [
             vec![
-                Command::Show(Panel::Playback),
                 Command::Show(Panel::JumpTo),
                 Command::GoTo,
                 Command::Show(Panel::Disc),
@@ -763,5 +880,21 @@ impl Player {
                     .child(content),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_TICKS, MIN_TICKS, rate_ticks};
+
+    #[test]
+    fn rate_slider_round_trips_twentieths_and_bounds_native_rates() {
+        assert_eq!(rate_ticks(-16.), MIN_TICKS);
+        assert_eq!(rate_ticks(0.125), MIN_TICKS);
+        assert_eq!(rate_ticks(1.), 20);
+        assert_eq!(rate_ticks(16.), MAX_TICKS);
+        for ticks in MIN_TICKS..=MAX_TICKS {
+            assert_eq!(rate_ticks(ticks as f64 * 0.05), ticks);
+        }
     }
 }
