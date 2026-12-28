@@ -300,6 +300,32 @@ fn toolbar_steps_preserve_center_and_side_clearance() {
 
 #[test]
 #[cfg(debug_assertions)]
+fn enabled_controls_request_a_pointing_hand() {
+    let mut app = TestAppContext::single();
+    let (_, cx) = app.add_window_view(|_, _| player());
+    cx.simulate_resize(size(px(1120.), px(630.)));
+    draw(cx);
+    for id in [
+        "transport-play",
+        "transport-mute",
+        "transport-volume",
+        "transport-seek",
+        "transport-subtitles",
+        "transport-settings",
+        "transport-fullscreen",
+    ] {
+        let bounds = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+        draw(cx);
+        let debug = cx.cx.update(|app| app.debug_state());
+        assert_eq!(debug["windows"][0]["cursor_style"], "PointingHand", "{id}");
+    }
+}
+
+#[test]
+#[cfg(debug_assertions)]
 fn large_toolbar_keeps_play_centered_and_volume_operable() {
     let mut app = TestAppContext::single();
     let mut player = player();

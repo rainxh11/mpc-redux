@@ -282,7 +282,8 @@ def check_magnet(player, direct, forward=False):
         tracker.announces = 0
         for server in (seed, tracker):
             threading.Thread(target=server.serve_forever, daemon=True).start()
-        magnet = f"magnet:?xt=urn:btih:{seed.info_hash.hex()}&dn=Magnet%20video"
+        display_name = "Magnet%20video" if direct else "Magnet video (2026)"
+        magnet = f"magnet:?xt=urn:btih:{seed.info_hash.hex()}&dn={display_name}"
         magnet += ("&x.pe=" + urllib.parse.quote(f"127.0.0.1:{tracker.peer_port}") if direct
                    else "&so=0&tr=" + urllib.parse.quote(f"http://127.0.0.1:{tracker.server_port}/announce"))
         with socket.socket() as probe:

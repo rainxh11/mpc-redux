@@ -94,18 +94,25 @@ fn options() -> (History, bool) {
 
 fn clipboard_link(text: &str) -> Option<String> {
     let text = text.trim();
-    if text.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if text.chars().any(char::is_control) {
         return None;
     }
     let (scheme, body) = text.split_once(':')?;
+    // Magnets copied from release pages can contain an unescaped display
+    // name. Keep it intact for the same URL parser used by player paste.
+    if scheme.eq_ignore_ascii_case("magnet") && body.starts_with('?') {
+        return Some(text.to_owned());
+    }
+    if text.chars().any(char::is_whitespace) {
+        return None;
+    }
     let url = scheme.len() > 1
         && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         && scheme
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
         && body.strip_prefix("//").is_some_and(|rest| !rest.is_empty());
-    (url || (scheme.eq_ignore_ascii_case("magnet") && body.starts_with('?')))
-        .then(|| text.to_string())
+    url.then(|| text.to_string())
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -1150,6 +1157,10 @@ mod tests {
             Some("magnet:?xt=urn:btih:abc")
         );
         assert!(clipboard_link(r"C:\film.mkv").is_none());
+        let magnet = "MAGNET:?xt=urn:btih:abc&dn=Video title (2026)&tr=udp://localhost";
+        assert_eq!(clipboard_link(magnet).as_deref(), Some(magnet));
+        assert!(clipboard_link("magnet:?xt=urn:btih:abc\r\nextra text").is_none());
+        assert!(clipboard_link("https://site/video extra text").is_none());
         assert!(clipboard_link("https://site/video\nextra text").is_none());
         assert!(temporary_url("http://127.0.0.1:4444/media"));
         assert!(!temporary_url("https://localhost.example/video"));

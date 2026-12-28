@@ -1436,12 +1436,26 @@ impl Player {
 #[cfg_attr(test, allow(dead_code))]
 pub extern "C" fn canopy_run() -> i32 {
     std::panic::set_hook(Box::new(|info| {
-        if let Ok(path) = std::env::current_exe() {
+        // A second panic at a non-unwinding window callback would otherwise
+        // overwrite the actual failure with "cannot unwind".
+        static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            && let Ok(path) = std::env::current_exe()
+        {
             let _ = std::fs::write(path.with_extension("panic.log"), info.to_string());
         }
     }));
     std::panic::catch_unwind(|| {
-        gpui_platform::application().with_assets(Assets).run(|cx| {
+        let status = Rc::new(std::cell::Cell::new(1));
+        let result = status.clone();
+        let app = gpui_platform::application().with_assets(Assets);
+        app.run(move |cx| {
+            // GPUI can start headless, e.g. in a noninteractive Windows session.
+            // Let MFC unwind its startup and close the hidden frame normally.
+            if cx.graphical_environment().is_none() {
+                cx.quit();
+                return;
+            }
             mpc_typography::fonts::register(cx);
             let mut size0 = size(px(1120.), px(630.));
             let display_id = Backend::startup_display(cx);
@@ -1513,7 +1527,15 @@ pub extern "C" fn canopy_run() -> i32 {
                 cx.new(|cx| Player::new(services, w, cx))
             });
             cx.spawn(async move |cx| {
-                let player = player.await.expect("open player");
+                let player = match player.await {
+                    Ok(player) => player,
+                    Err(error) => {
+                        eprintln!("Could not open player window: {error:#}");
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                };
+                result.set(0);
                 cx.update(|cx| {
                     cx.on_window_closed(move |cx, id| {
                         if id == player.window_id() {
@@ -1526,8 +1548,9 @@ pub extern "C" fn canopy_run() -> i32 {
             })
             .detach();
         });
+        status.get()
     })
-    .map_or(1, |_| 0)
+    .unwrap_or(1)
 }
 
 #[cfg(test)]

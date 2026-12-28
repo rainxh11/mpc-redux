@@ -104,6 +104,7 @@ fn gpui_reads_windows_links_and_explorer_selections() {
         for link in [
             "https://example.invalid/clip.mp4?token=%2F&n=2#start",
             "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Demo%20clip",
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Demo clip (2026)&tr=udp://localhost",
         ] {
             cx.write_to_clipboard(ClipboardItem::new_string(format!(" \"{link}\"\r\n")));
             assert_eq!(read_clipboard(cx).unwrap(), [PathBuf::from(link)]);
