@@ -1949,6 +1949,7 @@ impl Player {
             }
             "h" if self.panel == Panel::None
                 && self.state.load == 2
+                && !self.compact_audio
                 && e.keystroke.modifiers == Modifiers::default() =>
             {
                 self.force_hide = true;
@@ -2041,9 +2042,9 @@ impl Render for Player {
                 && !archive
                 && (self.state.online_preview != 0
                     || !(media::http(&self.source) || media::is_torrent(&self.source))),
-            hide_caption: self.state.caption_mode >= 2,
+            hide_caption: !self.compact_audio && self.state.caption_mode >= 2,
             hide_seekbar: self.state.control_bars & 1 == 0,
-            hide_transport: self.state.control_bars & 2 == 0,
+            hide_transport: !self.compact_audio && self.state.control_bars & 2 == 0,
             toolbar_size: self.state.toolbar_size,
             hide_status: self.state.control_bars & 16 == 0,
             zero_hours: self.state.zero_hours != 0,
@@ -2191,6 +2192,7 @@ impl Render for Player {
                     .absolute()
                     .inset_0()
                     .id("film")
+                    .when(self.compact_audio, |film| film.bg(rgb(t.scrim)))
                     .cursor_pointer()
                     .when(self.state.dvd != 0, |film| {
                         film.on_mouse_move(cx.listener(|p, e: &MouseMoveEvent, w, _| {

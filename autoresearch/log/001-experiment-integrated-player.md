@@ -539,6 +539,12 @@ Compared the GPUI settings bridge against MPC-BE’s Sound Processing apply hand
 
 The MSVC comparison in `scripts/check-audio-processing.ps1` passed against calls extracted from the original handler. The linked player retained custom arguments, gain, unavailable devices and distinct outputs across profile loads. Its catalog exposed 1,271 rows and all 192 default bindings. The GPUI dependency and search tests passed. The call comparison uses recording test doubles and does not measure speaker output.
 
+### Compact audio playback in the GPUI window
+
+The original hide-video setting only resized the backend window. The visible GPUI player now keeps controls available in a compact window, expands for menus and diagnostics, then restores its regular height. Copying the current size rejects the temporary geometry.
+
+The hidden HWND test in `scripts/check-compact-audio.ps1` verified 216 and 420 DIP heights, width changes, work-area clamping, restoration and startup size using simulated 96 and 144 DPI. The 150 workspace tests, 148 native-feature tests, live updater check, eight evaluation areas, icons and licenses passed. Only the primary display was connected, so interactive second-monitor verification remains open.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

@@ -7,6 +7,7 @@
 #include "DSUtil/SysVersion.h"
 
 extern HWND canopy_player_window();
+extern bool canopy_audio_compact();
 
 struct CatalogGeneral {
     static void logo(CMainFrame* f) { if (f) f->m_wndView.LoadLogo(); }
@@ -38,6 +39,8 @@ struct CatalogGeneral {
         if (!IsWindow(ui)) return CString(L"The player window is unavailable.");
         if (IsIconic(ui) || IsZoomed(ui) || !(GetWindowLongPtr(ui, GWL_STYLE) & WS_THICKFRAME))
             return CString(L"Restore the player to a normal window and try again.");
+        if (canopy_audio_compact())
+            return CString(L"Close the audio file or show the video area before copying the window size.");
         CRect rect;
         if (!GetWindowRect(ui, &rect)) return CString(L"Could not read the player window size.");
         // The profile loader rejects the entire pair if either value is out of range.

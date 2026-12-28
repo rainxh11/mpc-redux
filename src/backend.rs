@@ -691,6 +691,7 @@ unsafe extern "C" {
     fn canopy_release_catalog();
     fn mpc_attach(hwnd: *mut c_void) -> i32;
     fn mpc_prepare_fullscreen(match_rate: i32);
+    fn mpc_audio_height(client_dip: i32) -> i32;
     fn mpc_align(hwnd: *mut c_void, visible: i32, fullscreen: i32);
     fn mpc_minimize_window(hwnd: *mut c_void);
     fn mpc_bar(style: i32, out: *mut u16, size: usize) -> i32;
@@ -1161,6 +1162,10 @@ impl Backend {
             unsafe { mpc_prepare_fullscreen(match_rate.into()) }
         }
         window.toggle_fullscreen();
+    }
+    pub fn audio_height(&self, client_dip: i32) -> bool {
+        // SAFETY: only Player calls this on the MFC thread, immediately before sync.
+        unsafe { mpc_audio_height(client_dip) != 0 }
     }
     pub fn sync(
         &self,

@@ -14,6 +14,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Press the left mouse button on the video or the play button to pause or resume immediately. The hand pointer marks the video and active controls. If the press becomes a window drag or a fullscreen double-click, the player restores the previous playback state. To use two rapid clicks in the same spot as independent presses, set **Mouse → Double click** to **None**.
 - In **Settings → Mouse**, assign the middle, back and forward buttons and each wheel direction separately. These three buttons run their commands on release. For example, bind **Shift + Wheel up** to the previous subtitle track while keeping ordinary scrolling for volume. Holding the right button while scrolling suppresses the context menu.
 - In **Settings → Audio**, choose **Dual audio output** for two distinct renderers. Reopen the media after changing outputs. To use compression, enable **Audio filters**, choose **compand** and enter the arguments, or use **Compand filter preset**. Gain and processing changes apply during playback.
+- For audio-only playback, choose **Settings → Playback → Audio window → Hide video area**. The title and controls stay visible. Menus get extra height, and switching back to video restores the regular window height.
 - Use **Player → Volume** to change the level or mute audio. Scrolling over the speaker or volume slider uses **Settings → Audio → Volume step**. Each tick moves to the next multiple of the step. With a step of 7, scrolling up from 37% goes to 42%. Drag the slider to set an exact level.
 - Click the playback time to switch between elapsed and remaining time. Right-click it to show milliseconds. You can also find both switches under **Settings → Advanced → Playback time**. The clock always shows milliseconds while **Subtitle resync** is open and returns to your preference when you close it. Ctrl+I controls the separate on-screen timer.
 - Middle-click the seekbar to hide or restore preview images for the current video. This leaves your middle-button shortcut over the video unchanged. For a lasting choice, use **Settings → Appearance → Timeline**. If you enable **Seek previews** during playback, reopen the video to load its preview graph. **Chapter markers** is independent. Each option uses the saved MPC-BE profile value until you save a choice in MPC-REDUX.
@@ -161,6 +162,7 @@ python scripts/verify-icons.py
 python scripts/check-taskbar.py --renderer evr-cp
 python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-audio-processing.ps1
+./scripts/check-compact-audio.ps1
 ./scripts/check-folder-actions.ps1
 ./scripts/check-subtitle-tracks.ps1
 ./scripts/check-subtitle-resync.ps1

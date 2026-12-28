@@ -154,6 +154,19 @@ impl Panel {
     }
 }
 
+const PLAYER_MIN_HEIGHT: i32 = 216;
+
+fn audio_height(state: &State, panel: Panel, fullscreen: bool, maximized: bool) -> i32 {
+    if state.load != 2 || state.audio_only == 0 || fullscreen || maximized {
+        0
+    } else if panel != Panel::None || state.control_bars & 12 != 0 {
+        // Give menus and the information/statistics card room to scroll.
+        420
+    } else {
+        PLAYER_MIN_HEIGHT
+    }
+}
+
 fn flybar_available(state: &State, fullscreen: bool) -> bool {
     state.flybar_enabled != 0 && (fullscreen || state.caption_mode >= 2)
 }
@@ -408,6 +421,7 @@ struct Player {
     preview_request: Option<(u64, u64, Instant)>,
     force_hide: bool,
     hidden: bool,
+    compact_audio: bool,
     was_active: bool,
 }
 
@@ -529,6 +543,7 @@ impl Player {
             preview_request: None,
             force_hide: false,
             hidden: false,
+            compact_audio: false,
             was_active: true,
         };
         open_media::launch(&mut player, false, cx);
@@ -1008,6 +1023,17 @@ impl Player {
         if w.is_fullscreen() && next.exit_end != 0 && self.state.ended == 0 && next.ended != 0 {
             w.toggle_fullscreen()
         }
+        let compact = self.services.engine.audio_height(audio_height(
+            &next,
+            self.panel,
+            w.is_fullscreen(),
+            w.is_maximized(),
+        ));
+        if self.compact_audio != compact {
+            self.compact_audio = compact;
+            self.wake();
+            dirty = true;
+        }
         self.services.engine.sync(
             loaded,
             self.panel.editing() || self.playlist_search_focused(w, cx),
@@ -1123,7 +1149,8 @@ impl Player {
             _ => self.last_input.elapsed() >= Duration::from_millis(2200),
         };
         let hide = self.force_hide
-            || next.play == 2
+            || !self.compact_audio
+                && next.play == 2
                 && self.panel == Panel::None
                 && self.error.is_empty()
                 && self.message.is_empty()
@@ -2265,7 +2292,7 @@ pub extern "C" fn canopy_run() -> i32 {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     display_id, size0, cx,
                 ))),
-                window_min_size: Some(size(px(360.), px(216.))),
+                window_min_size: Some(size(px(360.), px(PLAYER_MIN_HEIGHT as f32))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(APP_NAME.into()),
                     appears_transparent: true,
@@ -2341,6 +2368,54 @@ pub extern "C" fn canopy_run() -> i32 {
         status.get()
     })
     .unwrap_or(1)
+}
+
+#[cfg(test)]
+mod compact_audio_tests {
+    use super::{Model, PLAYER_MIN_HEIGHT, Panel, State, audio_height};
+
+    #[test]
+    fn compact_audio_requires_loaded_windowed_audio_and_makes_room_for_menus() {
+        let mut state = State {
+            audio_only: 1,
+            ..State::default()
+        };
+        for load in [0, 1, 3] {
+            state.load = load;
+            assert_eq!(audio_height(&state, Panel::None, false, false), 0);
+        }
+        state.load = 2;
+        assert_eq!(audio_height(&state, Panel::None, true, false), 0);
+        assert_eq!(audio_height(&state, Panel::None, false, true), 0);
+        for play in [0, 1, 2] {
+            state.play = play;
+            assert_eq!(
+                audio_height(&state, Panel::None, false, false),
+                PLAYER_MIN_HEIGHT
+            );
+        }
+        assert!(audio_height(&state, Panel::Playlist, false, false) > PLAYER_MIN_HEIGHT);
+        state.control_bars = 8;
+        assert!(audio_height(&state, Panel::None, false, false) > PLAYER_MIN_HEIGHT);
+        state.audio_only = 0;
+        assert_eq!(audio_height(&state, Panel::None, false, false), 0);
+    }
+
+    #[test]
+    fn compact_audio_fits_caption_and_largest_transport_with_wrapped_status() {
+        let model = Model {
+            toolbar_size: 48,
+            duration_ms: Some(60_000),
+            repeat_a: Some(1_000),
+            repeat_b: Some(12_000),
+            transfer: "1.5 MB/s".into(),
+            ..Default::default()
+        };
+        let height = PLAYER_MIN_HEIGHT as f32;
+        for width in [360., 520., 1120.] {
+            assert!(48. + model.footer_height(width, height) <= height);
+        }
+    }
 }
 
 #[cfg(test)]

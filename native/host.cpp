@@ -278,6 +278,51 @@ extern void canopy_display_sync(HWND, bool, bool);
 static bool matchRateOnEntry = true, displayChanged = false;
 extern "C" void mpc_prepare_fullscreen(int matchRate) { matchRateOnEntry = matchRate != 0; }
 static CSize movie;
+
+// Audio-only playback in "Hide video area" mode still needs a real GPUI
+// caption and transport. Preserve the normal client height at its original
+// DPI while the user moves the compact window or changes its width.
+static struct AudioWindow {
+    int requested = 0;
+    int normal = 0;
+    UINT dpi = 0;
+
+    bool sizeWindow(HWND ui, CRect& rect) {
+        if (!requested && !normal) return true;
+        CRect client;
+        const UINT current = GetDpiForWindow(ui);
+        if (!current || !GetClientRect(ui, &client) || client.IsRectEmpty()) return false;
+        if (!normal) {
+            normal = client.Height();
+            dpi = current;
+        }
+        const int border = rect.Height() - client.Height();
+        const int restored = MulDiv(normal, current, dpi) + border;
+        int height = requested ? MulDiv(requested, current, 96) + border : restored;
+        if (rect.Height() != height) {
+            MONITORINFO monitor = {sizeof(monitor)};
+            if (!GetMonitorInfoW(MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
+            const CRect area(monitor.rcWork);
+            height = std::min<int>(height, area.Height());
+            const int top = std::clamp<int>(rect.top, area.top, area.bottom - height);
+            if (rect.Height() != height &&
+                (!SetWindowPos(ui, nullptr, rect.left, top, rect.Width(), height, SWP_NOACTIVATE | SWP_NOZORDER)
+                 || !GetWindowRect(ui, &rect))) return false;
+        }
+        // The caller saves the normal rectangle, never the temporary height.
+        if (requested) rect.bottom = rect.top + restored;
+        else normal = 0;
+        return true;
+    }
+} audioWindow;
+
+extern "C" int mpc_audio_height(int clientDip) {
+    audioWindow.requested = AfxGetAppSettings().nAudioWindowMode == 2 ? clientDip : 0;
+    return audioWindow.requested;
+}
+
+bool canopy_audio_compact() { return audioWindow.normal != 0; }
+
 static double fit_scale(const CAppSettings& s, CSize video, const CRect& area) {
     double factor = s.nAutoFitFactor==33 ? 1./3 : s.nAutoFitFactor==67 ? 2./3 : s.nAutoFitFactor/100.;
     double scale = factor * std::min(double(area.Width())/video.cx,double(area.Height())/video.cy);
@@ -341,13 +386,15 @@ static void position_player(HWND ui, bool playing, bool fullscreen) {
             if (!wasFullscreen) fullscreenMovedMonitor = previous != MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST);
         }
     }
-    if (transition) {
+    // A direct audio-to-video playlist transition need not pass through idle.
+    const bool windowed = !fullscreen && !IsZoomed(ui);
+    if (transition || (windowed && audioWindow.normal && !audioWindow.requested)) {
         int w=0,h=0;
         mpc_movie_size(&w,&h);
         movie = CSize(w,h);
     }
-    if (!fullscreen && !IsZoomed(ui)) {
-        if (transition && ((playing && s.nPlaybackWindowMode && movie.cx>0 && movie.cy>0)
+    if (windowed && audioWindow.sizeWindow(ui, rect)) {
+        if (!audioWindow.requested && transition && ((playing && s.nPlaybackWindowMode && movie.cx>0 && movie.cy>0)
                            || (!playing && s.bResetWindowAfterClosingFile))) {
             MONITORINFO m = {sizeof(m)};
             GetMonitorInfoW(MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST), &m);
@@ -408,6 +455,13 @@ static bool adjust_drag(HWND hwnd, UINT msg, WPARAM edge, LPARAM param) {
         auto delta=[gap](int a,int b) {return abs(a)<gap ? a : abs(b)<gap ? b : 0;};
         r.OffsetRect(delta(m.rcWork.left-r.left,m.rcWork.right-r.right),
                      delta(m.rcWork.top-r.top,m.rcWork.bottom-r.bottom));
+    } else if (msg == WM_SIZING && audioWindow.requested) {
+        // Horizontal resizing still works. Never stretch the compact controls
+        // to the aspect ratio of a previously playing video.
+        CRect current;
+        if (!GetWindowRect(hwnd, &current)) return false;
+        r.top = current.top;
+        r.bottom = current.bottom;
     } else if (msg==WM_SIZING && movie.cx>0 && movie.cy>0 &&
                (s.bLimitWindowProportions != (GetKeyState(VK_CONTROL)<0))) {
         if (edge==WMSZ_TOP || edge==WMSZ_BOTTOM) r.right = r.left+MulDiv(r.Height(),movie.cx,movie.cy);
@@ -470,7 +524,7 @@ static void align_surfaces(HWND ui, bool visible, bool fullscreen) {
     MapWindowPoints(ui, nullptr, reinterpret_cast<POINT*>(&target), 2);
     const int radius = fullscreen || IsZoomed(ui) ? 0 : MulDiv(playerRadius, GetDpiForWindow(ui), 96);
     uiClip.apply(ui, target - window.TopLeft(), radius, false);
-    if (!visible) {
+    if (!visible || (audioWindow.requested && !fullscreen && !IsZoomed(ui))) {
         if (IsWindowVisible(frame)) ShowWindow(frame, SW_HIDE);
         return;
     }
