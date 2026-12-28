@@ -153,6 +153,7 @@ impl Settings {
                                 let name = name.clone();
                                 let entity = entity.clone();
                                 button(("family", index), format!("Use {name}"), &t)
+                                    .w_full()
                                     .h(px(40.))
                                     .px(px(8.))
                                     .gap(px(8.))

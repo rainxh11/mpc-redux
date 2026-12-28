@@ -647,6 +647,61 @@ fn subtitle_style_swatches_validate_input_and_reset_all_style_groups() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn dropdown_keeps_the_page_and_supports_arrows_enter_and_outside_dismissal() {
+    let mut device = option(Page::Audio, "Audio", "Device", Value::Choice(1));
+    device.choices = vec!["Default".into(), "Monitor".into(), "Headphones".into()];
+    let (_dir, store, mut cx) = show(Snapshot {
+        options: vec![
+            device,
+            option(Page::Audio, "Audio", "Mute", Value::Bool(false)),
+        ],
+        ..Snapshot::default()
+    });
+    click(&mut cx, "Audio");
+    let before = cx.debug_bounds("Mute").unwrap();
+    click(&mut cx, "Device · Monitor");
+    assert_eq!(cx.debug_bounds("Mute").unwrap().size, before.size);
+    assert!(cx.debug_bounds("Back to settings").is_none());
+    cx.simulate_keystrokes("down enter");
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+        Value::Choice(2)
+    );
+    click(&mut cx, "Device · Headphones");
+    click(&mut cx, "Player");
+    assert!(cx.debug_bounds("Monitor").is_none());
+    assert_eq!(cx.debug_bounds("Mute").unwrap().size, before.size);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn numeric_arrows_commit_in_the_row_and_keep_editor_changes_local() {
+    let (_dir, store, mut cx) = show(Snapshot {
+        options: vec![option(
+            Page::Audio,
+            "Audio",
+            "Audio time shift (ms)",
+            Value::Int(12),
+        )],
+        ..Snapshot::default()
+    });
+    click(&mut cx, "Audio");
+    click(&mut cx, "Increase Audio time shift (ms)");
+    click(&mut cx, "Audio time shift (ms) · 13");
+    cx.simulate_keystrokes("up up");
+    click(&mut cx, "Cancel");
+    click(&mut cx, "Audio time shift (ms) · 13");
+    cx.simulate_keystrokes("down enter");
+    draw(&mut cx);
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+        Value::Int(12)
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn section_filter_and_choice_search_preserve_dynamic_option_indices() {
     let mut item = option(
         Page::Player,

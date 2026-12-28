@@ -71,7 +71,7 @@ Right-click the video or press the **Menu** key. The top row opens **Subtitles**
 
 Use the playback strip to skip ten seconds, pause, adjust volume or toggle fullscreen. Click the volume percentage for more audio controls. To seek to a specific point, use the main timeline or press **Ctrl+G**.
 
-**Open & Manage** brings files, links, discs and archives together. **Playback Tools** includes A–B repeat, shuffle, speed and the playlist. Under **Media Info**, select **Media information** to open the full MediaInfo report when available.
+**Open & Manage** brings files, links, discs and archives together. Use **Previous frame** and **Next frame** to step through the video. Drag the **Playback speed** slider in 0.05× steps or click the multiplier to reset to 1×. Under **Media Info**, select **Media information** to open the full MediaInfo report when available.
 
 Use **↑** and **↓** to move between commands and **Enter** to activate one. Click the **Back** arrow or press **←** to go back (**Alt+←** while editing text). Press **Esc** to dismiss the menu.
 

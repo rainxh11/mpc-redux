@@ -5,9 +5,10 @@ Each action has one location within the player context menu. The full and short 
 | Action | Where to find it |
 | --- | --- |
 | Play or pause | Center transport button |
-| Stop or step one frame | Playback |
+| Stop | Playback Tools → Stop |
+| Step one frame | Previous frame and Next frame buttons |
 | Loop the whole item | Repeat |
-| Adjust or reset the playback rate | Speed |
+| Adjust or reset the playback rate | Playback speed slider and multiplier |
 | Choose a video stream or DVD angle | Video tracks |
 | Mute or unmute | Speaker button |
 | Change the volume by one step | Volume percentage |
@@ -24,6 +25,7 @@ Each action has one location within the player context menu. The full and short 
 | Edit subtitle timing | Subtitles → Timing |
 | Edit subtitle styles | Subtitles → Controls → Subtitle styles |
 | Configure SubSource | Subtitles → Settings → Online subtitles |
+| Search SubSource | Pinned above the subtitle tracks |
 
 ## Similar controls with different effects
 

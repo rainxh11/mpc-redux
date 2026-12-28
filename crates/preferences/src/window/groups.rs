@@ -176,7 +176,7 @@ pub(super) fn topic(s: &Setting) -> &str {
 }
 
 impl Settings {
-    fn topics<'a>(&self, data: &'a Snapshot) -> Vec<(&'a str, usize)> {
+    pub(super) fn topics<'a>(&self, data: &'a Snapshot) -> Vec<(&'a str, usize)> {
         let mut topics = Vec::new();
         if matches!(self.page, Page::Hotkeys | Page::Appearance | Page::Chapters) {
             return topics;
@@ -193,13 +193,12 @@ impl Settings {
     }
 
     pub(super) fn page_heading(&self, t: &Theme, data: &Snapshot, cx: &Context<Self>) -> Div {
-        let title = match &self.mode {
-            _ if self.formats_only => "Formats",
-            Mode::Edit(s) | Mode::Choices(s) | Mode::Confirm(s) => s.page.name(),
-            Mode::Capture(_) | Mode::Conflict { .. } => Page::Hotkeys.name(),
-            Mode::FilterGroup { .. } => Page::Filters.name(),
-            _ if self.searching(cx) => "Search results",
-            _ => self.page.name(),
+        let title = if self.formats_only {
+            "Formats"
+        } else if self.searching(cx) {
+            "Search results"
+        } else {
+            self.page.name()
         };
         let mut heading = row()
             .gap(px(10.))
@@ -208,25 +207,18 @@ impl Settings {
         if self.searching(cx) {
             return heading;
         }
-        if self.mode != Mode::Browse {
-            heading = heading.justify_between().child(
-                button("back", "Back to settings", t)
-                    .gap(px(6.))
-                    .h(px(34.))
-                    .px(px(8.))
-                    .child(icon("chevron-left", 16., t.text))
-                    .child("Back")
-                    .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
-            );
-        } else if self.page == Page::Hotkeys
+        if self.page == Page::Hotkeys
             && self.input_group == "Keyboard"
             && !data.shortcuts.is_empty()
         {
             heading = heading.justify_between().child(self.select_bindings(t, cx));
         } else if !self.formats_only && (self.section.is_some() || self.topics(data).len() > 1) {
+            let anchor = controls::Trigger::default();
             let name = self.section.as_deref().unwrap_or("All sections");
             heading = heading.justify_between().child(
                 button("sections", "Choose section", t)
+                    .role(Role::ComboBox)
+                    .aria_expanded(self.mode == Mode::Sections)
                     .gap(px(8.))
                     .h(px(34.))
                     .min_w_0()
@@ -246,15 +238,36 @@ impl Settings {
                     ))
                     .child(div().min_w_0().truncate().child(name.to_owned()))
                     .child(icon("chevron-down", 14., t.muted))
-                    .on_click(cx.listener(|this, _, w, cx| {
+                    .child(anchor.measure())
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.trigger = anchor.bounds();
+                        let data = this.store.read(cx).snapshot();
+                        let selected = this
+                            .topics(data)
+                            .iter()
+                            .position(|(name, _)| this.section.as_deref() == Some(*name));
+                        this.cursor = Some(selected.map_or(0, |index| index + 1));
                         this.mode = Mode::Sections;
                         this.detail_scroll = ScrollHandle::new();
+                        this.detail_scroll.scroll_to_item(this.cursor.unwrap_or(0));
                         w.focus(&this.focus, cx);
                         cx.notify();
                     })),
             );
         }
         heading
+    }
+
+    pub(super) fn choose_section(
+        &mut self,
+        name: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section = name;
+        self.scroll = ScrollHandle::new();
+        self.query.update(cx, |q, cx| q.reset(String::new(), cx));
+        self.cancel(w, cx);
     }
 
     pub(super) fn sections(&self, t: &Theme, data: &Snapshot, cx: &Context<Self>) -> Div {
@@ -267,7 +280,12 @@ impl Settings {
                 let selected = self.section == target;
                 button(("topic", i), name.to_owned(), t)
                     .aria_selected(selected)
-                    .min_h(px(44.))
+                    .role(Role::ListBoxOption)
+                    .when(self.cursor == Some(i), |d| {
+                        d.bg(rgb(t.accent).opacity(0.15))
+                    })
+                    .min_h(px(36.))
+                    .flex_none()
                     .px(px(10.))
                     .gap(px(10.))
                     .when(selected, |d| d.bg(rgb(t.accent).opacity(0.16)))
@@ -280,10 +298,7 @@ impl Settings {
                     .child(editor::support(&count.to_string(), t))
                     .when(selected, |d| d.child(icon("check", 16., t.accent)))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        this.section = target.clone();
-                        this.scroll = ScrollHandle::new();
-                        this.query.update(cx, |q, cx| q.reset(String::new(), cx));
-                        this.cancel(w, cx);
+                        this.choose_section(target.clone(), w, cx);
                     }))
             }))
     }

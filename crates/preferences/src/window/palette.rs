@@ -140,7 +140,7 @@ impl Settings {
     pub(crate) fn set_slider(&mut self, value: i32, cx: &mut Context<Self>) {
         if self.mode == Mode::Browse {
             self.change_appearance(|a| a.acrylic_opacity = value as f32 / 100., cx);
-        } else if matches!(self.mode, Mode::Edit(_)) {
+        } else if matches!(&self.mode, Mode::Edit(s) if s.slider_range().is_some()) {
             self.value
                 .update(cx, |v, cx| v.reset(value.to_string(), cx));
             self.error = None;

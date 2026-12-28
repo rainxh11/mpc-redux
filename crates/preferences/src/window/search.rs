@@ -23,7 +23,7 @@ pub(super) fn pages(data: &Snapshot, query: &str) -> [Page; PAGES.len()] {
 
 impl Settings {
     pub(super) fn searching(&self, cx: &App) -> bool {
-        self.mode == Mode::Browse && !self.global.read(cx).content.trim().is_empty()
+        !self.global.read(cx).content.trim().is_empty()
     }
 
     pub(super) fn clear_global(&self, w: &mut Window, cx: &mut Context<Self>) {

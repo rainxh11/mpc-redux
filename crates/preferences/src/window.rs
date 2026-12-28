@@ -19,6 +19,8 @@ mod palette;
 mod paths;
 pub use paths::PathPicker;
 mod pickers;
+pub use pickers::Wheel;
+mod controls;
 mod preview;
 mod scrollbar;
 mod search;
@@ -247,6 +249,11 @@ pub(super) struct Settings {
     last_export: Option<String>,
     font_scroll: UniformListScrollHandle,
     detail_scroll: ScrollHandle,
+    wheel: Wheel,
+    trigger: Bounds<Pixels>,
+    cursor: Option<usize>,
+    popup_focus: FocusHandle,
+    editor_slider: Slider,
     slider: Slider,
     scroll: ScrollHandle,
     scrollbar: scrollbar::Scrollbar,
@@ -382,8 +389,13 @@ impl Settings {
                 this.error = None;
             }
             this.font_scroll.scroll_to_item(0, ScrollStrategy::Top);
-            if matches!(this.mode, Mode::Choices(_)) {
-                this.detail_scroll.set_offset(point(px(0.), px(0.)));
+            if let Mode::Choices(s) = &this.mode {
+                let selected = match s.value {
+                    Value::Choice(index) if value.read(cx).content.is_empty() => index,
+                    _ => 0,
+                };
+                this.cursor = Some(selected);
+                this.detail_scroll.scroll_to_item(selected);
             }
             cx.notify()
         })
@@ -391,6 +403,8 @@ impl Settings {
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.slider.stop();
+                this.editor_slider.stop();
+                this.wheel.stop();
                 this.scrollbar.stop();
                 if matches!(this.mode, Mode::Capture(_)) {
                     this.mode = Mode::Browse;
@@ -430,6 +444,11 @@ impl Settings {
             last_export: None,
             font_scroll: UniformListScrollHandle::default(),
             detail_scroll: ScrollHandle::new(),
+            wheel: Default::default(),
+            trigger: Bounds::default(),
+            cursor: None,
+            popup_focus: cx.focus_handle(),
+            editor_slider: Slider::new(cx),
             slider: Slider::new(cx),
             scroll: ScrollHandle::new(),
             scrollbar: scrollbar::Scrollbar::default(),
@@ -470,6 +489,8 @@ impl Settings {
         self.mode = Mode::Browse;
         self.error = None;
         self.slider.stop();
+        self.editor_slider.stop();
+        self.wheel.stop();
         self.scrollbar.stop();
         self.global.update(cx, |q, cx| q.reset(String::new(), cx));
         self.query.update(cx, |q, cx| q.reset(String::new(), cx));
@@ -489,6 +510,8 @@ impl Settings {
         self.clear_interface_preview(cx);
         self.clear_logo(window);
         self.slider.stop();
+        self.editor_slider.stop();
+        self.wheel.stop();
         self.scrollbar.stop();
         self.mode = Mode::Browse;
         self.detail_scroll = ScrollHandle::new();
@@ -584,6 +607,11 @@ impl Settings {
             );
             return;
         }
+        if self.popup_key(event, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         match key {
             "escape" => {
                 if self.mode != Mode::Browse || self.menu || self.error.is_some() {
@@ -608,7 +636,11 @@ impl Settings {
                     window.focus_next(cx);
                 }
             }
-            "pageup" | "pagedown" if !self.slider.focus.is_focused(window) && !self.menu => {
+            "pageup" | "pagedown"
+                if !self.slider.focus.is_focused(window)
+                    && !self.editor_slider.focus.is_focused(window)
+                    && !self.menu =>
+            {
                 let scroll = self.active_scroll(cx);
                 let page = (scroll.bounds().size.height - px(44.)).max(px(44.));
                 let dy = if key == "pageup" { page } else { -page };
@@ -649,7 +681,13 @@ impl Settings {
     fn active_scroll(&self, cx: &App) -> &ScrollHandle {
         if self.mode != Mode::Browse {
             &self.detail_scroll
-        } else if self.searching(cx) {
+        } else {
+            self.page_scroll(cx)
+        }
+    }
+
+    fn page_scroll(&self, cx: &App) -> &ScrollHandle {
+        if self.searching(cx) {
             &self.results_scroll
         } else {
             &self.scroll
@@ -673,10 +711,9 @@ impl Settings {
                     .child(icon("settings", 21., t.text))
                     .child(div().typeset(Type::WindowTitle).child("Settings")),
             )
-            .when(
-                !self.formats_only && self.mode == Mode::Browse && !self.menu,
-                |d| d.child(self.global_search(t, cx)),
-            )
+            .when(!self.formats_only && !self.menu, |d| {
+                d.child(self.global_search(t, cx))
+            })
             .child(
                 button_base("close", "Close Settings", t)
                     .w(px(46.))
@@ -820,7 +857,7 @@ impl Render for Settings {
             body = body.child(self.navigation(t, cx).flex_1().min_h_0());
         } else {
             body = body.child(self.page_heading(t, &store.snapshot, cx));
-            if !searching && self.page != Page::Appearance && self.mode == Mode::Browse {
+            if !searching && self.page != Page::Appearance {
                 if self.selected_commands.is_some() {
                     body = body.child(self.selection_bar(t, &store.snapshot, cx));
                 } else if self.page == Page::Hotkeys {
@@ -849,15 +886,13 @@ impl Render for Settings {
                     );
                 }
                 body = body.child(self.search(t, cx));
-            } else if self.choice_search(&store.snapshot) {
-                body = body.child(self.choice_field(t, cx));
             }
             let content = column()
                 .id("content")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .track_scroll(self.active_scroll(cx))
+                .track_scroll(self.page_scroll(cx))
                 .gap(px(12.))
                 .pb(px(8.));
             let available = size(content_width, window.viewport_size().height);
@@ -880,7 +915,7 @@ impl Render for Settings {
                     .mt(px(4. * travel))
                     .opacity(1. - travel)
                     .child(content)
-                    .child(self.scrollbar.render(self.active_scroll(cx), t)),
+                    .child(self.scrollbar.render(self.page_scroll(cx), t)),
             );
         }
         column()
@@ -898,9 +933,10 @@ impl Render for Settings {
             .when_some(store.save_error.as_ref(), |d, error| {
                 d.child(self.notice(format!("Could not save preferences. {error}"), true, t, cx))
             })
-            .when_some(self.error.clone(), |d, text| {
-                d.child(self.notice(text, false, t, cx))
-            })
+            .when_some(
+                self.error.clone().filter(|_| self.mode == Mode::Browse),
+                |d, text| d.child(self.notice(text, false, t, cx)),
+            )
             .child(
                 row()
                     .items_stretch()
@@ -918,6 +954,9 @@ impl Render for Settings {
                     })
                     .child(body),
             )
+            .when(self.mode != Mode::Browse, |d| {
+                d.child(self.popup(t, &store.snapshot, window.viewport_size(), cx))
+            })
     }
 }
 

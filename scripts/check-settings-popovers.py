@@ -18,6 +18,8 @@ from smoke import (ROOT, USER, buttons, check_display, dimensions, display_setti
 capture = runpy.run_path(str(ROOT / "scripts/check-startup.py"))["capture"]
 CASES = {
     "select": ("MPC Audio Renderer", "Sound device"),
+    "filter": ("Default text encoding", "Default text encoding"),
+    "confirm": ("Clear history", "Clear history"),
     "color": ("Subtitle colors", "Primary color"),
     "number": ("Archive playback", "Buffer duration (seconds)"),
     "path": ("Downloads", "Download folder"),
@@ -85,9 +87,16 @@ def check_settings(hwnd, args):
     assert all(row(rows, label) for label in ("Light", "Dark", "System", "Advanced"))
     if "appearance" in args.only:
         screenshot(hwnd, args.output / "appearance.png")
+    if "sections" in args.only:
+        click(hwnd, find("Audio"))
+        click(hwnd, find("Choose section"))
+        find("All sections")
+        screenshot(hwnd, args.output / "sections.png")
+        key(hwnd, 0x1b)
+        wait_for(lambda: not row(read(), "All sections"))
 
     for name in args.only:
-        if name == "appearance":
+        if name in {"appearance", "sections"}:
             continue
         query, label = CASES[name]
         click(hwnd, find("Search all settings"))
@@ -97,7 +106,9 @@ def check_settings(hwnd, args):
         if name == "select":
             selected = trigger["name"].split(" · ", 1)[1]
         click(hwnd, trigger)
-        expected = selected if name == "select" else "Save"
+        expected = {"filter": "Filter choices", "confirm": "Confirm"}.get(name, "Save")
+        if name == "select":
+            expected = selected
         rows = wait_for(lambda: entries if row(entries := read(), expected) else None)
         # Opening an editor should leave its result and global query in place.
         assert row(rows, "Clear global search") and row(rows, label), name
@@ -167,7 +178,7 @@ def main():
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--palette", default="canopy")
     parser.add_argument("--mode", choices=["light", "dark", "system"], default="dark")
-    cases = ["appearance", *CASES]
+    cases = ["appearance", "sections", *CASES]
     parser.add_argument("--only", nargs="+", choices=cases, default=cases)
     args = parser.parse_args()
     os.environ["MPC_TEST_SECONDARY"] = "1"

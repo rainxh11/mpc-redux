@@ -60,32 +60,6 @@ impl Settings {
     }
 
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Mode::Choices(s) = &self.mode {
-            let filter = self.value.read(cx).content.trim().to_lowercase();
-            if !filter.is_empty() {
-                let mut matches = self
-                    .store
-                    .read(cx)
-                    .snapshot()
-                    .choices(s)
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, name)| name.to_lowercase().contains(&filter));
-                if let Some((index, _)) = matches.next()
-                    && matches.next().is_none()
-                {
-                    self.send(
-                        Change::Set {
-                            id: s.id.clone(),
-                            value: Value::Choice(index),
-                        },
-                        window,
-                        cx,
-                    );
-                }
-            }
-            return;
-        }
         let Mode::Edit(setting) = &self.mode else {
             return;
         };
@@ -204,78 +178,81 @@ impl Settings {
             })
     }
 
-    fn detail(&self, t: &Theme, data: &Snapshot, cx: &Context<Self>) -> Div {
+    pub(super) fn detail(&self, t: &Theme, data: &Snapshot, cx: &Context<Self>) -> Div {
         let mut detail = column().gap(px(12.)).flex_none();
         match &self.mode {
-            Mode::Edit(s) | Mode::Choices(s) => {
+            Mode::Edit(s) => {
+                detail = detail.child(section(&s.label));
+                let field = self
+                    .field(&self.value, &s.label, t, cx)
+                    .when_some(s.prefix(&self.value.read(cx).content), |d, sign| {
+                        d.child(support(sign, t))
+                    })
+                    .when(s.color_picker(), |d| {
+                        d.when_some(
+                            pickers::parse_rgb(&self.value.read(cx).content),
+                            |d, color| d.child(pickers::swatch(color, t)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(20.))
+                            .child(self.value.clone()),
+                    )
+                    .when(s.numeric(), |d| {
+                        d.when_some(s.unit(), |d, unit| d.child(support(unit, t)))
+                            .pr_0()
+                            .child(self.stepper(0, s, true, t, cx))
+                    });
+                detail = if let Some(picker) = s.path_picker(data) {
+                    let id = s.id.clone();
+                    let browse = picker.button(
+                        format!("Browse for {}", s.label),
+                        &self.value,
+                        t,
+                        cx,
+                        move |this| matches!(&this.mode, Mode::Edit(row) if row.id == id),
+                        |this, error| this.error = error,
+                    );
+                    let input = row()
+                        .gap(px(6.))
+                        .child(field.flex_1().min_w_0())
+                        .child(browse);
+                    detail
+                        .child(input)
+                        .when(picker == PathPicker::SearchFolders, |d| {
+                            d.child(support(
+                                "Choose folders to add, or separate paths with semicolons.",
+                                t,
+                            ))
+                        })
+                } else {
+                    detail.child(field)
+                };
                 detail = detail
-                    .child(group_heading(groups::section_for(s), t))
-                    .child(section(&s.label));
-                if !s.description.is_empty() {
-                    detail = detail.child(support(&s.description, t));
-                }
-                if matches!(self.mode, Mode::Edit(_)) {
-                    let field = self
-                        .field(&self.value, &s.label, t, cx)
-                        .when(s.color_picker(), |d| {
-                            d.when_some(
-                                pickers::parse_rgb(&self.value.read(cx).content),
-                                |d, color| d.child(pickers::swatch(color, t)),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h(px(20.))
-                                .child(self.value.clone()),
-                        );
-                    detail = if let Some(picker) = s.path_picker(data) {
-                        let id = s.id.clone();
-                        let browse = picker.button(
-                            format!("Browse for {}", s.label),
-                            &self.value,
-                            t,
-                            cx,
-                            move |this| matches!(&this.mode, Mode::Edit(row) if row.id == id),
-                            |this, error| this.error = error,
-                        );
-                        let input = row()
-                            .gap(px(6.))
-                            .child(field.flex_1().min_w_0())
-                            .child(browse);
-                        detail
-                            .child(input)
-                            .when(picker == PathPicker::SearchFolders, |d| {
-                                d.child(support(
-                                    "Choose folders to add, or separate paths with semicolons.",
+                    .when(s.color_picker(), |d| d.child(self.colors(t, cx)))
+                    .when(s.font_picker(), |d| d.child(self.families(t, cx)))
+                    .when(s.logo_picker(), |d| d.child(self.logo_controls(t, cx)))
+                    .when_some(s.slider_range(), |d, (min, max)| {
+                        let current = self.value.read(cx).content.trim().parse().unwrap_or(min);
+                        d.child(
+                            row()
+                                .gap(px(10.))
+                                .child(support(&min.to_string(), t))
+                                .child(div().flex_1().child(self.editor_slider.render(
+                                    &s.label,
+                                    current,
+                                    (min, max),
                                     t,
-                                ))
-                            })
-                    } else {
-                        detail.child(field)
-                    };
-                    detail = detail
-                        .when(s.color_picker(), |d| d.child(self.colors(t, cx)))
-                        .when(s.font_picker(), |d| d.child(self.families(t, cx)))
-                        .when(s.logo_picker(), |d| d.child(self.logo_controls(t, cx)))
-                        .when_some(s.slider_range(), |d, (min, max)| {
-                            let current = self.value.read(cx).content.trim().parse().unwrap_or(min);
-                            d.child(
-                                row()
-                                    .gap(px(10.))
-                                    .child(support(&min.to_string(), t))
-                                    .child(div().flex_1().child(self.slider.render(
-                                        &s.label,
-                                        current,
-                                        (min, max),
-                                        t,
-                                        cx,
-                                    )))
-                                    .child(support(&max.to_string(), t)),
-                            )
-                        })
-                        .child(
+                                    cx,
+                                )))
+                                .child(support(&max.to_string(), t)),
+                        )
+                    })
+                    .child(
+                        row().gap(px(8.)).child(cancel(t, cx).flex_1()).child(
                             primary(
                                 if s.id == "subsource.key"
                                     && self.value.read(cx).content.trim().is_empty()
@@ -286,42 +263,13 @@ impl Settings {
                                 },
                                 t,
                             )
+                            .flex_1()
                             .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
-                        );
-                } else {
-                    let choices = data.choices(s);
-                    let filter = self.value.read(cx).content.trim().to_lowercase();
-                    let mut visible = choices
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, name)| {
-                            filter.is_empty() || name.to_lowercase().contains(&filter)
-                        })
-                        .peekable();
-                    if visible.peek().is_none() {
-                        detail = detail.child(support("No matching choices.", t));
-                    }
-                    detail = detail.children(visible.map(|(i, choice)| {
-                        let id = s.id.clone();
-                        let selected = s.value == Value::Choice(i);
-                        let used = data.collision(&id, &Value::Choice(i));
-                        let label = used
-                            .map_or_else(|| choice.clone(), |other| format!("{choice} · {other}"));
-                        selection(("choice", i), &label, None, selected, t).on_click(cx.listener(
-                            move |this, _, w, cx| {
-                                this.send(
-                                    Change::Set {
-                                        id: id.clone(),
-                                        value: Value::Choice(i),
-                                    },
-                                    w,
-                                    cx,
-                                )
-                            },
-                        ))
-                    }));
-                }
+                        ),
+                    );
+                return detail;
             }
+            Mode::Choices(_) => unreachable!("choices render as a dropdown"),
             Mode::ResetBindings(ids) => {
                 let names = data
                     .shortcuts
@@ -482,17 +430,10 @@ impl Settings {
                         move |this, _, w, cx| this.bind(id.clone(), key.clone(), w, cx),
                     )));
             }
-            Mode::Sections => detail = detail.child(self.sections(t, data, cx)),
+            Mode::Sections => unreachable!("sections render as a dropdown"),
             Mode::Browse => {}
         }
-        detail.child(
-            button("cancel", "Cancel", t)
-                .h(px(36.))
-                .border_1()
-                .border_color(rgb(t.edge))
-                .child("Cancel")
-                .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
-        )
+        detail.child(cancel(t, cx))
     }
 
     fn setting(
@@ -542,6 +483,7 @@ impl Settings {
                 });
                 return setting.child(
                     button(("action", i), s.label.clone(), t)
+                        .min_w_0()
                         .min_h(px(46.))
                         .flex_1()
                         .gap(px(10.))
@@ -636,13 +578,19 @@ impl Settings {
                 let display = if label.is_empty() { "Empty" } else { &label };
                 let font = s.font_picker();
                 let searchable = choice && choices.len() > 10;
+                let anchor = controls::Trigger::default();
+                let expanded =
+                    matches!(&self.mode, Mode::Edit(row) | Mode::Choices(row) if row.id == s.id);
                 let control = button(("value", i), format!("{} · {display}", s.label), t)
                     .h(px(34.))
                     .px(px(8.))
                     .gap(px(6.))
                     .rounded(px(6.))
                     .min_w(px(64.))
-                    .max_w(relative(0.44))
+                    .when(!s.numeric(), |d| d.max_w(relative(0.50)))
+                    .when(s.numeric(), |d| {
+                        d.flex_1().min_w_0().justify_end().rounded_r_none()
+                    })
                     .bg(rgb(t.raised))
                     .border_1()
                     .border_color(rgb(t.edge))
@@ -651,8 +599,20 @@ impl Settings {
                             d.child(pickers::swatch(color, t))
                         })
                     })
+                    .when(expanded, |d| d.border_color(rgb(t.accent)))
+                    .child(anchor.measure())
+                    .when_some(s.prefix(display), |d, sign| d.child(support(sign, t)))
                     .child(div().min_w_0().truncate().child(display.to_owned()))
-                    .when(choice, |d| d.child(icon("chevron-down", 14., t.muted)))
+                    .when_some(s.unit(), |d, unit| d.child(support(unit, t).flex_none()))
+                    .when(choice || font, |d| {
+                        d.role(Role::ComboBox)
+                            .aria_value(display.to_owned())
+                            .aria_expanded(expanded)
+                            .child(icon("chevron-down", 14., t.muted))
+                    })
+                    .when(!s.numeric() && !choice && !font && !s.color_picker(), |d| {
+                        d.child(icon("edit", 14., t.muted))
+                    })
                     .when(disabled, |d| {
                         d.opacity(0.45).tab_stop(false).cursor_not_allowed()
                     })
@@ -671,7 +631,11 @@ impl Settings {
                             let row = Box::new(row.clone());
                             this.error = None;
                             this.detail_scroll = ScrollHandle::new();
-                            if choice {
+                            this.trigger = anchor.bounds();
+                            this.cursor = None;
+                            if let Value::Choice(index) = row.value {
+                                this.cursor = Some(index);
+                                this.detail_scroll.scroll_to_item(index);
                                 this.mode = Mode::Choices(row);
                                 this.value.update(cx, |v, cx| {
                                     v.reset(String::new(), cx);
@@ -684,6 +648,9 @@ impl Settings {
                                 }
                             } else {
                                 let logo = row.logo_picker();
+                                if row.color_picker() {
+                                    this.wheel = Default::default();
+                                }
                                 this.mode = Mode::Edit(row);
                                 if font {
                                     this.fonts
@@ -724,7 +691,16 @@ impl Settings {
                     .py(px(6.))
                     .when(!reset_visible, |d| d.pr(px(30.)))
                     .child(caption.flex_1().min_w_0().mr(px(8.)))
-                    .child(control)
+                    .child(if s.numeric() {
+                        row()
+                            .w(px(138.))
+                            .max_w(relative(0.48))
+                            .child(control)
+                            .when(!disabled, |d| d.child(self.stepper(i, s, false, t, cx)))
+                            .into_any_element()
+                    } else {
+                        control.into_any_element()
+                    })
                     .when_some(s.browse_action(data), |d, action| {
                         let id = action.id.clone();
                         d.child(
@@ -777,9 +753,6 @@ impl Settings {
         single: bool,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        if self.mode != Mode::Browse {
-            return vec![self.detail(t, data, cx).into_any_element()];
-        }
         let global = self.searching(cx);
         let input = if global { &self.global } else { &self.query };
         let query = input.read(cx).content.trim().to_lowercase();
@@ -1151,6 +1124,15 @@ impl Settings {
         }
         rows
     }
+}
+
+fn cancel(t: &Theme, cx: &Context<Settings>) -> Stateful<Div> {
+    button("cancel", "Cancel", t)
+        .h(px(36.))
+        .border_1()
+        .border_color(rgb(t.edge))
+        .child("Cancel")
+        .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx)))
 }
 
 fn section(label: &str) -> Div {
