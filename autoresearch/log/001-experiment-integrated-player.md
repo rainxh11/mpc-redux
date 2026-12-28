@@ -747,3 +747,35 @@ Review tightened test-process ownership and held-modifier guards, checks detach 
 The queue-enabled private build linked with zero warnings/errors. Its original-order posted probe passed all eight sequences and cleanly installed/removed the own-thread hook. The trace recorded 30 queue key-downs and 30 matching GPUI captures, with no unexpected focus resets. Key-up counts are lower because Enter/Escape dismiss the menu before release. The private native source and frozen Rust export were both restored; the regular published executable hash remained unchanged. Test-only source/binary provenance remains distinct from the published player.
 
 The opt-in UIA-overlap probe also passed eight original-order sequences. All eight read-only snapshot-operation spans overlapped their key-sequence spans, and all 30 queued navigation key-downs had GPUI captures. Hook install/remove both succeeded. This does not establish precise RPC timing or explain the historical failure; it rejects this bounded overlap condition as a sufficient trigger. No additional passing repeats are treated as a production fix.
+
+## Real registry profile and export acceptance on 2026-12-28
+
+The real-registry Formats fixture passed extracted production handoff and upstream CProfile methods against a uniquely created volatile registry key. It verified cancellation, independent concurrent writes, changed-key merging, flush/reopen and deletion of its key. The constructor and application objects are test seams. No actual MPC profile, association, elevation or running player is covered by this fixture. It complements the real-INI fixture rather than replacing live Formats acceptance.
+
+A zero-delay navigation burst passed the original-order chooser sequence, including the subtitle pre-toggle, with queue/capture trace retained under .cache/menu-trace-queue-burst. This rejects that tested burst as a sufficient trigger; it does not establish a historical fix. A focused source audit found no demonstrated native/MFC/COM path that dispatches active-player menu keydowns outside GPUI's translator. Synchronous native/COM calls alone are not evidence of a nested keyboard pump; no speculative fallback was added.
+
+## Export, routing and fresh-runner acceptance
+
+Commit `90ca6a2` exercises the actual Save subtitles path and reopens its output. ASS styles, all four colors and alpha values, event fields, text and exact cue times survive the lossless ASS round trip. UTF-8, UTF-16LE, UTF-16BE and a deliberately CP1252 source are covered. SRT checks cover text and timing, not preservation of ASS styling. Paused native images at 2.000 and 5.500 seconds match original versus reopened captions, and differ from captions Off at both times. The tested renderer is MPCVR; this is not every provider or renderer. Evidence: `.cache/subtitle-roundtrip-strengthened.log`.
+
+Commit `35a0000` verifies the published player's active Core Audio process session moves from the USB speakers to the LG output and back. Playback remains running and app-muted, and reopening Settings retains the original endpoint. Read-only helpers inspect active sessions without changing Windows default devices or system volume. The silent fixture proves routing, not audible fidelity. Evidence: `.cache/audio-endpoint-acceptance.log`.
+
+Fresh Windows Server 2025 run [52338951074](https://github.com/rainxh11/mpc-redux/actions/runs/52338951074) passed workflow `991d29f`. Five public assets matched checksums, portable/setup PE versions were exact, setup `--verify` passed, and the backend report satisfied the settings and binding assertions with 1,271 settings rows and 192 default bindings. The downloaded report artifact digest was independently checked before parsing. Local reports are in `.cache/published-server-52338951074-reports`. This is headless package/backend acceptance, not a clean Windows 11 GUI or installer lifecycle test.
+
+## Foreground input fixture correction
+
+The private queue trace established that the foreground injector omitted the extended-key flag on Home and arrow scan codes. Before correction, Enter reached the queue and GPUI capture but navigation did not; after correction the expected navigation keys reached both and the first selection passed. The test driver now explicitly marks navigation-cluster scan codes as extended and retains foreground, ownership, held-input and pointer guards. It activates only its owned title bar on the secondary display, then aborts if focus leaves.
+
+Commit `15af27d` passed all eight foreground navigation cases, including the original subtitle pre-toggle and End/Down/Down order, against the unchanged regular 0.1.23 executable. A separate three-track S/Shift+S check established both directions and Off invariance. Evidence: `.cache/menu-foreground-eight.log` and `.cache/subtitle-foreground-shortcuts.log`. This identifies a test injector defect; it does not establish the cause of the earlier background-posted selection failure. Physical hardware, IME composition and other keyboard layouts remain distinct acceptance.
+
+### Decision summary
+
+Keep the focused acceptance fixtures and preserve the earlier failing background evidence. No production input, appearance or playback code changed. The regular binary still matches the published payload. The user authorized more parallel workers; seven Terra 6.1 high tracks now cover the remaining audits and test work, with visible tests serialized on monitor two. Additional passing retries will not be used to claim a production fix. No further play/pause optimization is authorized.
+
+## Additional boundaries and remaining checks
+
+The seven-track batch completed. Commit `44a1c44` adds 864 comparisons against Windows TranslateAcceleratorW for the upstream first-Space IME alias, explicit Process Key precedence and media/keypad/modifier cases. These are headless matching checks, not IME composition or physical-device acceptance. Commit `b592e87` adds four executed archive failure checks for checksum corruption, truncated ZIP metadata, unsupported compression and missing first RAR volume. Its eight-test report includes a conditional supplied-RAR reader case that returned early because MPC_TEST_RAR was unset. No production code changed.
+
+The requirements audit found no concrete missing implementation in its assigned appearance, assets, dialog, settings and picker scope. No compatible external subtitle providers were registered in the checked user/machine views. The clean-Windows inventory found no verified disposable desktop and did not boot or alter personal guests. The audit and reproducible desktop checklist are committed as `503cc7e`; their limits remain explicit.
+
+Two follow-up acceptance tracks remain active: guarded actual Explorer drag/drop on monitor two, and missing-later-volume failure against a private first-volume copy of the supplied multipart RAR. Neither has a result yet. They remain within experiment 001 and do not authorize playback optimization.

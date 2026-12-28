@@ -22,3 +22,12 @@ NNN	timestamp	type	actor	metric	delta	status	description	linked_files
 020	2026-12-28T16:10:00Z	analysis	terra-6.1-high	-	-	done	Diagnostic tool safety review and guard corrections	log/001-experiment-integrated-player.md
 021	2026-12-28T16:10:00Z	analysis	terra-6.1-high	-	-	done	Own-thread queue observation verified; 30 queue/capture pairs	log/001-experiment-integrated-player.md
 022	2026-12-28T16:18:41Z	test	terra-6.1-high	-	-	done	Read-only UIA overlap condition passed; no historical cause established	log/001-experiment-integrated-player.md
+023	2026-12-28T16:29:11Z	test	terra-6.1-high	-	-	done	Real registry Formats handoff fixture with verified volatile-key cleanup	log/001-experiment-integrated-player.md
+024	2026-12-28T16:29:11Z	test	terra-6.1-high	-	-	done	Subtitle export reopen semantics and native rendered roundtrip	log/001-experiment-integrated-player.md
+025	2026-12-28T16:29:11Z	analysis	terra-6.1-high	-	-	done	Native nested-pump source audit found no demonstrated production route	log/001-experiment-integrated-player.md
+026	2026-12-28T17:00:00Z	test	terra-6.1-high	-	-	done	Fresh Server2025 published-package backend and setup verification	log/001-experiment-integrated-player.md
+027	2026-12-28T17:00:00Z	test	terra-6.1-high	-	-	done	Active audio sessions switched and restored with muted silent fixture	log/001-experiment-integrated-player.md
+028	2026-12-28T17:00:00Z	test	terra-6.1-high	-	-	done	Foreground scan-code injector corrected; eight cases and S ShiftS Off passed	log/001-experiment-integrated-player.md
+029	2026-12-28T17:00:00Z	analysis	terra-6.1-high	-	-	done	Seven parallel tracks for remaining acceptance and prerequisite audits	log/001-experiment-integrated-player.md
+030	2026-12-28T17:08:00Z	test	terra-6.1-high	-	-	running	Guarded actual Explorer drag and drop acceptance on secondary display	log/001-experiment-integrated-player.md
+031	2026-12-28T17:08:00Z	test	terra-6.1-high	-	-	running	Missing later multipart RAR volume using private copy	log/001-experiment-integrated-player.md

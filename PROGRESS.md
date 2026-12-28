@@ -42,6 +42,8 @@ All resumed visible checks used non-primary DISPLAY1 at `(-3840, -156, 0, 2004)`
 
 ## Remaining acceptance across the full goal
 
+The focused archive failure suite added in `b592e87` passed four new assertions for a damaged member checksum, truncated ZIP metadata, unsupported ZIP compression and a missing first RAR volume. The synthetic RAR control was readable before its missing-volume assertion. The suite reported eight tests, including the existing reader tests; the supplied-RAR case returned early with its environment variable unset. Loss of a later supplied multipart volume is being checked separately and is not claimed here.
+
 Original requirement IDs remain below. Focused passes close their tested cases; unchecked cases must not be described as full parity.
 
 1. **Subtitle shortcut integration.** Completed and committed as `04e19a2`. Finish the broader track driver above.
