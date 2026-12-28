@@ -656,3 +656,16 @@ Full command-by-command and subtitle-by-subtitle equivalence has not been establ
 ## Reproduction
 
 See [the repository guide](../../docs/guide.md) and the executable checks in [scripts](../../scripts). Only the player screenshots are included. Video files and torrent metadata are excluded.
+
+
+## Resumed streaming and archive acceptance on 2026-12-28
+
+The user resumed the existing candidate with parallel Terra 6.1 high workers. The focused stream suite passed 42 tests. A new HTTP test verifies cancellation closes a pending playback response, deletes the partial download and closes the private listener. It also verifies loopback binding and rejects a wrong endpoint token. Existing local-origin checks cover range and sequential responses, default and configured parallelism, complete byte equality, retries and changed ETags.
+
+With `MPC_TEST_RAR` set to the user-supplied multipart South Park archive, all 15 archive tests passed. Reads matched a sequential reference at the beginning, across the first volume boundary, near the end and after a backward seek. ZIP fixtures cover multiple videos, damaged members, cancellation and replay.
+
+A separate opt-in allocation test measured 536,870,912 bytes of cache pages at the default 512 MiB cap. Resizing to 2 MiB and 4 MiB preserved the bounds, and cancellation freed the cache pages. This measures cache pages rather than total process memory. The test intentionally remains opt-in because it allocates 512 MiB.
+
+### Decision summary
+
+Keep the added cancellation and allocation checks as acceptance coverage. No production streaming behavior changed. These headless results do not establish visible buffer ranges, settings interaction, public swarm behavior, physical paste/drop, standalone or damaged RAR recovery, or every subtitle provider. Continue the serialized player checks on the connected secondary monitor.

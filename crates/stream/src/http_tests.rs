@@ -140,6 +140,79 @@ async fn playback_http_ignored_range_reuses_original_response() -> anyhow::Resul
     check(false, 8).await
 }
 
+#[tokio::test]
+async fn cancelling_http_closes_waiting_reader_and_removes_partial_file() -> anyhow::Result<()> {
+    use futures_util::StreamExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let source = format!("http://{}/slow.mp4", listener.local_addr()?);
+    let app = Router::new().route(
+        "/slow.mp4",
+        get(|| async {
+            let stream = futures_util::stream::once(async {
+                Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"a"))
+            })
+            .chain(futures_util::stream::pending());
+            Response::builder()
+                .header(header::CONTENT_LENGTH, "10")
+                .body(Body::from_stream(stream))
+                .unwrap()
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let temp = tempfile::tempdir()?;
+    let service = StreamService::new();
+    service.send(Request::Http {
+        source,
+        folder: temp.path().into(),
+        connections: 8,
+    });
+    let url = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match service.poll() {
+                Some(Event::HttpReady { url, ranged, .. }) => {
+                    assert!(!ranged);
+                    break url;
+                }
+                Some(Event::Error { message }) => panic!("{message}"),
+                _ => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        }
+    })
+    .await?;
+    let client = reqwest::Client::new();
+    let mut private = reqwest::Url::parse(&url)?;
+    assert_eq!(private.host_str(), Some("127.0.0.1"));
+    private.set_path("/wrong-token");
+    assert_eq!(client.get(private).send().await?.status(), 404);
+    let mut response = client.get(&url).send().await?;
+    assert_eq!(response.status(), 200);
+    service.send(Request::Cancel);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(service.poll(), Some(Event::Cancelled)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), response.chunk())
+            .await?
+            .is_err()
+    );
+    assert!(std::fs::read_dir(temp.path())?.next().is_none());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), client.get(url).send())
+            .await?
+            .is_err()
+    );
+    service.shutdown();
+    server.abort();
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum Fault {
     ChangedEtag,

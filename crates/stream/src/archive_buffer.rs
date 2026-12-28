@@ -444,6 +444,67 @@ mod tests {
         b.cancel();
         assert!(b.read(5, 1).await.is_err());
     }
+
+    // This deliberately allocates the full default cache. Run explicitly when
+    // validating the memory limit, rather than consuming 512 MiB on every test run.
+    #[tokio::test]
+    #[ignore = "allocates the full 512 MiB default archive cache"]
+    async fn measured_default_cap_and_resized_windows() {
+        let mib = 1024 * 1024;
+        let cap = 512 * mib;
+        let decoder: Arc<Decoder> = Arc::new(|_, _, consume| {
+            let chunk = vec![42; CHUNK];
+            while consume(&chunk) {}
+            Ok(())
+        });
+        let buffer = ArchiveBuffer::with_decoder(
+            PathBuf::new(),
+            0,
+            (cap + 8 * mib) as u64,
+            cap,
+            cap,
+            decoder,
+        )
+        .unwrap();
+        async fn wait_for_len(buffer: &ArchiveBuffer, len: usize) {
+            timeout(Duration::from_secs(30), async {
+                loop {
+                    if buffer.shared.state.lock().unwrap().data.len == len {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("buffer did not fill");
+        }
+        wait_for_len(&buffer, cap).await;
+        {
+            let state = buffer.shared.state.lock().unwrap();
+            eprintln!(
+                "default cap: buffered={}, allocated={}",
+                state.data.len,
+                state.data.allocated()
+            );
+            assert_eq!(state.data.allocated(), cap);
+        }
+        // A 12 MiB member lasting 180 seconds has a 4 MiB, 60-second
+        // window; a configured 2 MiB cap reduces it to 2 MiB.
+        for capacity in [2 * mib, 4 * mib] {
+            buffer.resize(capacity);
+            wait_for_len(&buffer, capacity).await;
+            let state = buffer.shared.state.lock().unwrap();
+            eprintln!(
+                "window: capacity={capacity}, buffered={}, allocated={}",
+                state.data.len,
+                state.data.allocated()
+            );
+            assert_eq!(state.data.len, capacity);
+            assert!(state.data.allocated() <= cap);
+        }
+        buffer.cancel();
+        assert_eq!(buffer.shared.state.lock().unwrap().data.allocated(), 0);
+    }
 }
 
 #[cfg(test)]
