@@ -1331,7 +1331,7 @@ impl Player {
                                 || renderer_menu
                                 || playlist_menu
                                 || adjusting,
-                            |label| label.role(Role::Label).aria_label(heading.clone()),
+                            |label| label.role(Role::Label).aria_value(heading.clone()),
                         )
                         .child(heading),
                 );
@@ -1604,7 +1604,7 @@ impl Player {
                 div()
                     .id("optical-status")
                     .role(Role::Label)
-                    .aria_label(status)
+                    .aria_value(status)
                     .flex_none()
                     .min_h(px(40.))
                     .py(px(8.))
@@ -1740,7 +1740,7 @@ impl Player {
                                     .typeset(Type::GroupHeading)
                                     .id("panel-title")
                                     .role(Role::Label)
-                                    .aria_label(title)
+                                    .aria_value(title)
                                     .child(title),
                             )
                             .when(self.panel == Panel::Volume, |header| {
@@ -1749,7 +1749,7 @@ impl Player {
                                     div()
                                         .id("volume-level")
                                         .role(Role::Label)
-                                        .aria_label(format!("Volume {level}"))
+                                        .aria_value(format!("Volume {level}"))
                                         .typeset(Type::ChapterTime)
                                         .text_color(rgb(t.muted))
                                         .child(level),
@@ -1761,7 +1761,7 @@ impl Player {
                                     div()
                                         .id("playback-speed")
                                         .role(Role::Label)
-                                        .aria_label(speed.clone())
+                                        .aria_value(speed.clone())
                                         .typeset(Type::ChapterTime)
                                         .text_color(rgb(t.muted))
                                         .child(speed),
@@ -1775,7 +1775,7 @@ impl Player {
                                         div()
                                             .id("frame-rotation")
                                             .role(Role::Label)
-                                            .aria_label(rotation.clone())
+                                            .aria_value(rotation.clone())
                                             .typeset(Type::ChapterTime)
                                             .text_color(rgb(t.muted))
                                             .child(rotation),

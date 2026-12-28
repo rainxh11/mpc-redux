@@ -39,7 +39,21 @@ def key(h, code):
     USER.PostMessageW(h, 0x101, code, 0xc0000001)
 
 
+def activate(h, focus=None):
+    # A posted click does not perform the activation of a physical click.
+    caller = ctypes.windll.kernel32.GetCurrentThreadId()
+    target = USER.GetWindowThreadProcessId(h, None)
+    assert target and USER.AttachThreadInput(caller, target, True)
+    try:
+        USER.SetActiveWindow(h)
+        if focus:
+            USER.SetFocus(focus)
+    finally:
+        assert USER.AttachThreadInput(caller, target, False)
+
+
 def click(h, x, y):
+    activate(h)
     scale = USER.GetDpiForWindow(h) / 96
     xy = int(x * scale) | (int(y * scale) << 16)
     USER.PostMessageW(h, 0x200, 0, xy)
@@ -72,6 +86,7 @@ def save_as(pid, destination):
     edit = next(child for child, cls, _, i in controls if cls == "Edit" and i in (1001, 1148))
     ok = next(child for child, cls, _, i in controls if cls == "Button" and i == 1)
     time.sleep(.3)
+    activate(dialog, edit)
     USER.SendMessageW(edit, 0xB1, 0, -1)
     for char in str(destination):
         USER.PostMessageW(edit, 0x102, ord(char), 1)
@@ -139,8 +154,15 @@ def startup(player, root, env):
             print(*extra, switch, "GPUI help passed")
         finally:
             if proc.poll() is None:
-                proc.terminate()
-                proc.wait()
+                if (window := locals().get("h")):
+                    USER.PostMessageW(window, 16, 0, 0)
+                else:
+                    proc.terminate()
+                try:
+                    proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    proc.wait()
             profile.write_bytes(original)
 
 
@@ -200,6 +222,7 @@ def main():
             frame = wait_for(lambda: find("MPC-BE"))
             time.sleep(1.1)
             check_display(ui, frame)
+            wait_for(lambda: all(USER.GetWindowLongW(h, -20) & 8 for h in (ui, frame)), 5)
             USER.PostMessageW(frame, 0x111, 888, 0)
 
             def show(command, title):
@@ -214,7 +237,9 @@ def main():
                 if command in expected:
                     check_layout(child, *expected[command])
                 assert USER.GetWindow(child, 4) == ui, (title, "owner")
-                assert USER.GetWindowLongW(child, -20) & 8, (title, "not pinned")
+                assert USER.GetWindowLongW(child, -20) & 8, (
+                    title, "not pinned", "player/frame/child styles",
+                    *(hex(USER.GetWindowLongW(h, -20)) for h in (ui, frame, child)))
                 assert not find("#32770"), (title, windows(proc.pid))
                 print(command, title, dimensions(child))
                 capture(child, "dialog-" + str(command))
@@ -329,8 +354,15 @@ def main():
             raise
         finally:
             if proc.poll() is None:
-                proc.terminate()
-                proc.wait()
+                if (window := locals().get("ui")):
+                    USER.PostMessageW(window, 16, 0, 0)
+                else:
+                    proc.terminate()
+                try:
+                    proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    proc.wait()
 
 
 if __name__ == "__main__":

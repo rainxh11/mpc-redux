@@ -148,6 +148,7 @@ uint64_t mpc_cue_styles(uint64_t revision, uint64_t since, void* context, mpc_cu
 int32_t mpc_cue_edit(uint64_t revision, const size_t* indices, size_t count, int32_t action, const wchar_t* value);
 void *mpc_frame_hwnd(void);
 void *mpc_video_hwnd(void);
+void mpc_restore_on_top(void);
 #ifdef __cplusplus
 }
 #endif

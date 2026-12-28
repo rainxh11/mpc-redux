@@ -8,7 +8,7 @@ pub fn open_dialog<V: Render + 'static>(
 ) -> Task<anyhow::Result<WindowHandle<V>>> {
     #[cfg(all(windows, not(test)))]
     let bounds = options.window_bounds;
-    cx.open_window(options, move |window, cx| {
+    let open = cx.open_window(options, move |window, cx| {
         #[cfg(all(windows, not(test)))]
         if let Some(WindowBounds::Windowed(bounds)) = bounds
             && let Some(hwnd) = native_handle(window)
@@ -25,6 +25,23 @@ pub fn open_dialog<V: Render + 'static>(
             });
         }
         build(window, cx)
+    });
+    cx.spawn(async move |cx| {
+        let handle = open.await?;
+        #[cfg(all(windows, not(test)))]
+        handle.update(cx, |_, window, _| {
+            if let Some(hwnd) = native_handle(window) {
+                use windows_sys::Win32::UI::WindowsAndMessaging::GW_OWNER;
+                use windows_sys::Win32::UI::WindowsAndMessaging::GetWindow;
+                // The builder established ownership before GPUI finished
+                // creating the HWND. Reconcile its z-order afterward too.
+                let owner = unsafe { GetWindow(hwnd as _, GW_OWNER) };
+                if !owner.is_null() {
+                    unsafe { keep_above(owner, hwnd as _) };
+                }
+            }
+        })?;
+        Ok(handle)
     })
 }
 

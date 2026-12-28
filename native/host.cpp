@@ -63,6 +63,7 @@ BOOL canopy_queue(UINT command) {
 }
 
 static bool editing = false;
+static bool menuKeys = false;
 static bool playlistKeys = false;
 static bool explorerKeys = false;
 static bool multiRow = false;
@@ -110,6 +111,8 @@ extern "C" void mpc_editing(int active, int playlist, int explorer, int multiple
     explorerKeys = explorer != 0;
     multiRow = multiple != 0;
 }
+
+extern "C" void mpc_menu_keys(int active) { menuKeys = active != 0; }
 
 // The native frame has no focused list control in GPUI. Give its local keys
 // to the visible list before consulting playback accelerators.
@@ -592,6 +595,9 @@ static void align_surfaces(HWND ui, bool visible, bool fullscreen) {
         // An owned window needs APPWINDOW for its own taskbar and Alt+Tab entry.
         SetWindowLongPtr(ui, GWL_EXSTYLE, GetWindowLongPtr(ui, GWL_EXSTYLE) | WS_EX_APPWINDOW);
         SetWindowLongPtr(ui, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(frame));
+        // The saved mode was applied before GPUI existed. Reapply after
+        // ownership is established so Windows pins the complete owner chain.
+        mpc_restore_on_top();
     }
     if (IsIconic(ui) || !IsWindowVisible(ui)) {
         if (IsWindowVisible(frame)) ShowWindow(frame, SW_HIDE);
@@ -827,10 +833,16 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
         }
     }
     static player_keys::Presses presses;
-    if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY) presses.reset();
+    static player_keys::Presses menuPresses;
+    if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY) {
+        presses.reset();
+        menuPresses.reset();
+    }
+    if (msg == WM_KEYUP || msg == WM_SYSKEYUP) menuPresses.release(l);
     if ((msg == WM_KEYUP || msg == WM_SYSKEYUP) && presses.release(l)) return 0;
     if (msg == WM_CHAR || msg == WM_SYSCHAR) {
         if (presses.handled(l)) return 0;
+        if (menuPresses.handled(l)) return DefSubclassProc(hwnd, msg, w, l);
         if (!editing) {
             const int mods = GetKeyState(VK_MENU) < 0 ? FALT : 0;
             if (const int command = mpc_character_command(static_cast<int>(w), mods)) {
@@ -843,6 +855,13 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
         presses.down(l, false);
         if (editing) return DefSubclassProc(hwnd, msg, w, l);
+        const auto mods = ((GetKeyState(VK_CONTROL) < 0) ? FCONTROL : 0)
+            | ((GetKeyState(VK_SHIFT) < 0) ? FSHIFT : 0)
+            | ((GetKeyState(VK_MENU) < 0 || (msg == WM_SYSKEYDOWN && (l & (1LL<<29)))) ? FALT : 0);
+        if (msg == WM_KEYDOWN && player_keys::menu_navigation(menuKeys, static_cast<int>(w), mods)) {
+            menuPresses.down(l, true);
+            return DefSubclassProc(hwnd, msg, w, l);
+        }
         // CMainFrame::PreTranslateMessage gives channel navigation priority
         // over seeking while an analog TV tuner is attached.
         if (msg == WM_KEYDOWN && (w == VK_LEFT || w == VK_RIGHT) && mpc_has_tv_tuner()) {
@@ -850,9 +869,6 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
             pending.push_back(w == VK_LEFT ? ID_NAVIGATE_SKIPBACK : ID_NAVIGATE_SKIPFORWARD);
             return 0;
         }
-        const auto mods = ((GetKeyState(VK_CONTROL) < 0) ? FCONTROL : 0)
-            | ((GetKeyState(VK_SHIFT) < 0) ? FSHIFT : 0)
-            | ((GetKeyState(VK_MENU) < 0 || (msg == WM_SYSKEYDOWN && (l & (1LL<<29)))) ? FALT : 0);
         if (w == VK_RETURN && (mods == FALT || (!mods && (l & (1LL << 30))))) {
             presses.down(l, true);
             return 0;

@@ -8,6 +8,7 @@ import argparse
 import ctypes
 from ctypes import wintypes
 import os
+import math
 from pathlib import Path
 import re
 import shutil
@@ -461,8 +462,20 @@ def check(folder, binary, clip, redux, case):
                 entries = buttons(ui)
                 matches = [b for b in entries if b["name"] == name or b["name"].startswith(name + " · ")]
                 assert len(matches) == 1, (name, [b["name"] for b in entries])
-                row = matches[0]
                 width, height = dimensions(ui)
+                row = matches[0]
+                for _ in range(14):
+                    if math.isfinite(row["y"]) and .10 <= row["y"] <= .90:
+                        break
+                    point = wintypes.POINT(round((row["x"] if math.isfinite(row["x"]) else .5) * width), height // 2)
+                    assert USER.ClientToScreen(ui, ctypes.byref(point))
+                    delta = 120 if math.isfinite(row["y"]) and row["y"] < .10 else -120
+                    USER.SendMessageW(ui, 0x20a, (delta & 65535) << 16,
+                                      (point.x & 65535) | ((point.y & 65535) << 16))
+                    time.sleep(.2)
+                    row, = [b for b in buttons(ui) if b["name"] == name or b["name"].startswith(name + " · ")]
+                else:
+                    raise AssertionError(("menu row remained outside viewport", name, row))
                 xy = int(row["x"] * width) | (int(row["y"] * height) << 16)
                 for msg in (0x200, 0x201, 0x202):
                     USER.PostMessageW(ui, msg, int(msg == 0x201), xy)
@@ -475,13 +488,17 @@ def check(folder, binary, clip, redux, case):
                     key(0x5d)  # Apps key opens the long player menu
                 time.sleep(.4)
                 click_row("A–B repeat")
-                time.sleep(.3)
-                return [b["name"] for b in buttons(ui)]
+                def repeat_rows():
+                    names = [b["name"] for b in buttons(ui)]
+                    return names if any(n.startswith(("Clear A · ", "Mark A · ")) for n in names) else None
+                return wait_for(repeat_rows, 10)
 
             if redux:
                 names = repeat_menu()
                 for point, vk, expected in (("A", "[", start), ("B", "]", end)):
-                    label, = [n for n in names if n.startswith(f"Clear {point} · ")]
+                    matching = [n for n in names if n.startswith(f"Clear {point} · ")]
+                    assert len(matching) == 1, (point, names)
+                    label, = matching
                     stamp, shortcut = label.split(" · ")[1:]
                     hh, mm, ss = stamp.split(":")
                     marked = (int(hh) * 3600 + int(mm) * 60 + float(ss)) * 1000

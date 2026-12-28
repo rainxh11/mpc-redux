@@ -10,12 +10,16 @@ import configparser
 import ctypes
 import ctypes.wintypes as win
 import json
+import math
 import os
 from pathlib import Path
+import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
+import urllib.request
 
 from smoke import (ROOT, USER, buttons, check_display, dimensions, display_settings,
                    secondary_display, wait_for, windows)
@@ -85,18 +89,24 @@ def fixture(root):
     return clip, external, external_sub, sibling, duplicate_audio, multi_audio
 
 
-def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi_audio):
+def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi_audio,
+             keyboard_only=False, keyboard_playing=False):
     app = root / "app"
     app.mkdir()
     exe = app / "MPC-REDUX.exe"
     shutil.copy2(ROOT / "target/player/MPC-REDUX.exe", exe)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
     profile = exe.with_suffix(".ini")
     profile.write_text(
         f"; MPC-BE\n[Audio]\nMute=1\nGain=0.0\nAutoVolumeControl=0\n"
         "EnableTimeShift=0\nTimeShift=140\n[Settings]\n"
         f"{display_settings()}KeepHistory=0\nShowOSD=0\nEnableSubtitles=1\n"
         "ForcedSubtitles=0\nUseDefaultsubtitlesStyle=0\nSubDelayInterval=500\n"
-        "WindowModeStartup=2\nSpecifiedWindowSize=1152;864\n[Video]\nVideoRenderer=5\n"
+        "WindowModeStartup=2\nSpecifiedWindowSize=1152;864\n"
+        f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
+        "[Video]\nVideoRenderer=5\n"
         '[Commands2]\nCommandMod0=952 3 7b "" 5 0 0 0\nCommandMod1=953 3 7a "" 5 0 0 0\n',
         encoding="utf-16")
     env = dict(os.environ, TEMP=str(root), TMP=str(root), LOCALAPPDATA=str(root))
@@ -122,25 +132,25 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
         def shown(label):
             return wait_for(lambda: row(label), 15)
 
-        def click(label):
+        def click(label, max_y=.92):
             width, height = dimensions(ui)
             # The tool menus scroll. Send a wheel message to this player's own
             # window with screen coordinates inside the menu, never global input.
             for _ in range(14):
                 item = row(label)
-                if item and .10 <= item["y"] <= .92:
+                if item and math.isfinite(item["y"]) and .10 <= item["y"] <= max_y:
                     break
                 anchor = item or row("Audio") or row("Subtitles")
-                x = round((anchor["x"] if anchor else .5) * width)
+                x = round((anchor["x"] if anchor and math.isfinite(anchor["x"]) else .5) * width)
                 point = win.POINT(x, height // 2)
                 assert USER.ClientToScreen(ui, ctypes.byref(point))
-                delta = 120 if item and item["y"] < .10 else -120
+                delta = 120 if item and math.isfinite(item["y"]) and item["y"] < .10 else -120
                 check_display(frame, ui)
                 USER.SendMessageW(ui, 0x20A, (delta & 0xffff) << 16,
                                   (point.x & 0xffff) | ((point.y & 0xffff) << 16))
                 time.sleep(.15)
             else:
-                raise AssertionError(f"Could not scroll {label!r} into view")
+                raise AssertionError(("Could not scroll into view", label, max_y, rows(), windows(proc.pid)))
             x, y = round(item["x"] * width), round(item["y"] * height)
             assert 0 <= x < width and 0 <= y < height, (label, item)
             check_display(frame, ui)
@@ -150,7 +160,11 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
             time.sleep(.3)
 
         def selected(label, expected):
-            return wait_for(lambda: (r if (r := row(label)) and r["selected"] == expected else None), 10)
+            try:
+                return wait_for(lambda: (r if (r := row(label)) and r["selected"] == expected else None), 10)
+            except TimeoutError:
+                print("Selection did not match", label, expected, rows(), flush=True)
+                raise
 
         def toggled(label, expected):
             # AccessKit exposes CheckBox state via TogglePattern, not SelectionItem.
@@ -181,8 +195,23 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
 
         def key(code):
             check_display(frame, ui)
-            USER.PostMessageW(ui, 0x100, code, 1)  # WM_KEYDOWN
-            USER.PostMessageW(ui, 0x101, code, 0xc0000001)  # WM_KEYUP
+            # These are plain test keystrokes. A background window can retain
+            # modifier state from an earlier native modal picker. Set only the
+            # attached test queues to neutral state. Post through GPUI's message
+            # pump, where its accelerator translator delivers menu key events.
+            caller = ctypes.windll.kernel32.GetCurrentThreadId()
+            target = USER.GetWindowThreadProcessId(ui, None)
+            assert USER.AttachThreadInput(caller, target, True)
+            try:
+                USER.SetActiveWindow(ui)
+                USER.SetFocus(ui)
+                assert USER.SetKeyboardState((ctypes.c_ubyte * 256)())
+                scan = USER.MapVirtualKeyW(code, 4)  # MAPVK_VK_TO_VSC_EX
+                flags = 1 | ((scan & 255) << 16) | ((1 << 24) if scan & 0xff00 else 0)
+                USER.PostMessageW(ui, 0x100, code, flags)
+                USER.PostMessageW(ui, 0x101, code, flags | 0xc0000000)
+            finally:
+                assert USER.AttachThreadInput(caller, target, False)
             time.sleep(.2)
 
         def keyboard_tracks(open_command, marker, track_names, prepare):
@@ -204,13 +233,33 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
                 assert previous != target
                 for code in sequence:
                     key(code)
+                    if keyboard_only:
+                        current = rows()
+                        print("Keyboard focus", marker, sequence, target, hex(code),
+                              [r for r in current if r.get("focused")], flush=True)
+                before_enter = rows()
+                if keyboard_only:
+                    print("Before Enter", marker, sequence, target, previous, before_enter, flush=True)
+                assert any(r["name"] == marker for r in before_enter), (
+                    "Chooser closed before Enter", marker, sequence, target, before_enter)
                 key(0x0d)  # Enter activates the current row.
-                wait_for(lambda: row(marker) is None)
-                assert dimensions(ui) == size, f"Enter changed player size: {dimensions(ui)} != {size}"
+                try:
+                    wait_for(lambda: row(marker) is None)
+                except TimeoutError:
+                    print("Keyboard activation did not dismiss chooser", marker, sequence, target,
+                          rows(), windows(proc.pid), flush=True)
+                    raise
+                assert dimensions(ui) == size, ("Enter changed player size", marker, sequence, target,
+                                                dimensions(ui), size, before_enter)
                 command(open_command)
                 shown(marker)
-                selected(target, True)
-                selected(previous, False)
+                try:
+                    selected(target, True)
+                    selected(previous, False)
+                except TimeoutError:
+                    print("Keyboard selection mismatch", marker, sequence, target, previous,
+                          "before Enter:", before_enter, flush=True)
+                    raise
                 assert dimensions(ui) == size, "Track activation entered fullscreen"
             key(0x1b)  # Escape dismisses the chooser.
             wait_for(lambda: row(marker) is None)
@@ -250,8 +299,23 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
             USER.PostMessageW(confirm, 0x00F5, 0, 0)  # BM_CLICK
             wait_for(lambda: not USER.IsWindow(dialog))
 
+        def playback_state():
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/variables.html", timeout=1) as response:
+                    page = response.read()
+                match = re.search(rb'<p id="state">(-?\d+)</p>', page)
+                return int(match[1]) if match else None
+            except OSError:
+                return None
+
+        # The complete UIA exercise can outlast the fixture. Freeze an open
+        # graph and verify the native playback state before exercising tracks.
+        wait_for(lambda: playback_state() == 2, 25)
+        if not keyboard_playing:
+            command(888)  # ID_PLAY_PAUSE
+            wait_for(lambda: playback_state() == 1, 10)
+        print("Native playback state", playback_state(), flush=True)
         # This is the same native WM_COMMAND route as Alt+A and Alt+S.
-        time.sleep(1.5)
         command(1000)
         shown("Audio controls")
         before_rows = rows()
@@ -267,6 +331,9 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
                 selected(active, True)
             return active
         keyboard_tracks(1000, "Audio controls", audio_names, prepare_audio)
+        if keyboard_only:
+            print("Bounded audio keyboard navigation passed", flush=True)
+            return
         before_rows = rows()
         before_selected = [r["name"] for r in before_rows if r["selected"] is True]
         other_audio = next(name for name in audio_names if name != before_selected[0])
@@ -282,10 +349,36 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
         def loaded_audio():
             current = rows()
             names = [r["name"] for r in current]
-            added = [name for name in names if name not in {r["name"] for r in before_rows}]
-            return added if before_selected[0] in names and len(added) == 1 else None
+            expected = f"{external.name} · {external.parent}"
+            added = [r for r in current if r["name"] == expected and r["selected"] is True]
+            # The first external file also adds an "External audio" heading.
+            # Require the selected file and both embedded rows, not a count of
+            # all newly exposed UIA elements (which can include status text).
+            return expected if len(added) == 1 and all(name in names for name in audio_names) else None
 
-        added = wait_for(loaded_audio, 20)[0]
+        try:
+            added = wait_for(loaded_audio, 20)
+        except TimeoutError as exc:
+            # Capture status/alert text and any native dialog while the process
+            # is still alive; do not let a diagnostic failure mask the timeout.
+            diagnostics = {"before_rows": before_rows, "before_selected": before_selected,
+                           "requested_file": str(external), "process_exit": proc.poll()}
+            try:
+                diagnostics["after_rows"] = rows()
+            except Exception as error:
+                diagnostics["after_rows_error"] = repr(error)
+            try:
+                diagnostics["windows"] = windows(proc.pid)
+                diagnostics["window_rows"] = {}
+                for hwnd, cls, title in diagnostics["windows"]:
+                    try:
+                        diagnostics["window_rows"][str(hwnd)] = buttons(hwnd)
+                    except Exception as error:
+                        diagnostics["window_rows"][str(hwnd)] = {"error": repr(error)}
+            except Exception as error:
+                diagnostics["windows_error"] = repr(error)
+            raise TimeoutError("External audio did not appear selected: "
+                               + json.dumps(diagnostics, ensure_ascii=False, default=str)) from exc
         click(added)
         # Selecting a track closes the chooser; reopen it to inspect native state.
         command(1000)
@@ -303,9 +396,9 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
         visible = [r["name"] for r in rows()]
         for expected in duplicate_names:
             assert visible.count(expected) == 1, (expected, visible)
-        assert visible.index("External audio") < visible.index(duplicate_names[0]) < visible.index(duplicate_names[1]), visible
+        assert visible.index(added) < visible.index(duplicate_names[0]) < visible.index(duplicate_names[1]), visible
         assert all(name in visible for name in audio_names), visible
-        assert max(visible.index(name) for name in audio_names) < visible.index("External audio"), visible
+        assert max(visible.index(name) for name in audio_names) < visible.index(added), visible
         for target in duplicate_names:
             click(target)
             command(1000)
@@ -326,7 +419,7 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
         # Record the real native rows in order. Splitters can use different
         # names for the two streams, so do not infer identities from titles.
         def audio_rows():
-            return [r for r in rows() if isinstance(r["selected"], bool)]
+            return [r for r in rows() if r.get("kind") == "ControlType.RadioButton"]
 
         before_multi = audio_rows()
         before_names = [r["name"] for r in before_multi]
@@ -378,6 +471,7 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
         after_repeat = audio_rows()
         assert [r["name"] for r in after_repeat] == multi_names, (multi_names, after_repeat)
         assert [i for i, r in enumerate(after_repeat) if r["selected"]] == [first_multi], after_repeat
+        assert playback_state() == 1, "External audio operations resumed playback"
         print("Multi-stream external audio preserved native order, selection and idempotent reattachment")
 
         click("Audio controls")
@@ -423,7 +517,13 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
         command(954)  # ID_STREAM_SUB_NEXT, without closing the CC chooser.
         selected(other, True)
         selected(active[0], False)
+        command(955)  # ID_STREAM_SUB_PREV returns to the original embedded stream.
+        selected(active[0], True)
+        selected(other, False)
+        command(954)
+        selected(other, True)
         assert [r["name"] for r in rows() if r["name"] in subtitle_names] == subtitle_names
+        assert playback_state() == 1, "External subtitle operations resumed playback"
         command(956)
         selected("Off", True)
         command(956)
@@ -439,7 +539,36 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
         command(809)  # ID_FILE_LOAD_SUBTITLE
         fill_picker("Load subtitles", invalid)
         # AccessKit exposes the Status and may also expose its text child.
-        wait_for(lambda: any(item["name"] == failure for item in rows()))
+        last_rows = []
+        def failure_visible():
+            nonlocal last_rows
+            last_rows = rows()
+            return any(item["name"] == failure for item in last_rows)
+        try:
+            wait_for(failure_visible)
+        except TimeoutError:
+            print("Subtitle failure notice missing; last visible UIA rows:", last_rows, flush=True)
+            # buttons() excludes unnamed and empty-bounds nodes. Include those
+            # here so an accessibility mapping or layout failure is visible.
+            script = r'''
+            Add-Type -AssemblyName UIAutomationClient
+            [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([long]__HWND__))
+            $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.Condition]::TrueCondition)
+            $items | ForEach-Object {
+                $node = $_.Current
+                [pscustomobject]@{ name = $node.Name; kind = $node.ControlType.ProgrammaticName;
+                    emptyBounds = $node.BoundingRectangle.IsEmpty; automationId = $node.AutomationId }
+            } | ConvertTo-Json -Depth 3 -Compress
+            '''
+            try:
+                print("Unfiltered UIA descendants:", subprocess.check_output(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                     script.replace("__HWND__", str(ui))], encoding="utf-8", timeout=10), flush=True)
+            except (subprocess.SubprocessError, OSError) as error:
+                print("Could not capture UIA diagnostics:", error, flush=True)
+            raise
         shown("Subtitle controls")
         selected(other, True)
         assert not any(item["name"] == "Retry" for item in rows()), rows()
@@ -462,7 +591,9 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
         # attach another copy of the same subtitle stream.
         candidates = [r for r in rows() if sibling.name in r["name"]]
         assert len(candidates) == 1 and candidates[0]["name"] == str(sibling), candidates
-        click(str(sibling))
+        sibling_source = candidates[0]["name"]
+        # The fixed footer overlays scrolled file rows near the bottom.
+        click(str(sibling), max_y=.72)
         command(1001)
         def sibling_track():
             candidates = [r for r in rows() if sibling.name in r["name"]]
@@ -470,20 +601,68 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
                 return None
             item = candidates[0]
             name = item["name"]
-            native = name.removesuffix(" · " + sibling.name)
-            if (name == sibling.name or (name.endswith(" · " + sibling.name) and native)) and item["selected"] is True:
+            native = name.removesuffix(" · " + sibling_source)
+            if (name in (sibling.name, sibling_source)
+                    or (name.endswith(" · " + sibling_source) and native)) and item["selected"] is True:
                 return item
             return None
-        sibling_name = wait_for(sibling_track, 15)["name"]
-        original_tracks = [r["name"] for r in rows() if isinstance(r["selected"], bool)]
+        try:
+            sibling_name = wait_for(sibling_track, 15)["name"]
+        except TimeoutError:
+            print("Sibling track did not become selected:", rows(), flush=True)
+            raise
+        original_tracks = [r["name"] for r in rows() if r.get("kind") == "ControlType.RadioButton"]
         command(956)
         selected("Off", True)
         selected(sibling_name, False)
-        click(sibling_name)
+        click(sibling_name, max_y=.72)
         command(1001)
         wait_for(sibling_track, 15)
-        assert [r["name"] for r in rows() if isinstance(r["selected"], bool)] == original_tracks
+        assert [r["name"] for r in rows() if r.get("kind") == "ControlType.RadioButton"] == original_tracks
         print("Local sibling was selected as one existing track on reload and reselect")
+
+        # The picker reflects the native track ordering, including both loaded
+        # sidecars. Check each edge in both directions, including the wrap from
+        # a sidecar back to an embedded stream. Read every selection back from
+        # the still-open chooser instead of assuming a successful WM_COMMAND.
+        cycle_names = [name for name in original_tracks if name != "Off"]
+        assert len(cycle_names) == 4 and len(set(cycle_names)) == 4, original_tracks
+        assert all(name in cycle_names for name in (*subtitle_names, external_name, sibling_name)), cycle_names
+
+        def cycle_readback(target):
+            def matches():
+                current = [r for r in rows() if r.get("kind") == "ControlType.RadioButton"]
+                return (current if [r["name"] for r in current] == original_tracks
+                        and [r["name"] for r in current if r["selected"]] == [target] else None)
+            return wait_for(matches, 15)
+
+        index = cycle_names.index(sibling_name)
+        cycle_readback(sibling_name)
+        for direction, cmd in ((1, 954), (-1, 955)):
+            for _ in cycle_names:
+                index = (index + direction) % len(cycle_names)
+                command(cmd)
+                cycle_readback(cycle_names[index])
+
+        # S takes the ordinary GPUI keyboard route, distinct from WM_COMMAND.
+        # A posted Shift key does not reliably set Windows keyboard state, so
+        # physical Shift+S must be checked separately on the secondary screen.
+        index = (index + 1) % len(cycle_names)
+        key(ord("S"))
+        cycle_readback(cycle_names[index])
+
+        command(956)
+        cycle_readback("Off")
+        for cmd in (954, 955):
+            command(cmd)
+            time.sleep(.4)
+            cycle_readback("Off")
+        key(ord("S"))
+        time.sleep(.4)
+        cycle_readback("Off")
+        command(956)
+        cycle_readback(cycle_names[index])
+        print("Subtitle commands traversed both directions and left Off unchanged; S used the keyboard route")
         click("Subtitle controls")
         toggled("Enable subtitles", True)
         toggled("Forced subtitles only", False)
@@ -519,14 +698,24 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
         print("Track controls, live delays, radio states and saved native settings passed")
     finally:
         if proc.poll() is None:
-            proc.terminate()
-            proc.wait()
+            # Allow normal native cleanup to stop the prestarted crash helper.
+            if (window := locals().get("ui")):
+                USER.PostMessageW(window, 16, 0, 0)
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture-only", action="store_true", help="Create and verify media without opening windows")
+    parser.add_argument("--keyboard-only", action="store_true", help="Stop after audio keyboard navigation")
+    parser.add_argument("--keyboard-playing", action="store_true", help="Keep playing during the bounded keyboard diagnostic")
     args = parser.parse_args()
+    if args.keyboard_playing and not args.keyboard_only:
+        parser.error("--keyboard-playing requires --keyboard-only")
     if not args.fixture_only:
         if os.environ.get("MPC_TEST_SECONDARY") != "1":
             parser.error("MPC_TEST_SECONDARY=1 and a secondary display are required")
@@ -537,7 +726,8 @@ def main():
         if args.fixture_only:
             print("Fixture has video, titled tracks, external SRTs, duplicate-name WAVs and two-stream MKA")
             return
-        exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi_audio)
+        exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi_audio,
+                 args.keyboard_only, args.keyboard_playing)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,17 @@ static void check(bool passed, const char* message) {
 }
 
 int main() {
+    for (int key : {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END,
+                    VK_PRIOR, VK_NEXT, VK_RETURN, VK_ESCAPE, VK_TAB}) {
+        check(player_keys::menu_navigation(true, key, 0), "menu owns navigation");
+        check(!player_keys::menu_navigation(false, key, 0), "closed menu preserves accelerators");
+        check(!player_keys::menu_navigation(true, key, FCONTROL), "control shortcut remains global");
+        check(!player_keys::menu_navigation(true, key, FALT), "alt shortcut remains global");
+        check(player_keys::menu_navigation(true, key, FSHIFT) == (key == VK_TAB), "only shift tab is local");
+    }
+    for (int key : {int('S'), VK_F11, VK_F12, VK_MEDIA_PLAY_PAUSE}) {
+        check(!player_keys::menu_navigation(true, key, 0), "global key remains available");
+    }
     WNDCLASSW cls{};
     cls.lpfnWndProc = sink;
     cls.hInstance = GetModuleHandleW(nullptr);
@@ -71,6 +82,10 @@ int main() {
     DestroyWindow(window);
     player_keys::Presses pressed;
     constexpr LPARAM enter = 0x001c0001, keypad = 0x011c0001, space = 0x00390001;
+    player_keys::Presses menuPressed;
+    menuPressed.down(enter, true);
+    check(menuPressed.handled(enter), "menu character remains local after panel change");
+    check(menuPressed.release(enter) && !menuPressed.handled(enter), "menu release clears local character state");
     pressed.down(enter, true);
     pressed.down(keypad, false);
     pressed.down(space, true);

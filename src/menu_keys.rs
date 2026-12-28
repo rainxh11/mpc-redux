@@ -228,6 +228,8 @@ mod tests {
             Panel::PlaylistItem,
             Panel::Captions,
             Panel::Audio,
+            Panel::AudioControls,
+            Panel::SubtitleControls,
             Panel::ResetRenderer,
         ] {
             assert!(panel.uses_menu_keys());
@@ -242,6 +244,9 @@ mod tests {
             assert_eq!(navigation(key, Modifiers::control()), None);
         }
         assert_eq!(navigation("space", Modifiers::default()), None);
+        for key in ["s", "f11", "f12"] {
+            assert_eq!(navigation(key, Modifiers::default()), None);
+        }
     }
 
     #[test]

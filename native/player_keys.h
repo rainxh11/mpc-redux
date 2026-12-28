@@ -7,6 +7,19 @@ namespace player_keys {
 constexpr int character_flag = 0x20000000;
 constexpr int modifiers = FALT | FSHIFT | FCONTROL;
 
+// These keys belong to a visible GPUI menu before tuner or accelerator routing.
+inline bool menu_navigation(bool active, int key, int mods) {
+    if (!active) return false;
+    if (key == VK_TAB) return mods == 0 || mods == FSHIFT;
+    if (mods) return false;
+    switch (key) {
+        case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN:
+        case VK_HOME: case VK_END: case VK_PRIOR: case VK_NEXT:
+        case VK_RETURN: case VK_ESCAPE: return true;
+        default: return false;
+    }
+}
+
 inline int packed(const ACCEL& c) {
     if (!c.key) return 0;
     if (!(c.fVirt & FVIRTKEY)) return character_flag | ((c.fVirt & FALT) << 16) | c.key;

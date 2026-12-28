@@ -113,6 +113,7 @@ def buttons(hwnd):
             [pscustomobject]@{
                 name = $row.Name
                 kind = $row.ControlType.ProgrammaticName
+                focused = $row.HasKeyboardFocus
                 x = ($r.X+$r.Width/2-$bounds.X)/$bounds.Width
                 y = ($r.Y+$r.Height/2-$bounds.Y)/$bounds.Height
                 selected = if ($row.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox) {
@@ -325,11 +326,26 @@ def check_playlist(folder, clip, initial):
         hwnd = wait_for(lambda: player(clip.name))
         check_display(hwnd)
         time.sleep(.5)
-        USER.PostMessageW(hwnd, 0x100, 0x7B, 1)
-        time.sleep(.6)
+        caller = ctypes.windll.kernel32.GetCurrentThreadId()
+        target = USER.GetWindowThreadProcessId(hwnd, None)
+        assert USER.AttachThreadInput(caller, target, True)
+        try:
+            assert USER.SetKeyboardState((ctypes.c_ubyte * 256)())
+            USER.SendMessageW(hwnd, 0x100, 0x7B, 1)
+            USER.SendMessageW(hwnd, 0x101, 0x7B, 0xc0000001)
+        finally:
+            assert USER.AttachThreadInput(caller, target, False)
+        def second_row():
+            matches = [row for row in buttons(hwnd)
+                       if (row["name"] in (second.name, str(second))
+                           or row["name"].startswith(second.name + " · "))
+                       and row.get("kind") in ("ControlType.RadioButton", "ControlType.ListItem", "ControlType.Button")]
+            assert len(matches) <= 1, matches
+            return matches[0] if matches else None
+        row = wait_for(second_row)
+        assert 0 < row["x"] < 1 and 0 < row["y"] < 1, row
         width, height = dimensions(hwnd)
-        # Second of two fixed-height rows beneath the panel header.
-        point = width // 2 + ((height // 2 + round(42 * USER.GetDpiForWindow(hwnd) / 96)) << 16)
+        point = round(row["x"] * width) | (round(row["y"] * height) << 16)
         for msg in (0x200, 0x201, 0x202):
             USER.PostMessageW(hwnd, msg, int(msg == 0x201), point)
             time.sleep(.1)
@@ -341,8 +357,13 @@ def check_playlist(folder, clip, initial):
         assert proc.wait(15) == 0
     finally:
         if proc.poll() is None:
-            proc.terminate()
-            proc.wait()
+            if (window := locals().get("hwnd")):
+                USER.PostMessageW(window, 16, 0, 0)
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait()
         profile.write_text(initial, encoding="utf-16")
     print("Multi-file playlist, GPUI row selection and native skip back passed")
 

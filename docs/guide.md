@@ -218,6 +218,9 @@ python -B scripts/check-video-frame.py
 python -B scripts/check-renderer-menu.py
 python -B scripts/check-playlist-edit.py
 python -B scripts/check-track-controls.py
+python -B scripts/check-crash-ipc.py
+./scripts/test-crash-ipc.ps1
+python -B scripts/check-crash-dialog.py
 python -B scripts/check-resync.py
 python -B scripts/check-click-latency.py
 ```
@@ -258,7 +261,7 @@ For visible response, run `python -B scripts/check-click-latency.py --marker --a
 
 The click, GPU and subtitle comparison checks accept `--renderer evr-cp` for the built-in EVR custom presenter or `--renderer mpcvr` for MPC Video Renderer. The latter requires the registered 64-bit filter. The click and GPU checks use the player's default renderer when unspecified. The GPU check verifies the saved choice after closing the player. The subtitle comparison defaults to MPC Video Renderer and records the hashes of its two test executables.
 
-Run `python -B scripts/check-click-latency.py --require-one-frame --audio --renderer evr-cp --fps 60 --pairs 20` to enforce the timing target. Each fullscreen GPUI press must advance at most one frame after pause and show the next frame within one video frame period after resume. Both resumed frame numbers must be consecutive. Direct native commands are reported separately for comparison.
+For the final integration regression, run `python -B scripts/check-click-latency.py --audio --renderer evr-cp --pairs 32` on the secondary display. The user ended further play/pause optimization on 2026-12-28. Keep its implementation unchanged. The optional marker and strict timing modes above describe measurement tools, not authorization for more optimization.
 
 Run `python scripts/compare-subtitles.py --reference PATH_TO_ORIGINAL_EXE` with an unmodified MPC-BE 1.9.3 executable to compare captured frames from both players. It generates a silent clip with embedded SRT, then tests a CP1256 sidecar, positioned ASS, VobSub, Blu-ray PGS, Matroska subtitles and timed LRC captions. For the two bitmap formats and Matroska it cycles twice between the embedded and external tracks to catch duplicate entries. It compares source and fullscreen frames, checks visibility, track selection, timing, size and position commands, and verifies that showing or hiding the controls leaves subtitle placement unchanged in both windowed and fullscreen playback. The timing test edits two cues on a disposable sidecar, verifies interpolation and undo from captured pixels, and checks both time and frame entry. Run just that test with `--editor-only`. Use `--output NEW_DIRECTORY` to retain the comparison images.
 

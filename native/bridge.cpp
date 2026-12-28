@@ -38,6 +38,9 @@ struct CanopyBridge {
         CWnd* wnd = AfxGetMainWnd();
         return wnd && ::IsWindow(wnd->GetSafeHwnd()) ? DYNAMIC_DOWNCAST(CMainFrame, wnd) : nullptr;
     }
+    static void restore_on_top() {
+        if (auto f = frame()) f->SetAlwaysOnTop(AfxGetAppSettings().iOnTop);
+    }
     static bool has_tv_tuner() {
         auto f = frame();
         return f && f->m_pAMTuner;
@@ -1526,6 +1529,7 @@ int32_t mpc_load_subtitle(uint32_t id, const wchar_t* p, const wchar_t* original
 }
 int32_t mpc_set_subtitle_delay(int32_t d) { return CanopyBridge::delay(d); }
 void* mpc_frame_hwnd(void) { auto f = CanopyBridge::frame(); return f ? f->GetSafeHwnd() : nullptr; }
+void mpc_restore_on_top(void) { CanopyBridge::restore_on_top(); }
 void* mpc_video_hwnd(void) { return CanopyBridge::video(); }
 }
 

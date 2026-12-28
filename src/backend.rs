@@ -797,6 +797,7 @@ unsafe extern "C" {
     fn mpc_present_tray(hwnd: *mut c_void, rows: i32) -> i32;
     fn mpc_bar(style: i32, out: *mut u16, size: usize) -> i32;
     fn mpc_editing(active: i32, playlist: i32, explorer: i32, multiple: i32);
+    fn mpc_menu_keys(active: i32);
     fn mpc_take_drop(ctx: *mut c_void, visit: unsafe extern "C" fn(*mut c_void, *const u16, usize));
     fn mpc_next_command() -> i32;
     fn mpc_winlirc_status() -> i32;
@@ -1398,6 +1399,10 @@ impl Backend {
     pub fn audio_height(&self, client_dip: i32) -> bool {
         // SAFETY: only Player calls this on the MFC thread, immediately before sync.
         unsafe { mpc_audio_height(client_dip) != 0 }
+    }
+    pub fn set_menu_keys(&self, active: bool) {
+        // SAFETY: Player updates menu ownership synchronously on the MFC thread.
+        unsafe { mpc_menu_keys(active.into()) }
     }
     pub fn sync(
         &self,

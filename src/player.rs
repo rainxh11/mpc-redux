@@ -1388,6 +1388,7 @@ impl Player {
         }
         self.menu_keys = self.menu_keys.transition(self.panel, panel);
         self.panel = panel;
+        self.services.engine.set_menu_keys(panel.uses_menu_keys());
         if panel == Panel::JumpTo {
             self.refresh_jump(true);
         }
