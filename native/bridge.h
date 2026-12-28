@@ -94,6 +94,13 @@ int32_t mpc_item_path(uint32_t id, wchar_t *buffer, size_t capacity);
 int32_t mpc_get_path(wchar_t *buffer, size_t capacity);
 int32_t mpc_get_error(wchar_t *buffer, size_t capacity);
 int32_t mpc_chapter_count(void);
+/* IDs are offsets into MPC-BE's current navigation list, not displayed row numbers.
+   A null visitor releases the previous snapshot. The name is borrowed during the call. */
+typedef void (*mpc_jump_visitor)(void*, int32_t kind, uint32_t id, const wchar_t* name,
+                                 int64_t ms, int32_t selected, int32_t enabled);
+int32_t mpc_jump_targets(void* context, mpc_jump_visitor visit);
+int32_t mpc_jump_select(int32_t kind, uint32_t id);
+int32_t mpc_jump_chapter(void);
 int32_t mpc_chapter(int32_t index, int64_t *position_ms, wchar_t *name, size_t capacity);
 int32_t mpc_audio_track_count(void);
 int32_t mpc_audio_track(int32_t index, wchar_t *name, size_t capacity, int32_t *selected);

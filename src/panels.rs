@@ -4,6 +4,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
 
 #[path = "disc_menu.rs"]
 mod disc_menu;
+#[path = "jump_menu.rs"]
+mod jump_menu;
 #[path = "playlist_menu.rs"]
 mod playlist_menu;
 #[path = "renderer_menu.rs"]
@@ -482,7 +484,12 @@ impl Player {
         let chooser = captions
             || matches!(
                 self.panel,
-                Panel::Audio | Panel::Files | Panel::OpenDisc | Panel::Disc | Panel::Playback
+                Panel::Audio
+                    | Panel::Files
+                    | Panel::OpenDisc
+                    | Panel::Disc
+                    | Panel::Playback
+                    | Panel::JumpTo
             );
         let archive = media::is_archive(&self.source);
         let mut headings = Vec::new();
@@ -858,9 +865,9 @@ impl Player {
                         ),
                         (
                             "chapters",
-                            "Chapters".into(),
+                            "Jump to".into(),
                             hint("1002"),
-                            Command::Page(Page::Chapters),
+                            Command::Show(Panel::JumpTo),
                         ),
                         (
                             "previous",
@@ -994,6 +1001,10 @@ impl Player {
             Panel::ClearPlaylist => {
                 rows = playlist_menu::clear_rows(&self.playlist_options, !self.playlist.is_empty());
                 "Clear playlist"
+            }
+            Panel::JumpTo => {
+                rows = jump_menu::rows(&self.destinations.targets, self.jump_back);
+                "Jump to"
             }
             Panel::Files => {
                 for e in self.entries.iter().filter(|e| e.kind == EntryKind::Video) {
@@ -1144,6 +1155,8 @@ impl Player {
                 "dvd-choices"
             } else if self.panel == Panel::Playback {
                 "playback-choices"
+            } else if self.panel == Panel::JumpTo {
+                "jump-choices"
             } else if chooser {
                 "video-choices"
             } else {
@@ -1209,6 +1222,7 @@ impl Player {
         let mut child = 0;
         for (index, (img, label, info, cmd)) in rows.into_iter().enumerate() {
             let heading: Option<SharedString> = match cmd {
+                Command::JumpTarget(i) => jump_menu::heading(&self.destinations.targets, i),
                 Command::RefreshDiscs => Some("Optical drives".into()),
                 Command::Frame(835) => Some("Frame size".into()),
                 Command::Frame(844) => Some("Display".into()),
@@ -1251,8 +1265,10 @@ impl Player {
                         .text_color(rgb(t.muted))
                         .id(("choice-heading", index))
                         .when(
-                            matches!(self.panel, Panel::Playback | Panel::OpenDisc)
-                                || framing
+                            matches!(
+                                self.panel,
+                                Panel::Playback | Panel::OpenDisc | Panel::JumpTo
+                            ) || framing
                                 || window_menu
                                 || renderer_menu
                                 || playlist_menu
@@ -1263,6 +1279,7 @@ impl Player {
                 );
             }
             let choice_state = match &cmd {
+                Command::JumpTarget(i) => jump_menu::choice(&self.destinations.targets, *i),
                 Command::Frame(id) => frame_choice(self.framing, *id),
                 Command::View(id) => view_menu::choice(&self.state, *id),
                 Command::Renderer(id) => renderer_menu::choice(&self.renderer, *id),
@@ -1291,7 +1308,9 @@ impl Player {
                 && !info.is_empty()
                 && w.viewport_size().width < px(280. + 100. * row_scale);
             let interactive = playlist || menu_keys;
+            let disabled = matches!(cmd, Command::JumpTarget(i) if !jump_menu::enabled(&self.destinations.targets, i));
             let focused = menu_keys
+                && !disabled
                 && self
                     .menu_keys
                     .row(&cmd, &label, Some(child), img == "chevron-left");
@@ -1326,7 +1345,7 @@ impl Player {
                                 format!("{full} · {info}")
                             })
                             .aria_selected(current)
-                            .tab_index(0)
+                            .when(!disabled, |row| row.tab_index(0))
                             .when(menu_keys, |row| {
                                 row.focus_visible(|s| s.bg(rgb(t.accent).opacity(0.18)))
                             });
@@ -1365,8 +1384,10 @@ impl Player {
                             .px(px(8.))
                     })
                     .rounded(px(7.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
+                    .when(disabled, |row| row.text_color(rgb(t.muted)).opacity(0.68))
+                    .when(!disabled, |row| {
+                        row.cursor_pointer().hover(move |s| s.bg(hover))
+                    })
                     .child(icon(
                         if choice_state.is_some() && current {
                             "check"
@@ -1445,17 +1466,34 @@ impl Player {
                             )
                         },
                     )
-                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                        cx.stop_propagation();
-                        this.menu_keys.clear_focus();
-                        if let Command::PlayItem(id) = cmd
-                            && playlist
-                            && this.playlist_click(id, e.modifiers(), w, cx)
-                        {
-                            return;
-                        }
-                        this.dispatch(cmd.clone(), w, cx)
-                    })),
+                    .when(!disabled, |row| {
+                        row.on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                            cx.stop_propagation();
+                            this.menu_keys.clear_focus();
+                            if let Command::PlayItem(id) = cmd
+                                && playlist
+                                && this.playlist_click(id, e.modifiers(), w, cx)
+                            {
+                                return;
+                            }
+                            this.dispatch(cmd.clone(), w, cx)
+                        }))
+                    }),
+            );
+        }
+        if self.panel == Panel::JumpTo
+            && let Some(message) = jump_menu::status(&self.destinations.targets)
+        {
+            content = content.child(
+                div()
+                    .id("jump-status")
+                    .role(Role::Status)
+                    .aria_label(message)
+                    .py(px(16.))
+                    .px(px(10.))
+                    .typeset(Type::Help)
+                    .text_color(rgb(t.muted))
+                    .child(message),
             );
         }
         if captions && self.picker.scanning() {
@@ -1608,7 +1646,15 @@ impl Player {
                             .justify_between()
                             .pl(px(10.))
                             .gap(px(8.))
-                            .child(div().flex_1().typeset(Type::GroupHeading).child(title))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .typeset(Type::GroupHeading)
+                                    .id("panel-title")
+                                    .role(Role::Label)
+                                    .aria_label(title)
+                                    .child(title),
+                            )
                             .when(self.panel == Panel::Playback, |header| {
                                 let speed = speed_label(self.playback.rate);
                                 header.child(

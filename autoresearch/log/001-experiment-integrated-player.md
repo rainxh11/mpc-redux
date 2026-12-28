@@ -419,6 +419,12 @@ Windows GPUI delivers posted keystrokes before native accelerator handling. The 
 
 All 106 offline native tests and the native configuration check passed. Five new tests cover key routing, wraparound, submenu transitions, fixed actions, held keys and replacement of focused rows. The audio and caption keyboard script uses an isolated player and verifies the resulting selection and window size. Only the fixture ran because the secondary display was disconnected.
 
+### Jump to destinations
+
+MPC-BE’s Alt+G command previously opened the settings chapter list in the port. The new player menu presents file chapters, Blu-ray playlists, online formats, DVD titles and chapters, and digital channels using the active graph. The bridge retains native offsets across unreadable chapters and checks the source and destination before calling OnNavigateChapters. Selecting the already active playlist or format skips a native fallthrough. Chapter updates use ChapLookup without fetching the names again.
+
+The x64 player linked successfully. All 120 workspace tests, 112 overlapping offline native tests, the live updater check, eight evaluation areas and embedded license and icon checks passed. The MSVC adapter fixture checked dispatch offsets, changes of source and title, changes below millisecond precision, DVD restrictions, sparse channel numbers and live chapter lookup. The Python fixture verified chapters at 0, 30 and 60 seconds. These tests use simulated providers or inspect the media file. Windows still reported only the primary display, so interactive navigation and actual disc and tuner changes remain unverified.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

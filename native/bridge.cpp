@@ -645,6 +645,7 @@ struct CanopyBridge {
     static int title(wchar_t* out, size_t cap) { auto f = frame(); if (!f) return 0; CString s; f->GetWindowTextW(s); return copy(s, out, cap); }
     static int path(wchar_t* out, size_t cap) { auto f = frame(); if (!f) return 0; return copy(f->m_wndPlaylistBar.GetCurFileName(), out, cap); }
     static int error(wchar_t* out, size_t cap) { auto f = frame(); if (!f) return 0; return copy(f->m_eMediaLoadState == MLS_CLOSED ? f->m_closingmsg : CString(), out, cap); }
+#include "jump_targets.inc"
     static int chapters() { auto f = frame(); return loaded(f) && f->m_pCB ? static_cast<int>(f->m_pCB->ChapGetCount()) : 0; }
     static int chapter(int index, int64_t* ms, wchar_t* name, size_t cap) {
         auto f = frame(); if (!loaded(f) || !f->m_pCB || index < 0 || static_cast<ULONG>(index) >= f->m_pCB->ChapGetCount() || !ms) return 0;
@@ -1060,6 +1061,21 @@ int32_t mpc_item_path(uint32_t id, wchar_t* b, size_t n) { return CanopyBridge::
 int32_t mpc_get_path(wchar_t* b, size_t n) { return CanopyBridge::path(b,n); }
 int32_t mpc_get_error(wchar_t* b, size_t n) { return CanopyBridge::error(b,n); }
 int32_t mpc_chapter_count(void) { return CanopyBridge::chapters(); }
+int32_t mpc_jump_targets(void* context, mpc_jump_visitor visit) {
+    try { return CanopyBridge::jump_targets(context, visit); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
+}
+int32_t mpc_jump_chapter(void) {
+    try { return CanopyBridge::jump_chapter(); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return -1;
+}
+int32_t mpc_jump_select(int32_t kind, uint32_t id) {
+    try { return CanopyBridge::jump_select(kind, id); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
+}
 int32_t mpc_chapter(int32_t i, int64_t* p, wchar_t* b, size_t n) { return CanopyBridge::chapter(i,p,b,n); }
 int32_t mpc_audio_track_count(void) { return CanopyBridge::audio_count(); }
 int32_t mpc_audio_track(int32_t i, wchar_t* b, size_t n, int32_t* s) { return CanopyBridge::audio(i,b,n,s); }

@@ -27,6 +27,9 @@ mod capture;
 mod command_help;
 #[path = "graph_reports.rs"]
 mod graph_reports;
+#[path = "jump_targets.rs"]
+mod jump_targets;
+use jump_targets::{JumpKind, JumpTarget};
 #[path = "library.rs"]
 mod library;
 #[path = "menu_keys.rs"]
@@ -101,6 +104,7 @@ enum Panel {
     Link,
     GoTime,
     GoFrame,
+    JumpTo,
     Files,
     Playlist,
     PlaylistItem,
@@ -271,6 +275,7 @@ enum Command {
     File(bool),
     GoTo,
     Jump,
+    JumpTarget(usize),
     AddFiles,
     PlayItem(u32),
     PlaylistEdit(u32),
@@ -334,6 +339,8 @@ struct Player {
     jump: crate::jump::Jump,
     panel: Panel,
     menu_keys: menu_keys::MenuKeys,
+    destinations: jump_targets::Destinations,
+    jump_back: Panel,
     repeat_back: Panel,
     playback_back: Panel,
     playback: PlaybackMenu,
@@ -453,6 +460,8 @@ impl Player {
             jump: Default::default(),
             panel: Panel::None,
             menu_keys: Default::default(),
+            destinations: Default::default(),
+            jump_back: Panel::More,
             repeat_back: Panel::More,
             playback_back: Panel::More,
             playback: PlaybackMenu::default(),
@@ -920,7 +929,7 @@ impl Player {
         if !loaded || self.state.playlist_id != next.playlist_id {
             self.click_restore = None;
             // A stream ordinal belongs to one graph only.
-            if matches!(self.panel, Panel::Playback | Panel::Repeat)
+            if matches!(self.panel, Panel::Playback | Panel::Repeat | Panel::JumpTo)
                 || self.panel.framing()
                 || self.panel.renderer_menu()
                 || self.panel.adjusting_tracks()
@@ -1127,6 +1136,9 @@ impl Player {
             dirty = true;
         }
         self.state = next;
+        if self.panel == Panel::JumpTo {
+            dirty |= self.refresh_jump(false);
+        }
         if self.panel.track_kind().is_some() {
             dirty |= self.refresh_picker(opened, cx);
         }
@@ -1159,8 +1171,21 @@ impl Player {
     // Source changes can replace a panel outside show(), including when a
     // torrent finishes resolving. A previous row must never be actionable.
     fn set_panel(&mut self, panel: Panel) {
+        if self.panel == Panel::JumpTo {
+            self.destinations.clear();
+        }
+        if panel == Panel::JumpTo {
+            self.jump_back = if self.panel == Panel::Short {
+                Panel::Short
+            } else {
+                Panel::More
+            };
+        }
         self.menu_keys = self.menu_keys.transition(self.panel, panel);
         self.panel = panel;
+        if panel == Panel::JumpTo {
+            self.refresh_jump(true);
+        }
     }
 
     fn show(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
@@ -1614,7 +1639,7 @@ impl Player {
             1000 => Command::Show(Panel::Audio),
             1035 => Command::LoadAudio,
             1001 => Command::Show(Panel::Captions),
-            1002 => Command::Page(Page::Chapters),
+            1002 => Command::Show(Panel::JumpTo),
             816 => Command::Ui(Action::Close),
             949 => Command::Show(Panel::More),
             950 => Command::Show(Panel::Short),
@@ -1688,6 +1713,7 @@ impl Player {
                 cmd,
                 Command::Show(_)
                     | Command::Jump
+                    | Command::JumpTarget(_)
                     | Command::Frame(861..=876)
                     | Command::Adjust(_)
                     | Command::Renderer(_)
@@ -1833,6 +1859,14 @@ impl Player {
             }
             Command::Help => command_help::open(self.services.prefs.clone(), w, cx),
             Command::AfterPlayback(id) => self.services.engine.command(id),
+            Command::JumpTarget(index) => {
+                if self.jump_to(index) {
+                    self.show(Panel::None, w, cx);
+                } else if self.panel == Panel::JumpTo {
+                    self.refresh_jump(true);
+                    self.show_notice("This destination is no longer available.".into());
+                }
+            }
             Command::LoadAudio => self.pick_audio(w, cx),
             Command::Adjust(id) => {
                 if self

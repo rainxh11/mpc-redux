@@ -111,7 +111,7 @@ foreach ($name in 'PlayerCaptureDialog.cpp','PlayerYtDlp.cpp','FGManager.cpp') {
 $catalog = @(Get-ChildItem "$root/native/catalog*.cpp" -File | ForEach-Object { $_.Name })
 $adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp','track_styles.cpp','pan_scan.cpp','tuner.cpp','graph_reports.cpp','active_filters.cpp','alerts.cpp','save_copy.cpp','open_media.cpp','navigation.cpp')
 Write-OverlayFile 'active_filters.h' ([IO.File]::ReadAllText("$root/native/active_filters.h"))
-foreach ($name in @('host.cpp','alerts.h','bridge.h','bridge.cpp','options.h','options.cpp','catalog.h','folder_actions.h') + $catalog + $adapters) {
+foreach ($name in @('host.cpp','alerts.h','bridge.h','bridge.cpp','jump_targets.inc','options.h','options.cpp','catalog.h','folder_actions.h') + $catalog + $adapters) {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
 }
 # Use the exact labels and enum indices compiled by the upstream filter page.

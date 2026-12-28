@@ -27,6 +27,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Press **B** to pause, leave fullscreen and minimize. Restoring the player keeps playback paused. **Prevent minimize** applies when fullscreen moves the player to another monitor.
 - Ctrl+C closes the current file. **Exit fullscreen at end** also applies when you close a file manually. With **Exit fullscreen on focus loss** enabled, switching to another app on the same monitor leaves fullscreen unless the current **Always on top** mode keeps the player pinned. Opening Settings or working on a different monitor keeps the video fullscreen.
 - Ctrl+G opens **Go to position**. Enter a time such as `01:23.500` or choose **Frame** and enter a frame number. A comma followed by a rate such as `240, 24` overrides the detected frame rate. Enter submits the field and Escape cancels.
+- Alt+G opens **Jump to**. Depending on the source, choose a chapter, Blu-ray playlist, online video format, DVD title or digital channel. Chapter times show where each chapter starts. Blu-ray times show playlist lengths. The check mark follows the active chapter. A DVD may temporarily prevent title or chapter changes.
 - Ctrl+6 opens **Subtitle resync**. Pick a cue to seek, adjust timing or edit text and style metadata. F1 and F2 release start and end anchors, F3 and F4 pin the original times, and F5 and F6 pin the current playback time. The editor applies timing to the live track. Choose **Save a copy** to write a file. This uses MPC-BE’s text and VobSub timing support.
 - Ctrl+7 opens the playlist. Select several local videos in the file picker, drop them together, or pass them on the command line. Use **Add files** to extend the current playlist. For archives and torrents this shortcut opens the video chooser.
 - In the playlist, press F3 to focus search if that key is unassigned. Typing highlights the first match. Enter or F3 moves to the next match and wraps at the end. Escape clears search and returns focus to the selected item. Press Enter in the list to play it.
@@ -129,6 +130,8 @@ python scripts/check-taskbar.py --renderer evr-cp
 python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-folder-actions.ps1
 ./scripts/check-subtitle-tracks.ps1
+./scripts/check-jump-targets.ps1
+python -B scripts/check-jump-targets.py --fixture-only
 python -B scripts/check-track-controls.py --fixture-only
 python scripts/smoke.py
 python -B scripts/check-dialogs.py
@@ -138,6 +141,7 @@ python -B scripts/check-appearance.py
 python -B scripts/check-flybar.py
 python -B scripts/check-hotkeys.py
 python -B scripts/check-playback-menu.py
+python -B scripts/check-jump-targets.py
 python -B scripts/check-video-frame.py
 python -B scripts/check-renderer-menu.py
 python -B scripts/check-playlist-edit.py
@@ -148,6 +152,8 @@ python -B scripts/check-click-latency.py
 The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes every built-in extension under a temporary registry key, leaving Windows file associations unchanged. Set `$env:MPC_TEST_SECONDARY='1'` before running `smoke.py` to launch and verify the test windows on the secondary monitor.
 
 The subtitle track check compares the current collector with MPC-BE’s original file selection method using simulated stream providers. The fixture-only track check generates and inspects a video with two audio tracks, two subtitle tracks and separate audio and subtitle files. Neither check opens a player window.
+
+The Jump to PowerShell check runs the native adapter with simulated file, disc and tuner providers. The Python fixture creates three named chapters. Omit `--fixture-only` with the secondary monitor connected to check the open menu, seek position and chapter changes in the player.
 
 Run `python -B scripts/check-updates.py --binary-only` to verify the linked release endpoint. Run `cargo test --locked -p canopy --features native --lib player::updates:: -- --include-ignored` to include the live GitHub API check. With a secondary display and `$env:MPC_TEST_SECONDARY = "1"`, `python -B scripts/check-updates.py` tests the About button, native check command and automatic schedule with isolated profiles.
 
