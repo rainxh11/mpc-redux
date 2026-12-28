@@ -913,9 +913,8 @@ impl Backend {
         snapshot: Snapshot,
         handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static,
     ) -> Store {
-        let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-            .join(crate::APP_NAME)
-            .join("appearance.json");
+        let path = mpc_preferences::config::config_path()
+            .unwrap_or_else(|| mpc_preferences::config::legacy_path("appearance.json"));
         let defaults = Appearance::default();
         let mut previews = i32::from(defaults.seek_previews);
         let mut markers = i32::from(defaults.chapter_markers);
@@ -995,8 +994,8 @@ impl Backend {
         Ok(Self::from_window(hwnd))
     }
     fn from_window(hwnd: *mut c_void) -> Self {
-        let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-            .join("MPC-REDUX/downloads.json");
+        let path = mpc_preferences::config::config_path()
+            .unwrap_or_else(|| mpc_preferences::config::legacy_path("downloads.json"));
         Self(
             hwnd,
             crate::settings::Downloads::load(&path).into(),

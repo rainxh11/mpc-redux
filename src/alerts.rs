@@ -120,6 +120,15 @@ pub unsafe extern "C" fn canopy_alert_colors(out: *mut AlertColors) -> i32 {
 
 fn saved_appearance() -> Option<serde_json::Value> {
     // Read the persisted palette and color mode. There may be no engine or profile yet.
+    if let Some(path) = mpc_preferences::config::config_path() {
+        return match mpc_preferences::config::read(&path, "preferences") {
+            Ok(Some(value)) => Some(value),
+            Ok(None) => std::fs::read(mpc_preferences::config::legacy_path("appearance.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+            Err(_) => None,
+        };
+    }
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .and_then(|dir| std::fs::read(dir.join(APP_NAME).join("appearance.json")).ok())

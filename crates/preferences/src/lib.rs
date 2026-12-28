@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+pub mod config;
 mod gpuikit;
 pub mod hotkeys;
 mod interface;
@@ -575,10 +576,22 @@ impl Preferences {
     }
 
     fn load_with_timeline(path: &Path, previews: bool, markers: bool) -> Self {
-        let saved: serde_json::Value = fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let saved: serde_json::Value = if path.extension().is_some_and(|e| e == "toml") {
+            match config::read_or_import(
+                path,
+                "preferences",
+                &config::legacy_path("appearance.json"),
+            ) {
+                Ok(Some(value)) => value,
+                Ok(None) => serde_json::Value::Null,
+                Err(_) => serde_json::Value::Null,
+            }
+        } else {
+            fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default()
+        };
         // A pre-existing MPC-BE profile can supply either field. A partial
         // appearance.json must only override the fields it actually stores.
         let mut prefs = Self::deserialize(&saved).unwrap_or_default();
@@ -597,6 +610,14 @@ impl Preferences {
     }
 
     fn save(&self, path: &Path) -> io::Result<()> {
+        if path.extension().is_some_and(|e| e == "toml") {
+            return config::write_after_import(
+                path,
+                "preferences",
+                self,
+                &config::legacy_path("appearance.json"),
+            );
+        }
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())

@@ -3,7 +3,7 @@
 use super::{APP_NAME, Assets, Input, Store, Theme, panels::icon};
 use gpui::{prelude::*, *};
 use mpc_typography::{Type, Typeset};
-use std::{cell::Cell, ffi::c_void, path::PathBuf, rc::Rc};
+use std::{cell::Cell, ffi::c_void, rc::Rc};
 
 const TITLE: &str = "Command line switches";
 
@@ -96,9 +96,8 @@ pub unsafe extern "C" fn canopy_start_help(
             .run(move |cx| {
                 mpc_typography::fonts::register(cx);
                 // Read the appearance profile without constructing Backend or attaching to MFC.
-                let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-                    .join(APP_NAME)
-                    .join("appearance.json");
+                let path = mpc_preferences::config::config_path()
+                    .unwrap_or_else(|| mpc_preferences::config::legacy_path("appearance.json"));
                 let store = cx.new(|_| Store::new(path, Default::default(), |_, _| Ok(())));
                 let display = cx
                     .find_display(DisplayId::new(monitor as u64))

@@ -31,9 +31,22 @@ impl Default for Downloads {
 }
 impl Downloads {
     pub fn load(path: &Path) -> Self {
-        let mut settings = std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+        let saved = if path.extension().is_some_and(|e| e == "toml") {
+            match mpc_preferences::config::read_or_import(
+                path,
+                "downloads",
+                &mpc_preferences::config::legacy_path("downloads.json"),
+            ) {
+                Ok(Some(settings)) => Some(settings),
+                Ok(None) => None,
+                Err(_) => None,
+            }
+        } else {
+            std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+        };
+        let mut settings = saved
             .filter(|s| (1..=MAX_CONNECTIONS).contains(&s.connections) && s.folder.is_absolute())
             .unwrap_or_default();
         if !(1..=MAX_ARCHIVE_SECONDS).contains(&settings.archive_seconds) {
@@ -68,6 +81,17 @@ impl Downloads {
             }
             ("http.folder", _) => return Err("Enter an absolute download folder path.".into()),
             _ => return Err("Unknown setting.".into()),
+        }
+        if path.extension().is_some_and(|e| e == "toml") {
+            mpc_preferences::config::write_after_import(
+                path,
+                "downloads",
+                &next,
+                &mpc_preferences::config::legacy_path("downloads.json"),
+            )
+            .map_err(|e| e.to_string())?;
+            *self = next;
+            return Ok(());
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -133,6 +157,26 @@ impl Downloads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_share_toml_with_native_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        mpc_preferences::config::update_native(
+            &path,
+            &[("Settings".into(), "key".into(), Some("value".into()))],
+        )
+        .unwrap();
+        let mut settings = Downloads::default();
+        settings
+            .change(&path, "http.connections", Value::Int(3))
+            .unwrap();
+        assert_eq!(Downloads::load(&path).connections, 3);
+        assert_eq!(
+            mpc_preferences::config::read_native(&path).unwrap()["Settings"]["key"],
+            "value"
+        );
+    }
 
     #[test]
     fn archive_defaults_preserve_existing_download_settings() {
