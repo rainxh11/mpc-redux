@@ -4,13 +4,22 @@
 #include "alerts.h"
 #include <vector>
 
-extern "C" int canopy_alert(UINT_PTR, LPCWSTR, LPCWSTR, UINT);
+// Matches the repr(C) RGB snapshot in src/alerts.rs.
+struct AlertColors {
+    UINT base, panel, raised, text, accent, on_accent, edge;
+};
+static_assert(sizeof(AlertColors) == 28);
+
+extern "C" int canopy_alert_colors(AlertColors*);
+extern "C" int canopy_alert(UINT_PTR, LPCWSTR, LPCWSTR, UINT, const AlertColors*);
 extern HWND canopy_player_window();
 
 namespace {
 struct Question {
     HWND owner;
     UINT flags;
+    BOOL has_colors;
+    AlertColors colors;
     wchar_t title[1024];
     wchar_t body[65536];
 };
@@ -60,6 +69,7 @@ int canopy_message(HWND parent, LPCWSTR body, LPCWSTR title, UINT flags) {
     if (!question) return cancel;
     question->owner = owner;
     question->flags = flags;
+    question->has_colors = canopy_alert_colors(&question->colors);
     wcsncpy_s(question->title, title ? title : L"", _TRUNCATE);
     wcsncpy_s(question->body, body ? body : L"", _TRUNCATE);
     UnmapViewOfFile(question);
@@ -107,7 +117,8 @@ void canopy_check_alert(LPCWSTR args) {
         FILE_MAP_READ, 0, 0, sizeof(Question)));
     if (!question || question->title[_countof(question->title)-1] || question->body[_countof(question->body)-1])
         ExitProcess(IDCANCEL);
-    int code = canopy_alert(reinterpret_cast<UINT_PTR>(question->owner), question->title, question->body, question->flags);
+    int code = canopy_alert(reinterpret_cast<UINT_PTR>(question->owner), question->title,
+        question->body, question->flags, question->has_colors ? &question->colors : nullptr);
     UnmapViewOfFile(question);
     ExitProcess(code);
 }

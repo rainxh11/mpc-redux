@@ -5,7 +5,7 @@ use gpui::{prelude::*, *};
 use mpc_preferences::{THEMES, Theme};
 use mpc_typography::{Type, Typeset};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Mutex};
 use windows_sys::Win32::{
     Foundation::HWND,
     Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
@@ -59,12 +59,75 @@ fn label(id: i32) -> &'static str {
     }
 }
 
-fn theme() -> &'static Theme {
+// Keep this layout in sync with AlertColors in native/alerts.cpp. Only the
+// resolved RGB colors travel to the child, never the theme's strings.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlertColors {
+    base: u32,
+    panel: u32,
+    raised: u32,
+    text: u32,
+    accent: u32,
+    on_accent: u32,
+    edge: u32,
+}
+
+impl From<&Theme> for AlertColors {
+    fn from(t: &Theme) -> Self {
+        Self {
+            base: t.base,
+            panel: t.panel,
+            raised: t.raised,
+            text: t.text,
+            accent: t.accent,
+            on_accent: t.on_accent,
+            edge: t.edge,
+        }
+    }
+}
+
+static COLORS: Mutex<Option<AlertColors>> = Mutex::new(None);
+
+#[cfg(feature = "native")]
+pub fn set_theme(theme: &Theme) {
+    let colors = AlertColors::from(theme);
+    *COLORS.lock().unwrap_or_else(|e| e.into_inner()) = Some(colors);
+}
+
+/// Snapshot the player's colors on the calling thread, including graph workers.
+///
+/// # Safety
+/// A non-null output must point to writable storage for one AlertColors.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn canopy_alert_colors(out: *mut AlertColors) -> i32 {
+    let snapshot = *COLORS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(colors) = snapshot
+        && !out.is_null()
+    {
+        // SAFETY: The native launcher supplies storage in its writable mapping.
+        unsafe { out.write(colors) };
+        return 1;
+    }
+    0
+}
+
+fn saved_appearance() -> Option<serde_json::Value> {
     // Read just the persisted palette. There may be no engine or profile yet.
-    let prefs = std::env::var_os("LOCALAPPDATA")
+    std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .and_then(|dir| std::fs::read(dir.join(APP_NAME).join("appearance.json")).ok())
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+fn theme(
+    parent: Option<AlertColors>,
+    saved: impl FnOnce() -> Option<serde_json::Value>,
+) -> AlertColors {
+    if let Some(colors) = parent {
+        return colors;
+    }
+    let prefs = saved();
     let id = prefs
         .as_ref()
         .and_then(|p| p["appearance"]["palette"].as_str());
@@ -73,6 +136,7 @@ fn theme() -> &'static Theme {
         .find(|t| Some(t.id.as_str()) == id)
         .or_else(|| THEMES.iter().find(|t| t.id == "canopy"))
         .unwrap_or(&THEMES[0])
+        .into()
 }
 
 fn root(owner: usize) -> HWND {
@@ -159,7 +223,7 @@ fn options(owner: usize, title: &str, message: &str, cx: &App) -> WindowOptions 
 struct Alert {
     title: SharedString,
     message: SharedString,
-    theme: &'static Theme,
+    theme: AlertColors,
     warning: bool,
     choices: Choices,
     focus: Vec<FocusHandle>,
@@ -362,7 +426,13 @@ impl Render for Alert {
     }
 }
 
-fn show(owner: usize, title: String, message: String, flags: u32) -> i32 {
+fn show(
+    owner: usize,
+    title: String,
+    message: String,
+    flags: u32,
+    colors: Option<AlertColors>,
+) -> i32 {
     let choices = Choices::new(flags);
     // A system close, owner teardown or failed window creation must never
     // accidentally grant confirmation or retry an operation.
@@ -372,7 +442,7 @@ fn show(owner: usize, title: String, message: String, flags: u32) -> i32 {
         .with_assets(Assets)
         .run(move |cx| {
             mpc_typography::fonts::register(cx);
-            let theme = theme();
+            let theme = theme(colors, saved_appearance);
             let options = options(owner, &title, &message, cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let open = mpc_preferences::open_dialog(cx, options, move |w, cx| {
@@ -426,13 +496,15 @@ unsafe fn copy_text(ptr: *const u16) -> String {
 /// Run a single alert on the main thread of the alert process.
 ///
 /// # Safety
-/// Non-null pointers must address readable, NUL-terminated UTF-16 strings.
+/// Non-null title and message pointers must address readable, NUL-terminated
+/// UTF-16 strings. A non-null colors pointer must address one readable AlertColors.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn canopy_alert(
     owner: usize,
     title: *const u16,
     message: *const u16,
     flags: u32,
+    colors: *const AlertColors,
 ) -> i32 {
     std::panic::catch_unwind(|| {
         let mut title = unsafe { copy_text(title) };
@@ -442,7 +514,9 @@ pub unsafe extern "C" fn canopy_alert(
         let message = unsafe { copy_text(message) }
             .replace("\r\n", "\n")
             .replace('\r', "\n");
-        show(owner, title, message, flags)
+        // SAFETY: Copy from the launcher's read-only mapping before entering GPUI.
+        let colors = unsafe { colors.as_ref().copied() };
+        show(owner, title, message, flags, colors)
     })
     .unwrap_or_else(|_| Choices::new(flags).dismiss)
 }
@@ -452,6 +526,48 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_DEFBUTTON3, MB_OK};
+
+    #[test]
+    fn shared_snapshot_carries_effective_colors_without_reading_preferences() {
+        assert_eq!(std::mem::size_of::<AlertColors>(), 28);
+        let current = Theme {
+            base: 0,
+            panel: 0x111111,
+            raised: 0x222222,
+            text: 0xeeeeee,
+            accent: 0x123456,
+            on_accent: 0xffffff,
+            edge: 0x555555,
+            ..THEMES[0].clone()
+        };
+        let copied = AlertColors::from(&current);
+        let colors = theme(Some(copied), || panic!("unexpected profile lookup"));
+        assert_eq!(
+            colors,
+            AlertColors {
+                base: 0,
+                panel: 0x111111,
+                raised: 0x222222,
+                text: 0xeeeeee,
+                accent: 0x123456,
+                on_accent: 0xffffff,
+                edge: 0x555555,
+            }
+        );
+    }
+
+    #[test]
+    fn startup_alerts_use_the_saved_palette_then_canopy() {
+        let from_palette = |id: &str| {
+            theme(None, || {
+                Some(serde_json::json!({"appearance": {"palette": id}}))
+            })
+        };
+        let bundled = |id: &str| AlertColors::from(THEMES.iter().find(|t| t.id == id).unwrap());
+        assert_eq!(from_palette("ember"), bundled("ember"));
+        assert_eq!(from_palette("unknown"), bundled("canopy"));
+        assert_eq!(theme(None, || None), bundled("canopy"));
+    }
 
     #[test]
     fn respects_default_button_and_does_not_confirm_on_close() {

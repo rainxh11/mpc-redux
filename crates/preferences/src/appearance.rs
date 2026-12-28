@@ -1100,6 +1100,125 @@ fn global_search_includes_appearance_bindings_and_live_options_in_compact_window
 
 #[cfg(debug_assertions)]
 #[test]
+fn theme_editor_saves_once_and_keeps_the_reloaded_profile() {
+    use std::{cell::RefCell, rc::Rc};
+    let mut data = Snapshot::default();
+    data.options.push(Setting {
+        id: "catalog.general.red".into(),
+        ..option(Page::Player, "Interface", "Theme red", Value::Int(255))
+    });
+    let backend = Rc::new(RefCell::new(data));
+    let updates = backend.clone();
+    let initial = backend.borrow().clone();
+    let (_dir, store, mut cx) = show_with(initial, move |change, _| {
+        let mut snapshot = updates.borrow_mut();
+        assert_eq!(snapshot.interface.red, 255);
+        assert_eq!(
+            change,
+            Change::Set {
+                id: "catalog.general.red".into(),
+                value: Value::Int(0)
+            }
+        );
+        snapshot.interface.red = 0;
+        snapshot.accept(change);
+        Ok(())
+    });
+    store.update(&mut cx, |s, _| {
+        s.reload = Some(Box::new(move || backend.borrow().clone()))
+    });
+    click(&mut cx, "Player");
+    click(&mut cx, "Theme red · 255");
+    cx.simulate_keystrokes("0");
+    draw(&mut cx);
+    store.read_with(&cx, |s, _| {
+        assert_eq!(s.snapshot().interface.red, 255);
+        assert_eq!(s.themes().player.base, 0x001710);
+    });
+    cx.simulate_keystrokes("enter");
+    draw(&mut cx);
+    store.read_with(&cx, |s, _| {
+        assert!(s.interface_preview.is_none());
+        assert_eq!(s.snapshot().interface.red, 0);
+        assert_eq!(s.themes().player.base, 0x001710);
+        assert_eq!(s.theme().base, 0x021710);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn theme_preview_rolls_back_without_writing_native_settings() {
+    let mut data = Snapshot::default();
+    data.options.push(Setting {
+        id: "catalog.general.brightness".into(),
+        ..option(
+            Page::Player,
+            "Interface",
+            "Theme brightness",
+            Value::Int(15),
+        )
+    });
+    let (_dir, store, mut cx) = show_with(data, |_, _| panic!("Unexpected native write"));
+    click(&mut cx, "Player");
+    for close in [false, true] {
+        click(&mut cx, "Theme brightness · 15");
+        cx.simulate_keystrokes("3 5");
+        draw(&mut cx);
+        cx.update(|_, cx| {
+            let store = store.read(cx);
+            assert_eq!(store.snapshot().interface.brightness, 15);
+            assert_eq!(store.themes().player.base, 0x1f2b24);
+            assert_eq!(store.theme().base, 0x1f2b24);
+        });
+        if close {
+            cx.update(|w, _| w.remove_window());
+            cx.run_until_parked();
+        } else {
+            cx.simulate_keystrokes("escape");
+            draw(&mut cx);
+        }
+        store.read_with(&cx, |s, _| assert_eq!(s.themes().player, THEMES[0]));
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn dialog_override_preserves_palette_selection_and_refreshes_live() {
+    let mut snapshot = Snapshot::default();
+    snapshot.interface.dialogs = 0;
+    let (_dir, store, mut cx) = show(snapshot.clone());
+    click(&mut cx, "Ember");
+    cx.update(|_, cx| {
+        let store = store.read(cx);
+        assert_eq!(store.theme().id, "porcelain");
+        assert_eq!(store.appearance().palette, "ember");
+        assert_eq!(store.themes().player.id, "ember");
+        assert_eq!(store.themes().menu.id, "ember");
+    });
+    snapshot.interface.dialogs = 1;
+    snapshot.interface.menus = 0;
+    snapshot.interface.brightness = 35;
+    store.update(&mut cx, |s, cx| s.replace(snapshot.clone(), cx));
+    draw(&mut cx);
+    cx.update(|_, cx| {
+        let store = store.read(cx);
+        assert_eq!(store.theme().id, "ember");
+        assert_eq!(store.theme().base, 0x342723);
+        assert_eq!(store.themes().player.base, 0x342723);
+        assert_eq!(store.themes().menu.id, "porcelain");
+    });
+    store.update(&mut cx, |s, cx| s.replace(Snapshot::default(), cx));
+    draw(&mut cx);
+    cx.update(|_, cx| {
+        let t = store.read(cx).themes();
+        assert_eq!(t.player.base, 0x20130f);
+        assert_eq!(t.player, t.dialog);
+        assert_eq!(t.player, t.menu);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn rendered_palette_and_key_navigation_update_shared_state_after_idle() {
     let (dir, store, mut cx) = show(Snapshot::default());
     let canopy = cx.debug_bounds("Canopy").unwrap();

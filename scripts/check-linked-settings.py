@@ -15,7 +15,7 @@ PROFILE = ("; MPC-BE\n[Settings]\nKeepHistory=0\nTrayIcon=0\nUseGlobalMedia=0\n"
            "UpdaterAutoCheck=0\n[WebServer]\nEnableWebServer=0\n")
 
 
-def report(exe, custom=""):
+def report(exe, custom="", interface=False):
     folder = exe.parent
     settings, bindings = folder / "settings.tsv", folder / "bindings.tsv"
     for path in (settings, bindings):
@@ -25,6 +25,10 @@ def report(exe, custom=""):
     env = dict(os.environ, LOCALAPPDATA=str(folder), APPDATA=str(folder),
                TEMP=str(folder), TMP=str(folder), MPC_REDUX_REPORT_ONLY="1",
                MPC_REDUX_SETTINGS_REPORT=str(settings), MPC_REDUX_BINDINGS_REPORT=str(bindings))
+    if interface:
+        path = folder / "interface.json"
+        path.unlink(missing_ok=True)
+        env["MPC_REDUX_INTERFACE_REPORT"] = str(path)
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = subprocess.SW_HIDE
@@ -130,7 +134,10 @@ def seek_settings(player, root):
         folder.mkdir()
         exe = folder / player.name
         # Reuse the isolated copy without duplicating the player per case.
-        exe.hardlink_to(player)
+        try:
+            exe.hardlink_to(player)
+        except OSError:
+            shutil.copyfile(player, exe)
         additions = "".join(f"{key}={value}\n" for key, value in native.items())
         exe.with_suffix(".ini").write_text(PROFILE.replace("[WebServer]\n", additions + "[WebServer]\n"),
                                            encoding="utf-16")
@@ -148,6 +155,86 @@ def seek_settings(player, root):
     print(f"Verified seek preview and chapter marker precedence across {len(cases)} profiles and restarts")
 
 
+def interface_settings(player, root):
+    # Pin the published surface tokens instead of deriving expected values from
+    # the same implementation that produces the report.
+    canopy = {"base": 0x0B1710, "panel": 0x14271B, "text": 0xF5FCF7,
+              "scrim": 0x0B1710, "light": False}
+    ember = {"base": 0x20130F, "panel": 0x352017, "text": 0xFFF7F0,
+             "scrim": 0x20130F, "light": False}
+    porcelain = {"base": 0xE9F1FA, "panel": 0xF8FBFF, "text": 0x0E1B2D,
+                 "scrim": 0x10141C, "light": True}
+
+    def adjusted(theme, brightness, gains, dialog=False):
+        result = dict(theme)
+        for field in ("base", "panel", "scrim"):
+            value = theme[field]
+            parts = [(value >> shift) & 255 for shift in (16, 8, 0)]
+            channels = [min(255, (max(0, part + brightness - 15) *
+                                  max(gain, 50 if dialog else 0) + 127) // 255)
+                        for part, gain in zip(parts, gains)]
+            result[field] = (channels[0] << 16) | (channels[1] << 8) | channels[2]
+        return result
+
+    def expected(player_surface, menu, dialog, title=None, face=None, outline=None):
+        return {"player": player_surface, "menu": menu, "dialog": dialog,
+                "icon_face": face, "icon_outline": outline, "light_title": title}
+
+    light_title = [porcelain["panel"], porcelain["text"]]
+    bright = adjusted(canopy, 35, (255, 255, 255))
+    gains = (192, 32, 64)
+    tinted = adjusted(canopy, 15, gains)
+    tinted_dialog = adjusted(canopy, 15, gains, dialog=True)
+    colors = {"ToolbarColorFace": "0x563412", "ToolbarColorOutline": "0xCBA987"}
+    # Color values in native profiles are COLORREF 0xBBGGRR, unlike report RGB.
+    cases = [
+        ("fresh", {}, None, expected(canopy, canopy, canopy)),
+        ("imported", {"UseDarkTheme": 1, "DarkMenu": 1, "DarkDialogs": 1, "DarkTitle": 1},
+         None, expected(canopy, canopy, canopy)),
+        ("ember", {}, "ember", expected(ember, ember, ember)),
+        ("disabled", {"UseDarkTheme": 0, "DarkTitle": 0}, "ember",
+         expected(porcelain, porcelain, porcelain, light_title)),
+        ("menu-light", {"DarkMenu": 0}, None, expected(canopy, porcelain, canopy)),
+        ("dialog-light", {"DarkDialogs": 0}, None, expected(canopy, canopy, porcelain)),
+        ("title-light", {"DarkTitle": 0}, None, expected(canopy, canopy, canopy, light_title)),
+        ("brightness", {"ThemeBrightness": 35}, None, expected(bright, bright, bright)),
+        ("tint", {"ThemeColor": "0x4020C0"}, None, expected(tinted, tinted, tinted_dialog)),
+        ("face-only", {"ToolbarColorFace": colors["ToolbarColorFace"]}, None,
+         expected(canopy, canopy, canopy, face=0x123456)),
+        ("outline-only", {"ToolbarColorOutline": colors["ToolbarColorOutline"]}, None,
+         expected(canopy, canopy, canopy, outline=0x87A9CB)),
+        ("toolbar-colors", colors, None, expected(canopy, canopy, canopy, face=0x123456, outline=0x87A9CB)),
+        ("toolbar-disabled", {**colors, "UseDarkTheme": 0, "DarkTitle": 0}, None,
+         expected(porcelain, porcelain, porcelain, light_title)),
+        ("light-palette", {}, "porcelain", expected(porcelain, porcelain, porcelain)),
+        ("light-title-on-light-palette", {"DarkTitle": 0}, "porcelain",
+         expected(porcelain, porcelain, porcelain, light_title)),
+        ("disabled-title-default", {"UseDarkTheme": 0}, None,
+         expected(porcelain, porcelain, porcelain, light_title)),
+    ]
+    for name, native, palette, wanted in cases:
+        folder = root / ("interface-" + name)
+        folder.mkdir()
+        exe = folder / player.name
+        try:
+            exe.hardlink_to(player)
+        except OSError:
+            shutil.copyfile(player, exe)
+        theme = "[Theme]\n" + "".join(f"{key}={value}\n" for key, value in native.items()) if native else ""
+        exe.with_suffix(".ini").write_text(PROFILE + theme, encoding="utf-16")
+        if palette:
+            path = folder / "MPC-REDUX" / "appearance.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps({"appearance": {"palette": palette}}), encoding="utf-8")
+        for run in ("initial", "restart"):
+            report(exe, None, interface=True)
+            path = folder / "interface.json"
+            assert path.is_file(), (name, run, "missing interface report")
+            actual = json.loads(path.read_text(encoding="utf-8-sig"))
+            assert actual == wanted, (name, run, wanted, actual)
+    print(f"Verified interface theme surfaces, profile colors and restarts across {len(cases)} profiles")
+
+
 def main():
     player = ROOT / "target/player/MPC-REDUX.exe"
     if b"MPC_REDUX_REPORT_ONLY" not in player.read_bytes():
@@ -156,6 +243,7 @@ def main():
         exe = Path(temp) / player.name
         shutil.copyfile(player, exe)
         seek_settings(exe, Path(temp))
+        interface_settings(exe, Path(temp))
         settings, bindings = report(exe)
         verify_bindings(bindings)
         print(f"Verified {verify_settings(settings)} linked settings rows")

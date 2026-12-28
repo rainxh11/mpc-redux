@@ -9,6 +9,39 @@ enum Toggle {
 }
 
 impl Settings {
+    // Keep previews out of the native profile until the editor accepts the
+    // value. The same store drives the player, menus and modeless dialogs.
+    pub(super) fn interface_draft(
+        &self,
+        id: &str,
+        text: &str,
+        cx: &App,
+    ) -> Option<crate::InterfaceStyle> {
+        let mut style = self.store.read(cx).snapshot().interface;
+        let number = |max: i32| {
+            text.trim()
+                .parse::<i32>()
+                .ok()
+                .filter(|v| (0..=max).contains(v))
+        };
+        match id {
+            "catalog.general.brightness" => style.brightness = number(100)?,
+            "catalog.general.red" => style.red = number(255)?,
+            "catalog.general.green" => style.green = number(255)?,
+            "catalog.general.blue" => style.blue = number(255)?,
+            "catalog.general.face" => style.face = pickers::parse_rgb(text)?,
+            "catalog.general.outline" => style.outline = pickers::parse_rgb(text)?,
+            _ => return None,
+        }
+        Some(style)
+    }
+
+    pub(super) fn clear_interface_preview(&self, cx: &mut App) {
+        if self.store.read(cx).interface_preview.is_some() {
+            self.store.update(cx, |s, cx| s.preview_interface(None, cx));
+        }
+    }
+
     fn change_appearance(&mut self, update: impl FnOnce(&mut Appearance), cx: &mut Context<Self>) {
         self.store.update(cx, |store, cx| {
             let before = store.prefs.appearance.clone();
@@ -42,7 +75,7 @@ impl Settings {
             .track_focus(&self.palette)
             .role(Role::RadioGroup)
             .aria_label("Color palette")
-            .aria_value(t.name.clone())
+            .aria_value(THEMES[selected].name.clone())
             .gap(px(10.))
             .rounded(px(10.))
             .focus_visible(|s| s.bg(rgb(t.accent).opacity(0.08)))
@@ -132,6 +165,14 @@ impl Settings {
         column()
             .gap(px(10.))
             .child(group_heading("Color palette", t))
+            .when(t.id != a.palette, |view| {
+                let disabled = self.store.read(cx).snapshot().interface.dark == 0;
+                view.child(super::editor::support(if disabled {
+                    "Turn on Use dark theme in Player → Interface to display the selected dark palette."
+                } else {
+                    "Settings uses a light palette. Turn on Dark dialogs in Player → Interface to match the player."
+                }, t))
+            })
             .child(grid)
     }
 

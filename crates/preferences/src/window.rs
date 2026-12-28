@@ -303,10 +303,6 @@ impl Settings {
                 Mode::FilterGroup { group, .. } => !data.options.iter().any(|s| &s.group == group),
                 _ => false,
             };
-            if stale {
-                this.clear_logo(window);
-                this.mode = Mode::Browse;
-            }
             if let Some(section) = this.section.as_deref()
                 && !data
                     .options
@@ -314,6 +310,11 @@ impl Settings {
                     .any(|s| s.page == this.page && groups::topic(s) == section)
             {
                 this.section = None;
+            }
+            if stale {
+                this.clear_interface_preview(cx);
+                this.clear_logo(window);
+                this.mode = Mode::Browse;
             }
             cx.notify();
         })
@@ -324,6 +325,13 @@ impl Settings {
         })
         .detach();
         cx.observe_in(&value, window, |this, value, window, cx| {
+            if let Mode::Edit(row) = &this.mode
+                && row.group == "Interface"
+            {
+                let preview = this.interface_draft(&row.id, &value.read(cx).content, cx);
+                this.store
+                    .update(cx, |s, cx| s.preview_interface(preview, cx));
+            }
             if let Some(draft) = &this.logo
                 && draft.path != value.read(cx).content
             {
@@ -348,6 +356,8 @@ impl Settings {
             }
         })
         .detach();
+        cx.on_release(|this, cx| this.clear_interface_preview(cx))
+            .detach();
         cx.on_app_quit(|this, cx| {
             let _ = this.store.update(cx, |s, _| s.flush());
             async {}
@@ -384,6 +394,7 @@ impl Settings {
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_interface_preview(cx);
         self.clear_logo(window);
         self.menu = false;
         self.page = page;
@@ -408,6 +419,7 @@ impl Settings {
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_interface_preview(cx);
         self.clear_logo(window);
         self.slider.stop();
         self.scrollbar.stop();

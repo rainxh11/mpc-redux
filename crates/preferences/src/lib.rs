@@ -2,6 +2,7 @@
 use gpui::{App, Context, Task, WindowHandle};
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::OnceCell,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -11,7 +12,9 @@ use std::{
 
 mod gpuikit;
 pub mod hotkeys;
+mod interface;
 pub use gpuikit::{Input, switch_row};
+pub use interface::{InterfaceStyle, InterfaceThemes};
 mod window;
 pub use window::{PathPicker, open, open_dialog, open_page};
 
@@ -153,6 +156,7 @@ pub enum Page {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    pub interface: InterfaceStyle,
     pub options: Vec<Setting>,
     pub shortcuts: Vec<Shortcut>,
     pub media_keys: Vec<String>,
@@ -488,6 +492,8 @@ type Handler = dyn FnMut(Change, &mut App) -> Result<(), String>;
 pub struct Store {
     path: PathBuf,
     prefs: Preferences,
+    themes: OnceCell<InterfaceThemes>,
+    interface_preview: Option<InterfaceStyle>,
     snapshot: Snapshot,
     handler: Box<Handler>,
     reload: Option<Box<dyn Fn() -> Snapshot>>,
@@ -523,8 +529,11 @@ impl Store {
         markers: bool,
         handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static,
     ) -> Self {
+        let prefs = Preferences::load_with_timeline(&path, previews, markers);
         Self {
-            prefs: Preferences::load_with_timeline(&path, previews, markers),
+            themes: OnceCell::new(),
+            interface_preview: None,
+            prefs,
             path,
             snapshot,
             handler: Box::new(handler),
@@ -572,10 +581,24 @@ impl Store {
     }
 
     pub fn theme(&self) -> &Theme {
-        THEMES
-            .iter()
-            .find(|t| t.id == self.prefs.appearance.palette)
-            .unwrap_or(&THEMES[0])
+        &self.themes().dialog
+    }
+
+    pub fn themes(&self) -> &InterfaceThemes {
+        self.themes.get_or_init(|| {
+            self.interface_preview
+                .unwrap_or(self.snapshot.interface)
+                .resolve(&self.prefs.appearance.palette)
+        })
+    }
+
+    fn preview_interface(&mut self, draft: Option<InterfaceStyle>, cx: &mut Context<Self>) {
+        let draft = draft.filter(|style| *style != self.snapshot.interface);
+        if self.interface_preview != draft {
+            self.interface_preview = draft;
+            self.themes.take();
+            cx.notify();
+        }
     }
 
     pub fn appearance(&self) -> &Appearance {
@@ -588,6 +611,9 @@ impl Store {
     pub fn replace(&mut self, mut snapshot: Snapshot, cx: &mut Context<Self>) {
         snapshot.retain_opacity_link(&self.snapshot);
         if self.snapshot != snapshot {
+            if self.snapshot.interface != snapshot.interface {
+                self.themes.take();
+            }
             self.snapshot = snapshot;
             cx.notify();
         }
@@ -651,6 +677,7 @@ impl Store {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.themes.take();
         self.dirty = true;
         self.save_task = Some(cx.spawn(async move |store, cx| {
             cx.background_executor()

@@ -30,6 +30,11 @@ typedef struct mpc_snapshot {
     int32_t can_repeat;
     int64_t repeat_a_ms, repeat_b_ms; /* -1 when unset, zero is a valid start */
 } mpc_snapshot;
+typedef struct mpc_interface {
+    int32_t dark, menus, title, dialogs, brightness, red, green, blue;
+    uint32_t face, outline; /* RGB */
+} mpc_interface;
+void mpc_interface_style(mpc_interface* out);
 uint32_t mpc_taskbar_epoch(void);
 int mpc_taskbar_light(void);
 void mpc_taskbar_buttons(uint32_t enabled);

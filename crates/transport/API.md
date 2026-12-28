@@ -72,6 +72,9 @@ pub struct Model {
     pub accent: u32, // 0xRRGGBB videoAccent
     pub ink: u32, // videoInk
     pub scrim: u32,
+    pub icon_face: Option<u32>, // transport glyph color, 0xRRGGBB
+    pub icon_outline: Option<u32>, // optional one-device-pixel outline, 0xRRGGBB
+    pub light_title: Option<(u32, u32)>, // caption background and text, both 0xRRGGBB
     pub hide_backdrop: bool, // remove title and transport fills only
     pub shortcuts: Vec<(Action, String)>, // optional overrides, empty string hides shortcut
     pub preview: Option<(u64, std::sync::Arc<gpui::RenderImage>)>, // exact target ms, optional
@@ -99,6 +102,8 @@ Middle-button down on the visible seekbar sends `TogglePreview` immediately. The
 The host owns A–B repeat commands, looping and reset on media change. Either marker can appear alone. For a known positive duration the seekbar shows each endpoint in `0..=duration_ms` independently of chapter and preview preferences. An accent line connects A to B when A precedes B. Labels separate when crowded and their pointers stay at the timestamps. The markers have no separate hit targets and seeking stays continuous. The footer reserves 24 extra DIP above the rail while markers are visible.
 
 Toolbar size is clamped to 24–48 and rounded down to a multiple of four. Each step adds four logical pixels to playback glyphs and hit targets. Caption buttons stay fixed. At 24, Previous, Next and Subtitles move into More below 640 DIP, followed by Settings and Fullscreen below 480 DIP. Each larger step raises those thresholds by 56 and 48 DIP respectively. Volume uses a flyout below 800 DIP at every size. Use `model.footer_height(width, height)` to reserve space for the visible rows.
+
+The lower toolbar accepts independent face and outline colors. Both default to the original white glyphs without an outline. These overrides include the Subtitles button and leave video subtitles, the Flybar, caption buttons and timeline unchanged. Supply `light_title` as a light background and contrasting dark text pair to color the title, muted metadata and caption buttons. Its fade starts below the 48 DIP title row. The Close glyph turns white on red hover. With `hide_backdrop`, the title and caption buttons use white over video.
 
 Use the normal GPUI bubble phase for film clicks and dispatch Tab / Shift+Tab to `window.focus_next(cx)` / `window.focus_prev(cx)`. Focused buttons handle Space and Enter through GPUI. The keyboard binding for fullscreen is Enter. Do not treat captions or the draggable header as a film click.
 

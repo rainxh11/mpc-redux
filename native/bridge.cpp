@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <limits>
 #include <vector>
+#include "interface_style.inc"
 
 extern "C" int canopy_submit_thumbnail(HWND, int, UINT, UINT, const BYTE*, int, int, size_t);
 

@@ -12,7 +12,8 @@ use crate::hotkeys;
 pub use cues::{Cue, CueSession};
 use gpui::{App, Window};
 use mpc_preferences::{
-    Appearance, Change, Chapter, Page, Setting, Shortcut, Snapshot, Store, Track, TrackKind, Value,
+    Appearance, Change, Chapter, InterfaceStyle, Page, Setting, Shortcut, Snapshot, Store, Theme,
+    Track, TrackKind, Value,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{collections::HashMap, ffi::c_void, ptr};
@@ -562,6 +563,7 @@ unsafe extern "C" {
     fn mpc_set_subtitle_delay(v: i32) -> i32;
     fn mpc_subtitle_sample(out: *mut u8, bytes: usize) -> i32;
     fn mpc_seek_defaults(previews: *mut i32, markers: *mut i32);
+    fn mpc_interface_style(out: *mut InterfaceStyle);
     fn mpc_seek_options(previews: i32, markers: i32);
     fn mpc_toggle_preview() -> i32;
     fn mpc_end_preview();
@@ -780,7 +782,23 @@ impl Backend {
                 .options
                 .iter()
                 .any(|option| option.id == "catalog.retry");
-        let _store = backend.preferences(snapshot, |_, _| unreachable!());
+        let store = backend.preferences(snapshot, |_, _| unreachable!());
+        if let Some(path) = std::env::var_os("MPC_REDUX_INTERFACE_REPORT") {
+            let theme = |t: &Theme| {
+                serde_json::json!({
+                    "base": t.base, "panel": t.panel, "text": t.text,
+                    "scrim": t.scrim, "light": t.light
+                })
+            };
+            let t = store.themes();
+            let report = serde_json::json!({
+                "player": theme(&t.player), "menu": theme(&t.menu), "dialog": theme(&t.dialog),
+                "light_title": t.light_title, "icon_face": t.icon_face, "icon_outline": t.icon_outline
+            });
+            if std::fs::write(path, report.to_string()).is_err() {
+                return 1;
+            }
+        }
         i32::from(invalid)
     }
     pub fn downloads(&self) -> crate::settings::Downloads {
@@ -1117,6 +1135,9 @@ impl Backend {
     }
     pub fn settings(&self, expanded: bool) -> Snapshot {
         let mut s = Snapshot::default();
+        // The first frame and the compact snapshot after closing Settings
+        // need the same colors without enumerating devices and filter catalogs.
+        unsafe { mpc_interface_style(&mut s.interface) };
         s.options.extend(self.1.borrow().options());
         // SAFETY: all descriptors are static and native calls use caller-owned out parameters.
         unsafe {

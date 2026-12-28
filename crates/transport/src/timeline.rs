@@ -656,6 +656,98 @@ fn flybar_routes_client_clicks_even_when_the_other_controls_are_hidden() {
 }
 
 #[test]
+fn toolbar_colors_are_independent_of_caption_and_flybar_colors() {
+    use controls::icon_colors;
+    use gpui::{Hsla, white};
+    let mut m = Model::default();
+    assert_eq!(
+        icon_colors(&m, Action::TogglePlay, false, false),
+        (white(), None)
+    );
+    m.icon_face = Some(0xfacb67);
+    let face = Hsla::from(rgb(0xfacb67));
+    assert_eq!(
+        icon_colors(&m, Action::ToggleMute, false, false),
+        (face, None)
+    );
+    m.icon_outline = Some(0x102030);
+    m.light_title = Some((0xf8f8fa, 0x141418));
+    let outline = Hsla::from(rgb(0x102030));
+    let caption = Hsla::from(rgb(0x141418));
+    assert_eq!(
+        icon_colors(&m, Action::Subtitles, false, false),
+        (face, Some(outline))
+    );
+    let (dim, edge) = icon_colors(&m, Action::Previous, false, true);
+    assert_eq!(dim, face.opacity(0.45));
+    assert!(edge.is_some_and(|c| c.a > 0. && c.a < dim.a));
+    for action in [Action::Minimize, Action::Maximize, Action::Close] {
+        assert_eq!(icon_colors(&m, action, false, false), (caption, None));
+        assert_eq!(icon_colors(&m, action, true, false), (white(), None));
+    }
+    m.flybar_pinned = true;
+    m.accent = 0x71efbf;
+    assert_eq!(
+        icon_colors(&m, Action::ToggleFlybarPin, true, false),
+        (Hsla::from(rgb(m.accent)), None)
+    );
+    assert_eq!(
+        icon_colors(&m, Action::Properties, true, true),
+        (white().opacity(0.45), None)
+    );
+    m.hide_backdrop = true;
+    m.icon_face = None;
+    assert_eq!(m.title_colors(), None);
+    assert_eq!(
+        icon_colors(&m, Action::Close, false, false),
+        (white(), None)
+    );
+    assert_eq!(
+        icon_colors(&m, Action::TogglePlay, false, false),
+        (white(), Some(outline))
+    );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn custom_toolbar_and_light_header_keep_bounds_and_click_targets() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.media_title = "Episode one".into();
+    let actions = player.commands.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    cx.simulate_resize(size(px(1120.), px(630.)));
+    draw(cx);
+    let ids = [
+        "transport-title",
+        "transport-media-title",
+        "transport-close",
+        "transport-play",
+        "transport-previous",
+        "transport-subtitles",
+    ];
+    let before = ids.map(|id| cx.debug_bounds(id).unwrap());
+    view.update(cx, |p, cx| {
+        p.model.icon_face = Some(0xeed08e);
+        p.model.icon_outline = Some(0x213354);
+        p.model.light_title = Some((0xf9f9ff, 0x101219));
+        cx.notify();
+    });
+    draw(cx);
+    assert_eq!(ids.map(|id| cx.debug_bounds(id).unwrap()), before);
+    let [_, _, close, play, previous, subtitles] = before;
+    for target in [previous, play, subtitles, close] {
+        cx.simulate_mouse_move(target.center(), None, Modifiers::default());
+        draw(cx);
+        cx.simulate_click(target.center(), Modifiers::default());
+    }
+    assert_eq!(
+        actions.take(),
+        [Action::TogglePlay, Action::Subtitles, Action::Close]
+    );
+}
+
+#[test]
 #[cfg(debug_assertions)]
 fn playback_header_stacks_metadata_without_moving_the_window_buttons() {
     let mut app = TestAppContext::single();

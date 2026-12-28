@@ -1,5 +1,7 @@
 # mpc-preferences
 
+`Store::theme()` returns the current dialog palette. Use `Store::themes()` for the player, menus, caption and transport colors. Populate `Snapshot::interface` in both the compact and expanded settings reads. Native colors arrive as RGB after conversion from Windows COLORREF. A draft affects the resolved colors while the editor is open. Only Save calls the settings handler.
+
 Use `mpc_preferences` in Rust. Keep one `Entity<Store>` in the player and observe it via `cx.observe(&store, |_, _, cx| cx.notify()).detach()`. Create it in the GPUI app with `let store = cx.new(|_| Store::new(path, snapshot, handler))`. Pass an appearance JSON file path and an owned snapshot. The handler runs on the UI thread and returns an error message to veto a change. Use a weak player handle or queue a message. Defer any calls back into Store until the handler returns. After successful changes the store updates its copy. Update the snapshot when media or external settings change via `store.update(cx, |s, cx| s.replace(snapshot, cx))`. Call `store.update(cx, |s, _| s.flush())` at shutdown.
 
 ```rust
@@ -10,6 +12,7 @@ impl Store {
     pub fn with_reload(self, read: impl Fn() -> Snapshot + 'static) -> Self
     pub fn with_logo_preview(self, render: fn(&str) -> Option<std::sync::Arc<gpui::RenderImage>>) -> Self
     pub fn theme(&self) -> &Theme
+    pub fn themes(&self) -> &InterfaceThemes
     pub fn appearance(&self) -> &Appearance
     pub fn snapshot(&self) -> &Snapshot
     pub fn replace(&mut self, snapshot: Snapshot, cx: &mut Context<Self>)
@@ -32,8 +35,14 @@ pub struct Appearance {
 pub enum Page { Appearance, Player, Playback, Video, Audio, Subtitles, Chapters, Hotkeys, Filters, Network, Devices, Advanced }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    pub interface: InterfaceStyle,
     pub options: Vec<Setting>, pub shortcuts: Vec<Shortcut>, pub media_keys: Vec<String>,
     pub chapters: Vec<Chapter>, pub tracks: Vec<Track>,
+}
+pub struct InterfaceThemes {
+    pub player: Theme, pub menu: Theme, pub dialog: Theme,
+    pub light_title: Option<(u32, u32)>,
+    pub icon_face: Option<u32>, pub icon_outline: Option<u32>,
 }
 pub struct Setting {
     pub id: String, pub page: Page, pub group: String, pub label: String,

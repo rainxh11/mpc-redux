@@ -2,8 +2,8 @@
 //! See ../LICENSE-GPUIKIT-MIT. The host owns selection and action state.
 use super::*;
 use gpui::{
-    Bounds, BoxShadow, MouseButton, MouseExitEvent, MouseMoveEvent, Role, ScrollEvent, Stateful,
-    StyleRefinement, black, canvas, point, size, svg, white,
+    Bounds, BoxShadow, Hsla, MouseButton, MouseExitEvent, MouseMoveEvent, Role, ScrollEvent,
+    SharedString, Stateful, StyleRefinement, black, canvas, point, size, svg, white,
 };
 
 struct Hint {
@@ -16,6 +16,7 @@ struct Hint {
 #[derive(IntoElement)]
 struct ButtonFill {
     close: bool,
+    hover_ink: Hsla,
     radius: f32,
     instant: bool,
 }
@@ -44,7 +45,7 @@ impl RenderOnce for ButtonFill {
         let color = if self.close {
             rgb(0xb42336).into()
         } else {
-            white()
+            self.hover_ink
         };
         let layer = div()
             .absolute()
@@ -239,6 +240,69 @@ pub(super) fn button(
     icon_button(action, m, layout, dispatch, false)
 }
 
+pub(super) fn icon_colors(
+    m: &Model,
+    action: Action,
+    flybar: bool,
+    disabled: bool,
+) -> (Hsla, Option<Hsla>) {
+    use super::Action::*;
+    let (face, outline) = if flybar {
+        let pinned = action == ToggleFlybarPin && m.flybar_pinned;
+        (
+            if pinned {
+                rgb(m.accent).into()
+            } else {
+                white()
+            },
+            None,
+        )
+    } else if matches!(action, Minimize | Maximize | Close) {
+        (
+            m.title_colors()
+                .map_or_else(white, |(_, text)| rgb(text).into()),
+            None,
+        )
+    } else {
+        let face = m.icon_face.map_or_else(white, |face| rgb(face).into());
+        (face, m.icon_outline.map(|outline| Hsla::from(rgb(outline))))
+    };
+    if disabled {
+        // Four overlapping outline samples must also read as disabled.
+        (face.opacity(0.45), outline.map(|color| color.opacity(0.12)))
+    } else {
+        (face, outline)
+    }
+}
+
+fn icon_outline(path: SharedString, ink: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            // Sample the same cached monochrome mask one physical pixel
+            // in each direction. The centered face paints over the interior.
+            let step = px(1. / window.scale_factor());
+            for offset in [
+                point(-step, px(0.)),
+                point(step, px(0.)),
+                point(px(0.), -step),
+                point(px(0.), step),
+            ] {
+                let glyph = Bounds::centered_at(bounds.center() + offset, size(px(ink), px(ink)));
+                if window
+                    .paint_svg(glyph, path.clone(), None, Default::default(), color, cx)
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
 fn icon_button(
     action: Action,
     m: &Model,
@@ -333,7 +397,7 @@ fn icon_button(
         };
         (target, target, target - 16.)
     };
-    let icon = svg().path(format!("icons/{id}.svg"));
+    let path: SharedString = format!("icons/{id}.svg").into();
     let radius = if caption.is_some() { 0. } else { 8. };
     let stable_id = match action {
         TogglePlay => "play",
@@ -345,13 +409,8 @@ fn icon_button(
     };
     let scope = if flybar { "flybar" } else { "transport" };
     let active = flybar || m.visible;
-    let color = if action == ToggleFlybarPin && m.flybar_pinned {
-        rgb(m.accent).into()
-    } else if disabled {
-        white().opacity(0.45)
-    } else {
-        white()
-    };
+    let (color, outline) = icon_colors(m, action, flybar, disabled);
+    let light_close = active && action == Close && !flybar && m.title_colors().is_some();
     let mut el = div()
         .id(stable_id)
         .debug_selector(|| format!("{scope}-{stable_id}"))
@@ -362,14 +421,27 @@ fn icon_button(
         .items_center()
         .justify_center()
         .rounded(px(radius))
+        .when(light_close, |el| el.group("caption-close"))
         .when(active && !disabled, |el| {
             el.child(ButtonFill {
                 close: action == Close,
+                hover_ink: if caption.is_some() { color } else { white() },
                 radius,
                 instant: m.reduce_motion,
             })
         })
-        .child(icon.size(px(ink)).text_color(color));
+        .when_some(outline, |el, color| {
+            el.child(icon_outline(path.clone(), ink, color))
+        })
+        .child(
+            svg()
+                .path(path)
+                .size(px(ink))
+                .text_color(color)
+                .when(light_close, |icon| {
+                    icon.group_hover("caption-close", |s| s.text_color(white()))
+                }),
+        );
     if !active {
         return el;
     }

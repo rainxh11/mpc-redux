@@ -1636,6 +1636,7 @@ impl Player {
                     .flex_col()
                     .gap(px(10.))
                     .bg(rgb(t.panel))
+                    .text_color(rgb(t.text))
                     .border_1()
                     .border_color(rgb(t.edge).opacity(0.6))
                     .shadow_lg()
@@ -1941,7 +1942,17 @@ impl Player {
 impl Render for Player {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.services.prefs.read(cx);
-        let t = store.theme().clone();
+        let themes = store.themes();
+        let t = themes.player.clone();
+        let panel_theme = match self.panel {
+            Panel::None | Panel::Playlist => None,
+            Panel::ClearPlaylist
+            | Panel::DeletePlaylistFiles
+            | Panel::ResetRenderer
+            | Panel::Files => Some(themes.dialog.clone()),
+            panel if panel.editing() => Some(themes.dialog.clone()),
+            _ => Some(themes.menu.clone()),
+        };
         let appearance = store.appearance();
         let opaque = appearance.reduce_transparency;
         let loaded = self.state.load == 2;
@@ -2023,6 +2034,9 @@ impl Render for Player {
             accent: t.video_accent,
             ink: t.video_ink,
             scrim: t.scrim,
+            light_title: themes.light_title,
+            icon_face: themes.icon_face,
+            icon_outline: themes.icon_outline,
             hide_backdrop: !appearance.overlay.visible(fullscreen),
             ..Default::default()
         };
@@ -2283,6 +2297,7 @@ impl Render for Player {
             );
         }
         if !self.error.is_empty() || !self.message.is_empty() {
+            let t = self.services.prefs.read(cx).theme().clone();
             let failed = !self.error.is_empty();
             let message = if failed {
                 self.error.clone()
@@ -2307,6 +2322,7 @@ impl Render for Player {
                             .p(px(20.))
                             .rounded(px(14.))
                             .bg(rgb(t.panel))
+                            .text_color(rgb(t.text))
                             .max_w(relative(0.9))
                             .child(icon(
                                 if failed { "warning" } else { "download" },
@@ -2366,7 +2382,7 @@ impl Render for Player {
             );
         }
         if self.panel != Panel::None {
-            root = root.child(self.panel(&t, w, cx))
+            root = root.child(self.panel(panel_theme.as_ref().unwrap_or(&t), w, cx))
         }
         // GPUI only delivers drops to hovered hitboxes. The connecting screen,
         // file chooser and transport intentionally occlude the film beneath.

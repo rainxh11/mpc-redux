@@ -111,7 +111,7 @@ foreach ($name in 'PlayerCaptureDialog.cpp','PlayerYtDlp.cpp','FGManager.cpp') {
 $catalog = @(Get-ChildItem "$root/native/catalog*.cpp" -File | ForEach-Object { $_.Name })
 $adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp','track_styles.cpp','pan_scan.cpp','tuner.cpp','graph_reports.cpp','active_filters.cpp','alerts.cpp','save_copy.cpp','open_media.cpp','navigation.cpp')
 Write-OverlayFile 'active_filters.h' ([IO.File]::ReadAllText("$root/native/active_filters.h"))
-foreach ($name in @('host.cpp','alerts.h','bridge.h','bridge.cpp','jump_targets.inc','options.h','options.cpp','catalog.h','folder_actions.h') + $catalog + $adapters) {
+foreach ($name in @('host.cpp','alerts.h','bridge.h','bridge.cpp','jump_targets.inc','interface_style.inc','options.h','options.cpp','catalog.h','folder_actions.h') + $catalog + $adapters) {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
 }
 # Use the exact labels and enum indices compiled by the upstream filter page.
@@ -243,6 +243,9 @@ $reserve = @'
 $accel = $accel.Replace('s.wmcmds = m_wmcmds;', $reserve.Replace('COMMANDS','m_wmcmds') + "`n    s.wmcmds = m_wmcmds;")
 Write-OverlayFile 'PPageAccelTbl.cpp' $accel
 $cpp = [IO.File]::ReadAllText("$original/AppSettings.cpp")
+# A new profile starts with a consistent Canopy palette. ReadBool still
+# honors DarkDialogs=0 in existing MPC-BE and MPC-REDUX profiles.
+$cpp = $cpp.Replace('bDarkDialogs = false;', 'bDarkDialogs = true;')
 $cpp = $cpp -replace '(addcmd\(ID_VIEW_FULLSCREEN_2,\s+IDS_AG_FULLSCREEN_2,\s+VK_RETURN, )FALT', '$1 0'
 $cpp = $cpp.Replace('std::vector<ACCEL> Accel(wmcmds.size());', $reserve.Replace('COMMANDS','wmcmds') + "`n    std::vector<ACCEL> Accel(wmcmds.size());")
 Write-OverlayFile 'AppSettings.cpp' $cpp

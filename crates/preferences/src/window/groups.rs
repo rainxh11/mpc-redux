@@ -11,7 +11,7 @@ pub(super) fn section_for(s: &Setting) -> &str {
         ("Interface", label)
             if label.starts_with("Theme ")
                 || label.starts_with("Dark ")
-                || label == "Use dark theme" =>
+                || matches!(label, "Use dark theme" | "Reset theme colors") =>
         {
             "Interface colors"
         }

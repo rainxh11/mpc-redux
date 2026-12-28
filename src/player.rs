@@ -409,9 +409,11 @@ impl Player {
         window.focus(&focus, cx);
         let link = cx.new(Input::new);
         let theme = services.prefs.read(cx).theme().clone();
+        crate::alerts::set_theme(&theme);
+        let playlist_theme = services.prefs.read(cx).themes().player.clone();
         let playlist_search = cx.new(Input::new);
         playlist_search.update(cx, |input, cx| {
-            input.set_theme(&theme, cx);
+            input.set_theme(&playlist_theme, cx);
             input.set_placeholder("Search playlist", cx);
         });
         Self::init_playlist_search(&playlist_search, window, cx);
@@ -441,9 +443,11 @@ impl Player {
                 .engine
                 .seek_options(store.read(cx).appearance());
             let theme = store.read(cx).theme().clone();
+            crate::alerts::set_theme(&theme);
+            let playlist_theme = store.read(cx).themes().player.clone();
             this.link.update(cx, |i, cx| i.set_theme(&theme, cx));
             this.playlist_search
-                .update(cx, |i, cx| i.set_theme(&theme, cx));
+                .update(cx, |i, cx| i.set_theme(&playlist_theme, cx));
             this.playlist_label
                 .update(cx, |i, cx| i.set_theme(&theme, cx));
             cx.notify();

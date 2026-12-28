@@ -13,7 +13,17 @@ from smoke import ROOT, USER, check_display, display_settings, dimensions, wait_
 capture = runpy.run_path(str(Path(__file__).with_name("check-startup.py")))["capture"]
 
 
-def check(exe, settings, clips=(), *, header=False):
+def theme_pixels(glyph, title):
+    # Windows capture provides BGR. The fixture contains only black frames.
+    glyph = [p for _, _, p in glyph]
+    title = [p for _, _, p in title]
+    red = sum(r > 175 and r > max(b, g) + 80 for b, g, r in glyph)
+    green = sum(g > 90 and g > max(b, r) + 50 for b, g, r in glyph)
+    light = sum(min(p) > 200 for p in title) / len(title)
+    return red, green, light
+
+
+def check(exe, settings, clips=(), *, header=False, interface=False):
     app = exe.parent
     exe.with_suffix(".ini").write_text(
         f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nShowOSD=0\n"
@@ -48,7 +58,12 @@ def check(exe, settings, clips=(), *, header=False):
                     i = 4 * (y * width + x)
                     yield x, y, pixels[i:i+3]
 
-        if header:
+        if interface:
+            # Only the central Play glyph and the empty part of the title
+            # strip. Avoid time labels, the seekbar, and caption buttons.
+            result = theme_pixels(region(-22, -69, 22, -8, height),
+                                  region(90, 6, 155, 40, 0))
+        elif header:
             # The tagged fixture has a long filename and a short season title.
             # Read the two text bands on black, clear of the window buttons.
             def band(top, bottom):
@@ -116,6 +131,12 @@ def main():
         assert primary[0] > 240 and 45 < detail[0] < 100
         assert primary[1] > 230 and 140 < detail[1] < 220
         assert primary[3] < detail[2]
+        original = check(exe, "", clips, interface=True)
+        custom_colors = check(exe, "[Theme]\nDarkTitle=0\nToolbarColorFace=0x0000FF\n"
+                                   "ToolbarColorOutline=0x00FF00", clips, interface=True)
+        print("Play face, outline and light header coverage", original, custom_colors)
+        assert original[:2] == (0, 0) and original[2] < 0.05
+        assert custom_colors[0] > 20 and custom_colors[1] > 5 and custom_colors[2] > 0.90
         base = check(exe, "ToolbarSize=24\nPlaylistFontPercent=100", clips)
         large = check(exe, "ToolbarSize=48\nPlaylistFontPercent=200", clips)
         print("Play glyph width and playlist text height in pixels", base, large)

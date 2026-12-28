@@ -59,6 +59,9 @@ pub struct Model {
     pub accent: u32, // 0xRRGGBB videoAccent
     pub ink: u32,    // videoInk
     pub scrim: u32,
+    pub icon_face: Option<u32>, // 0xRRGGBB for transport glyphs
+    pub icon_outline: Option<u32>,
+    pub light_title: Option<(u32, u32)>, // background and text, 0xRRGGBB
     pub hide_backdrop: bool,
     pub hide_caption: bool,
     pub hide_seekbar: bool,
@@ -179,6 +182,10 @@ impl Interaction {
 }
 
 impl Model {
+    fn title_colors(&self) -> Option<(u32, u32)> {
+        self.light_title.filter(|_| !self.hide_backdrop)
+    }
+
     fn repeat_points(&self) -> [Option<u64>; 2] {
         let duration = self.duration_ms.unwrap_or_default();
         [self.repeat_a, self.repeat_b].map(|point| point.filter(|&t| duration > 0 && t <= duration))
@@ -509,15 +516,20 @@ fn consume_activation(event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut App) 
 }
 
 fn header(m: &Model, l: Layout, offset: f32, scrubbing: bool, dispatch: &Dispatch) -> Div {
-    let tint = rgb(m.scrim);
+    let light = m.title_colors();
+    let (background, text) = light.unwrap_or((m.scrim, 0xffffff));
+    let tint = rgb(background);
     let background = if m.reduce_transparency {
         solid_background(tint)
     } else {
-        linear_gradient(
-            180.,
-            linear_color_stop(tint.opacity(0.72), 0.),
-            linear_color_stop(tint.opacity(0.), 1.),
-        )
+        // A dark caption needs a light backing across both lines, even
+        // over black frames. Start its fade just below the title row.
+        let start = if light.is_some() {
+            linear_color_stop(tint, 48. / 88.)
+        } else {
+            linear_color_stop(tint.opacity(0.72), 0.)
+        };
+        linear_gradient(180., start, linear_color_stop(tint.opacity(0.), 1.))
     };
     let mut row = div()
         .absolute()
@@ -527,6 +539,7 @@ fn header(m: &Model, l: Layout, offset: f32, scrubbing: bool, dispatch: &Dispatc
         .h(px(48.))
         .flex()
         .items_center()
+        .when(light.is_some(), |row| row.text_color(rgb(text)))
         .when(!m.hide_backdrop, |row| {
             row.child(
                 div()
@@ -572,7 +585,7 @@ fn header(m: &Model, l: Layout, offset: f32, scrubbing: bool, dispatch: &Dispatc
                 .when(!m.media_title.is_empty(), |column| {
                     column.child(
                         line("transport-media-title", &m.media_title, Type::Help)
-                            .text_color(gpui::white().opacity(0.74)),
+                            .text_color(rgb(text).opacity(0.74)),
                     )
                 }),
         );

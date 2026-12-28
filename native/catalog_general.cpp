@@ -4,6 +4,7 @@
 #include "mplayerc.h"
 #include "PPageFormats.h"
 #include "WicUtils.h"
+#include "DSUtil/SysVersion.h"
 
 struct CatalogGeneral {
     static void logo(CMainFrame* f) { if (f) f->m_wndView.LoadLogo(); }
@@ -84,16 +85,45 @@ void catalog_general(Catalog& c)
     }
     c.action(L"general.clearhistory", L"Clear history", true, []() { return AfxGetMyApp()->m_HistoryFile.Clear() ? CString() : CString(L"Could not clear history."); });
     c.group = L"Interface";
-    BOOL_ROW(L"dark", "Use dark theme", bUseDarkTheme);
-    BOOL_ROW(L"darkmenu", "Dark menus", bDarkMenu);
-    BOOL_ROW(L"darktitle", "Dark title bar", bDarkTitle);
-    BOOL_ROW(L"darkdialogs", "Dark dialogs", bDarkDialogs);
-    NUM_ROW(L"brightness", "Theme brightness", nThemeBrightness, 0, 100);
-    NUM_ROW(L"red", "Theme red", nThemeRed, 0, 255);
-    NUM_ROW(L"green", "Theme green", nThemeGreen, 0, 255);
-    NUM_ROW(L"blue", "Theme blue", nThemeBlue, 0, 255);
-    COLOR_ROW(L"face", "Theme face color", clrFaceABGR);
-    COLOR_ROW(L"outline", "Theme outline color", clrOutlineABGR);
+    BOOL_ROW(L"dark", "Use dark theme", bUseDarkTheme).help = L"Use the dark player interface and enable its theme controls.";
+    const CString themeDisabled = s.bUseDarkTheme ? L"" : L"Turn on Use dark theme first.";
+    auto& darkMenu = BOOL_ROW(L"darkmenu", "Dark menus", bDarkMenu);
+    darkMenu.help = L"Use dark colors for player menus when the dark theme is active.";
+    darkMenu.disabled = themeDisabled;
+    auto& darkTitle = BOOL_ROW(L"darktitle", "Dark title bar", bDarkTitle);
+    darkTitle.help = L"Use a dark window title bar when the dark theme is active.";
+    darkTitle.disabled = themeDisabled;
+    auto& darkDialogs = BOOL_ROW(L"darkdialogs", "Dark dialogs", bDarkDialogs);
+    darkDialogs.help = L"Use the selected palette in Settings, About and other player dialogs. Turn off for light dialogs.";
+    darkDialogs.disabled = themeDisabled;
+    auto& brightness = NUM_ROW(L"brightness", "Theme brightness", nThemeBrightness, 0, 100);
+    brightness.help = L"Adjust the brightness of dark interface colors.";
+    brightness.disabled = themeDisabled;
+    auto& red = NUM_ROW(L"red", "Theme red", nThemeRed, 0, 255);
+    red.help = L"Adjust the red component of dark interface colors.";
+    red.disabled = themeDisabled;
+    auto& green = NUM_ROW(L"green", "Theme green", nThemeGreen, 0, 255);
+    green.help = L"Adjust the green component of dark interface colors.";
+    green.disabled = themeDisabled;
+    auto& blue = NUM_ROW(L"blue", "Theme blue", nThemeBlue, 0, 255);
+    blue.help = L"Adjust the blue component of dark interface colors.";
+    blue.disabled = themeDisabled;
+    auto& face = COLOR_ROW(L"face", "Theme face color", clrFaceABGR);
+    face.help = L"Choose the face color used by player controls such as the volume control.";
+    face.disabled = themeDisabled;
+    auto& outline = COLOR_ROW(L"outline", "Theme outline color", clrOutlineABGR);
+    outline.help = L"Choose the outline color used by player controls such as the volume control.";
+    outline.disabled = themeDisabled;
+    auto& resetTheme = c.action(L"general.resetthemecolors", L"Reset theme colors", false, [&s]() {
+        // Match CPPageInterface::OnClickClrDefault, independent of profile defaults.
+        s.nThemeBrightness = 15;
+        s.nThemeRed = s.nThemeGreen = s.nThemeBlue = 255;
+        s.clrFaceABGR = 0x00ffffff;
+        s.clrOutlineABGR = 0x00868686;
+        return CString();
+    });
+    resetTheme.help = L"Restore theme brightness, color channels, face and outline to their default values.";
+    resetTheme.disabled = themeDisabled;
     BOOL_ROW(L"taskbar", "Taskbar thumbnail controls", fUseWin7TaskBar);
     BOOL_ROW(L"tooltip", "Show time tooltip", fUseTimeTooltip);
     c.choice(L"general.tooltipposition", L"Time tooltip position", s.nTimeTooltipPosition, d.nTimeTooltipPosition, {L"Above", L"Below"}, [&s](int v) { s.nTimeTooltipPosition = v; return CString(); });
