@@ -1,6 +1,6 @@
 //! The graph owns track IDs. Folder discovery must never block the graph thread.
 use super::*;
-use crate::backend::{AudioLoad, SubtitleSearch};
+use crate::backend::{AudioLoad, SubtitleLoad, SubtitleSearch};
 use std::time::SystemTime;
 
 #[derive(Default)]
@@ -88,6 +88,72 @@ pub(super) fn audio_report(files: &[PathBuf], results: &[AudioLoad]) -> Option<A
     Some(AudioReport {
         attached: failed < total,
         notice: (!messages.is_empty()).then(|| messages.join(" ")),
+    })
+}
+
+pub(super) struct SubtitleReport {
+    pub loaded: bool,
+    pub notice: Option<String>,
+    pub torrents: Vec<(usize, PathBuf)>,
+}
+
+// Keep successful torrent associations private until the entire operation
+// finishes on the same graph, including all batches queued during opening.
+pub(super) fn subtitle_report(
+    files: impl IntoIterator<Item = (PathBuf, Option<usize>)>,
+    entries: &[Entry],
+    video: Option<usize>,
+    mut current: impl FnMut() -> bool,
+    mut attach: impl FnMut(&Path, &str, &str) -> SubtitleLoad,
+) -> Option<SubtitleReport> {
+    let mut total = 0;
+    let mut failed = 0;
+    let mut first = String::new();
+    let mut torrents = Vec::new();
+    for (path, id) in files {
+        if !current() {
+            return None;
+        }
+        let (original, movie) = id.map_or(("", ""), |id| torrent_track_names(entries, id, video));
+        let result = attach(&path, original, movie);
+        if !current() {
+            return None;
+        }
+        total += 1;
+        match result {
+            SubtitleLoad::Stale => return None,
+            SubtitleLoad::Selected => {
+                if let Some(id) = id {
+                    torrents.push((id, path));
+                }
+            }
+            SubtitleLoad::Failed => {
+                failed += 1;
+                if failed == 1 {
+                    first = match id {
+                        None => path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                        Some(_) if original.is_empty() => "the downloaded file".into(),
+                        Some(_) => original.to_owned(),
+                    };
+                }
+            }
+        }
+    }
+    let notice = match (failed, total) {
+        (0, _) => None,
+        (_, 1) => Some(format!("Could not load subtitles from {first}.")),
+        _ => Some(format!(
+            "Could not load {failed} of {total} subtitle files ({first})."
+        )),
+    };
+    Some(SubtitleReport {
+        loaded: total > failed,
+        notice,
+        torrents,
     })
 }
 
@@ -389,10 +455,110 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioLoad, Opening, Panel, Picker, SourceSession, State, TrackControls, TrackKind,
-        audio_report, exclude_neighbors, local_source, neighbors, prefs, same_track,
+        AudioLoad, CaptionBatch, Entry, EntryKind, Opening, Panel, Picker, SourceSession, State,
+        SubtitleLoad, TrackControls, TrackKind, audio_report, exclude_neighbors, local_source,
+        neighbors, prefs, same_track, subtitle_report,
     };
     use std::{fs, path::Path, time::SystemTime};
+
+    #[test]
+    fn subtitle_load_partial_failure_reports_a_single_leaf_and_continues() {
+        let files = CaptionBatch::Local(
+            ["private/bad.srt", "good.srt", "other.srt"]
+                .map(Into::into)
+                .into(),
+        );
+        let report = subtitle_report(
+            files.files(false),
+            &[],
+            None,
+            || true,
+            |path, _, _| {
+                if path == Path::new("good.srt") {
+                    SubtitleLoad::Selected
+                } else {
+                    SubtitleLoad::Failed
+                }
+            },
+        )
+        .unwrap();
+        assert!(report.loaded);
+        assert_eq!(
+            report.notice.as_deref(),
+            Some("Could not load 2 of 3 subtitle files (bad.srt).")
+        );
+    }
+
+    #[test]
+    fn subtitle_load_uses_original_torrent_name_and_records_only_success() {
+        let entries = [Entry {
+            id: 9,
+            name: "folder/film.fr.srt".into(),
+            kind: EntryKind::Subtitle,
+            bytes: 7,
+        }];
+        for success in [false, true] {
+            let files = CaptionBatch::Torrent("private/cache.srt".into(), 9);
+            let report = subtitle_report(
+                files.files(false),
+                &entries,
+                None,
+                || true,
+                |_, original, _| {
+                    assert_eq!(original, "film.fr.srt");
+                    if success {
+                        SubtitleLoad::Selected
+                    } else {
+                        SubtitleLoad::Failed
+                    }
+                },
+            )
+            .unwrap();
+            assert_eq!(report.loaded, success);
+            if success {
+                assert_eq!(report.torrents, [(9, "private/cache.srt".into())]);
+                assert!(report.notice.is_none());
+            } else {
+                assert!(report.torrents.is_empty());
+                assert_eq!(
+                    report.notice.as_deref(),
+                    Some("Could not load subtitles from film.fr.srt.")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn subtitle_load_stops_all_batches_on_stale_result_or_item_change() {
+        for stale in [true, false] {
+            let batches = [
+                CaptionBatch::Local(vec!["a.srt".into(), "b.srt".into()]),
+                CaptionBatch::Local(vec!["c.srt".into()]),
+                CaptionBatch::Local(vec!["d.srt".into()]),
+            ];
+            let mut attempted = Vec::new();
+            let current = std::cell::Cell::new(true);
+            let result = subtitle_report(
+                batches.into_iter().flat_map(|b| b.files(true)),
+                &[],
+                None,
+                || current.get(),
+                |path, _, _| {
+                    attempted.push(path.to_owned());
+                    if attempted.len() == 1 {
+                        SubtitleLoad::Failed
+                    } else if stale {
+                        SubtitleLoad::Stale
+                    } else {
+                        current.set(false);
+                        SubtitleLoad::Selected
+                    }
+                },
+            );
+            assert!(result.is_none());
+            assert_eq!(attempted, [Path::new("a.srt"), Path::new("c.srt")]);
+        }
+    }
 
     #[test]
     fn audio_load_distinguishes_rejection_activation_failure_and_duplicates() {

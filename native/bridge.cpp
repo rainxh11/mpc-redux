@@ -161,18 +161,37 @@ struct CanopyBridge {
         // With embedded tracks, the last DVS slot selects the source filter.
         return embedded > 0 && count > 0 ? count - 1 : count;
     }
-    static bool load_dvs_subtitle(CMainFrame* f, const wchar_t* path) {
-        // A failed replacement may still have changed the filter. Forget the
-        // previous origin before asking it to open another file.
-        f->canopyDvsSubtitlePath = CString();
-        if (FAILED(f->m_pDVS->put_FileName(const_cast<wchar_t*>(path)))) return false;
-        if (FAILED(f->m_pDVS->put_SelectedLanguage(0)) ||
-            FAILED(f->m_pDVS->put_HideSubtitles(true)) ||
-            FAILED(f->m_pDVS->put_HideSubtitles(false))) return false;
-        f->canopyDvsSubtitlePath = path;
-        return true;
+    template<class Filter>
+    static bool dvs_visibility(Filter* dvs, bool hide) {
+        bool actual = !hide;
+        return SUCCEEDED(dvs->put_HideSubtitles(hide)) &&
+            SUCCEEDED(dvs->get_HideSubtitles(&actual)) && actual == hide;
     }
-    static bool subtitles(CMainFrame* f, std::vector<Track>& tracks) {
+    static bool load_dvs_subtitle(CMainFrame* f, const wchar_t* path) {
+        int previous = -1, actual = -1;
+        bool hidden = false;
+        const auto filter = f->m_pDVS;
+        auto* dvs = filter.p;
+        const bool haveLanguage = SUCCEEDED(dvs->get_SelectedLanguage(&previous));
+        const bool haveVisibility = SUCCEEDED(dvs->get_HideSubtitles(&hidden));
+        // A failed replacement may still have changed the filter. Do not
+        // attribute a new provider to the previously loaded path.
+        f->canopyDvsSubtitlePath = CString();
+        if (SUCCEEDED(dvs->put_FileName(const_cast<wchar_t*>(path))) &&
+            SUCCEEDED(dvs->put_SelectedLanguage(0)) &&
+            SUCCEEDED(dvs->get_SelectedLanguage(&actual)) && actual == 0 &&
+            dvs_visibility(dvs, true) && dvs_visibility(dvs, false)) {
+            if (frame() != f || f->m_pDVS.p != dvs) return false;
+            f->canopyDvsSubtitlePath = path;
+            return true;
+        }
+        int count = 0;
+        if (haveLanguage && previous >= 0 && SUCCEEDED(dvs->get_LanguageCount(&count)) && previous < count)
+            dvs->put_SelectedLanguage(previous);
+        if (haveVisibility) dvs->put_HideSubtitles(hidden);
+        return false;
+    }
+    static bool subtitles(CMainFrame* f, std::vector<Track>& tracks, int* activeSplitter = nullptr) {
         if (!loaded(f)) return false;
         const bool capture = f->GetPlaybackMode() == PM_CAPTURE && AfxGetAppSettings().iDefaultCaptureDevice == 1;
         if (f->GetPlaybackMode() != PM_FILE && !capture) return false;
@@ -197,8 +216,9 @@ struct CanopyBridge {
                         return false;
                     }
                     if (group == SUBTITLE_GROUP) {
-                        const bool active = !hidden && selected == count - 1 &&
-                            (flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE));
+                        const bool enabled = (flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE)) != 0;
+                        if (enabled && activeSplitter && *activeSplitter < 0) *activeSplitter = static_cast<int>(i);
+                        const bool active = !hidden && selected == count - 1 && enabled;
                         embedded.push_back({name ? name : L"", false, active, CString(),
                                             static_cast<int>(i), -1, count - 1});
                     }
@@ -235,7 +255,10 @@ struct CanopyBridge {
                         return false;
                     }
                     if (group == SUBTITLE_GROUP) {
-                        if (selected_internal < 0 && (flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE))) selected_internal = internal;
+                        if (selected_internal < 0 && (flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE))) {
+                            selected_internal = internal;
+                            if (activeSplitter) *activeSplitter = static_cast<int>(i);
+                        }
                         tracks.push_back({name ? name : L"", false, false, CString(), static_cast<int>(i), 0, 0});
                         ++internal;
                     }
@@ -917,7 +940,26 @@ struct CanopyBridge {
         }
         return 1;
     }
-    static bool select_dvs(CMainFrame* f, const Track& track) {
+    // Embedded languages share a renderer input. Reading the provider's
+    // language alone cannot distinguish two tracks on the splitter.
+    static bool switch_splitter(CMainFrame* f, int index) {
+        CComQIPtr<IAMStreamSelect> source = f->m_pMainSourceFilter.p;
+        if (!source || FAILED(source->Enable(index, AMSTREAMSELECTENABLE_ENABLE))) return false;
+        DWORD group = 0, flags = 0;
+        return source->Info(index, nullptr, &flags, nullptr, &group, nullptr, nullptr, nullptr) == S_OK &&
+            group == SUBTITLE_GROUP && (flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE));
+    }
+    static void restore_splitter(CMainFrame* f, int index) {
+        // The MPEG splitter can remap the pin even if reconnect failed.
+        // Never enable a different group if the source changed its table.
+        if (index < 0) return;
+        CComQIPtr<IAMStreamSelect> source = f->m_pMainSourceFilter.p;
+        DWORD group = 0, flags = 0;
+        if (source && source->Info(index, nullptr, &flags, nullptr, &group, nullptr, nullptr, nullptr) == S_OK &&
+            group == SUBTITLE_GROUP && !(flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE)))
+            source->Enable(index, AMSTREAMSELECTENABLE_ENABLE);
+    }
+    static bool select_dvs(CMainFrame* f, const Track& track, int activeSplitter) {
         int previous = 0;
         bool hidden = false;
         if (track.language < 0 || FAILED(f->m_pDVS->get_SelectedLanguage(&previous)) ||
@@ -926,19 +968,17 @@ struct CanopyBridge {
         // splitter. Its own IAMStreamSelect interface reserves slot zero.
         bool switched = false;
         if (track.splitter >= 0) {
-            CComQIPtr<IAMStreamSelect> source = f->m_pMainSourceFilter.p;
-            if (!source || FAILED(f->m_pDVS->put_SelectedLanguage(track.language))) return false;
-            switched = SUCCEEDED(source->Enable(track.splitter, AMSTREAMSELECTENABLE_ENABLE));
+            switched = SUCCEEDED(f->m_pDVS->put_SelectedLanguage(track.language)) &&
+                switch_splitter(f, track.splitter);
         } else if (CComQIPtr<IAMStreamSelect> dvs = f->m_pDVS.p) {
             switched = SUCCEEDED(dvs->Enable(track.language + 1, AMSTREAMSELECTENABLE_ENABLE));
         } else {
             switched = SUCCEEDED(f->m_pDVS->put_SelectedLanguage(track.language));
         }
         int actual = -1;
-        bool stillHidden = true;
         if (switched && SUCCEEDED(f->m_pDVS->get_SelectedLanguage(&actual)) && actual == track.language &&
-            SUCCEEDED(f->m_pDVS->put_HideSubtitles(false)) &&
-            SUCCEEDED(f->m_pDVS->get_HideSubtitles(&stillHidden)) && !stillHidden) return true;
+            dvs_visibility(f->m_pDVS.p, false)) return true;
+        if (track.splitter >= 0) restore_splitter(f, activeSplitter);
         // Some DVS selectors also change visibility when enabling a stream.
         f->m_pDVS->put_SelectedLanguage(previous);
         f->m_pDVS->put_HideSubtitles(hidden);
@@ -953,31 +993,36 @@ struct CanopyBridge {
                 && SUCCEEDED(f->m_pDVDC->SetSubpictureState(TRUE, DVD_CMD_FLAG_Block, nullptr));
         }
         std::vector<Track> tracks;
-        if (!subtitles(f, tracks) || static_cast<size_t>(i) >= tracks.size()) return 0;
+        int activeSplitter = -1;
+        if (!subtitles(f, tracks, &activeSplitter) || static_cast<size_t>(i) >= tracks.size()) return 0;
         const Track& track = tracks[i];
-        if (f->m_pDVS) return select_dvs(f, track);
+        if (f->m_pDVS) return select_dvs(f, track, activeSplitter);
         if (!f->m_pCAP || track.provider < 0) return 0;
-        if (track.splitter >= 0) {
-            CComQIPtr<IAMStreamSelect> source = f->m_pMainSourceFilter.p;
-            if (!source || FAILED(source->Enable(track.splitter, AMSTREAMSELECTENABLE_ENABLE))) return 0;
+        if (track.splitter >= 0 && !switch_splitter(f, track.splitter)) {
+            restore_splitter(f, activeSplitter);
+            return 0;
         }
+        const auto rollback = [&] {
+            if (track.splitter >= 0) restore_splitter(f, activeSplitter);
+            return 0;
+        };
         // A splitter can replace its renderer input during Enable. Resolve
         // the provider afterwards. UpdateSubtitle leaves the old stream
         // pointer in place if the requested ordinal has disappeared.
         ISubStream* expected = nullptr;
         int ordinal = track.provider;
         for (const auto& stream : f->m_pSubStreams) {
-            if (!stream) return 0;
+            if (!stream) return rollback();
             const int count = stream->GetStreamCount();
-            if (count < 0) return 0;
+            if (count < 0) return rollback();
             if (ordinal < count) {
-                if (ordinal != track.language) return 0;
+                if (ordinal != track.language) return rollback();
                 expected = stream;
                 break;
             }
             ordinal -= count;
         }
-        if (!expected) return 0;
+        if (!expected) return rollback();
         // Use the original renderer update path, but publish the selection
         // only if the provider accepted its local language (e.g. VobSub).
         auto& settings = AfxGetAppSettings();
@@ -989,6 +1034,7 @@ struct CanopyBridge {
             settings.fEnableSubtitles = enabled;
             f->m_iSubtitleSel = current;
             f->m_nSelSub2 = saved;
+            rollback();
         };
         try {
             f->UpdateSubtitle();
@@ -1006,13 +1052,26 @@ struct CanopyBridge {
         if (f->GetPlaybackMode() == PM_DVD) {
             return f->m_pDVDC && SUCCEEDED(f->m_pDVDC->SetSubpictureState(FALSE, DVD_CMD_FLAG_Block, nullptr));
         }
-        if (f->m_pDVS) return SUCCEEDED(f->m_pDVS->put_HideSubtitles(true));
+        if (f->m_pDVS) return dvs_visibility(f->m_pDVS.p, true);
         if (AfxGetAppSettings().fEnableSubtitles) f->ToggleSubtitleOnOff(false);
         return 1;
     }
-    static int load_sub(const wchar_t* path, const wchar_t* original, const wchar_t* video) {
-        auto f = frame(); if (!loaded(f) || !path || !*path) return 0;
-        if (f->m_pDVS) { if (!load_dvs_subtitle(f, path)) return 0; }
+    static int load_sub(uint32_t playlistId, const wchar_t* path, const wchar_t* original, const wchar_t* video) {
+        auto f = frame();
+        if (!loaded(f)) return -1;
+        if (!path || !*path) return 0;
+        const auto owner = f->m_pGB;
+        const auto current = [&] {
+            if (frame() != f || !loaded(f) || f->m_pGB.p != owner.p) return false;
+            const auto item = f->m_wndPlaylistBar.m_pls.empty() ? nullptr : f->m_wndPlaylistBar.GetCur();
+            return (item ? item->m_id : 0) == playlistId;
+        };
+        if (!current()) return -1;
+        if (f->m_pDVS) {
+            const bool loaded = load_dvs_subtitle(f, path);
+            if (!current()) return -1;
+            if (!loaded) return 0;
+        }
         else {
             // A sibling may already have been auto-loaded by MPC-BE while opening the graph.
             // Reuse its track, including any edits made in the subtitle resync window.
@@ -1023,9 +1082,6 @@ struct CanopyBridge {
                 if (found != f->canopySubtitlePaths.end() && !found->second.CompareNoCase(path)) {
                     stream = it->p;
                     AfxGetAppSettings().fEnableSubtitles = true;
-                    // LoadSubtitle(..., false) normally records explicit files on
-                    // the playlist item, so retain that behavior when reusing one.
-                    f->m_wndPlaylistBar.AddSubtitleToCurrent(path);
                     break;
                 }
             }
@@ -1040,12 +1096,19 @@ struct CanopyBridge {
                     const int slash = name.ReverseFind(L'\\');
                     if (slash > 0) title += L"  ·  " + name.Left(slash);
                 }
-                if (!f->LoadSubtitle(CExtraFileItem(path, title.GetString()), &stream, false)) return 0;
+                // Defer the playlist write. Rendering an MKS file can pump
+                // messages and advance the playlist while the call is active.
+                const bool attached = f->LoadSubtitle(CExtraFileItem(path, title.GetString()), &stream, true);
+                if (!current()) return -1;
+                if (!attached || !stream) return 0;
             }
             f->SetSubtitle(stream);
+            if (!current()) return -1;
+            f->m_wndPlaylistBar.AddSubtitleToCurrent(path);
             f->AddSubtitlePathsAddons(path);
         }
-        f->SetToolBarSubtitleButton(); return 1;
+        f->SetToolBarSubtitleButton();
+        return current() ? 1 : -1;
     }
     static int delay(int ms) {
         auto f = frame(); if (!loaded(f) || (!f->m_pCAP && !f->m_pDVS)) return 0;
@@ -1330,8 +1393,8 @@ int32_t mpc_subtitle_off(void) {
     catch (CException* error) { error->Delete(); } catch (...) {}
     return 0;
 }
-int32_t mpc_load_subtitle(const wchar_t* p, const wchar_t* original, const wchar_t* video) {
-    try { return CanopyBridge::load_sub(p, original, video); }
+int32_t mpc_load_subtitle(uint32_t id, const wchar_t* p, const wchar_t* original, const wchar_t* video) {
+    try { return CanopyBridge::load_sub(id, p, original, video); }
     catch (CException* error) { error->Delete(); } catch (...) {}
     return 0;
 }

@@ -25,10 +25,13 @@ $oracleStart = $native.IndexOf('if (GetPlaybackMode() == PM_FILE && m_pDVS)', $o
 $oracleEnd = $native.IndexOf('if ((GetPlaybackMode() == PM_FILE ||', $oracleStart)
 if ($oracleFunction -lt 0 -or $oracleStart -lt 0 -or $oracleEnd -le $oracleStart) { throw 'Native DVS selector anchors changed' }
 [IO.File]::WriteAllText((Join-Path $cache 'subtitle_dvs_native_fixture.inc'), $native.Substring($oracleStart, $oracleEnd - $oracleStart))
-$selectStart = $bridge.IndexOf('    static bool select_dvs(')
+$selectStart = $bridge.IndexOf('    static bool switch_splitter(')
 $selectEnd = $bridge.IndexOf('    static int load_sub(', $selectStart)
 if ($selectStart -lt 0 -or $selectEnd -le $selectStart) { throw 'Subtitle selector anchors changed' }
 [IO.File]::WriteAllText((Join-Path $cache 'subtitle_selector_fixture.inc'), $bridge.Substring($selectStart, $selectEnd - $selectStart))
+$attachEnd = $bridge.IndexOf('    static int delay(', $selectEnd)
+if ($attachEnd -le $selectEnd) { throw 'Subtitle attachment anchors changed' }
+[IO.File]::WriteAllText((Join-Path $cache 'subtitle_attachment_fixture.inc'), $bridge.Substring($selectEnd, $attachEnd - $selectEnd))
 $mksStart = $overlay.IndexOf('                if (CComQIPtr<IFileSourceFilter> source = pBF)')
 $mksEnd = $overlay.IndexOf("'@", $mksStart)
 if ($mksStart -lt 0 -or $mksEnd -le $mksStart) { throw 'MKS source check anchors changed' }
@@ -44,9 +47,15 @@ if ($wrapperStart -lt 0 -or $wrapperEnd -le $wrapperStart) { throw 'Subtitle loa
 $dev = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat'
 Push-Location $root
 try {
-    $compile = 'cl.exe /nologo /std:c++20 /EHsc /MT /DUNICODE /D_UNICODE /I.cache tests\subtitle_tracks.cpp /Fo.cache\subtitle_tracks.obj /Fe.cache\subtitle_tracks.exe'
+    $compile = 'cl.exe /nologo /std:c++17 /EHsc /MT /DUNICODE /D_UNICODE /I.cache tests\subtitle_tracks.cpp /Fo.cache\subtitle_tracks.obj /Fe.cache\subtitle_tracks.exe'
     & cmd.exe /d /c ('call "{0}" -arch=amd64 -host_arch=amd64 >nul && {1}' -f $dev,$compile)
     if ($LASTEXITCODE) { throw 'Subtitle fixture failed to compile' }
     & .\.cache\subtitle_tracks.exe
     if ($LASTEXITCODE) { throw 'Subtitle fixture failed' }
+    $atl = Join-Path $root '.cache/native/vctools/atlmfc'
+    $compile = 'cl.exe /nologo /std:c++17 /utf-8 /EHsc /MT /DUNICODE /D_UNICODE /I.cache /I"{0}\include" tests\subtitle_attachment.cpp /Fo.cache\subtitle_attachment.obj /Fe.cache\subtitle_attachment.exe /link /LIBPATH:"{0}\lib\x64"' -f $atl
+    & cmd.exe /d /c ('call "{0}" -arch=amd64 -host_arch=amd64 >nul && {1}' -f $dev,$compile)
+    if ($LASTEXITCODE) { throw 'Subtitle attachment fixture failed to compile' }
+    & .\.cache\subtitle_attachment.exe
+    if ($LASTEXITCODE) { throw 'Subtitle attachment fixture failed' }
 } finally { Pop-Location }

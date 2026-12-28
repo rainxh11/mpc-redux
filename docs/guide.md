@@ -57,6 +57,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Open **Alt+S → Controls** to enable subtitles, force the default style, show only forced subtitles, choose a stereo layout or adjust timing. The menu uses the delay step from Settings. Position, text size, track styles and reload appear when supported by the active renderer and track.
 - When saving a VobSub track, keep the exported `.idx` and `.sub` files together. You can continue viewing and seeking through the original track after export.
 - Choose **Settings → Audio → Audio renderer properties** to reach the built-in MPC Audio Renderer controls, including WASAPI mode and sound device. External renderers can provide their own property pages. DirectSound system default and null outputs have no property page.
+- When you load multiple subtitle files, the player reports how many failed and names the first one. If the playlist advances during loading, the remaining files are skipped.
 - If a track switch fails, the chooser stays open and shows the current selection. Choose another track or retry. A rejected subtitle switch leaves any pending torrent subtitle download in progress.
 - If playback advances while you are choosing audio files, the player discards the pending choices for the previous video.
 - **Alt+A** groups attached files under **External audio**. Check the folder under each filename to distinguish copies. You can also search for the folder name in **Settings → Audio**.

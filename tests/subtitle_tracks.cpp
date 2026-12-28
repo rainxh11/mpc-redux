@@ -19,7 +19,7 @@ constexpr DWORD SUBTITLE_GROUP = 2, AMSTREAMSELECTINFO_ENABLED = 1, AMSTREAMSELE
 constexpr DWORD AMSTREAMSELECTENABLE_ENABLE = 1, DVD_CMD_FLAG_Block = 1;
 constexpr int TRUE = 1, FALSE = 0;
 constexpr CLSID CLSID_HaaliSplitter = 10, CLSID_HaaliSplitterAR = 11;
-constexpr int S_OK = 0;
+constexpr int S_OK = 0, S_FALSE = 1;
 #define FAILED(hr) ((hr) < 0)
 #define SUCCEEDED(hr) ((hr) >= 0)
 #define DWORD_MAX 0xffffffffUL
@@ -42,6 +42,8 @@ struct IAMStreamSelect {
     bool failCount = false;
     int failInfo = -1;
     int failEnable = -1, lastEnabled = -1;
+    bool refuseEnable = false;
+    int enableResult = S_OK;
     std::function<void(DWORD)> onEnable;
     int Count(DWORD* n) {
         ++countCalls;
@@ -57,7 +59,19 @@ struct IAMStreamSelect {
         if (name) *name = namecopy(rows[i].name);
         return 0;
     }
-    int Enable(DWORD i, DWORD) { if (static_cast<int>(i) == failEnable) return -1; lastEnabled = static_cast<int>(i); if (onEnable) onEnable(i); return 0; }
+    int Enable(DWORD i, DWORD) {
+        if (static_cast<int>(i) == failEnable) return -1;
+        lastEnabled = static_cast<int>(i);
+        if (!refuseEnable) {
+            if (i < rows.size()) {
+                const DWORD group = rows[i].group;
+                for (auto& row : rows) if (row.group == group) row.flags &= ~(AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE);
+                rows[i].flags |= AMSTREAMSELECTINFO_ENABLED;
+            }
+            if (onEnable) onEnable(i);
+        }
+        return enableResult;
+    }
 };
 template<class T> struct CComQIPtr {
     T* p;
@@ -93,6 +107,7 @@ struct DVS {
     bool hidden = false;
     bool failLoad = false;
     bool failSelect = false, failShow = false, failHide = false;
+    bool refuseHide = false;
     bool throwCount = false, throwHide = false;
     IAMStreamSelect* selectInterface = nullptr;
     int get_LanguageCount(int* n) { if (throwCount) throw std::runtime_error("count"); *n = static_cast<int>(names.size()); return 0; }
@@ -101,7 +116,7 @@ struct DVS {
     int get_LanguageName(int i, WCHAR** name) { *name = namecopy(names.at(i)); return 0; }
     int put_FileName(wchar_t*) { return failLoad ? -1 : 0; }
     int put_SelectedLanguage(int n) { if (failSelect) return -1; current = n; return 0; }
-    int put_HideSubtitles(bool value) { if (throwHide) throw new CException; if (value ? failHide : failShow) return -1; hidden = value; return 0; }
+    int put_HideSubtitles(bool value) { if (throwHide) throw new CException; if (value ? failHide : failShow) return -1; if (!(value && refuseHide)) hidden = value; return 0; }
     IAMStreamSelect* selector() { return selectInterface; }
 };
 struct DvsPtr {
@@ -156,10 +171,10 @@ struct CanopyBridge {
     static int dvd_count(CMainFrame*, bool) { return 2; }
 #include "subtitle_collector_fixture.inc"
 #include "subtitle_selector_fixture.inc"
-    static int load_sub(const wchar_t*, const wchar_t*, const wchar_t*);
+    static int load_sub(uint32_t, const wchar_t*, const wchar_t*, const wchar_t*);
 };
 static int loadMode = 0;
-int CanopyBridge::load_sub(const wchar_t*, const wchar_t*, const wchar_t*) {
+int CanopyBridge::load_sub(uint32_t, const wchar_t*, const wchar_t*, const wchar_t*) {
     if (loadMode == 1) throw std::runtime_error("filesystem error");
     if (loadMode == 2) throw new CException;
     return 7;
@@ -344,6 +359,85 @@ static void testSelection() {
     require(CanopyBridge::select_sub(0) == 0 && CanopyBridge::sub_off() == 0, "unloaded graph rejects selection");
     currentFrame = nullptr;
 }
+static void testSplitterRollback() {
+    IAMStreamSelect source{{{2, AMSTREAMSELECTINFO_EXCLUSIVE, L"first"}, {1, 0, L"audio"}, {2, 0, L"second"}}};
+    ISubStream embedded{{L"embedded"}};
+    CMainFrame f;
+    f.m_pMainSourceFilter.p = &source;
+    f.m_pSubStreams = {&embedded};
+    f.m_pCurrentSubStream = &embedded;
+    currentFrame = &f;
+    settings.fEnableSubtitles = true;
+    settings.fDisableInternalSubtitles = false;
+    const auto restored = [&] {
+        return (source.rows[0].flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE)) &&
+            !source.rows[2].flags && f.m_iSubtitleSel == 0 && f.m_nSelSub2 == 0;
+    };
+    // RenameOutputPin can change the mapping before reporting reconnect failure.
+    source.onEnable = [&](DWORD i) { source.enableResult = i == 2 ? -1 : S_OK; };
+    require(!CanopyBridge::select_sub(1) && restored(), "failed reconnect rolls back the remapped splitter");
+    source.onEnable = [&](DWORD i) {
+        if (i == 2) f.m_pSubStreams.clear();
+        else f.m_pSubStreams = {&embedded};
+    };
+    require(!CanopyBridge::select_sub(1) && restored() && f.m_pSubStreams.size() == 1,
+            "renderer input missing after switch restores splitter and provider");
+    source.onEnable = [&](DWORD i) { source.failInfo = i == 2 ? 2 : -1; };
+    require(!CanopyBridge::select_sub(1) && restored(), "unreadable splitter result rolls back switch");
+    source.onEnable = nullptr;
+    DVS dvs{{L"External", L"Splitter"}, 1, true};
+    f.m_pDVS = &dvs;
+    dvs.failShow = true;
+    require(!CanopyBridge::select_sub(2) && restored() && dvs.hidden && dvs.current == 1,
+            "DVS visibility failure rolls back the embedded language even when previously hidden");
+    currentFrame = nullptr;
+}
+static void testSilentRefusals() {
+    bool ok = true;
+    auto check = [&](bool condition, const char* message) {
+        if (!condition) { std::cerr << "FAIL: " << message << '\n'; ok = false; }
+    };
+    for (int result : {S_OK, S_FALSE}) {
+        IAMStreamSelect source{{{2, AMSTREAMSELECTINFO_ENABLED, L"first"}, {2, 0, L"second"}}};
+        source.refuseEnable = true;
+        source.enableResult = result;
+        DVS dvs{{L"External", L"Splitter"}, 0, false};
+        CMainFrame f;
+        f.m_pMainSourceFilter.p = &source;
+        f.m_pDVS = &dvs;
+        currentFrame = &f;
+        settings.fDisableInternalSubtitles = false;
+        settings.fEnableSubtitles = true;
+        check(CanopyBridge::select_sub(2) == 0,
+              result == S_OK ? "DVS rejects S_OK unchanged splitter" : "DVS rejects S_FALSE unchanged splitter");
+        check(dvs.current == 0 && !dvs.hidden && (source.rows[0].flags & AMSTREAMSELECTINFO_ENABLED),
+              "DVS refusal preserves prior language, visibility and splitter selection");
+
+        ISubStream embedded{{L"embedded"}};
+        f.m_pDVS = nullptr;
+        f.m_pSubStreams = {&embedded};
+        f.m_iSubtitleSel = f.m_nSelSub2 = 0;
+        f.m_pCurrentSubStream = &embedded;
+        check(CanopyBridge::select_sub(1) == 0,
+              result == S_OK ? "built-in rejects S_OK unchanged splitter" : "built-in rejects S_FALSE unchanged splitter");
+        check(settings.fEnableSubtitles && f.m_iSubtitleSel == 0 && f.m_nSelSub2 == 0 &&
+              f.m_pCurrentSubStream == &embedded && (source.rows[0].flags & AMSTREAMSELECTINFO_ENABLED),
+              "built-in refusal preserves prior renderer and splitter selection");
+    }
+    DVS dvs{{L"External", L"Splitter"}, 1, false};
+    dvs.refuseHide = true;
+    CMainFrame f;
+    f.m_pDVS = &dvs;
+    currentFrame = &f;
+    check(CanopyBridge::sub_off() == 0 && !dvs.hidden && dvs.current == 1,
+          "off rejects silent DVS hide refusal and preserves state");
+    check(!CanopyBridge::load_dvs_subtitle(&f, L"new.srt") && f.canopyDvsSubtitlePath.empty(),
+          "explicit DVS load rejects silent hide refusal and does not assign origin");
+    check(dvs.current == 1 && !dvs.hidden,
+          "failed explicit DVS load restores prior selection and visibility when available");
+    currentFrame = nullptr;
+    require(ok, "silent-refusal regressions");
+}
 int main() {
     testMatroskaOrigins();
     IAMStreamSelect source{{{0, 0, L"video"}, {2, 0, L"English"}, {2, 1, L"French"}, {2, 0, L"Arabic"}}};
@@ -351,6 +445,7 @@ int main() {
     CMainFrame f;
     f.m_pMainSourceFilter.p = &source;
     f.m_pSubStreams = {&embedded, &external};
+    currentFrame = &f;
     f.canopySubtitlePaths[&external] = L"external.srt";
     for (int current : {0, 1, 2}) {
         f.m_iSubtitleSel = current;
@@ -506,12 +601,14 @@ int main() {
     f.mode = PM_OTHER;
     std::vector<CanopyBridge::Track> other;
     require(!CanopyBridge::subtitles(&f, other), "unsupported mode");
-    require(mpc_load_subtitle(L"file.srt", nullptr, nullptr) == 7, "load wrapper returns success");
+    require(mpc_load_subtitle(13, L"file.srt", nullptr, nullptr) == 7, "load wrapper returns success");
     loadMode = 1;
-    require(mpc_load_subtitle(L"file.srt", nullptr, nullptr) == 0, "load wrapper catches standard exception");
+    require(mpc_load_subtitle(13, L"file.srt", nullptr, nullptr) == 0, "load wrapper catches standard exception");
     loadMode = 2;
-    require(mpc_load_subtitle(L"file.srt", nullptr, nullptr) == 0 && deletedExceptions == 1,
+    require(mpc_load_subtitle(13, L"file.srt", nullptr, nullptr) == 0 && deletedExceptions == 1,
             "load wrapper deletes MFC exception");
     testSelection();
+    testSplitterRollback();
+    testSilentRefusals();
     std::cout << "Verified file and capture subtitle mappings, DVS and DVD selection, error handling and retries.\n";
 }

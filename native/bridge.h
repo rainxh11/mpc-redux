@@ -130,7 +130,8 @@ int32_t mpc_select_audio_track(int32_t index);
 int32_t mpc_subtitle_tracks(void *context, mpc_track_visitor visitor);
 int32_t mpc_select_subtitle_track(int32_t index);
 int32_t mpc_subtitle_off(void);
-int32_t mpc_load_subtitle(const wchar_t *path, const wchar_t *original, const wchar_t *video);
+/* 1 selected, 0 failed, -1 playlist item or graph replaced during the load. */
+int32_t mpc_load_subtitle(uint32_t playlist_id, const wchar_t *path, const wchar_t *original, const wchar_t *video);
 int32_t mpc_set_subtitle_delay(int32_t delay_ms);
 typedef struct mpc_cue {
     int32_t start, end, preview_start, preview_end;

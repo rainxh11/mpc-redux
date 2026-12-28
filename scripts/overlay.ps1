@@ -301,6 +301,24 @@ $main = & "$PSScriptRoot/overlay-display.ps1" -Main $main
 $previewPopup = 'if \(!m_wndPreView\.IsWindowVisible\(\)\) \{\s*m_wndPreView\.ShowWindow\(SW_SHOWNOACTIVATE\);\s*\}'
 if ([regex]::Matches($main, $previewPopup).Count -ne 1) { throw 'Unexpected native seek preview popup' }
 $main = $main -creplace $previewPopup, '// Thumbnail is presented on the GPUI timeline.'
+# An explicit Matroska attachment can pump messages while connecting pins.
+# Never scan a newly opened graph or return a provider from another item.
+$renderSub = 'HRESULT hr = pGBS->RenderSubFile(fname);'
+if ([regex]::Matches($main, [regex]::Escape($renderSub)).Count -ne 1) { throw 'Unexpected native MKS loader' }
+$main = $main.Replace($renderSub, @"
+            const auto graph = m_pGB;
+            const auto selected = [&]() -> UINT {
+                if (!actualStream || m_wndPlaylistBar.m_pls.empty()) return 0;
+                auto item = m_wndPlaylistBar.GetCur();
+                return item ? item->m_id : 0;
+            };
+            const auto itemId = selected();
+            HRESULT hr = pGBS->RenderSubFile(fname);
+            if (graph.p != m_pGB.p || itemId != selected()) return false;
+"@)
+$main = $main -creplace '(size_t c = m_pSubStreams.size\(\);\s*AddTextPassThruFilter\(\);)', '$1
+                if (graph.p != m_pGB.p || itemId != selected()) return false;'
+if ([regex]::Matches($main, 'itemId != selected\(\)').Count -ne 2) { throw 'Unexpected MKS renderer handoff' }
 # Native tracks can be reordered during autoload. Associate the file with
 # the live stream instead of its index, including bitmap and Matroska subs.
 $paths = @{

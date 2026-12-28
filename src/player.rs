@@ -260,10 +260,24 @@ struct SourceSession {
     // A torrent caption may finish before its video graph opens. Retain its
     // entry ID so the cache filename never becomes the visible track title.
     pending_subtitles: Vec<CaptionBatch>,
+    opening_item: Option<u32>,
     pending_tracks: Option<open_media::Tracks>,
 }
 
 impl SourceSession {
+    fn take_opening_subtitles(&mut self, playlist_id: u32) -> Vec<CaptionBatch> {
+        if self
+            .opening_item
+            .take()
+            .is_some_and(|item| item != playlist_id)
+        {
+            // The native playlist advanced before we saw the first loaded
+            // graph. Invalidate pending dialogs and downloads as well.
+            self.reset();
+        }
+        std::mem::take(&mut self.pending_subtitles)
+    }
+
     fn queue_local(&mut self, files: Vec<PathBuf>) {
         if !files.is_empty() {
             self.pending_subtitles.push(CaptionBatch::Local(files));
@@ -722,7 +736,7 @@ impl Player {
         let paths = videos.as_slice();
         let Some(first) = paths.first() else {
             if !subtitles.is_empty() {
-                self.load_captions(CaptionBatch::Local(subtitles));
+                let _ = self.load_captions(CaptionBatch::Local(subtitles));
             }
             return;
         };
@@ -824,6 +838,7 @@ impl Player {
         self.error.clear();
         self.wake();
         if started {
+            self.session.opening_item = Some(self.services.engine.state().playlist_id);
             self.session.opening = Opening::Native(Instant::now())
         } else {
             self.fail_opening("MPC-REDUX could not open this source.".into());
@@ -915,7 +930,7 @@ impl Player {
             }
             Event::SubtitleReady { id, path } if self.session.subtitle_job == Some(id) => {
                 self.stop_subtitle_job();
-                self.load_captions(CaptionBatch::Torrent(path, id));
+                let _ = self.load_captions(CaptionBatch::Torrent(path, id));
             }
             Event::SubtitleFailed { id, message } if self.session.subtitle_job == Some(id) => {
                 self.stop_subtitle_job();
@@ -953,60 +968,59 @@ impl Player {
         self.wake();
         self.notice = Some((message, Instant::now() + Duration::from_secs(6)));
     }
-    fn load_captions(&mut self, batch: CaptionBatch) -> bool {
-        self.picker.error = None;
+    // None means the original graph went away. Do not change the replacement UI.
+    fn load_captions(&mut self, batch: CaptionBatch) -> Option<bool> {
         if self.session.opening != Opening::Idle {
+            self.picker.error = None;
             self.session.pending_subtitles.push(batch);
             if self.session.opening == Opening::Choosing && self.panel == Panel::None {
                 self.set_panel(Panel::Files);
             }
-            true
+            Some(true)
         } else if self.state.load == 2 && self.error.is_empty() {
-            let loaded = self.attach_batch(batch);
+            let loaded = self.attach_subtitles(self.state.playlist_id, [batch])?;
             if loaded {
                 self.stop_subtitle_job();
             }
-            loaded
+            Some(loaded)
         } else {
             self.track_notice("Open a video before loading subtitles.".into());
-            false
+            Some(false)
         }
     }
-    fn attach_batch(&mut self, batch: CaptionBatch) -> bool {
-        let controls = self.services.engine.track_controls().unwrap_or_default();
+    fn attach_subtitles(
+        &mut self,
+        playlist_id: u32,
+        batches: impl IntoIterator<Item = CaptionBatch>,
+    ) -> Option<bool> {
+        let engine = &self.services.engine;
+        let current = || self.session.track_target(&engine.state()) == Some(playlist_id);
+        let controls = engine.track_controls().unwrap_or_default();
+        if !current() {
+            return None;
+        }
         if controls.can_load_subtitle == 0 {
             self.track_notice("This video cannot load external subtitles.".into());
-            return false;
+            return Some(false);
         }
-        let mut loaded = false;
-        for (path, torrent_id) in batch.files(controls.direct_vobsub != 0) {
-            loaded |= self.attach_sub(path, torrent_id);
+        let files = batches
+            .into_iter()
+            .flat_map(|batch| batch.files(controls.direct_vobsub != 0));
+        let report = track_picker::subtitle_report(
+            files,
+            &self.entries,
+            self.selected.map(|(id, _)| id),
+            current,
+            |path, original, video| {
+                engine.subtitle(playlist_id, &path.to_string_lossy(), original, video)
+            },
+        )?;
+        self.session.torrent_subtitles.extend(report.torrents);
+        self.picker.error = None;
+        if let Some(message) = report.notice {
+            self.track_notice(message);
         }
-        loaded
-    }
-    fn attach_sub(&mut self, path: PathBuf, torrent_id: Option<usize>) -> bool {
-        let (original, video) = torrent_id.map_or(("", ""), |id| {
-            torrent_track_names(&self.entries, id, self.selected.map(|(id, _)| id))
-        });
-        if !self
-            .services
-            .engine
-            .subtitle(&path.to_string_lossy(), original, video)
-        {
-            self.track_notice(format!(
-                "Could not load subtitles from {}.",
-                if original.is_empty() {
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                } else {
-                    original.into()
-                }
-            ));
-            return false;
-        }
-        if let Some(id) = torrent_id {
-            self.session.torrent_subtitles.insert(id, path);
-        }
-        true
+        Some(report.loaded)
     }
     fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = graph_reports::poll(&self.services.prefs, w, cx) {
@@ -1232,8 +1246,9 @@ impl Player {
             }
             self.session.opening = Opening::Idle;
             self.message.clear();
-            for batch in std::mem::take(&mut self.session.pending_subtitles) {
-                self.attach_batch(batch);
+            let pending = self.session.take_opening_subtitles(next.playlist_id);
+            if !pending.is_empty() {
+                let _ = self.attach_subtitles(next.playlist_id, pending);
             }
             self.chapters = self
                 .services
@@ -1595,7 +1610,11 @@ impl Player {
                         Ok((0, _)) => return,
                         Ok((1, files)) if !files.is_empty() => {
                             if kind == TrackKind::Subtitle {
-                                this.load_captions(CaptionBatch::Local(files));
+                                if this.load_captions(CaptionBatch::Local(files)).is_none()
+                                    || !still_current(this)
+                                {
+                                    return;
+                                }
                                 this.refresh_picker(true, cx);
                                 if this.services.prefs.read(cx).is_open(cx) {
                                     this.refresh(false, cx);
@@ -2400,7 +2419,10 @@ impl Player {
                 }
             }
             Command::Sidecar(path) => {
-                if self.load_captions(CaptionBatch::Local(vec![path])) {
+                let Some(loaded) = self.load_captions(CaptionBatch::Local(vec![path])) else {
+                    return;
+                };
+                if loaded {
                     let next = if self.session.opening == Opening::Choosing {
                         Panel::Files
                     } else {
@@ -2787,6 +2809,32 @@ mod opening_tests {
                 assert!(!super::exit_on_app_switch(&state));
             }
         }
+    }
+
+    #[test]
+    fn queued_subtitles_cannot_follow_a_playlist_replacement_during_open() {
+        let queued = || SourceSession {
+            opening_item: Some(11),
+            pending_subtitles: vec![
+                CaptionBatch::Local(vec!["local.srt".into()]),
+                CaptionBatch::Torrent("cached.srt".into(), 4),
+            ],
+            subtitle_job: Some(7),
+            ..Default::default()
+        };
+        let mut session = queued();
+        assert_eq!(
+            session.take_opening_subtitles(11),
+            queued().pending_subtitles
+        );
+        assert!(session.take_opening_subtitles(11).is_empty());
+        assert_eq!(session.subtitle_job, Some(7));
+        let mut session = queued();
+        let generation = session.generation;
+        assert!(session.take_opening_subtitles(12).is_empty());
+        assert!(session.subtitle_job.is_none());
+        assert_ne!(session.generation, generation);
+        assert!(session.take_opening_subtitles(11).is_empty());
     }
 
     #[test]

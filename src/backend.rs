@@ -169,6 +169,13 @@ impl RendererControls {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SubtitleLoad {
+    Failed,
+    Selected,
+    Stale,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AudioLoad {
     Failed,
     Selected,
@@ -758,7 +765,12 @@ unsafe extern "C" {
     fn mpc_end_preview();
     fn mpc_preview_seek(ms: i64) -> i32;
     fn mpc_preview_frame(out: *mut u8, size: usize) -> i32;
-    fn mpc_load_subtitle(path: *const u16, original: *const u16, video: *const u16) -> i32;
+    fn mpc_load_subtitle(
+        playlist_id: u32,
+        path: *const u16,
+        original: *const u16,
+        video: *const u16,
+    ) -> i32;
     fn mpc_subtitle_off() -> i32;
     fn mpc_select_subtitle_track(i: i32) -> i32;
     fn mpc_select_audio_track(i: i32) -> i32;
@@ -1592,15 +1604,29 @@ impl Backend {
     pub fn open(&self, path: &str) -> bool {
         !path.contains('\0') && unsafe { mpc_open(wide(path).as_ptr()) != 0 }
     }
-    pub fn subtitle(&self, path: &str, original: &str, video: &str) -> bool {
-        ![path, original, video].iter().any(|s| s.contains('\0'))
-            && unsafe {
-                mpc_load_subtitle(
-                    wide(path).as_ptr(),
-                    wide(original).as_ptr(),
-                    wide(video).as_ptr(),
-                ) != 0
-            }
+    pub fn subtitle(
+        &self,
+        playlist_id: u32,
+        path: &str,
+        original: &str,
+        video: &str,
+    ) -> SubtitleLoad {
+        if [path, original, video].iter().any(|s| s.contains('\0')) {
+            return SubtitleLoad::Failed;
+        }
+        // SAFETY: the UTF-16 buffers live through the synchronous call on the playback STA.
+        match unsafe {
+            mpc_load_subtitle(
+                playlist_id,
+                wide(path).as_ptr(),
+                wide(original).as_ptr(),
+                wide(video).as_ptr(),
+            )
+        } {
+            1 => SubtitleLoad::Selected,
+            -1 => SubtitleLoad::Stale,
+            _ => SubtitleLoad::Failed,
+        }
     }
     pub fn goto_info(&self) -> (i64, i64, f64, bool) {
         let (mut pos, mut duration, mut fps) = (0, 0, 0.);
