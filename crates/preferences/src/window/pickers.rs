@@ -1,4 +1,7 @@
 use super::*;
+#[path = "wheel.rs"]
+mod wheel;
+pub use wheel::Wheel;
 
 impl Setting {
     pub(super) fn slider_range(&self) -> Option<(i32, i32)> {
@@ -61,60 +64,62 @@ pub(super) fn swatch(color: u32, t: &Theme) -> Div {
 
 impl Settings {
     pub(super) fn colors(&self, t: &Theme, cx: &Context<Self>) -> Div {
-        const COLORS: [[u32; 8]; 3] = [
-            [
-                0xffffff, 0xe5e7eb, 0xb8c2ce, 0x94a3b8, 0x64748b, 0x334155, 0x18181b, 0x000000,
-            ],
-            [
-                0xff0000, 0xff8800, 0xffff00, 0x00ff00, 0x00ffff, 0x0088ff, 0x0000ff, 0xff00ff,
-            ],
-            [
-                0xffa8a8, 0xffce96, 0xfff1a1, 0x98f7b2, 0x9af5fc, 0xa6cdff, 0xceb4ff, 0xffafe5,
-            ],
+        const COLORS: [u32; 9] = [
+            0xffffff, 0x000000, 0xff0000, 0xff8800, 0xffff00, 0x00ff00, 0x00ffff, 0x0088ff,
+            0xff00ff,
         ];
         let selected = parse_rgb(&self.value.read(cx).content);
+        let view = cx.weak_entity();
         column()
-            .gap(px(6.))
-            .child(editor::support(
-                "Choose a color or enter a value in #RRGGBB format.",
-                t,
-            ))
-            .children(COLORS.into_iter().map(|colors| {
-                row().gap(px(4.)).children(colors.into_iter().map(|color| {
-                    let hex = format!("#{color:06X}");
-                    let checked = selected == Some(color);
-                    button_base(("swatch", color as usize), hex.clone(), t)
-                        .flex_1()
-                        .h(px(36.))
-                        .aria_selected(checked)
-                        .when(checked, |d| d.border_color(rgb(t.accent)))
-                        .hover(|d| d.border_color(rgb(t.text)))
-                        .child(
-                            swatch(color, t)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .w_full()
-                                .h(px(26.))
-                                .when(checked, |d| {
-                                    let luma = (color >> 16) * 299
-                                        + ((color >> 8) & 255) * 587
-                                        + (color & 255) * 114;
-                                    d.child(icon(
-                                        "check",
-                                        16.,
-                                        if luma > 140_000 { 0 } else { 0xffffff },
-                                    ))
-                                }),
-                        )
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.value
-                                .update(cx, |input, cx| input.reset(hex.clone(), cx));
-                            this.error = None;
-                            w.focus(&this.value.read(cx).focus.clone(), cx);
-                        }))
-                }))
+            .items_center()
+            .gap(px(10.))
+            .child(self.wheel.control(selected, t, move |color, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.error = None;
+                    this.value
+                        .update(cx, |input, cx| input.reset(format!("#{color:06X}"), cx));
+                });
             }))
+            .child(
+                row()
+                    .w_full()
+                    .max_w(px(280.))
+                    .gap(px(3.))
+                    .children(COLORS.into_iter().map(|color| {
+                        let hex = format!("#{color:06X}");
+                        let checked = selected == Some(color);
+                        button_base(("swatch", color as usize), hex.clone(), t)
+                            .flex_1()
+                            .h(px(29.))
+                            .aria_selected(checked)
+                            .when(checked, |d| d.border_color(rgb(t.accent)))
+                            .hover(|d| d.border_color(rgb(t.text)))
+                            .child(
+                                swatch(color, t)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w_full()
+                                    .h(px(23.))
+                                    .when(checked, |d| {
+                                        let luma = (color >> 16) * 299
+                                            + ((color >> 8) & 255) * 587
+                                            + (color & 255) * 114;
+                                        d.child(icon(
+                                            "check",
+                                            16.,
+                                            if luma > 140_000 { 0 } else { 0xffffff },
+                                        ))
+                                    }),
+                            )
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.value
+                                    .update(cx, |input, cx| input.reset(hex.clone(), cx));
+                                this.error = None;
+                                w.focus(&this.value.read(cx).focus.clone(), cx);
+                            }))
+                    })),
+            )
     }
 
     // Draw only the visible range, even on workstations with thousands of fonts.
@@ -175,7 +180,41 @@ impl Settings {
 #[cfg(all(test, debug_assertions))]
 mod tests {
     use super::{Page, Setting, Settings, Snapshot, Store, Value};
-    use gpui::{AppContext, Modifiers, TestAppContext, VisualTestContext, px, size};
+    use gpui::{
+        AppContext, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
+    };
+
+    #[test]
+    fn wheel_edits_a_draft_and_saves_dragged_color_from_the_popup() {
+        use crate::appearance::{click, option, show_store};
+        let data = Snapshot {
+            options: vec![option(
+                Page::Subtitles,
+                "Subtitle colors",
+                "Primary color",
+                Value::Text("#FFFFFF".into()),
+            )],
+            ..Snapshot::default()
+        };
+        let (_dir, store, mut cx) = show_store(|path| Store::new(path, data, |_, _| Ok(())));
+        click(&mut cx, "Subtitles");
+        click(&mut cx, "Primary color · #FFFFFF");
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        let center = cx.debug_bounds("Color wheel").unwrap().center();
+        let cyan = center + point(px(0.), px(92.));
+        cx.simulate_click(cyan, Modifiers::default());
+        cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
+        let corner = center + point(px(74.), px(-74.));
+        cx.simulate_mouse_move(corner, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(corner, MouseButton::Left, Modifiers::default());
+        let saved = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| store.read(cx).snapshot().options[0].value.clone())
+        };
+        assert_eq!(saved(&mut cx), Value::Text("#FFFFFF".into()));
+        click(&mut cx, "Save");
+        assert_eq!(saved(&mut cx), Value::Text("#00FFFF".into()));
+    }
+
     #[test]
     fn installed_fonts_are_filtered_and_selected_from_a_virtual_list() {
         let mut app = TestAppContext::single();

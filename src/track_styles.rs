@@ -2,7 +2,7 @@
 //! The session previews through MPC-BE and rolls back to the last Apply on drop.
 use super::{Input, Store, Theme, panels::icon};
 use gpui::{prelude::*, *};
-use mpc_preferences::switch_row;
+use mpc_preferences::{Wheel, switch_row};
 use mpc_typography::{Type, Typeset};
 use std::{cell::Cell, ffi::c_void, rc::Rc, time::Duration};
 
@@ -405,6 +405,7 @@ struct Editor {
     fonts: Vec<String>,
     status: i32,
     sliders: [Slider; 7],
+    wheel: Wheel,
 }
 impl Editor {
     fn new(
@@ -470,6 +471,7 @@ impl Editor {
             invalid: vec![],
             fonts: vec![],
             sliders: std::array::from_fn(|_| Slider::new(cx)),
+            wheel: Wheel::default(),
         }
     }
     fn refresh(&mut self, cx: &mut Context<Self>) -> bool {
@@ -597,6 +599,7 @@ impl Editor {
         }
     }
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.wheel = Wheel::default();
         self.picker = None;
         w.focus(&self.focus, cx);
         cx.notify();
@@ -1180,8 +1183,19 @@ impl Editor {
     }
     fn color_picker(&self, i: usize, t: &Theme, w: &Window, cx: &Context<Self>) -> Div {
         let rgb_value = self.current().v.colors[i];
-        column()
-            .gap(px(12.))
+        let editor = cx.weak_entity();
+        let wheel = self
+            .wheel
+            .control(Some(rgb_value as u32), t, move |color, _, cx| {
+                let _ = editor.update(cx, |this, cx| {
+                    this.modify(cx, |s| s.v.colors[i] = color as i32);
+                    this.reset(Color(i), cx);
+                });
+            });
+        let channels = column()
+            .flex_1()
+            .gap(px(8.))
+            .child(hint("Hex color", t))
             .child(
                 row()
                     .child(swatch(rgb_value, t))
@@ -1197,8 +1211,10 @@ impl Editor {
                             .child(div().w(px(60.)).child(label))
                             .child(self.slider(n + 4, value, label, t, cx))
                     }),
-            )
-            .child(hint("Choose a swatch or enter a color as #RRGGBB.", t))
+            );
+        column()
+            .gap(px(8.))
+            .child(row().gap(px(18.)).child(wheel).child(channels))
             .children(
                 [
                     [
