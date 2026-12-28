@@ -365,6 +365,30 @@ struct CanopyPlaylistTabs {
         return 1;
     }
 
+    // Preview uses the same primary and attached files as Remove(items, true).
+    // No file operation is performed by this enumeration.
+    static int files(UINT tab_id, const UINT* ids, UINT count, void* ctx,
+                     void (*visit)(void*, LPCWSTR)) {
+        auto* bar = current();
+        if (!bar || !visit) return 0;
+        if (bar->GetCurTab().id != tab_id) return -1;
+        if (bar->GetCurTab().type != CPlayerPlaylistBar::PL_BASIC || !safePlaylistFile(bar)) return 0;
+        std::vector<ResolvedItem> items;
+        const int resolved = resolveItems(bar, ids, count, items);
+        if (resolved != 1) return resolved;
+        auto& list = bar->GetCurPlayList();
+        for (const auto& item : items) {
+            const auto& entry = list.GetAt(item.pos);
+            if (entry.m_type != CPlaylistItem::file || entry.m_bDirectory || !entry.m_fi.Valid()) return 0;
+            const auto ext = entry.m_fi.GetExt();
+            if (!ext.CompareNoCase(L".ifo") || !ext.CompareNoCase(L".bdmv") || !ext.CompareNoCase(L".mpls")) return 0;
+            visit(ctx, entry.m_fi.GetPath());
+            for (const auto& audio : entry.m_auds) visit(ctx, audio.GetPath());
+            for (const auto& sub : entry.m_subs) visit(ctx, sub.GetPath());
+        }
+        return 1;
+    }
+
     static int paste(UINT tab_id) {
         auto* bar = current();
         if (!bar) return 0;
@@ -472,5 +496,22 @@ extern "C" int mpc_playlist_reveal(UINT tab_id, UINT item_id) {
 extern "C" int mpc_playlist_copy(UINT tab_id, const UINT* ids, UINT count) {
     try { return CanopyPlaylistTabs::copy(tab_id, ids, count); }
     catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
+}
+
+extern "C" int mpc_playlist_files(UINT tab_id, const UINT* ids, UINT count, void* ctx,
+                                  void (*visit)(void*, LPCWSTR)) {
+    try { return CanopyPlaylistTabs::files(tab_id, ids, count, ctx, visit); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
+}
+
+extern "C" int mpc_playlist_delete_local(LPCWSTR path) {
+    try {
+        if (!path || !iswalpha(path[0]) || path[1] != L':' || path[2] != L'\\') return 0;
+        const DWORD attrs = ::GetFileAttributesW(path);
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return 0;
+        return SUCCEEDED(FileOperationDelete(path)) ? 1 : 0;
+    } catch (CException* error) { error->Delete(); } catch (...) {}
     return 0;
 }

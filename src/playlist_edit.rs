@@ -105,6 +105,11 @@ mod tests {
             list_action("delete", none, false),
             Some(Command::PlaylistEdit(13))
         ));
+        assert!(matches!(
+            list_action("delete", Modifiers::shift(), false),
+            Some(Command::ReviewPlaylistDelete)
+        ));
+        assert!(list_action("delete", Modifiers::shift(), true).is_none());
         for (key, mods) in [
             ("a", ctrl),
             ("i", ctrl),
@@ -114,19 +119,16 @@ mod tests {
         ] {
             assert!(list_action(key, mods, true).is_none());
         }
-        for (key, mods) in [
-            ("a", none),
-            ("enter", ctrl),
-            ("down", ctrl),
-            ("delete", Modifiers::shift()),
-            ("f2", ctrl),
-        ] {
+        for (key, mods) in [("a", none), ("enter", ctrl), ("down", ctrl), ("f2", ctrl)] {
             assert!(list_action(key, mods, false).is_none());
         }
     }
 }
 
 fn list_action(key: &str, mods: Modifiers, explorer: bool) -> Option<Command> {
+    if key == "delete" && mods == Modifiers::shift() && !explorer {
+        return Some(Command::ReviewPlaylistDelete);
+    }
     if mods == Modifiers::control() {
         return Some(match key {
             "c" => Command::CopyPlaylistPath,
@@ -355,6 +357,14 @@ impl Player {
     ) -> bool {
         let key = e.keystroke.key.as_str();
         let mods = e.keystroke.modifiers;
+        if self.panel == Panel::DeletePlaylistFiles && key == "escape" {
+            if !e.is_held {
+                self.show(Panel::Playlist, w, cx);
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return true;
+        }
         if self.panel == Panel::RenamePlaylistItem {
             if !matches!(key, "enter" | "escape") {
                 return true;
@@ -484,6 +494,70 @@ impl Player {
             return false;
         }
         self.selected.is_none() && self.playlist_options.valid && self.panel.playlist_menu()
+    }
+
+    pub(super) fn review_playlist_delete(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.panel, Panel::Playlist | Panel::PlaylistItem)
+            || self.playlist_selection.len() == 0
+            || self.playlist_options.explorer()
+            || !self.can_change_playlist()
+        {
+            return;
+        }
+        let ids = self.playlist_selection.ids.iter().copied().collect();
+        match self
+            .services
+            .engine
+            .review_delete(self.playlist_options.tab_id, ids)
+        {
+            Ok(review) => {
+                self.deletion = Some(review);
+                self.show(Panel::DeletePlaylistFiles, w, cx);
+            }
+            Err(reason) => self.show_notice(reason.into()),
+        }
+    }
+
+    pub(super) fn confirm_playlist_delete(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.panel != Panel::DeletePlaylistFiles {
+            return;
+        }
+        if !self.can_change_playlist() {
+            self.show(Panel::Playlist, w, cx);
+            return;
+        }
+        let Some(review) = self.deletion.take() else {
+            return;
+        };
+        let ids = self.playlist_selection.ids.iter().copied().collect();
+        let result = self
+            .services
+            .engine
+            .confirm_delete(review, self.playlist_options.tab_id, ids);
+        match result {
+            Ok((closed, failed)) => {
+                if closed {
+                    self.retire_file(w);
+                }
+                self.show(Panel::Playlist, w, cx);
+                if closed
+                    && failed == 0
+                    && let Some(id) = self.playlist_selection.single()
+                {
+                    self.dispatch(Command::PlayItem(id), w, cx);
+                }
+                if failed != 0 {
+                    let noun = if failed == 1 { "file" } else { "files" };
+                    self.show_notice(format!(
+                        "Removed playlist entries. Windows could not delete {failed} {noun}."
+                    ));
+                }
+            }
+            Err(reason) => {
+                self.show(Panel::Playlist, w, cx);
+                self.show_notice(reason.into());
+            }
+        }
     }
 
     pub(super) fn save_playlist_label(&mut self, w: &mut Window, cx: &mut Context<Self>) {

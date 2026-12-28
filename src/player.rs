@@ -101,6 +101,7 @@ enum Panel {
     Playlist,
     PlaylistItem,
     RenamePlaylistItem,
+    DeletePlaylistFiles,
     PlaylistOptions,
     ClearPlaylist,
     Captions,
@@ -131,6 +132,7 @@ impl Panel {
                 | Self::PlaylistOptions
                 | Self::ClearPlaylist
                 | Self::RenamePlaylistItem
+                | Self::DeletePlaylistFiles
         )
     }
 
@@ -273,6 +275,8 @@ enum Command {
     PastePlaylist,
     RevealPlaylistItem,
     SavePlaylistLabel,
+    ReviewPlaylistDelete,
+    ConfirmPlaylistDelete,
     SelectPlaylist(bool),
     Link,
     Video(usize),
@@ -353,6 +357,7 @@ struct Player {
     playlist_selection: playlist_edit::Selection,
     playlist_scroll: ScrollHandle,
     playlist_label: Entity<Input>,
+    deletion: Option<crate::backend::Deletion>,
     playlist_search: Entity<Input>,
     playlist_query: String,
     selected: Option<(usize, u64)>,
@@ -469,6 +474,7 @@ impl Player {
             playlist_selection: Default::default(),
             playlist_scroll: ScrollHandle::new(),
             playlist_label,
+            deletion: None,
             playlist_search,
             playlist_query: String::new(),
             selected: None,
@@ -1140,6 +1146,9 @@ impl Player {
         self.next_track_update = Some(Instant::now() + Duration::from_millis(250));
     }
     fn show(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        if panel != Panel::DeletePlaylistFiles {
+            self.deletion = None;
+        }
         let panel = if panel == Panel::Playlist && !self.entries.is_empty() {
             Panel::Files
         } else {
@@ -1668,6 +1677,8 @@ impl Player {
                     | Command::PlaylistItem(_)
                     | Command::CopyPlaylistPath
                     | Command::SavePlaylistLabel
+                    | Command::ReviewPlaylistDelete
+                    | Command::ConfirmPlaylistDelete
                     | Command::PastePlaylist
                     | Command::RevealPlaylistItem
                     | Command::SelectPlaylist(_)
@@ -1984,6 +1995,8 @@ impl Player {
             Command::PlaylistEdit(action) => self.edit_playlist(action, w, cx),
             Command::CopyPlaylistPath => self.copy_playlist_path(w, cx),
             Command::SavePlaylistLabel => self.save_playlist_label(w, cx),
+            Command::ReviewPlaylistDelete => self.review_playlist_delete(w, cx),
+            Command::ConfirmPlaylistDelete => self.confirm_playlist_delete(w, cx),
             Command::RevealPlaylistItem => self.reveal_playlist_item(w, cx),
             Command::PastePlaylist => self.paste_playlist(w, cx),
             Command::SelectPlaylist(all) => self.select_playlist(all, w, cx),

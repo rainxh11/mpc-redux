@@ -129,10 +129,16 @@ pub(super) fn item_rows(
         "Delete".into(),
         Command::PlaylistEdit(13),
     );
+    let review_delete = (
+        "trash",
+        "Delete files from disk…".into(),
+        "Shift+Delete".into(),
+        Command::ReviewPlaylistDelete,
+    );
     if multiple {
         rows.push(copy);
         if options.allows(13) {
-            rows.push(remove);
+            rows.extend([remove, review_delete]);
         }
         return rows;
     }
@@ -187,8 +193,25 @@ pub(super) fn item_rows(
     }
     if options.allows(13) {
         rows.push(remove);
+        if !*folder && path.is_some_and(local_file_path) {
+            rows.push(review_delete);
+        }
     }
     rows
+}
+
+fn local_file_path(path: &str) -> bool {
+    use std::path::{Component, Path, Prefix};
+    let path = Path::new(path);
+    path.is_absolute()
+        && path.file_name().is_some()
+        && match path.components().next() {
+            Some(Component::Prefix(prefix)) => {
+                matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            }
+            Some(Component::RootDir) => !cfg!(windows),
+            _ => false,
+        }
 }
 
 fn available_path(path: &str) -> bool {
@@ -339,6 +362,108 @@ pub(super) fn rename_field(player: &Player, t: &Theme, w: &Window, cx: &Context<
                         })
                 })),
         )
+}
+
+pub(super) fn deletion_review(paths: &[String], t: &Theme, cx: &Context<Player>) -> Div {
+    let question = match paths.len() {
+        0 => "No files to delete.".to_owned(),
+        1 => "Delete 1 file from disk?".to_owned(),
+        count => format!("Delete {count} files from disk?"),
+    };
+    let warning =
+        "Windows may permanently delete these files if it can’t move them to the Recycle Bin.";
+    let mut actions = div().flex().flex_wrap().justify_end().gap(px(8.)).child(
+        button(
+            cx,
+            "playlist-delete-cancel",
+            "close",
+            "Cancel",
+            Command::Show(Panel::Playlist),
+            t,
+            false,
+        )
+        .role(Role::Button)
+        .aria_label("Cancel")
+        .tab_index(0)
+        .px(px(8.))
+        .border_2()
+        .border_color(transparent_black())
+        .focus_visible(|s| s.border_color(rgb(t.accent))),
+    );
+    if !paths.is_empty() {
+        let danger = Theme {
+            raised: 0xb42336,
+            text: 0xffffff,
+            ..t.clone()
+        };
+        actions = actions.child(
+            button(
+                cx,
+                "playlist-delete-confirm",
+                "trash",
+                "Delete files",
+                Command::ConfirmPlaylistDelete,
+                &danger,
+                false,
+            )
+            .role(Role::Button)
+            .aria_label("Delete files")
+            .tab_index(0)
+            .px(px(8.))
+            .border_2()
+            .border_color(transparent_black())
+            .focus_visible(|s| s.border_color(white())),
+        );
+    }
+    div()
+        .flex()
+        .flex_none()
+        .flex_col()
+        .min_w_0()
+        .px(px(4.))
+        .gap(px(10.))
+        .child(
+            div()
+                .id("playlist-delete-count")
+                .role(Role::Label)
+                .aria_label(question.clone())
+                .typeset(Type::GroupHeading)
+                .child(question),
+        )
+        .when(!paths.is_empty(), |review| {
+            review.child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(icon("warning", t.accent, 18.))
+                    .child(
+                        div()
+                            .id("playlist-delete-warning")
+                            .role(Role::Label)
+                            .aria_label(warning)
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .typeset(Type::Label)
+                            .child(warning),
+                    ),
+            )
+        })
+        .children(paths.iter().enumerate().map(|(index, path)| {
+            div()
+                .id(("playlist-delete-path", index))
+                .role(Role::Label)
+                .aria_label(path.clone())
+                .min_w_0()
+                .whitespace_normal()
+                .typeset(Type::Help)
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(7.))
+                .bg(rgb(t.raised))
+                .child(path.clone())
+        }))
+        .child(actions)
 }
 
 pub(super) fn item_action(
@@ -517,7 +642,11 @@ mod tests {
         ));
         assert_eq!(rows[4].2, "F2");
         assert!(matches!(rows[5].3, Command::RevealPlaylistItem));
-        assert_eq!(rows.last().unwrap().2, "Delete");
+        let remove = rows
+            .iter()
+            .find(|row| matches!(row.3, Command::PlaylistEdit(13)))
+            .unwrap();
+        assert_eq!(remove.2, "Delete");
         assert_eq!(edits(&rows), [20, 21, 13]);
         let stream = item_rows(
             &options,
@@ -547,20 +676,66 @@ mod tests {
     }
 
     #[test]
-    fn multiple_items_expose_only_copy_and_remove() {
+    fn multiple_items_offer_copy_removal_and_separate_disk_review() {
         let options = PlaylistOptions {
             valid: true,
             ..PlaylistOptions::default()
         };
         let items = [8, 12, 5].map(|id| (id, "Duplicate".into(), String::new(), false));
         let rows = item_rows(&options, &items, Some(12), Some("D:/a.mkv"), 2);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert!(matches!(rows[0].3, Command::Show(Panel::Playlist)));
         assert!(matches!(rows[1].3, Command::CopyPlaylistPath));
         assert_eq!(rows[1].1, "Copy paths");
         assert_eq!(rows[1].2, "Ctrl+C");
         assert!(matches!(rows[2].3, Command::PlaylistEdit(13)));
         assert_eq!(rows[2].2, "Delete");
+        assert!(matches!(rows[3].3, Command::ReviewPlaylistDelete));
+        assert_eq!(rows[3].2, "Shift+Delete");
+    }
+
+    #[test]
+    fn disk_deletion_requires_review_and_is_hidden_for_ineligible_items() {
+        let basic = PlaylistOptions {
+            valid: true,
+            ..PlaylistOptions::default()
+        };
+        let explorer = PlaylistOptions { flags: 1, ..basic };
+        let local = if cfg!(windows) {
+            "D:/movie.mkv"
+        } else {
+            "/movie.mkv"
+        };
+        for (options, path, folder, offer_review) in [
+            (basic, Some(local), false, true),
+            (basic, Some(local), true, false),
+            (basic, Some("movie.mkv"), false, false),
+            (basic, Some("https://example.org/movie.mkv"), false, false),
+            (basic, Some(r"\\server\share\movie.mkv"), false, false),
+            (basic, None, false, false),
+            (explorer, Some(local), false, false),
+        ] {
+            let items = [(3, "Movie".into(), String::new(), folder)];
+            let rows = item_rows(&options, &items, Some(3), path, 1);
+            assert!(
+                !rows
+                    .iter()
+                    .any(|row| matches!(row.3, Command::ConfirmPlaylistDelete))
+            );
+            let review = rows
+                .iter()
+                .find(|row| matches!(row.3, Command::ReviewPlaylistDelete));
+            assert_eq!(review.is_some(), offer_review);
+            if let Some(row) = review {
+                assert_eq!(row.1, "Delete files from disk…");
+                assert_eq!(row.2, "Shift+Delete");
+            }
+            assert_eq!(
+                rows.iter()
+                    .any(|row| matches!(row.3, Command::PlaylistEdit(13)) && row.2 == "Delete"),
+                !options.explorer()
+            );
+        }
     }
 
     #[test]

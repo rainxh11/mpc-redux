@@ -969,6 +969,7 @@ impl Player {
                 "Playlist"
             }
             Panel::RenamePlaylistItem => "Rename entry",
+            Panel::DeletePlaylistFiles => "Delete from disk",
             Panel::PlaylistOptions => {
                 rows = playlist_menu::options_rows(
                     &self.playlist_options,
@@ -1123,7 +1124,12 @@ impl Player {
             Panel::Link => "Open a link",
             Panel::GoTime | Panel::GoFrame => "Go to position",
         };
+        let playlist_notice = self
+            .notice
+            .as_ref()
+            .filter(|_| playlist_menu && self.panel != Panel::DeletePlaylistFiles);
         let reserved = if captions { 164. } else { 116. }
+            + if playlist_notice.is_some() { 58. } else { 0. }
             + if search { 46. } else { 0. }
             + if stack_playlist { 50. } else { 0. };
         let mut content = div()
@@ -1157,6 +1163,7 @@ impl Player {
                     Panel::Playlist => "playlist-items",
                     Panel::PlaylistItem => "playlist-item",
                     Panel::RenamePlaylistItem => "playlist-rename",
+                    Panel::DeletePlaylistFiles => "playlist-delete",
                     Panel::PlaylistOptions => "playlist-options-menu",
                     Panel::ClearPlaylist => "clear-playlist",
                     Panel::AudioControls => "audio-controls",
@@ -1469,7 +1476,14 @@ impl Player {
                     .child(status),
             );
         }
-        if self.panel == Panel::RenamePlaylistItem {
+        if self.panel == Panel::DeletePlaylistFiles {
+            let paths = self
+                .deletion
+                .as_ref()
+                .map(|d| d.paths())
+                .unwrap_or_default();
+            content = content.child(playlist_menu::deletion_review(paths, t, cx));
+        } else if self.panel == Panel::RenamePlaylistItem {
             content = content.child(playlist_menu::rename_field(self, t, w, cx));
         } else if self.panel.editing() {
             let link = self.panel == Panel::Link;
@@ -1633,6 +1647,21 @@ impl Player {
                     })
                     .when(search, |panel| {
                         panel.child(playlist_menu::search_field(self, t, w, cx))
+                    })
+                    .when_some(playlist_notice, |panel, (message, _)| {
+                        panel.child(
+                            div()
+                                .id("playlist-notice")
+                                .role(Role::Status)
+                                .aria_label(message.clone())
+                                .rounded(px(7.))
+                                .px(px(10.))
+                                .py(px(6.))
+                                .typeset(Type::Help)
+                                .bg(rgb(t.raised))
+                                .text_color(rgb(t.text))
+                                .child(message.clone()),
+                        )
                     })
                     .child(content)
                     .when(captions, |panel| {
@@ -2236,7 +2265,9 @@ impl Render for Player {
                     ),
             );
         }
-        if let Some((message, _)) = &self.notice {
+        if let Some((message, _)) = &self.notice
+            && !self.panel.playlist_menu()
+        {
             root = root.child(
                 div()
                     .absolute()

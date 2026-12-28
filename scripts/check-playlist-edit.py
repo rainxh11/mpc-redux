@@ -226,6 +226,20 @@ def run(folder, paths):
         expect(("Renamed Alpha", "Charlie.mkv", "Delta.mkv"))
         assert digest(paths) == original_files
 
+        # Exercise both cancellation paths. Never click the destructive button.
+        for cancel in ("button", "escape"):
+            row("Item options · Renamed Alpha")
+            wait_for(lambda: lookup("Delete files from disk…"))
+            row("Delete files from disk…")
+            wait_for(lambda: lookup("Delete 1 file from disk?"))
+            assert lookup(str(folder / "Alpha.mkv")) and lookup("Delete files")
+            if cancel == "button":
+                row("Cancel")
+            else:
+                key(0x1b)
+            expect(("Renamed Alpha", "Charlie.mkv", "Delta.mkv"))
+            assert digest(paths) == original_files
+
         command("Select all")
         selected(("Renamed Alpha", "Charlie.mkv", "Delta.mkv"))
         command("Invert selection")

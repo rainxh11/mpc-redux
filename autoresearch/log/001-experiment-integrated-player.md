@@ -401,6 +401,12 @@ Comparison with CPlayerPlaylistBar::PreTranslateMessage exposed two differences 
 
 The x64 link, 120 workspace tests, 91 overlapping offline native-feature tests and all eight evaluation areas passed. Focused tests cover wraparound, Unicode labels, shift ranges, empty selection, stale IDs and key modifiers. The disposable playlist test now checks the focused selection independently of playback and checks file hashes after editing. Windows reported only its primary display, so live keyboard, clipboard and Explorer behavior remains pending.
 
+### Playlist file deletion review
+
+MPC-BE handles Shift+Delete separately from removing playlist entries and includes the entry's audio and subtitle files. The new GPUI review lists every distinct path and requires an explicit Delete files action. The backend rechecks the tab, selection and file identities when the user confirms and checks each identity again after the graph closes. This action is restricted to ordinary local files on fixed drives. It excludes disc structures, directories, links and network paths.
+
+The x64 build, 120 workspace tests, 96 overlapping offline native tests, the separately enabled live updater check, embedded icons and license checks passed. The offline native tests use temporary files and substitute callbacks for the shell operation. They cover attachments, a changed selection, a file replaced at the same path, a failed playlist edit and a partial shell failure. The interactive script only cancels the review. The display guard confirmed that no secondary monitor was connected. No live disk deletion was attempted.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

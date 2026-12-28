@@ -3,6 +3,9 @@
 mod catalog;
 #[path = "cues.rs"]
 mod cues;
+#[path = "playlist_delete.rs"]
+mod playlist_delete;
+pub use playlist_delete::Deletion;
 #[path = "taskbar.rs"]
 mod taskbar;
 use crate::hotkeys;

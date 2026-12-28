@@ -117,7 +117,8 @@ static bool playlist_key(WPARAM key, int mods) {
         case VK_UP: case VK_DOWN: case VK_HOME: case VK_END:
         case VK_PRIOR: case VK_NEXT: return multiRow;
         case VK_RETURN: case VK_APPS: return !mods;
-        case VK_DELETE: case VK_F2: return !explorerKeys && !mods;
+        case VK_DELETE: return !explorerKeys;
+        case VK_F2: return !explorerKeys && !mods;
         case VK_BACK: return explorerKeys && !mods;
         default: return false;
     }
