@@ -187,7 +187,19 @@ $cpp = $cpp -replace 'pFrame->ShowWindow\(.+?;','pFrame->ShowWindow(SW_HIDE);'
 $cpp = $cpp.Replace('pFrame->SetDefaultFullscreenState();','').Replace('SendCommandLine(m_pMainWnd->m_hWnd);','').Replace('pFrame->SetFocus();','')
 $cpp = $cpp.Replace('m_pWnd->SendMessageW(WM_COMMAND, wc.cmd);','canopy_queue(wc.cmd);')
 $cpp = $cpp.Replace('void CRemoteCtrlClient::ExecuteCommand(', "BOOL canopy_queue(UINT);`nvoid CRemoteCtrlClient::ExecuteCommand(")
-$cpp = $cpp.Replace('ShutDown(2);', "m_nStatus = DISCONNECTED;`n    ShutDown(2);")
+# Keep WinLIRC framing state on the client that owns the socket.
+$settingsHeader = [IO.File]::ReadAllText("$original/AppSettings.h")
+$settingsHeader = $settingsHeader.Replace('CString m_addr;', 'CString m_addr;
+    CStringA m_canopyLine;
+    bool m_canopyDiscard = false;')
+$beginRemote = $cpp.IndexOf('void CRemoteCtrlClient::Connect(CString addr)')
+$endRemote = $cpp.IndexOf('BOOL canopy_queue(UINT);' + "`nvoid CRemoteCtrlClient::ExecuteCommand(")
+if ($beginRemote -lt 0 -or $endRemote -le $beginRemote -or
+    [regex]::Matches($settingsHeader, 'CStringA m_canopyLine;').Count -ne 1) {
+    throw 'Unexpected WinLIRC client layout'
+}
+Write-OverlayFile 'AppSettings.h' $settingsHeader
+$cpp = $cpp.Substring(0, $beginRemote) + [IO.File]::ReadAllText("$root/native/winlirc.inc") + "`n" + $cpp.Substring($endRemote)
 # The elevated formats command also uses the GPUI settings window.
 $cpp = $cpp -replace '(?s)if \(m_s.nCLSwitches & CLSW_ADMINOPTION\) \{.*?\r?\n\t\}', @'
 if (m_s.nCLSwitches & CLSW_ADMINOPTION) {

@@ -10,6 +10,7 @@ pub fn open_page(store: Entity<Store>, page: Page, cx: &mut App) -> anyhow::Resu
 impl Store {
     pub fn new(path: PathBuf, snapshot: Snapshot, handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static) -> Self
     pub fn with_reload(self, read: impl Fn() -> Snapshot + 'static) -> Self
+    pub fn with_winlirc(self, status: impl Fn() -> WinLircStatus + 'static, reconnect: impl Fn() -> Result<(), String> + 'static) -> Self
     pub fn with_logo_preview(self, render: fn(&str) -> Option<std::sync::Arc<gpui::RenderImage>>) -> Self
     pub fn theme(&self) -> &Theme
     pub fn themes(&self) -> &InterfaceThemes
@@ -26,6 +27,7 @@ pub struct Theme {
     pub video_ink: u32, pub video_text: u32, pub scrim: u32,
 }
 pub enum OverlayMode { Windowed, Always, Never }
+pub enum WinLircStatus { Off, Disconnected, Connecting, Connected }
 pub struct Appearance {
     pub overlay: OverlayMode, // controls background, defaults to windowed only
     pub palette: String, pub acrylic_opacity: f32, // 0.60 to 1.00
@@ -68,6 +70,8 @@ pub enum Change {
 ```
 
 The player passes a reload callback to refresh dependent controls after dynamic edits. Native group paths use a spaced chevron (for example, `Mouse › Wheel up`) to nest repeated controls beneath a single section. The GPUI window owns all top-level settings navigation.
+
+The optional WinLIRC callbacks run on the UI thread. Return `Off` when the client is disabled. The visible, unfiltered WinLIRC tab polls the client independently of the settings snapshot once per second and retries silently while disconnected. The Reconnect button also works when connected and displays any returned error in Settings.
 
 The external logo editor calls the preview provider for nonempty paths on entry, file selection and explicit preview. The provider should return a thumbnail or `None` without changing player settings. Save sends the draft through `Change::Set` for native validation.
 

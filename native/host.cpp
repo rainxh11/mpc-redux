@@ -216,6 +216,20 @@ extern "C" int mpc_remote(int index, int* media, int* original, int* repeat,
     return 1;
 }
 
+// Off is separate from MPC-BE's DISCONNECTED, CONNECTED and CONNECTING.
+// All calls, including socket notifications, run on the player thread.
+extern "C" int mpc_winlirc_status() {
+    auto& s = AfxGetAppSettings();
+    return s.bWinLirc ? s.WinLircClient.GetStatus() : -1;
+}
+
+extern "C" void mpc_winlirc_reconnect() {
+    auto& s = AfxGetAppSettings();
+    if (!s.bWinLirc) return;
+    s.WinLircClient.DisConnect();
+    s.WinLircClient.Connect(s.strWinLircAddr);
+}
+
 extern "C" int mpc_set_remote(int id, int field, int value, const wchar_t* alias) {
     for (auto& c : AfxGetAppSettings().wmcmds) {
         if (c.cmd != id) continue;

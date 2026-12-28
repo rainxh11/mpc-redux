@@ -19,7 +19,7 @@ pub use cues::{Cue, CueSession};
 use gpui::{App, Window};
 use mpc_preferences::{
     Appearance, Change, Chapter, InterfaceStyle, Page, Setting, Shortcut, Snapshot, Store, Theme,
-    Track, TrackKind, Value,
+    Track, TrackKind, Value, WinLircStatus,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{collections::HashMap, ffi::c_void, ptr};
@@ -787,6 +787,8 @@ unsafe extern "C" {
     fn mpc_editing(active: i32, playlist: i32, explorer: i32, multiple: i32);
     fn mpc_take_drop(ctx: *mut c_void, visit: unsafe extern "C" fn(*mut c_void, *const u16, usize));
     fn mpc_next_command() -> i32;
+    fn mpc_winlirc_status() -> i32;
+    fn mpc_winlirc_reconnect();
     fn mpc_key(i: i32, key: *mut i32, original: *mut i32, name: *mut u16, n: usize) -> i32;
     fn mpc_key_command(key: i32, mods: i32) -> i32;
     fn mpc_character_command(unit: i32, mods: i32) -> i32;
@@ -906,7 +908,27 @@ impl Backend {
         unsafe { mpc_seek_defaults(&mut previews, &mut markers) };
         let store = Store::from_profile(path, snapshot, previews != 0, markers != 0, handler);
         self.seek_options(store.appearance());
-        store
+        store.with_winlirc(Self::winlirc_status, Self::reconnect_winlirc)
+    }
+    fn winlirc_status() -> WinLircStatus {
+        // SAFETY: Settings and the native socket both live on the player's STA.
+        match unsafe { mpc_winlirc_status() } {
+            -1 => WinLircStatus::Off,
+            1 => WinLircStatus::Connected,
+            2 => WinLircStatus::Connecting,
+            _ => WinLircStatus::Disconnected,
+        }
+    }
+    fn reconnect_winlirc() -> Result<(), String> {
+        // SAFETY: this synchronous Settings action runs on the same STA.
+        unsafe { mpc_winlirc_reconnect() };
+        match Self::winlirc_status() {
+            WinLircStatus::Off => Err("Enable WinLIRC to connect.".into()),
+            WinLircStatus::Disconnected => {
+                Err("Could not connect to WinLIRC. Check the server address and port.".into())
+            }
+            _ => Ok(()),
+        }
     }
     pub fn seek_options(&self, appearance: &Appearance) {
         unsafe {
@@ -981,6 +1003,11 @@ impl Backend {
                 .subtitle_search()
                 .report(std::path::Path::new(&path))
                 .is_err()
+        {
+            return 1;
+        }
+        if let Some(path) = std::env::var_os("MPC_REDUX_WINLIRC_REPORT")
+            && backend.winlirc_report(std::path::Path::new(&path)).is_err()
         {
             return 1;
         }
@@ -1185,6 +1212,60 @@ impl Backend {
 
     // Probe the same table the player resolves on key-down. Edits are
     // restricted to a disposable copy with its own adjacent INI profile.
+    fn winlirc_report(&self, path: &std::path::Path) -> Result<(), String> {
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        };
+
+        Self::isolated_profile(path)?;
+        if std::env::var_os("MPC_REDUX_EDIT_WINLIRC").is_some() {
+            for (id, value) in [
+                ("alias.889", Value::Text("Movie Toggle".into())),
+                ("repeat.889", Value::Int(2)),
+            ] {
+                self.change(Change::Set {
+                    id: id.into(),
+                    value,
+                })?;
+            }
+        }
+        // Run only MFC socket notifications (afxpriv.h) in the hidden test
+        // frame. Record the queued IDs without running player commands.
+        let mut traces = Vec::new();
+        for attempt in 0..2 {
+            if attempt > 0 {
+                Self::reconnect_winlirc()?;
+            }
+            let mut commands = Vec::new();
+            let mut connected = false;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                match Self::winlirc_status() {
+                    WinLircStatus::Connected => connected = true,
+                    WinLircStatus::Off | WinLircStatus::Disconnected => break,
+                    WinLircStatus::Connecting => {}
+                }
+                let mut msg = MSG::default();
+                // SAFETY: PeekMessage initializes msg before dispatch on this STA.
+                unsafe {
+                    if PeekMessageW(&mut msg, ptr::null_mut(), 0x0373, 0x0374, PM_REMOVE) != 0 {
+                        DispatchMessageW(&msg);
+                    } else {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                while let command @ 1.. = self.next() {
+                    commands.push(command);
+                }
+            }
+            if !connected || Self::winlirc_status() != WinLircStatus::Disconnected {
+                return Err("WinLIRC connection did not complete".into());
+            }
+            traces.push(commands);
+        }
+        std::fs::write(path, serde_json::json!(traces).to_string()).map_err(|e| e.to_string())
+    }
     fn shortcut_report(&self, path: &std::path::Path) -> Result<(), String> {
         let resolve = || {
             // SAFETY: report_only runs on the native app thread with a live frame.

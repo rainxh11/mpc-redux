@@ -1067,6 +1067,15 @@ impl Settings {
                 groups.push((group_name, vec![element]));
             }
         }
+        if page == Page::Hotkeys
+            && let Some(connection) = self.winlirc_connection(t, cx)
+        {
+            if let Some((_, controls)) = groups.iter_mut().find(|(name, _)| *name == "WinLIRC") {
+                controls.push(connection.into_any_element());
+            } else {
+                groups.insert(0, ("WinLIRC", vec![connection.into_any_element()]));
+            }
+        }
         // The native catalog enumerates all per-format rows before the global
         // association commands. Keep those commands ahead of the long list.
         if let Some(global) = groups.iter().position(|(name, _)| *name == "Formats")

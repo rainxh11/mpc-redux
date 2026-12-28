@@ -599,6 +599,14 @@ Requesting VobSub just as the selected video finished reproduced the 20-second t
 
 The new completion case passed eight consecutive runs after recovery was added. After making cancellation cooperative, all 13 torrent tests passed together. Both the playback and completion cases passed the linked native checks for packed VobSub, palette loading and matching local and cached SRT pixels with and without styling. Both exercised byte seeks and video reselection. The fixture uses an explicit seed with trackers, DHT and local discovery disabled.
 
+### WinLIRC command delivery and connection status
+
+The original MPC-BE Hotkeys page showed connection state and retried disconnected servers once per second. GPUI now does this while the WinLIRC controls are visible. Manual reconnect is available by mouse or keyboard. A simulated asynchronous refusal exposed a case where immediate retries masked the failure with Connecting. Automatic retries now preserve the sampled status until the next poll.
+
+The old overlay already handled disable and re-enable. It failed nine of eleven isolated client checks, including immediate socket errors and split or combined TCP records. The updated client buffers a line across reads, rejects NUL and oversized records, clears partial lines at disconnect and leaves alias, repeat and command lookup to MPC-BE. All eleven groups passed. Five consecutive linked loopback tests exercised 20 real connections across ten hidden player sessions, checking command order, explicit reconnect, alias normalization, repeat intervals and profile persistence.
+
+The 162 workspace tests, 169 native-feature tests, live updater check, 6,144 accelerator comparisons and all eight evaluation areas passed. The UI tests used GPUI's simulated clock and window. The socket test used the actual native client and queue but did not execute playback actions. Only the primary monitor was present.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

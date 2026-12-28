@@ -5,8 +5,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 from smoke import ROOT, verify_bindings, verify_settings
 
@@ -15,7 +18,7 @@ PROFILE = ("; MPC-BE\n[Settings]\nKeepHistory=0\nTrayIcon=0\nUseGlobalMedia=0\n"
            "UpdaterAutoCheck=0\n[WebServer]\nEnableWebServer=0\n")
 
 
-def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None, video=None, audio=None, export=False, dialogs=False):
+def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None, video=None, audio=None, export=False, dialogs=False, winlirc=None):
     folder = exe.parent
     settings, bindings = folder / "settings.tsv", folder / "bindings.tsv"
     for path in (settings, bindings):
@@ -25,6 +28,14 @@ def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts
     env = dict(os.environ, LOCALAPPDATA=str(folder), APPDATA=str(folder),
                TEMP=str(folder), TMP=str(folder), MPC_REDUX_REPORT_ONLY="1",
                MPC_REDUX_SETTINGS_REPORT=str(settings), MPC_REDUX_BINDINGS_REPORT=str(bindings))
+    if winlirc:
+        path = folder / "winlirc.json"
+        path.unlink(missing_ok=True)
+        env["MPC_REDUX_WINLIRC_REPORT"] = str(path)
+        if winlirc == "edit":
+            env["MPC_REDUX_EDIT_WINLIRC"] = "1"
+        else:
+            env.pop("MPC_REDUX_EDIT_WINLIRC", None)
     if dialogs:
         path = folder / "dialogs.json"
         path.unlink(missing_ok=True)
@@ -464,6 +475,41 @@ def volume_settings(exe):
     print("Verified linked wheel, rapid steps, menu commands, mute and limits across five volume profiles")
 
 
+def winlirc_settings(exe):
+    # The client is the player's real CAsyncSocket. Listen only on loopback
+    # and close after each burst so the report can exercise Reconnect.
+    def serve(listener):
+        for attempt in range(2):
+            client, _ = listener.accept()
+            with client:
+                client.settimeout(6)
+                if attempt == 0:
+                    client.sendall(b"0000 00 Movie_To")
+                    time.sleep(0.05)
+                    client.sendall(b"ggle remote\r\n0000 01 Movie_Toggle remote\n"
+                                   b"0000 02 MOVIE_TOGGLE remote\n0000 00 909 remote\n"
+                                   b"0000 00 Movie_To")
+                else:
+                    client.sendall(b"ggle remote\n0000 00 909 remote\n"
+                                   b"0000 00 Movie_Toggle remote\n")
+                client.shutdown(socket.SHUT_WR)
+                assert client.recv(1) == b"", "Expected the WinLIRC client to close"
+
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as worker:
+        listener.settimeout(8)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        address = f"127.0.0.1:{listener.getsockname()[1]}"
+        for mode in ("edit", "restart"):
+            custom = f"[Settings]\nUseWinLirc=1\nWinLircAddr={address}\n" if mode == "edit" else None
+            server = worker.submit(serve, listener)
+            report(exe, custom, winlirc=mode)
+            server.result(timeout=12)
+            actual = json.loads((exe.parent / "winlirc.json").read_text(encoding="utf-8"))
+            assert actual == [[889, 889, 909], [909, 889]], (mode, actual)
+    print("Verified live WinLIRC events, reconnect, aliases and repeat intervals across restart")
+
+
 def main():
     player = ROOT / "target/player/MPC-REDUX.exe"
     if b"MPC_REDUX_REPORT_ONLY" not in player.read_bytes():
@@ -479,6 +525,7 @@ def main():
         audio_settings(exe)
         export_settings(exe)
         shortcut_edits(exe)
+        winlirc_settings(exe)
         subtitle_search(exe)
         settings, bindings = report(exe, dialogs=True)
         dialogs = json.loads((exe.parent / "dialogs.json").read_text(encoding="utf-8"))

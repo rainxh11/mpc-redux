@@ -93,6 +93,12 @@ During capture, Escape cancels and Delete or Backspace clears the binding. To us
 
 See [settings storage and TOML migration](config-toml.md) for the application-directory profile options and migration considerations.
 
+### Use a WinLIRC remote
+
+Open **Settings → Hotkeys → WinLIRC**, enter the server address and port (for example `127.0.0.1:8765`) and enable WinLIRC. Check **Connection** for the current state. While this page is visible, the player retries a disconnected server once a second. Choose **Reconnect** to restart the connection manually.
+
+Assign the remote button name to a command, or send the numeric MPC-BE command ID. Spaces in names become underscores. A repeat interval of 0 acts only on the initial press. An interval of 2 acts on the initial press and every second repeat.
+
 ### Open files from Explorer
 
 In **Settings → Player → Formats**, choose **Open settings as administrator** if prompted. Enable **Show in Open with** for the formats you want. BitTorrent, ZIP and RAR each have a separate switch and are excluded from bulk media registration. Choose **Open Windows default app settings** to make MPC-REDUX the default for a file type.
@@ -171,6 +177,7 @@ python scripts/check-taskbar.py --renderer evr-cp
 python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-audio-processing.ps1
 ./scripts/check-audio-tracks.ps1
+./scripts/check-winlirc.ps1
 ./scripts/check-audio-load.ps1
 ./scripts/check-audio-switcher.ps1
 ./scripts/check-compact-audio.ps1

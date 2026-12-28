@@ -22,6 +22,7 @@ mod pickers;
 mod preview;
 mod scrollbar;
 mod search;
+mod winlirc;
 use groups::{group_heading, group_panel};
 
 const PAGES: [Page; 12] = [
@@ -201,6 +202,7 @@ pub(super) struct Settings {
     store: Entity<Store>,
     page: Page,
     input_group: &'static str,
+    winlirc: Option<winlirc::Monitor>,
     selected_commands: Option<std::collections::HashSet<String>>,
     section: Option<String>,
     menu: bool,
@@ -286,6 +288,7 @@ impl Settings {
         let query = cx.new(Input::new);
         let value = cx.new(Input::new);
         cx.observe_in(&store, window, |this, store, window, cx| {
+            this.refresh_winlirc(false, cx);
             let data = store.read(cx).snapshot();
             if this
                 .subtitle_sample
@@ -377,6 +380,7 @@ impl Settings {
             store,
             page,
             input_group: "Keyboard",
+            winlirc: None,
             selected_commands: None,
             section: None,
             menu: false,
@@ -703,6 +707,7 @@ impl Render for Settings {
         let content_width = width - if compact { px(50.) } else { px(218.) };
         let single = content_width < px(2. * (105. + longest) + 10.);
         let searching = self.searching(cx);
+        self.watch_winlirc(window, cx);
         let store = self.store.read(cx);
         let t = store.theme();
         let a = store.appearance();

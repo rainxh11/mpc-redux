@@ -587,6 +587,19 @@ impl Preferences {
 
 type Handler = dyn FnMut(Change, &mut App) -> Result<(), String>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WinLircStatus {
+    Off,
+    Disconnected,
+    Connecting,
+    Connected,
+}
+
+struct WinLirc {
+    status: Box<dyn Fn() -> WinLircStatus>,
+    reconnect: Box<dyn Fn() -> Result<(), String>>,
+}
+
 #[derive(Clone, Copy)]
 struct DialogAction {
     handles: fn(&str) -> bool,
@@ -602,6 +615,7 @@ pub struct Store {
     track_revision: u64,
     handler: Box<Handler>,
     dialog_action: Option<DialogAction>,
+    winlirc: Option<WinLirc>,
     reload: Option<Box<dyn Fn() -> Snapshot>>,
     subtitle_sample: Option<Box<dyn Fn() -> Option<std::sync::Arc<gpui::RenderImage>>>>,
     logo_preview: Option<fn(&str) -> Option<std::sync::Arc<gpui::RenderImage>>>,
@@ -645,6 +659,7 @@ impl Store {
             track_revision: 0,
             handler: Box::new(handler),
             dialog_action: None,
+            winlirc: None,
             reload: None,
             subtitle_sample: None,
             logo_preview: None,
@@ -681,6 +696,20 @@ impl Store {
 
     pub fn with_reload(mut self, read: impl Fn() -> Snapshot + 'static) -> Self {
         self.reload = Some(Box::new(read));
+        self
+    }
+
+    /// Both callbacks run on the UI thread. Read the current client state
+    /// without blocking, and start a reconnect using the saved address.
+    pub fn with_winlirc(
+        mut self,
+        status: impl Fn() -> WinLircStatus + 'static,
+        reconnect: impl Fn() -> Result<(), String> + 'static,
+    ) -> Self {
+        self.winlirc = Some(WinLirc {
+            status: Box::new(status),
+            reconnect: Box::new(reconnect),
+        });
         self
     }
 

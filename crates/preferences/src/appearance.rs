@@ -1997,6 +1997,193 @@ fn reusable_input_accepts_unicode_paste_and_tracks_grapheme_deletion() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn winlirc_polls_only_the_visible_connection_and_keeps_alias_search() {
+    use std::{cell::Cell, rc::Rc};
+    let status = Rc::new(Cell::new(WinLircStatus::Off));
+    let reads = Rc::new(Cell::new(0));
+    let attempts = Rc::new(Cell::new(0));
+    let mut alias = option(
+        Page::Hotkeys,
+        "WinLIRC",
+        "Toggle",
+        Value::Text("PLAY".into()),
+    );
+    alias.id = "alias.889".into();
+    let data = Snapshot {
+        options: vec![
+            option(
+                Page::Hotkeys,
+                "WinLIRC",
+                "Server address",
+                Value::Text("localhost:8765".into()),
+            ),
+            alias,
+        ],
+        ..Snapshot::default()
+    };
+    let (_dir, _, mut cx) = show_store(|path| {
+        let source = status.clone();
+        let count = reads.clone();
+        let retries = attempts.clone();
+        Store::new(path, data, |_, _| panic!("Unexpected edit"))
+            .with_reload(|| panic!("Polling must not reload the settings catalog"))
+            .with_winlirc(
+                move || {
+                    count.set(count.get() + 1);
+                    source.get()
+                },
+                move || {
+                    retries.set(retries.get() + 1);
+                    Err("Retry failed".into())
+                },
+            )
+    });
+    let tick = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    };
+    click(&mut cx, "Hotkeys");
+    tick(&mut cx);
+    assert_eq!(reads.get(), 0);
+    click(&mut cx, "WinLIRC");
+    assert!(cx.debug_bounds("WinLIRC · Off").is_some());
+    click(&mut cx, "Reconnect to WinLIRC");
+    tick(&mut cx);
+    for (next, label) in [
+        (WinLircStatus::Connecting, "WinLIRC · Connecting"),
+        (WinLircStatus::Connected, "WinLIRC · Connected"),
+    ] {
+        status.set(next);
+        let before = reads.get();
+        tick(&mut cx);
+        assert!(reads.get() > before);
+        draw(&mut cx);
+        assert!(cx.debug_bounds(label).is_some());
+        if next == WinLircStatus::Connecting {
+            click(&mut cx, "Reconnect to WinLIRC");
+        }
+    }
+    assert_eq!(attempts.get(), 0);
+    status.set(WinLircStatus::Disconnected);
+    cx.executor().advance_clock(Duration::from_millis(999));
+    cx.run_until_parked();
+    assert_eq!(attempts.get(), 0);
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(attempts.get(), 1);
+    tick(&mut cx);
+    draw(&mut cx);
+    assert_eq!(attempts.get(), 2);
+    assert!(cx.debug_bounds("WinLIRC · Disconnected").is_some());
+    assert!(cx.debug_bounds("Retry failed").is_none());
+    cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    tick(&mut cx);
+    assert_eq!(attempts.get(), 2);
+    cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    click(&mut cx, "Search hotkeys");
+    cx.simulate_keystrokes("p l a y");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("Toggle · PLAY").is_some());
+    assert!(cx.debug_bounds("Reconnect to WinLIRC").is_none());
+    let before = reads.get();
+    tick(&mut cx);
+    assert_eq!(reads.get(), before);
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("WinLIRC · Disconnected").is_some());
+    search_all(&mut cx, "winlirc play");
+    assert!(cx.debug_bounds("Toggle · PLAY").is_some());
+    assert!(cx.debug_bounds("Reconnect to WinLIRC").is_none());
+    cx.simulate_keystrokes("escape");
+    click(&mut cx, "Keyboard");
+    let before = reads.get();
+    tick(&mut cx);
+    assert_eq!(reads.get(), before);
+    assert_eq!(attempts.get(), 2);
+    click(&mut cx, "WinLIRC");
+    tick(&mut cx);
+    assert_eq!(attempts.get(), 3);
+    cx.update(|window, _| window.remove_window());
+    tick(&mut cx);
+    assert_eq!(attempts.get(), 3);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn winlirc_async_refusal_stays_visible_across_automatic_retries() {
+    use std::{cell::Cell, rc::Rc};
+    let status = Rc::new(Cell::new(WinLircStatus::Disconnected));
+    let (_dir, _, mut cx) = show_store(|path| {
+        let source = status.clone();
+        let client = status.clone();
+        Store::new(path, Snapshot::default(), |_, _| panic!("Unexpected edit")).with_winlirc(
+            move || source.get(),
+            move || {
+                client.set(WinLircStatus::Connecting);
+                Ok(())
+            },
+        )
+    });
+    click(&mut cx, "Hotkeys");
+    click(&mut cx, "WinLIRC");
+    click(&mut cx, "Reconnect to WinLIRC");
+    assert!(cx.debug_bounds("WinLIRC · Connecting").is_some());
+    for _ in 0..2 {
+        // A closed local port refuses the socket just after Connect returns.
+        cx.executor().advance_clock(Duration::from_millis(1));
+        status.set(WinLircStatus::Disconnected);
+        cx.executor().advance_clock(Duration::from_millis(999));
+        cx.run_until_parked();
+        draw(&mut cx);
+        assert_eq!(status.get(), WinLircStatus::Connecting);
+        assert!(cx.debug_bounds("WinLIRC · Disconnected").is_some());
+    }
+    status.set(WinLircStatus::Connected);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    draw(&mut cx);
+    assert!(cx.debug_bounds("WinLIRC · Connected").is_some());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn winlirc_reconnect_reports_errors_and_accepts_keyboard_retry() {
+    use std::{cell::Cell, rc::Rc};
+    let attempts = Rc::new(Cell::new(0));
+    let status = Rc::new(Cell::new(WinLircStatus::Disconnected));
+    let (_dir, _, mut cx) = show_store(|path| {
+        let source = status.clone();
+        let count = attempts.clone();
+        Store::new(path, Snapshot::default(), |_, _| panic!("Unexpected edit")).with_winlirc(
+            move || source.get(),
+            move || {
+                count.set(count.get() + 1);
+                if count.get() == 1 {
+                    return Err("Server unavailable".into());
+                }
+                status.set(WinLircStatus::Connecting);
+                Ok(())
+            },
+        )
+    });
+    click(&mut cx, "Hotkeys");
+    click(&mut cx, "WinLIRC");
+    click(&mut cx, "Reconnect to WinLIRC");
+    assert_eq!(attempts.get(), 1);
+    assert!(cx.debug_bounds("Server unavailable").is_some());
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    draw(&mut cx);
+    assert_eq!(attempts.get(), 2);
+    assert!(cx.debug_bounds("Server unavailable").is_none());
+    assert!(cx.debug_bounds("WinLIRC · Connecting").is_some());
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn hotkeys_media_and_winlirc_bindings_use_separate_controls() {
     let mut data = Snapshot {
         media_keys: vec!["Unbound".into(), "Play".into(), "Pause".into()],
