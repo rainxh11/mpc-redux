@@ -267,6 +267,14 @@ GPUI runs headless on a noninteractive Windows station. A linked launch there pr
 
 One evaluation run timed out in the private multi-file subtitle fixture. It passed 12 consecutive isolated repeats and the final workspace and evaluation runs. No timeout was extended. Formatting, 113 workspace tests, 39 overlapping native-feature tests, native compilation and all eight evaluation areas passed.
 
+### DVD audio and subtitle selection
+
+The original bridge returned no subtitle tracks outside file playback and only queried the audio switcher. With a temporary PAL DVD containing two languages, Windows UI Automation found only Off and the file and settings actions in the subtitle chooser. The bridge now uses the native DVD Navigator for counts, language and stream attributes, current selection, stream changes and subtitle visibility. The GPUI audio and subtitle lists expose the active choice as a selected radio button.
+
+On the secondary display, `scripts/check-dvd.py` compared the linked player (SHA-256 prefix `454903e04ad7`) with stock MPC-BE 1.9.3 (`87c41800afa6`). It built a 100-second disc with repeated subpicture packets so a language switch would receive a fresh cue. The stock player's next-subtitle command produced three distinct 2560 × 1440 frames and restored the first on the fourth command. Clicking English, French, Off and English again in GPUI matched all four decoded RGB buffers. Reopening the audio chooser verified stereo English, mono French and stereo English again. Both audio streams were silent, so this checks navigator selection and metadata only. Physical drives, authored menus and playback restrictions were outside this fixture.
+
+Opening the disc folder directly also passed. S switched to French, W hid it and W restored it. Those three fullscreen frames matched the corresponding stock frames, giving seven matches in total. The regular file picker check passed custom SRT selection, cancellation, visibility changes, mixed file lists and LRC rendering on the secondary display. Formatting, native compilation, 113 workspace tests, 39 overlapping native-feature tests and all eight evaluation areas passed.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

@@ -335,19 +335,97 @@ struct CanopyBridge {
         REFERENCE_TIME rt = 0; CComBSTR n; if (FAILED(f->m_pCB->ChapGet(index, &rt, &n))) return 0;
         *ms = rt / 10000; return copy(CString(n), name, cap);
     }
-    static int audio_count() { auto f = frame(); if (!loaded(f)) return 0; CComQIPtr<IAMStreamSelect> ss = f->m_pSwitcherFilter.p; DWORD n = 0; return ss && SUCCEEDED(ss->Count(&n)) ? static_cast<int>(n) : 0; }
+    // A DVD title exposes its own stream numbers. The audio switcher and the
+    // file subtitle provider do not enumerate the navigator's streams.
+    static int dvd_count(CMainFrame* f, bool audio, int* selected = nullptr) {
+        ULONG count = 0, current = 0;
+        BOOL disabled = FALSE;
+        if (!f->m_pDVDI) return 0;
+        const HRESULT hr = audio ? f->m_pDVDI->GetCurrentAudio(&count, &current)
+                                 : f->m_pDVDI->GetCurrentSubpicture(&count, &current, &disabled);
+        if (FAILED(hr)) return 0;
+        if (selected) *selected = !disabled && current < count ? static_cast<int>(current) : -1;
+        return static_cast<int>(count);
+    }
+    static int dvd_track(CMainFrame* f, bool audio, int i, wchar_t* name, size_t cap, int32_t* selected) {
+        int current = -1;
+        if (i < 0 || i >= dvd_count(f, audio, &current)) return 0;
+        if (selected) *selected = i == current;
+        LCID language = 0;
+        const HRESULT hr = audio ? f->m_pDVDI->GetAudioLanguage(i, &language)
+                                 : f->m_pDVDI->GetSubpictureLanguage(i, &language);
+        // Keep unnamed streams in the list so indices stay aligned.
+        wchar_t english[256] = {};
+        CString label;
+        if (SUCCEEDED(hr) && language && GetLocaleInfoW(language, LOCALE_SENGLANGUAGE, english, 256)) {
+            label = english;
+        } else {
+            label.Format(L"Track %d", i + 1);
+        }
+        DVD_AudioAttributes a = {};
+        DVD_SubpictureAttributes sub = {};
+        if (audio && SUCCEEDED(f->m_pDVDI->GetAudioAttributes(i, &a))) {
+            switch (a.LanguageExtension) {
+                case DVD_AUD_EXT_Captions: label += L" (Captions)"; break;
+                case DVD_AUD_EXT_VisuallyImpaired: label += L" (Visually impaired)"; break;
+                case DVD_AUD_EXT_DirectorComments1: label += L" (Director comments 1)"; break;
+                case DVD_AUD_EXT_DirectorComments2: label += L" (Director comments 2)"; break;
+            }
+            label.AppendFormat(L" · %s · %lu Hz · %u ch", f->GetDVDAudioFormatName(a),
+                               a.dwFrequency, static_cast<unsigned>(a.bNumberOfChannels));
+        } else if (!audio && SUCCEEDED(f->m_pDVDI->GetSubpictureAttributes(i, &sub))) {
+            switch (sub.LanguageExtension) {
+                case DVD_SP_EXT_Caption_Big: label += L" (Large)"; break;
+                case DVD_SP_EXT_Caption_Children: label += L" (Children)"; break;
+                case DVD_SP_EXT_CC_Normal: label += L" (CC)"; break;
+                case DVD_SP_EXT_CC_Big: label += L" (CC, large)"; break;
+                case DVD_SP_EXT_CC_Children: label += L" (CC, children)"; break;
+                case DVD_SP_EXT_Forced: label += L" (Forced)"; break;
+                case DVD_SP_EXT_DirectorComments_Normal: label += L" (Director comments)"; break;
+                case DVD_SP_EXT_DirectorComments_Big: label += L" (Director comments, large)"; break;
+                case DVD_SP_EXT_DirectorComments_Children: label += L" (Director comments, children)"; break;
+            }
+        }
+        return copy(label, name, cap);
+    }
+    static int audio_count() {
+        auto f = frame();
+        if (!loaded(f)) return 0;
+        if (f->GetPlaybackMode() == PM_DVD) return dvd_count(f, true);
+        CComQIPtr<IAMStreamSelect> ss = f->m_pSwitcherFilter.p;
+        DWORD n = 0;
+        return ss && SUCCEEDED(ss->Count(&n)) ? static_cast<int>(n) : 0;
+    }
     static int audio(int i, wchar_t* name, size_t cap, int32_t* selected) {
-        auto f = frame(); if (!loaded(f) || i < 0 || i >= audio_count()) return 0;
+        auto f = frame(); if (!loaded(f) || i < 0) return 0;
+        if (f->GetPlaybackMode() == PM_DVD) return dvd_track(f, true, i, name, cap, selected);
+        if (i >= audio_count()) return 0;
         CComQIPtr<IAMStreamSelect> ss = f->m_pSwitcherFilter.p; WCHAR* n = nullptr; DWORD flags = 0;
         HRESULT hr = ss->Info(i, nullptr, &flags, nullptr, nullptr, &n, nullptr, nullptr);
         if (FAILED(hr)) { CoTaskMemFree(n); return 0; }
         int ok = copy(CString(n ? n : L""), name, cap); CoTaskMemFree(n);
         if (selected) *selected = !!(flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE)); return ok;
     }
-    static int select_audio(int i) { auto f = frame(); if (!loaded(f) || i < 0 || i >= audio_count()) return 0; f->SetAudioTrackIdx(i); return 1; }
-    static int sub_count() { auto f = frame(); return f ? static_cast<int>(subtitles(f).size()) : 0; }
+    static int select_audio(int i) {
+        auto f = frame(); if (!loaded(f) || i < 0 || i >= audio_count()) return 0;
+        if (f->GetPlaybackMode() == PM_DVD) {
+            return f->m_pDVDC && SUCCEEDED(f->m_pDVDC->SelectAudioStream(i, DVD_CMD_FLAG_Block, nullptr));
+        }
+        f->SetAudioTrackIdx(i);
+        return 1;
+    }
+    static int sub_count() {
+        auto f = frame(); if (!loaded(f)) return 0;
+        if (f->GetPlaybackMode() == PM_DVD) return dvd_count(f, false);
+        return static_cast<int>(subtitles(f).size());
+    }
     static int sub(int i, wchar_t* name, size_t cap, int32_t* selected, int32_t* external) {
-        auto f = frame(); if (!f || i < 0) return 0; auto tracks = subtitles(f); if (static_cast<size_t>(i) >= tracks.size()) return 0;
+        auto f = frame(); if (!loaded(f) || i < 0) return 0;
+        if (f->GetPlaybackMode() == PM_DVD) {
+            if (external) *external = 0;
+            return dvd_track(f, false, i, name, cap, selected);
+        }
+        auto tracks = subtitles(f); if (static_cast<size_t>(i) >= tracks.size()) return 0;
         if (selected) {
             if (f->m_pDVS) {
                 bool hidden = false; int lang = 0, langs = 0;
@@ -373,9 +451,21 @@ struct CanopyBridge {
         }
         if (external) *external = tracks[i].external; return copy(tracks[i].name, name, cap);
     }
-    static int select_sub(int i) { auto f = frame(); if (!loaded(f) || i < 0 || i >= sub_count()) return 0; if (f->m_pDVS) f->m_pDVS->put_HideSubtitles(false); f->SetSubtitleTrackIdx(i); return 1; }
+    static int select_sub(int i) {
+        auto f = frame(); if (!loaded(f) || i < 0 || i >= sub_count()) return 0;
+        if (f->GetPlaybackMode() == PM_DVD) {
+            return f->m_pDVDC && SUCCEEDED(f->m_pDVDC->SelectSubpictureStream(i, DVD_CMD_FLAG_Block, nullptr))
+                && SUCCEEDED(f->m_pDVDC->SetSubpictureState(TRUE, DVD_CMD_FLAG_Block, nullptr));
+        }
+        if (f->m_pDVS) f->m_pDVS->put_HideSubtitles(false);
+        f->SetSubtitleTrackIdx(i);
+        return 1;
+    }
     static int sub_off() {
         auto f = frame(); if (!loaded(f)) return 0;
+        if (f->GetPlaybackMode() == PM_DVD) {
+            return f->m_pDVDC && SUCCEEDED(f->m_pDVDC->SetSubpictureState(FALSE, DVD_CMD_FLAG_Block, nullptr));
+        }
         if (f->m_pDVS) return SUCCEEDED(f->m_pDVS->put_HideSubtitles(true));
         if (AfxGetAppSettings().fEnableSubtitles) f->ToggleSubtitleOnOff(false);
         return 1;

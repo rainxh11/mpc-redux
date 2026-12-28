@@ -184,7 +184,7 @@ impl Player {
     fn panel(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
         let mut rows: Vec<(&str, String, String, Command)> = vec![];
         let captions = self.panel == Panel::Captions;
-        let chooser = captions || self.panel == Panel::Files;
+        let chooser = captions || matches!(self.panel, Panel::Audio | Panel::Files);
         let archive = media::is_archive(&self.source);
         let mut headings = Vec::new();
         let mut selected_row = None;
@@ -667,6 +667,9 @@ impl Player {
             }
             Panel::Audio => {
                 for tr in self.tracks.iter().filter(|tr| tr.kind == TrackKind::Audio) {
+                    if tr.selected {
+                        selected_row = Some(rows.len());
+                    }
                     rows.push((
                         if tr.selected { "check" } else { "volume" },
                         tr.label.clone(),
@@ -688,6 +691,8 @@ impl Player {
         let mut content = div()
             .id(if captions {
                 "caption-choices"
+            } else if self.panel == Panel::Audio {
+                "audio-choices"
             } else if chooser {
                 "video-choices"
             } else {
@@ -759,6 +764,9 @@ impl Player {
                         };
                         let row = row
                             .role(Role::Button)
+                            .when(matches!(cmd, Command::Track(_, _)), |row| {
+                                row.role(Role::RadioButton).aria_toggled(current.into())
+                            })
                             .aria_label(if info.is_empty() {
                                 full.clone()
                             } else {

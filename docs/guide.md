@@ -23,6 +23,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Ctrl+7 opens the playlist. Select several local videos in the file picker, drop them together, or pass them on the command line. Use **Add files** to extend the current playlist. For archives and torrents this shortcut opens the video chooser.
 - Ctrl+8 opens **Capture**. Opening a device and recording are separate actions. Ctrl+9 opens the **Shader editor**. Choose a DX9 or DX11 source, use Ctrl+Enter to compile and preview, and Ctrl+S to save. Closing the editor restores the configured shader chain.
 - Right-click for the player menu. Alt+S opens the subtitle chooser, Alt+A opens audio tracks, and Ctrl+L opens the Windows subtitle file picker. The chooser lists files beside the video and in the active torrent, including timed LRC captions. Selecting a file again reuses its track. When opening multiple local videos together, explicitly selected subtitles apply to the first video.
+- For a DVD-Video folder, open `VIDEO_TS\VIDEO_TS.IFO`. During title playback, Alt+S lists the disc’s subtitle languages and Alt+A lists its audio streams. Choosing a subtitle enables it. **Off** disables DVD subtitles without changing your file playback preference. A disc can restrict changes during menus or specific scenes.
 - O opens **Settings**. Press Ctrl+F or click **Search all settings** in the title bar. Type part of a name, such as `zero hour`, to find **Show zero hours** in Advanced. Edit results directly. Escape clears the global search and returns to your page.
 - Use **All sections** to narrow a page to one group, or search within that page. Click anywhere on a switch row to toggle it. Changes apply immediately. Filters and renderer changes may take effect when media is reopened.
 - **Appearance → Control background** offers **Windowed only** (default), **Always**, and **Never**. This controls the gradients behind the title and playback controls independently of auto-hide.
@@ -111,6 +112,8 @@ python -B scripts/check-click-latency.py
 ```
 
 The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes every built-in extension under a temporary registry key, leaving Windows file associations unchanged. Set `$env:MPC_TEST_SECONDARY='1'` before running `smoke.py` to launch and verify the test windows on the secondary monitor.
+
+Run `python -B scripts/check-dvd.py --reference .cache/baseline.exe` with an unmodified MPC-BE 1.9.3 build, a secondary display, Windows FFmpeg and WSL Ubuntu with the `dvdauthor` package. The check authors a temporary PAL DVD with two silent AC3 streams and two distinct subtitle bitmaps. It compares fullscreen frames with MPC-BE, then checks the selected audio streams using Windows UI Automation. No optical drive is needed.
 
 The click check times synchronous mouse-down handling and independently reads playback state through MPC-BE’s localhost status page before releasing the button. Use `--sample PATH` for a local video or `--baseline --player PATH` to measure an older build that waits for release.
 
