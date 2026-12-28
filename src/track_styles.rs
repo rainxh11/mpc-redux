@@ -1545,6 +1545,15 @@ impl Render for Editor {
             );
         column()
             .id("track-styles")
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, w, cx| {
+                    if this.picker.is_some() && this.invalid.is_empty() {
+                        cx.stop_propagation();
+                        this.dismiss(w, cx);
+                    }
+                }),
+            )
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
             .size_full()

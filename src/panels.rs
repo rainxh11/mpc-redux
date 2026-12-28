@@ -2311,7 +2311,10 @@ impl Render for Player {
                 .on_mouse_up(
                     button,
                     cx.listener(move |p, e: &MouseUpEvent, w, cx| {
-                        if p.panel == Panel::None {
+                        if let Some(command) = menu_keys::mouse_back(action, p.menu_keys.parent()) {
+                            cx.stop_propagation();
+                            p.dispatch(command, w, cx);
+                        } else if p.panel == Panel::None {
                             p.mouse_command(action, e.modifiers, w, cx)
                         }
                     }),

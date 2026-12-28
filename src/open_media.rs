@@ -1291,6 +1291,15 @@ impl Render for OpenMedia {
                 "open-media"
             })
             .track_focus(&self.focus)
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, w, cx| {
+                    if this.recent.is_some() {
+                        cx.stop_propagation();
+                        this.back(w, cx);
+                    }
+                }),
+            )
             .capture_key_down(cx.listener(Self::key))
             .on_drop(cx.listener(|this, files: &ExternalPaths, w, cx| {
                 this.receive(SOURCE, &files.0, w, cx)

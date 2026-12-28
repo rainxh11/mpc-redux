@@ -963,6 +963,15 @@ impl Render for Navigation {
             );
         column()
             .id("navigation")
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, w, cx| {
+                    if !matches!(this.view, View::Channels) {
+                        cx.stop_propagation();
+                        this.back(w, cx);
+                    }
+                }),
+            )
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)

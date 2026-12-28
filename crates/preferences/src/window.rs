@@ -521,6 +521,24 @@ impl Settings {
         cx.notify();
     }
 
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.mode != Mode::Browse || self.menu || self.error.is_some() {
+            self.cancel(window, cx);
+        } else if !self.global.read(cx).content.is_empty() {
+            self.clear_global(window, cx);
+        } else if !self.query.read(cx).content.is_empty() {
+            self.query.update(cx, |q, cx| q.reset(String::new(), cx));
+        } else if self.selected_commands.take().is_some() {
+            cx.notify();
+        } else if self.section.take().is_some() {
+            self.scroll = ScrollHandle::new();
+            cx.notify();
+        } else {
+            return false;
+        }
+        true
+    }
+
     fn start_capture(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         window.focus(&self.focus, cx);
@@ -614,18 +632,7 @@ impl Settings {
         }
         match key {
             "escape" => {
-                if self.mode != Mode::Browse || self.menu || self.error.is_some() {
-                    self.cancel(window, cx);
-                } else if !self.global.read(cx).content.is_empty() {
-                    self.clear_global(window, cx);
-                } else if !self.query.read(cx).content.is_empty() {
-                    self.query.update(cx, |q, cx| q.reset(String::new(), cx));
-                } else if self.selected_commands.take().is_some() {
-                    cx.notify();
-                } else if self.section.take().is_some() {
-                    self.scroll = ScrollHandle::new();
-                    cx.notify();
-                } else {
+                if !self.back(window, cx) {
                     window.remove_window();
                 }
             }
@@ -920,6 +927,14 @@ impl Render for Settings {
         }
         column()
             .id("settings")
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, w, cx| {
+                    if this.back(w, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .track_focus(&self.focus)
             .key_context("Settings")
             .capture_key_down(cx.listener(Self::keys))

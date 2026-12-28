@@ -185,6 +185,11 @@ impl MenuKeys {
     }
 }
 
+// Match the fixed Back control; the root player keeps its configured mouse binding.
+pub(super) fn mouse_back(action: i32, parent: Option<Panel>) -> Option<Command> {
+    (action == 5).then_some(parent).flatten().map(Command::Show)
+}
+
 fn navigation(key: &str, mods: Modifiers) -> Option<&str> {
     match key {
         "tab" if mods == Modifiers::shift() => Some("up"),
@@ -239,6 +244,15 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn side_button_uses_only_the_current_parent() {
+        assert!(matches!(mouse_back(5, Some(Panel::Tools)), Some(Command::Show(Panel::Tools))));
+        assert!(matches!(mouse_back(5, Some(Panel::Short)), Some(Command::Show(Panel::Short))));
+        assert!(mouse_back(5, None).is_none());
+        assert!(mouse_back(6, Some(Panel::Tools)).is_none());
+        assert!(mouse_back(3, Some(Panel::Tools)).is_none());
+    }
 
     fn items(menu: &mut MenuKeys, ids: &[usize]) {
         for (i, id) in ids.iter().enumerate() {

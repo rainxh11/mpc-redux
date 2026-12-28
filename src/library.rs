@@ -1156,6 +1156,15 @@ impl Render for Library {
         let t = self.store.read(cx).theme();
         column()
             .id("playback-library")
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, w, cx| {
+                    if this.tab == Tab::Add && this.back.is_some() {
+                        cx.stop_propagation();
+                        this.cancel(w, cx);
+                    }
+                }),
+            )
             .size_full()
             .overflow_hidden()
             .bg(rgb(t.panel))

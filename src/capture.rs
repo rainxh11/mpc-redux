@@ -594,6 +594,15 @@ impl Render for Capture {
         let t = self.store.read(cx).theme();
         div()
             .id("capture-dialog")
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, w, cx| {
+                    if this.editor.is_some() {
+                        cx.stop_propagation();
+                        this.back(w, cx);
+                    }
+                }),
+            )
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
             .flex()

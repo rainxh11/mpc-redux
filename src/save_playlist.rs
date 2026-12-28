@@ -419,6 +419,15 @@ impl Render for Export {
             );
         column()
             .id("save-playlist")
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, w, cx| {
+                    if this.pending.is_some() {
+                        cx.stop_propagation();
+                        this.cancel(w, cx);
+                    }
+                }),
+            )
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
             .size_full()
