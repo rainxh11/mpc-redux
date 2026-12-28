@@ -291,6 +291,12 @@ The legacy WM_DROPFILES check passed, but two attempts through GPUI’s register
 
 The test-only native overlay sends Ctrl+V to the player thread and exposes an isolated noninteractive clipboard only while the player consumes the paste command. GPUI and the playback graph run on the secondary display. Both pasted HTTP files matched their source bytes with 11 requests for range support and one for sequential download. A direct-peer magnet started automatically and the two-video magnet requested no movie blocks before selection. Both played the selected video. The test uses a shell IDataObject and calls the registered OLE target in the test player. It does not move the desktop pointer or drive Explorer itself.
 
+### Path selection and idle player controls
+
+The player used to apply Minimal and Compact caption settings only after a video opened. The empty player now honors both presets and the pinned Flybar. With a temporary profile, 1, 3, 2 and 3 switched between the Flybar and the normal header with one set of window controls. Alt+Enter left windowed and fullscreen playback unchanged. The default and custom media key checks passed.
+
+On the secondary display, Open media showed owned Windows dialogs for media, external audio and subtitles. Open folder showed a directory picker. Cancelling each returned to the calling window. Browse buttons in Settings opened file or folder dialogs for Downloads, FFmpeg, external audio and external subtitle search paths. Selecting a Unicode download folder preserved the original value until Save. The new folder appeared on reopening Settings. The simulated picker tests also covered manual edits while a picker was outstanding.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

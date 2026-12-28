@@ -1339,7 +1339,7 @@ impl Render for Player {
                 && !archive
                 && (self.state.online_preview != 0
                     || !(media::http(&self.source) || media::is_torrent(&self.source))),
-            hide_caption: loaded && self.state.caption_mode >= 2,
+            hide_caption: self.state.caption_mode >= 2,
             hide_seekbar: self.state.control_bars & 1 == 0,
             hide_transport: self.state.control_bars & 2 == 0,
             toolbar_size: self.state.toolbar_size,

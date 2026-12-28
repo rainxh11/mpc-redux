@@ -4,7 +4,6 @@ Requires ffmpeg and WSL Ubuntu with dvdauthor and spumux on PATH, or their
 unpacked Ubuntu package in .cache/dvd-tools/root. No physical drive is used.
 """
 import argparse
-import json
 import os
 from pathlib import Path
 import runpy
@@ -13,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-from smoke import ROOT, USER, check_display, dimensions, display_settings, wait_for, windows
+from smoke import ROOT, USER, buttons, check_display, dimensions, display_settings, wait_for, windows
 
 pixels = runpy.run_path(str(Path(__file__).with_name("compare-subtitles.py")))["pixels"]
 CHOICES = ("English", "French", "Off", "English-again")
@@ -59,34 +58,6 @@ def author(root):
         '<pgc><vob file="sub1.mpg" chapters="0,50"/></pgc></titles></titleset></dvdauthor>')
     tool(root, "dvdauthor", "-x", "disc.xml")
     return root / "disc/VIDEO_TS/VIDEO_TS.IFO"
-
-
-def buttons(hwnd):
-    script = r"""
-    $ErrorActionPreference = "Stop"
-    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    Add-Type -AssemblyName UIAutomationClient
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]HWND)
-    $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    $bounds = $root.Current.BoundingRectangle
-    $rows = foreach ($item in $items) {
-        $row = $item.Current
-        $r = $row.BoundingRectangle
-        if ($row.Name -and !$r.IsEmpty) {
-            [pscustomobject]@{
-                name = $row.Name
-                x = ($r.X+$r.Width/2-$bounds.X)/$bounds.Width
-                y = ($r.Y+$r.Height/2-$bounds.Y)/$bounds.Height
-                selected = $item.GetCurrentPropertyValue([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty)
-            }
-        }
-    }
-    ConvertTo-Json -InputObject @($rows) -Compress
-    """
-    return json.loads(subprocess.check_output(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-         script.replace("HWND", str(hwnd))], encoding="utf-8", timeout=10))
 
 
 def exercise(folder, source, binary, redux):

@@ -79,6 +79,34 @@ def check_display(*handles):
             raise AssertionError(f"Window {hwnd} is outside secondary display {info.device}")
 
 
+def buttons(hwnd):
+    script = r"""
+    $ErrorActionPreference = "Stop"
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    Add-Type -AssemblyName UIAutomationClient
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]HWND)
+    $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    $bounds = $root.Current.BoundingRectangle
+    $rows = foreach ($item in $items) {
+        $row = $item.Current
+        $r = $row.BoundingRectangle
+        if ($row.Name -and !$r.IsEmpty) {
+            [pscustomobject]@{
+                name = $row.Name
+                x = ($r.X+$r.Width/2-$bounds.X)/$bounds.Width
+                y = ($r.Y+$r.Height/2-$bounds.Y)/$bounds.Height
+                selected = $item.GetCurrentPropertyValue([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty)
+            }
+        }
+    }
+    ConvertTo-Json -InputObject @($rows) -Compress
+    """
+    return json.loads(subprocess.check_output(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+         script.replace("HWND", str(hwnd))], encoding="utf-8", timeout=10))
+
+
 def wait_for(query, seconds=12):
     until = time.monotonic() + seconds
     while time.monotonic() < until:

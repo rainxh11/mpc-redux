@@ -91,7 +91,7 @@ impl Panel {
 }
 
 fn flybar_available(state: &State, fullscreen: bool) -> bool {
-    state.flybar_enabled != 0 && state.load == 2 && (fullscreen || state.caption_mode >= 2)
+    state.flybar_enabled != 0 && (fullscreen || state.caption_mode >= 2)
 }
 
 fn exit_on_app_switch(state: &State) -> bool {

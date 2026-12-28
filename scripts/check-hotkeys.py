@@ -18,11 +18,40 @@ import tempfile
 import time
 import urllib.request
 
-from smoke import ROOT, USER, check_display, dimensions, display_settings, wait_for, windows
+from smoke import ROOT, USER, buttons, check_display, dimensions, display_settings, wait_for, windows
 
 FINISH = ("near-end", "end", "rewind", "stay", "close", "close-minimize")
 MANUAL = ("close-key", "close-key-stay")
 FOCUS = ("options", "switch", "switch-stay", "switch-pinned", "switch-playing", "switch-paused")
+
+
+def check_idle(folder, binary):
+    folder.mkdir()
+    exe = folder / binary.name
+    shutil.copy2(binary, exe)
+    exe.with_suffix(".ini").write_text(
+        f"; MPC-BE\n[Settings]\n{display_settings()}KeepHistory=0\nHideCaptionMenu=0\n"
+        "UseFlybar=1\nUseFlybarOnTop=1\n", encoding="utf-16")
+    env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
+    proc = subprocess.Popen([exe, "/new"], cwd=folder, env=env)
+    try:
+        ui = wait_for(lambda: next((h for h, c, t in windows(proc.pid)
+                                     if c == "Zed::Window" and t == "MPC-REDUX"), None))
+        for key, flybar in [("", False), ("1", True), ("3", False), ("2", True), ("3", False)]:
+            check_display(ui)
+            if key:
+                USER.PostMessageW(ui, 0x100, ord(key), 1)
+                USER.PostMessageW(ui, 0x101, ord(key), 0xc0000001)
+            time.sleep(.45)
+            names = [row["name"] for row in buttons(ui)]
+            assert ("Lock Flybar" in names) == flybar and names.count("Close") == 1, (key, names)
+        USER.PostMessageW(ui, 16, 0, 0)
+        assert proc.wait(15) == 0
+        print("Idle player followed Minimal, Compact and Normal hotkeys with one set of window controls")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait()
 
 
 def check(folder, binary, clip, redux, case):
@@ -343,7 +372,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, help="Also run against a stock MPC-BE 1.9.3 executable")
     parser.add_argument("--player", type=Path, default=ROOT / "target/player/MPC-REDUX.exe")
-    cases = ["default", "custom", "startup", "startup-fullscreen", "minimize", "continue", "tray",
+    cases = ["default", "idle", "custom", "startup", "startup-fullscreen", "minimize", "continue", "tray",
              *FINISH, *MANUAL, *FOCUS]
     parser.add_argument("--case", choices=cases, action="append")
     args = parser.parse_args()
@@ -359,6 +388,10 @@ def main():
         for player, redux in [(args.reference, False), (args.player, True)]:
             if player:
                 for index, case in enumerate(args.case or cases):
+                    if case == "idle":
+                        if redux:
+                            check_idle(root / "idle", player)
+                        continue
                     # Stock looks up the actual desktop foreground window.
                     # Only Redux accepts the incoming activation thread ID.
                     if not redux and case.startswith("switch"):

@@ -27,6 +27,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Hover over a DVD menu button to highlight it and click to activate it. Right-click and choose **DVD navigation** to open disc menus, move the selection or resume a title. The available actions depend on the disc. Alt+R opens the root menu, Alt+T opens the title menu and Alt+arrow keys move between buttons. Enter still toggles fullscreen.
 - O opens **Settings**. Press Ctrl+F or click **Search all settings** in the title bar. Type part of a name, such as `zero hour`, to find **Show zero hours** in Advanced. Edit results directly. Escape clears the global search and returns to your page.
 - Use **All sections** to narrow a page to one group, or search within that page. Click anywhere on a switch row to toggle it. Changes apply immediately. Filters and renderer changes may take effect when media is reopened.
+- To change where HTTP downloads are saved, search for **Download folder**, click the current path, then use the folder icon or type a path. Choose **Save** to apply it. In the external audio and subtitle search path editors, you can add several folders at once while keeping your existing entries.
 - **Appearance → Control background** offers **Windowed only** (default), **Always**, and **Never**. This controls the gradients behind the title and playback controls independently of auto-hide.
 - In fullscreen or compact view, move the pointer to the top edge to show the **Flybar**. It has shortcuts for Settings, File properties, fullscreen and the window controls. Click the lock to keep it visible across restarts. An unassigned Tab focuses the lock, Enter activates the focused button and Escape returns focus to playback. Turn off **Show flybar** in Settings to disable it.
 - Search for **Toolbar size** to enlarge the playback buttons from 24 to 48. On narrower windows, some commands move into **More** to keep Play centered. **Playlist font size** scales filenames, durations and row heights from 100% to 200%.
@@ -105,6 +106,7 @@ python scripts/verify-icons.py
 ./scripts/check-folder-actions.ps1
 python scripts/smoke.py
 python -B scripts/check-dialogs.py
+python -B scripts/check-paths.py
 python -B scripts/check-startup.py
 python -B scripts/check-appearance.py
 python -B scripts/check-flybar.py
