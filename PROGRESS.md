@@ -1,6 +1,6 @@
 # MPC-REDUX progress
 
-2026-12-28. The user resumed the existing goal with parallel Terra 6.1 high agents. Current published version is [0.1.21](https://github.com/rainxh11/mpc-redux/releases/tag/v0.1.21). Start with [HANDOFF.md](HANDOFF.md) for integration order and current source work.
+2026-12-28. The user resumed the existing goal with parallel Terra 6.1 high agents. Current published version is [0.1.22](https://github.com/rainxh11/mpc-redux/releases/tag/v0.1.22). Start with [HANDOFF.md](HANDOFF.md) for integration order and current source work.
 
 ## Executed acceptance
 
@@ -30,7 +30,7 @@ All resumed visible checks used non-primary DISPLAY1 at `(-3840, -156, 0, 2004)`
 - [ ] Menu routing and accessible labels are implemented and native fixtures passed. The full background track driver still fails intermittently: the latest End/Down/Down sequence focused Off instead of Caption Alpha. Isolated paused/playing audio checks passed, but the cause is unestablished. Preserve failing evidence; do not claim full keyboard parity.
 - [x] Final regular source-export build passed. The saved native pin mode is reapplied after GPUI ownership is established; all owned-dialog/export checks passed, including startup pinning. Committed as `adf9378`. Concurrent SubSource changes remain excluded.
 - [x] Final play/pause regression passed without implementation changes. Video, play button and fullscreen each verified 64 transitions; mouse-down maxima were 7.28, 12.65 and 11.89 ms. Localhost probes include observation overhead and do not establish display-frame latency. Rapid/custom assignments passed. No further optimization is authorized.
-- [ ] Feature commits, evidence reconciliation, new synchronized version, portable ZIP/setup EXE/checksums, GitHub release and updated Scoop manifest. Keep existing releases intact.
+- [x] Feature commits and release `e1ac61f`, tagged v0.1.22. Portable/setup and all checksum files are published; five public downloads matched and passed package preflight. The live updater passed. The final Scoop manifest matches the public ZIP and seven bucket tests passed; fresh isolated download follows its push. Existing releases remain intact.
 
 ## Remaining acceptance across the full goal
 
@@ -47,6 +47,6 @@ Original requirement IDs remain below. Focused passes close their tested cases; 
 9. **HTTP.** Stream suite and linked playback passed, including cancellation/private endpoints. Retain changed-content, retry and sequential-warning regression coverage.
 10. **Archives.** Real multipart RAR, ZIP playback, seek strip and measured cache bounds passed. Unusual codecs/damaged real-world volumes and every combination are not universally established.
 11. **Distribution.** Architecture/assets passed inspection. No verified clean Windows VM is available; Hyper-V inventory was denied and Sandbox availability needs elevation. Clean portable launch, install/update/uninstall and profile retention remain unperformed there.
-12. **Publication.** Upload next version after integration/focused verification. Record environment limits in release notes. Test/update existing Scoop manifest from published ZIP.
+12. **Publication.** Version 0.1.22 is published with the recorded acceptance limits and verified public hashes. The in-repository Scoop manifest is updated from the public ZIP; complete its fresh isolated download check.
 
 The [TOML study](docs/config-toml.md) is complete; storage migration was not requested. Official Scoop Extras submission and any adoption exception request remain deferred by the user.

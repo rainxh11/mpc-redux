@@ -723,3 +723,7 @@ The startup pinning failure showed that both the native frame and GPUI player we
 The frozen source tree is 715ea116ca032b3e328aea523e39a416164424c7. The final export passed the workspace suite, 179 native-feature tests, 6,144 accelerator comparisons, icons, embedded licenses, update actions, both synthetic crash message forms and the full dialog/export suite. The play/pause regression verified 64 transitions each for video, play button and fullscreen. Maximum mouse-down handler times were 7.28, 12.65 and 11.89 ms. Probe timings include localhost observation overhead. No playback implementation changed and no further optimization was performed.
 
 The broad background track-navigation driver still fails intermittently. This is retained as an unresolved acceptance limit, alongside the unavailable clean-Windows and hardware/provider matrix. It is not hidden by the eight-area unit-test score.
+
+## Published 0.1.22
+
+Release commit e1ac61f is tagged v0.1.22. All five uploaded assets passed GitHub size/digest checks and independent public-download hashes. The downloaded portable and setup payloads, Windows imports and checksum lists passed preflight. The live GitHub updater test passed. The final Scoop manifest uses the public ZIP hash and passed all seven bucket tests. Existing releases and concurrent SubSource work remain intact.
