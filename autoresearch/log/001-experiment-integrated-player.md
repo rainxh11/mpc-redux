@@ -347,6 +347,12 @@ The stock application and the earlier linked player both looped twice with the b
 
 The Windows x64 build passed, together with 120 workspace tests, 50 overlapping native-feature tests and all eight evaluation areas. Headless tests cover each marker combination, a zero start, times and shortcuts, compact layout, overlapping marks, chapter and archive indicators, and seeking with the labels visible. Windows stopped enumerating the secondary display before live verification of the new menus. The pending comparison is `python -B scripts/check-hotkeys.py --reference .cache/baseline.exe --case repeat` with `MPC_TEST_SECONDARY=1`.
 
+### Playback controls and stream selection
+
+Both menus now expose the playback commands that MPC-BE enables for the current graph. The bridge queries the original command handlers, preserves unnamed video stream positions, and reads DVD angles and playback rate. The GPUI panel closes when the graph changes.
+
+The x64 player linked successfully. All 120 workspace tests, 56 native-feature tests with overlapping coverage and eight project checks passed. Tests include an unnamed first stream, a second UTF-16 title, hidden singleton choices, availability, speed formatting and both menu layouts. FFprobe confirmed the red and blue video streams in the new fixture. The secondary display remained disconnected, so playback interaction, saved repeat state and decoded stream colors still need a live check with scripts/check-playback-menu.py.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

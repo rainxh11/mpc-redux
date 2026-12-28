@@ -312,6 +312,64 @@ struct CanopyBridge {
         auto f = frame(); if (!f || id > 0xffff) return 0;
         f->SendMessageW(WM_COMMAND, MAKEWPARAM(id, 0), 0); return 1;
     }
+    static double playback_menu(void* ctx, mpc_playback_visitor visit) {
+        auto f = frame();
+        if (!loaded(f) || !visit) return 1.0;
+        const auto mode = f->GetPlaybackMode();
+        // Query the original update handlers without creating or displaying
+        // an MFC menu. Frame stepping depends on the active DirectShow graph.
+        struct Probe final : CCmdUI {
+            bool enabled = false;
+            void Enable(BOOL value) override { enabled = !!value; }
+            void SetCheck(int) override {}
+        };
+        auto available = [&](UINT id, auto handler) {
+            Probe probe;
+            probe.m_nID = id;
+            (f->*handler)(&probe);
+            if (probe.enabled) visit(ctx, id, nullptr, 0);
+        };
+        available(ID_PLAY_PLAYPAUSE, &CMainFrame::OnUpdatePlayPauseStop);
+        available(ID_PLAY_STOP, &CMainFrame::OnUpdatePlayPauseStop);
+        if (f->m_pMS) {
+            available(ID_PLAY_FRAMESTEP, &CMainFrame::OnUpdatePlayFrameStep);
+            available(ID_PLAY_FRAMESTEP_BACK, &CMainFrame::OnUpdatePlayFrameStep);
+        }
+        if (mode == PM_FILE || mode == PM_DVD) {
+            available(ID_PLAY_DECRATE, &CMainFrame::OnUpdatePlayChangeRate);
+            available(ID_PLAY_INCRATE, &CMainFrame::OnUpdatePlayChangeRate);
+            available(ID_PLAY_RESETRATE, &CMainFrame::OnUpdatePlayResetRate);
+        }
+        visit(ctx, ID_REPEAT_FOREVER, nullptr, AfxGetAppSettings().fLoopForever);
+
+        // OnNavigateAngle uses one-based DVD angles and zero-based group 0
+        // ordinals for files. Count unnamed streams too, just as SelectAMStream does.
+        UINT id = ID_VIDEO_STREAMS_SUBITEM_START;
+        if (mode == PM_DVD && f->m_pDVDI && f->m_pDVDC) {
+            ULONG count = 0, current = 0;
+            if (SUCCEEDED(f->m_pDVDI->GetCurrentAngle(&count, &current)) && count > 1) {
+                for (ULONG angle = 1; angle <= count && id <= ID_VIDEO_STREAMS_SUBITEM_END; ++angle) {
+                    CString name;
+                    name.Format(ResStr(IDS_AG_ANGLE), angle);
+                    visit(ctx, id++, name, angle == current);
+                }
+            }
+        } else if (mode == PM_FILE) {
+            CComQIPtr<IAMStreamSelect> streams = f->m_pMainSourceFilter.p;
+            if (!streams) streams = f->m_pGB;
+            DWORD count = 0;
+            if (streams && SUCCEEDED(streams->Count(&count))) {
+                for (DWORD i = 0; i < count && id <= ID_VIDEO_STREAMS_SUBITEM_END; ++i) {
+                    DWORD flags = 0, group = DWORD_MAX;
+                    CComHeapPtr<WCHAR> name;
+                    if (FAILED(streams->Info(i, nullptr, &flags, nullptr, &group, &name, nullptr, nullptr))
+                        || group != 0) continue;
+                    visit(ctx, id++, name ? name.m_pData : L"", flags != 0);
+                }
+            }
+        }
+        return f->m_PlaybackRate;
+    }
     static int logo(const wchar_t* path, uint8_t* bgra, size_t capacity, uint32_t* width, uint32_t* height) {
         if (!bgra || !width || !height) return 0;
         CComPtr<IWICBitmap> bitmap;
@@ -775,6 +833,12 @@ int32_t mpc_seek(int64_t p) { return CanopyBridge::seek(p); }
 int32_t mpc_set_volume(int32_t v) { return CanopyBridge::volume(v); }
 int32_t mpc_set_mute(int32_t v) { return CanopyBridge::mute(v); }
 int32_t mpc_command(uint32_t id) { return CanopyBridge::command(id); }
+double mpc_playback_menu(void* ctx, mpc_playback_visitor visit) {
+    try { return CanopyBridge::playback_menu(ctx, visit); }
+    catch (CException* e) { e->Delete(); }
+    catch (...) {}
+    return 1.0;
+}
 int32_t mpc_get_snapshot(mpc_snapshot* s) { return CanopyBridge::snapshot(s); }
 int32_t mpc_get_title(wchar_t* b, size_t n) { return CanopyBridge::title(b,n); }
 int32_t mpc_item_path(uint32_t id, wchar_t* b, size_t n) { return CanopyBridge::item_path(id,b,n); }

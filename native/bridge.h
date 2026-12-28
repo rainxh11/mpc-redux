@@ -59,6 +59,10 @@ int32_t mpc_seek(int64_t position_ms);
 int32_t mpc_set_volume(int32_t volume);
 int32_t mpc_set_mute(int32_t muted);
 int32_t mpc_command(uint32_t command_id);
+/* Enumerate enabled commands and the current source's video streams/angles.
+   Plain commands have a null label. The return value is the playback rate. */
+typedef void (*mpc_playback_visitor)(void*, uint32_t, const wchar_t*, int32_t);
+double mpc_playback_menu(void* context, mpc_playback_visitor visitor);
 int32_t mpc_get_snapshot(mpc_snapshot *snapshot);
 int32_t mpc_get_title(wchar_t *buffer, size_t capacity);
 int32_t mpc_item_path(uint32_t id, wchar_t *buffer, size_t capacity);

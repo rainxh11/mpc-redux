@@ -33,6 +33,79 @@ fn shortcut_hint(keys: &[prefs::Shortcut], id: &str) -> String {
 
 type MenuRow = (&'static str, String, String, Command);
 
+fn playback_entry(state: &State) -> Option<MenuRow> {
+    (state.load == 2).then(|| {
+        (
+            "play",
+            "Playback".into(),
+            String::new(),
+            Command::Show(Panel::Playback),
+        )
+    })
+}
+
+fn speed_label(rate: f64) -> String {
+    // Preserve the native 0.125× step without showing floating-point noise.
+    let rate = format!("{rate:.3}");
+    format!(
+        "Speed {}×",
+        rate.trim_end_matches('0').trim_end_matches('.')
+    )
+}
+
+fn playback_rows(
+    state: &State,
+    menu: &PlaybackMenu,
+    back: Panel,
+    keys: &[prefs::Shortcut],
+) -> Vec<MenuRow> {
+    let mut rows = vec![(
+        "chevron-left",
+        "Player".into(),
+        String::new(),
+        Command::Show(back),
+    )];
+    let toggle = if state.play == 2 {
+        (889, "pause", "Pause")
+    } else {
+        (889, "play", "Play")
+    };
+    let repeat = if menu.repeat_forever {
+        "check"
+    } else {
+        "repeat"
+    };
+    for (id, image, label) in [
+        toggle,
+        (890, "stop", "Stop"),
+        (892, "previous", "Previous frame"),
+        (891, "next", "Next frame"),
+        (894, "arrow-down", "Slower"),
+        (895, "arrow-up", "Faster"),
+        (896, "reset", "Normal speed"),
+        (967, repeat, "Repeat forever"),
+    ] {
+        if menu.commands.contains(&id) {
+            rows.push((
+                image,
+                label.into(),
+                shortcut_hint(keys, &id.to_string()),
+                Command::Playback(id),
+            ));
+        }
+    }
+    let video = if state.dvd != 0 { "camera" } else { "video" };
+    rows.extend(menu.videos.iter().map(|(id, label, selected)| {
+        (
+            if *selected { "check" } else { video },
+            label.clone(),
+            String::new(),
+            Command::Playback(*id),
+        )
+    }));
+    rows
+}
+
 fn repeat_entry(state: &State) -> Option<MenuRow> {
     (state.load == 2 && state.can_repeat != 0).then(|| {
         (
@@ -266,10 +339,15 @@ impl Player {
     fn panel(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
         let mut rows: Vec<MenuRow> = vec![];
         let captions = self.panel == Panel::Captions;
-        let chooser = captions || matches!(self.panel, Panel::Audio | Panel::Files | Panel::Disc);
+        let chooser = captions
+            || matches!(
+                self.panel,
+                Panel::Audio | Panel::Files | Panel::Disc | Panel::Playback
+            );
         let archive = media::is_archive(&self.source);
         let mut headings = Vec::new();
         let mut selected_row = None;
+        let mut video_start = None;
         let keys = &self.services.prefs.read(cx).snapshot().shortcuts;
         let hint = |id: &str| shortcut_hint(keys, id);
         let title = match self.panel {
@@ -366,6 +444,26 @@ impl Player {
                     }
                 }
                 "DVD navigation"
+            }
+            Panel::Playback => {
+                rows = playback_rows(&self.state, &self.playback, self.playback_back, keys);
+                if !self.playback.videos.is_empty() {
+                    let start = rows.len() - self.playback.videos.len();
+                    video_start = Some(start);
+                    let heading = if self.state.dvd != 0 {
+                        "DVD angles"
+                    } else {
+                        "Video streams"
+                    };
+                    headings.push((start, heading));
+                    selected_row = self
+                        .playback
+                        .videos
+                        .iter()
+                        .position(|row| row.2)
+                        .map(|i| start + i);
+                }
+                "Playback"
             }
             Panel::Repeat => {
                 rows = repeat_rows(&self.state, self.repeat_back, keys);
@@ -538,6 +636,7 @@ impl Player {
                         ));
                     }
                 }
+                rows.extend(playback_entry(&self.state));
                 rows.extend(repeat_entry(&self.state));
                 let (image, label, target) = if archive && !self.entries.is_empty() {
                     ("folder", "Archive videos", Panel::Files)
@@ -822,6 +921,8 @@ impl Player {
                 "audio-choices"
             } else if self.panel == Panel::Disc {
                 "dvd-choices"
+            } else if self.panel == Panel::Playback {
+                "playback-choices"
             } else if chooser {
                 "video-choices"
             } else {
@@ -866,6 +967,10 @@ impl Player {
                         .px(px(10.))
                         .typeset(Type::Help)
                         .text_color(rgb(t.muted))
+                        .id(("choice-heading", index))
+                        .when(self.panel == Panel::Playback, |label| {
+                            label.role(Role::Label).aria_label(*heading)
+                        })
                         .child(*heading),
                 );
             }
@@ -884,9 +989,13 @@ impl Player {
             } else {
                 (label.as_str(), None)
             };
-            let repeat = self.panel == Panel::Repeat || matches!(cmd, Command::Show(Panel::Repeat));
-            let interactive =
-                playlist || chooser || repeat || matches!(cmd, Command::Show(Panel::Disc));
+            let video_choice = video_start.is_some_and(|start| index >= start);
+            let submenu = self.panel == Panel::Repeat
+                || matches!(
+                    cmd,
+                    Command::Show(Panel::Repeat | Panel::Playback | Panel::Disc)
+                );
+            let interactive = playlist || chooser || submenu;
             content = content.child(
                 div()
                     .id(("choice", index))
@@ -897,8 +1006,12 @@ impl Player {
                         };
                         let row = row
                             .role(Role::Button)
-                            .when(matches!(cmd, Command::Track(_, _)), |row| {
+                            .when(video_choice || matches!(cmd, Command::Track(_, _)), |row| {
                                 row.role(Role::RadioButton).aria_toggled(current.into())
+                            })
+                            .when(matches!(cmd, Command::Playback(967)), |row| {
+                                row.role(Role::CheckBox)
+                                    .aria_toggled(self.playback.repeat_forever.into())
                             })
                             .aria_label(if info.is_empty() {
                                 full.clone()
@@ -907,7 +1020,7 @@ impl Player {
                             })
                             .aria_selected(current)
                             .tab_index(0)
-                            .when(chooser || repeat, |row| {
+                            .when(chooser || submenu, |row| {
                                 row.focus_visible(|s| s.bg(rgb(t.accent).opacity(0.18)))
                             });
                         if chooser && !matches!(cmd, Command::Track(_, -1)) {
@@ -1107,6 +1220,18 @@ impl Player {
                             .pl(px(10.))
                             .gap(px(8.))
                             .child(div().flex_1().typeset(Type::GroupHeading).child(title))
+                            .when(self.panel == Panel::Playback, |header| {
+                                let speed = speed_label(self.playback.rate);
+                                header.child(
+                                    div()
+                                        .id("playback-speed")
+                                        .role(Role::Label)
+                                        .aria_label(speed.clone())
+                                        .typeset(Type::ChapterTime)
+                                        .text_color(rgb(t.muted))
+                                        .child(speed),
+                                )
+                            })
                             .when(playlist && self.selected.is_none(), |header| {
                                 header.child(button(
                                     cx,
@@ -1790,6 +1915,127 @@ impl Render for Player {
                 }
             },
         )))
+    }
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::{
+        Command, Panel, PlaybackMenu, State, playback_entry, playback_rows, prefs, repeat_entry,
+        speed_label,
+    };
+
+    #[test]
+    fn playback_and_repeat_are_independent_player_actions() {
+        let mut state = State {
+            load: 1,
+            can_repeat: 1,
+            ..State::default()
+        };
+        assert!(playback_entry(&state).is_none());
+        state.load = 2;
+        assert!(matches!(
+            repeat_entry(&state).unwrap().3,
+            Command::Show(Panel::Repeat)
+        ));
+        state.can_repeat = 0;
+        let (_, label, _, command) = playback_entry(&state).unwrap();
+        assert_eq!(label, "Playback");
+        assert!(matches!(command, Command::Show(Panel::Playback)));
+        let menu = PlaybackMenu {
+            rate: 1.,
+            ..PlaybackMenu::default()
+        };
+        for back in [Panel::More, Panel::Short] {
+            let rows = playback_rows(&state, &menu, back, &[]);
+            assert_eq!(rows.len(), 1);
+            assert!(matches!(rows[0].3, Command::Show(panel) if panel == back));
+        }
+    }
+
+    #[test]
+    fn playback_actions_follow_native_availability_and_shortcuts() {
+        let mut state = State {
+            load: 2,
+            play: 2,
+            ..State::default()
+        };
+        let mut menu = PlaybackMenu {
+            rate: 1.2,
+            commands: vec![889, 890, 891, 892, 894, 895, 896, 967],
+            ..PlaybackMenu::default()
+        };
+        let keys = [prefs::Shortcut {
+            id: "895".into(),
+            key: "alt-shift-f".into(),
+            label: String::new(),
+            default: String::new(),
+        }];
+        let rows = playback_rows(&state, &menu, Panel::Short, &keys);
+        let actions: Vec<_> = rows[1..]
+            .iter()
+            .map(|(_, label, hint, cmd)| {
+                let Command::Playback(id) = cmd else {
+                    panic!("expected playback action")
+                };
+                (*id, label.as_str(), hint.as_str())
+            })
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                (889, "Pause", ""),
+                (890, "Stop", ""),
+                (892, "Previous frame", ""),
+                (891, "Next frame", ""),
+                (894, "Slower", ""),
+                (895, "Faster", "Alt+Shift+F"),
+                (896, "Normal speed", ""),
+                (967, "Repeat forever", ""),
+            ]
+        );
+        assert_eq!(rows.last().unwrap().0, "repeat");
+        state.play = 1;
+        menu.commands = vec![889, 967];
+        menu.repeat_forever = true;
+        let rows = playback_rows(&state, &menu, Panel::Short, &keys);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].1, "Play");
+        assert_eq!(rows[2].0, "check");
+    }
+
+    #[test]
+    fn video_streams_and_angles_keep_native_ids_and_selection() {
+        let menu = PlaybackMenu {
+            rate: 1.,
+            videos: vec![
+                (2402, "Main / HD".into(), true),
+                (2407, "Other".into(), false),
+            ],
+            ..PlaybackMenu::default()
+        };
+        for (dvd, icon) in [(0, "video"), (1, "camera")] {
+            let state = State {
+                load: 2,
+                dvd,
+                ..State::default()
+            };
+            let rows = playback_rows(&state, &menu, Panel::More, &[]);
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[1].0, "check");
+            assert_eq!(rows[1].1, "Main / HD");
+            assert!(matches!(rows[1].3, Command::Playback(2402)));
+            assert_eq!(rows[2].0, icon);
+            assert!(matches!(rows[2].3, Command::Playback(2407)));
+        }
+    }
+
+    #[test]
+    fn speed_keeps_fractional_steps_and_dvd_reverse_direction() {
+        assert_eq!(speed_label(0.125), "Speed 0.125×");
+        assert_eq!(speed_label(1.), "Speed 1×");
+        assert_eq!(speed_label(1.2000000001), "Speed 1.2×");
+        assert_eq!(speed_label(-16.), "Speed -16×");
     }
 }
 

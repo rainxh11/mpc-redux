@@ -18,6 +18,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - The playback header shows the filename first and the media title beneath it when the two differ. Search Settings for **Playback header** to show only the filename, show the full path or hide both lines. **Title bar text** controls the Windows taskbar title separately.
 - Hover over the player in the Windows taskbar to use Previous, Stop, Play or Pause, Next and Fullscreen. Search Settings for **Taskbar thumbnail controls** to hide the buttons, playback status icon and progress indicator. The change takes effect during playback.
 - **Pause minimized video** pauses playback when you minimize the player and resumes it when you restore the window. If you paused it yourself, it stays paused. Enable **Show tray icon** to minimize to the notification area. Click the tray icon to restore the player.
+- Right-click a playing video and choose **Playback** to change speed, step through frames or toggle **Repeat forever**. When the source provides multiple video streams or DVD angles, select one here. The menu shows the actions available for the current media.
 - Press `[` at the start of a passage and `]` at the end to repeat it. The seekbar shows both marks. Press either key again to clear that point. Right-click and choose **A–B repeat** to see the precise times, mark or clear either point, or select **Reset A–B** to resume normal playback.
 - Press **B** to pause, leave fullscreen and minimize. Restoring the player keeps playback paused. **Prevent minimize** applies when fullscreen moves the player to another monitor.
 - Ctrl+C closes the current file. **Exit fullscreen at end** also applies when you close a file manually. With **Exit fullscreen on focus loss** enabled, switching to another app on the same monitor leaves fullscreen unless the current **Always on top** mode keeps the player pinned. Opening Settings or working on a different monitor keeps the video fullscreen.
@@ -120,6 +121,7 @@ python -B scripts/check-startup.py
 python -B scripts/check-appearance.py
 python -B scripts/check-flybar.py
 python -B scripts/check-hotkeys.py
+python -B scripts/check-playback-menu.py
 python -B scripts/check-click-latency.py
 ```
 

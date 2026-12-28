@@ -60,6 +60,91 @@ pub struct State {
     pub repeat_a_ms: i64,
     pub repeat_b_ms: i64,
 }
+
+#[derive(Default)]
+pub struct PlaybackMenu {
+    pub rate: f64,
+    pub repeat_forever: bool,
+    pub commands: Vec<u32>,
+    pub videos: Vec<(u32, String, bool)>,
+}
+
+impl PlaybackMenu {
+    unsafe extern "C" fn visit(ctx: *mut c_void, id: u32, name: *const u16, selected: i32) {
+        // SAFETY: The frame calls us synchronously on the owning thread.
+        // Copy the optional name before the provider releases its string.
+        unsafe {
+            (*ctx.cast::<Self>()).add(id, (!name.is_null()).then(|| label(name)), selected != 0);
+        }
+    }
+
+    fn add(&mut self, id: u32, name: Option<String>, selected: bool) {
+        if let Some(mut name) = name {
+            if name.trim().is_empty() {
+                name = format!("Video {}", self.videos.len() + 1);
+            }
+            self.videos.push((id, name, selected));
+        } else {
+            self.commands.push(id);
+            if id == 967 {
+                self.repeat_forever = selected;
+            }
+        }
+    }
+
+    pub fn allows(&self, id: u32) -> bool {
+        self.commands.contains(&id) || self.videos.iter().any(|row| row.0 == id)
+    }
+
+    fn finish(mut self, rate: f64) -> Self {
+        self.rate = rate;
+        if self.videos.len() < 2 {
+            self.videos.clear();
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod playback_bridge_tests {
+    use super::{PlaybackMenu, ptr};
+
+    #[test]
+    fn preserves_native_ordinals_and_copies_temporary_stream_labels() {
+        let mut menu = PlaybackMenu::default();
+        let ctx = ptr::from_mut(&mut menu).cast();
+        let label: Vec<u16> = "日本語".encode_utf16().chain([0]).collect();
+        unsafe {
+            PlaybackMenu::visit(ctx, 967, ptr::null(), 1);
+            PlaybackMenu::visit(ctx, 2400, [0].as_ptr(), 0);
+            PlaybackMenu::visit(ctx, 2401, label.as_ptr(), 1);
+        }
+        drop(label);
+        let menu = menu.finish(1.2);
+        assert_eq!(menu.rate, 1.2);
+        assert!(menu.repeat_forever && menu.allows(967));
+        assert_eq!(
+            menu.videos,
+            [
+                (2400, "Video 1".into(), false),
+                (2401, "日本語".into(), true)
+            ]
+        );
+        assert!(menu.allows(2401));
+        assert!(!menu.allows(2402) && !menu.allows(890));
+    }
+
+    #[test]
+    fn hides_and_disallows_a_single_video_choice() {
+        let mut menu = PlaybackMenu::default();
+        menu.add(889, None, false);
+        menu.add(2400, Some("Camera".into()), true);
+        let menu = menu.finish(1.0);
+        assert!(menu.videos.is_empty() && !menu.allows(2400));
+        assert!(menu.allows(889));
+    }
+}
+
 #[derive(Default)]
 #[repr(C)]
 struct OptionInfo {
@@ -92,6 +177,10 @@ unsafe extern "C" {
     fn mpc_hold(start: i32, flags: i32) -> i32;
     fn mpc_toggle_playback() -> i32;
     fn mpc_command(id: u32) -> i32;
+    fn mpc_playback_menu(
+        context: *mut c_void,
+        visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, i32),
+    ) -> f64;
     fn mpc_get_snapshot(s: *mut State) -> i32;
     fn mpc_toggle_flybar_pin();
     fn mpc_logo(
@@ -373,6 +462,12 @@ impl Backend {
         unsafe {
             mpc_command(id);
         }
+    }
+    pub fn playback_menu(&self) -> PlaybackMenu {
+        let mut menu = PlaybackMenu::default();
+        let rate =
+            unsafe { mpc_playback_menu(ptr::from_mut(&mut menu).cast(), PlaybackMenu::visit) };
+        menu.finish(rate)
     }
     pub fn files(&self, paths: &[std::path::PathBuf], append: bool, start: i64) -> bool {
         use std::os::windows::ffi::OsStrExt;

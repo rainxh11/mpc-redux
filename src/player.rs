@@ -1,7 +1,7 @@
 use crate::{
     APP_NAME,
     assets::Assets,
-    backend::{Backend, State},
+    backend::{Backend, PlaybackMenu, State},
     file_info, media,
 };
 use gpui::{prelude::*, *};
@@ -73,6 +73,7 @@ enum Panel {
     Tools,
     Export,
     AfterPlayback,
+    Playback,
     Repeat,
     Presets,
     Short,
@@ -232,6 +233,7 @@ enum Command {
     SaveSubtitle,
     SaveImage(bool),
     AfterPlayback(u32),
+    Playback(u32),
     Repeat(u32),
     Disc(u32),
     ActiveFilters(Option<usize>),
@@ -251,6 +253,8 @@ struct Player {
     jump: crate::jump::Jump,
     panel: Panel,
     repeat_back: Panel,
+    playback_back: Panel,
+    playback: PlaybackMenu,
     state: State,
     logo: Option<std::sync::Arc<RenderImage>>,
     source: String,
@@ -318,6 +322,8 @@ impl Player {
             jump: Default::default(),
             panel: Panel::None,
             repeat_back: Panel::More,
+            playback_back: Panel::More,
+            playback: PlaybackMenu::default(),
             state: State::default(),
             logo: None,
             source: String::new(),
@@ -729,6 +735,11 @@ impl Player {
                 break;
             }
             self.native_command(id, w, cx);
+            if self.panel == Panel::Playback
+                && matches!(id, 887..=896 | 967 | 2400..=2499 | 0x10013)
+            {
+                self.playback = self.services.engine.playback_menu();
+            }
             dirty = true;
         }
         if let Some((generation, ms, start)) = self.preview_request {
@@ -754,6 +765,10 @@ impl Player {
         let loaded = next.load == 2;
         if !loaded || self.state.playlist_id != next.playlist_id {
             self.click_restore = None;
+            // A stream ordinal belongs to one graph only.
+            if matches!(self.panel, Panel::Playback | Panel::Repeat) {
+                self.show(Panel::None, w, cx);
+            }
         }
         // MPC-BE's Info and Statistics bars are clipped with the owner. Reuse
         // their formatted metadata and renderer counters in the GPUI surface.
@@ -950,6 +965,10 @@ impl Player {
         }
         if panel == Panel::Repeat && matches!(self.panel, Panel::More | Panel::Short) {
             self.repeat_back = self.panel;
+        }
+        if panel == Panel::Playback {
+            self.playback_back = self.panel;
+            self.playback = self.services.engine.playback_menu();
         }
         self.panel = panel;
         self.services
@@ -1359,6 +1378,18 @@ impl Player {
             }
             Command::Help => command_help::open(self.services.prefs.clone(), w, cx),
             Command::AfterPlayback(id) => self.services.engine.command(id),
+            Command::Playback(id) => {
+                if self.playback.allows(id) {
+                    if id == 889 {
+                        self.toggle_playback(cx);
+                    } else {
+                        self.services.engine.command(id);
+                        if id == 967 {
+                            self.refresh(false, cx);
+                        }
+                    }
+                }
+            }
             Command::Repeat(id) => {
                 if self.state.can_repeat != 0 {
                     self.services.engine.command(id);

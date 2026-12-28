@@ -25,7 +25,7 @@ import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from smoke import ROOT, USER, buttons, check_display, display_settings, dimensions, http_origin, wait_for, windows
+from smoke import ROOT, USER, buttons, snapshot, check_display, display_settings, dimensions, http_origin, wait_for, windows
 
 
 def bencode(value):
@@ -211,24 +211,6 @@ def drop_files(ui, proc, paths):
     finally:
         # Windows marshals a separate copy for the receiving process.
         kernel.GlobalFree(handle)
-
-
-def snapshot(app, ui, name):
-    check_display(ui)
-    USER.PostMessageW(ui, 0x100, 0x74, 1)  # F5, source frame including subtitles
-    USER.PostMessageW(ui, 0x101, 0x74, 0xc0000001)
-    path = wait_for(lambda: next(app.glob("*_snapshot_*.png"), None), 20)
-
-    def complete():
-        try:
-            return path.read_bytes().endswith(b"IEND\xaeB\x60\x82")
-        except PermissionError:
-            return False
-
-    wait_for(complete)
-    dest = path.rename(app / (name + ".png"))
-    return subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", str(dest),
-                                    "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
 
 
 def forward_launch(frame, proc, args):
