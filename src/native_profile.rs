@@ -6,6 +6,7 @@ struct Profile {
     path: PathBuf,
     original: Native,
     current: Native,
+    writable: bool,
 }
 
 type Visit = unsafe extern "C" fn(*mut c_void, *const u16, *const u16, *const u16);
@@ -24,6 +25,41 @@ unsafe fn string(value: *const u16) -> Option<String> {
         len += 1;
     }
     String::from_utf16(unsafe { std::slice::from_raw_parts(value, len) }).ok()
+}
+
+// Profile sections used for remembered passwords and cached online credentials
+// are never copied. Also reject explicitly secret-named values and URLs carrying
+// user information or query parameters, which can contain arbitrary tokens.
+fn allowed(section: &str, key: &str, value: &str) -> bool {
+    let section = section.to_lowercase();
+    let key = key.to_lowercase();
+    if section == "logins"
+        || section.starts_with("logins\\")
+        || section == "onlineservices\\youtubecache"
+        || [
+            "password",
+            "passwd",
+            "secret",
+            "credential",
+            "token",
+            "apikey",
+            "api_key",
+            "api-key",
+        ]
+        .iter()
+        .any(|x| section.contains(x) || key.contains(x))
+    {
+        return false;
+    }
+    let lower = value.to_lowercase();
+    if let Some(start) = lower.find("://") {
+        let url = &value[start + 3..];
+        let authority = url.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.contains('@') || url.contains('?') {
+            return false;
+        }
+    }
+    true
 }
 
 fn changes(original: &Native, current: &Native) -> Vec<NativeChange> {
@@ -45,17 +81,31 @@ fn changes(original: &Native, current: &Native) -> Vec<NativeChange> {
     result
 }
 
-/// Returns null if portable mode is selected or the config cannot be read.
+fn open_path(path: PathBuf) -> Profile {
+    let (original, writable) = match config::read_native(&path) {
+        Ok(map) => (map, true),
+        Err(_) => (Native::new(), false),
+    };
+    Profile {
+        path,
+        current: original.clone(),
+        original,
+        writable,
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mpc_native_profile_enabled() -> i32 {
+    std::panic::catch_unwind(|| i32::from(config::config_path().is_some())).unwrap_or(1)
+}
+
+/// Returns null only for portable mode (or an allocation/panic failure).
+/// An unreadable config uses a read-only session and is never overwritten.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mpc_native_profile_open() -> *mut c_void {
     std::panic::catch_unwind(|| {
         let path = config::config_path()?;
-        let original = config::read_native(&path).ok()?;
-        Some(Box::into_raw(Box::new(Profile {
-            path,
-            current: original.clone(),
-            original,
-        })) as *mut c_void)
+        Some(Box::into_raw(Box::new(open_path(path))) as *mut c_void)
     })
     .ok()
     .flatten()
@@ -83,6 +133,13 @@ unsafe extern "C" fn mpc_native_profile_visit(
         for (section, entries) in &profile.current {
             let section = wide(section);
             for (key, value) in entries {
+                if !allowed(
+                    &String::from_utf16_lossy(&section[..section.len() - 1]),
+                    key,
+                    value,
+                ) {
+                    continue;
+                }
                 unsafe {
                     visit(
                         context,
@@ -131,7 +188,9 @@ unsafe extern "C" fn mpc_native_profile_set(
         if section.is_empty() || key.is_empty() {
             return 0;
         }
-        p.current.entry(section).or_default().insert(key, value);
+        if allowed(&section, &key, &value) {
+            p.current.entry(section).or_default().insert(key, value);
+        }
         1
     })
     .unwrap_or(0)
@@ -143,6 +202,9 @@ unsafe extern "C" fn mpc_native_profile_flush(handle: *mut c_void) -> i32 {
         let Some(p) = (unsafe { handle.cast::<Profile>().as_mut() }) else {
             return 0;
         };
+        if !p.writable {
+            return 0;
+        }
         if config::update_native(&p.path, &changes(&p.original, &p.current)).is_err() {
             return 0;
         }
@@ -155,6 +217,36 @@ unsafe extern "C" fn mpc_native_profile_flush(handle: *mut c_void) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_config_remains_untouched_and_flush_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "not valid = [").unwrap();
+        let mut profile = open_path(path.clone());
+        profile
+            .current
+            .entry("settings".into())
+            .or_default()
+            .insert("volume".into(), "80".into());
+        assert_eq!(
+            unsafe { mpc_native_profile_flush((&mut profile as *mut Profile).cast()) },
+            0
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "not valid = [");
+    }
+    #[test]
+    fn excludes_credential_sections_keys_and_urls() {
+        assert!(!allowed("Logins", "alice", "encrypted"));
+        assert!(!allowed("OnlineServices\\YoutubeCache", "alice", "value"));
+        assert!(!allowed("network", "API_Key", "value"));
+        assert!(!allowed(
+            "recent",
+            "item",
+            "https://user:pass@example.test/a"
+        ));
+        assert!(!allowed("recent", "item", "https://example.test/a?token=x"));
+        assert!(allowed("Settings", "Volume", "80"));
+    }
     #[test]
     fn changes_include_deletions_and_only_modified_values() {
         let old = Native::from([(
@@ -184,6 +276,7 @@ mod tests {
             path: path.clone(),
             current: original.clone(),
             original,
+            writable: true,
         };
         p.current
             .get_mut("s")
