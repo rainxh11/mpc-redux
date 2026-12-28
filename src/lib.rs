@@ -24,3 +24,6 @@ mod pan_scan;
 
 #[cfg(all(windows, any(test, feature = "native")))]
 mod alerts;
+
+#[cfg(any(test, feature = "native"))]
+mod native_profile;
