@@ -647,10 +647,10 @@ impl Render for Export {
         } else {
             self.form(t, w, cx)
         };
+        use mpc_preferences::WindowBack as _;
         column()
             .id("image-export")
-            .on_mouse_up(
-                MouseButton::Navigate(NavigationDirection::Back),
+            .on_window_back(
                 cx.listener(|this, _, w, cx| {
                     if this.confirm.is_some() {
                         cx.stop_propagation();

@@ -417,10 +417,10 @@ impl Render for Export {
                     .hover(|s| s.bg(rgb(t.accent).opacity(0.9)))
                     .on_click(cx.listener(|this, _, w, cx| this.choose(w, cx))),
             );
+        use mpc_preferences::WindowBack as _;
         column()
             .id("save-playlist")
-            .on_mouse_up(
-                MouseButton::Navigate(NavigationDirection::Back),
+            .on_window_back(
                 cx.listener(|this, _, w, cx| {
                     if this.pending.is_some() {
                         cx.stop_propagation();

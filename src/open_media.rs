@@ -1,5 +1,6 @@
 //! Full Open media dialog. The player resolves sources before MPC receives
 //! a playlist item, so companion tracks follow even asynchronous opens.
+use mpc_preferences::WindowBack as _;
 use super::{Input, Panel, Player, Store, Theme, media, panels::icon, properties::button};
 use gpui::{prelude::*, *};
 use mpc_preferences::switch_row;
@@ -1291,8 +1292,7 @@ impl Render for OpenMedia {
                 "open-media"
             })
             .track_focus(&self.focus)
-            .on_mouse_up(
-                MouseButton::Navigate(NavigationDirection::Back),
+            .on_window_back(
                 cx.listener(|this, _, w, cx| {
                     if this.recent.is_some() {
                         cx.stop_propagation();

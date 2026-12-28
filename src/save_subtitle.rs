@@ -501,10 +501,10 @@ impl Render for Export {
         } else {
             "Cancel"
         };
+        use mpc_preferences::WindowBack as _;
         column()
             .id("save-subtitles")
-            .on_mouse_up(
-                MouseButton::Navigate(NavigationDirection::Back),
+            .on_window_back(
                 cx.listener(|this, _, w, cx| {
                     if this.pending.is_some() {
                         cx.stop_propagation();

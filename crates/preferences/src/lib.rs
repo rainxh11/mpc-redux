@@ -19,6 +19,24 @@ pub use interface::{ColorMode, InterfaceStyle, InterfaceThemes};
 mod window;
 pub use window::{PathPicker, Wheel, open, open_dialog, open_formats, open_page};
 
+/// GPUI's ordinary mouse-up handler only runs on a hovered hitbox. A modal
+/// or popover can occlude its own window root, so also listen for the
+/// complementary non-hovered case. Exactly one listener handles each release.
+pub trait WindowBack: gpui::InteractiveElement + Sized {
+    fn on_window_back(
+        self,
+        listener: impl Fn(&gpui::MouseUpEvent, &mut gpui::Window, &mut App) + 'static,
+    ) -> Self {
+        let button = gpui::MouseButton::Navigate(gpui::NavigationDirection::Back);
+        let listener = std::rc::Rc::new(listener);
+        let outside = listener.clone();
+        self.on_mouse_up_out(button, move |e, w, cx| outside(e, w, cx))
+            .on_mouse_up(button, move |e, w, cx| listener(e, w, cx))
+    }
+}
+
+impl<T: gpui::InteractiveElement> WindowBack for T {}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Theme {

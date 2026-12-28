@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-from smoke import (ROOT, USER, buttons, check_display, dimensions, display_settings,
+from smoke import (ROOT, USER, buttons, check_display, dimensions, display_settings, mouse_back,
                    secondary_display, wait_for, windows)
 
 capture = runpy.run_path(str(ROOT / "scripts/check-startup.py"))["capture"]
@@ -92,7 +92,7 @@ def check_settings(hwnd, args):
         click(hwnd, find("Choose section"))
         find("All sections")
         screenshot(hwnd, args.output / "sections.png")
-        key(hwnd, 0x1b)
+        mouse_back(hwnd)
         wait_for(lambda: not row(read(), "All sections"))
 
     for name in args.only:
@@ -125,10 +125,20 @@ def check_settings(hwnd, args):
         if name == "slider":
             assert any(r["kind"] == "ControlType.Slider" for r in rows)
         screenshot(hwnd, args.output / f"{name}.png")
-        key(hwnd, 0x1b)
+        if name in ("select", "color", "number"):
+            mouse_back(hwnd)
+        else:
+            key(hwnd, 0x1b)
         rows = wait_for(lambda: entries if not row(entries := read(), expected) else None)
-        assert row(rows, label), f"Escape lost the {label} result"
-        click(hwnd, row(rows, "Clear global search"))
+        assert row(rows, label) and row(rows, "Clear global search"), f"Closing lost the {label} result"
+        assert row(rows, label)["name"] == trigger["name"], "Cancel applied an edit"
+        if name == "select":
+            mouse_back(hwnd)
+            wait_for(lambda: not row(read(), "Clear global search"))
+            mouse_back(hwnd)
+            assert row(read(), "Search all settings"), "Mouse Back closed root Settings"
+        else:
+            click(hwnd, row(rows, "Clear global search"))
 
 
 def exercise(root, args):

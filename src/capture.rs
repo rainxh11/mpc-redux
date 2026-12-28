@@ -592,10 +592,10 @@ fn button(
 impl Render for Capture {
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.store.read(cx).theme();
+        use mpc_preferences::WindowBack as _;
         div()
             .id("capture-dialog")
-            .on_mouse_up(
-                MouseButton::Navigate(NavigationDirection::Back),
+            .on_window_back(
                 cx.listener(|this, _, w, cx| {
                     if this.editor.is_some() {
                         cx.stop_propagation();

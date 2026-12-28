@@ -79,6 +79,15 @@ def check_display(*handles):
             raise AssertionError(f"Window {hwnd} is outside secondary display {info.device}")
 
 
+def mouse_back(hwnd):
+    """Send a complete XBUTTON1 press to this client, away from its Back control."""
+    check_display(hwnd)
+    width, height = dimensions(hwnd)
+    point = width // 2 | ((height // 2) << 16)
+    for message, flags in ((0x20B, 0x20), (0x20C, 0)):
+        assert USER.PostMessageW(hwnd, message, (1 << 16) | flags, point)
+
+
 def snapshot(app, ui, name):
     check_display(ui)
     USER.PostMessageW(ui, 0x100, 0x74, 1)  # F5, source frame including subtitles

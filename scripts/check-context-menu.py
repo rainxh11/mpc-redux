@@ -237,10 +237,13 @@ def main():
                 if name == "Window":
                     click(player, row_for(submenu_rows, "Always on top"))
                     smoke.wait_for(lambda: row_for(smoke.buttons(player), "While playing video"))
-                    key(player, 0x25)  # Left goes up one level.
+                    smoke.mouse_back(player)
                     submenu_rows, back = smoke.wait_for(submenu)
                     assert row_for(submenu_rows, "Always on top"), submenu_rows
-                click(player, back)
+                if name in ("Subtitles", "Audio tracks", "Window", "Magnet or URL"):
+                    smoke.mouse_back(player)
+                else:
+                    click(player, back)
                 rows = smoke.wait_for(root_rows)
                 print(name, "submenu and return passed", flush=True)
             for name in ("Shuffle", "Repeat forever"):

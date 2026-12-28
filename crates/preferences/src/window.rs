@@ -925,10 +925,10 @@ impl Render for Settings {
                     .child(self.scrollbar.render(self.page_scroll(cx), t)),
             );
         }
+        use crate::WindowBack as _;
         column()
             .id("settings")
-            .on_mouse_up(
-                MouseButton::Navigate(NavigationDirection::Back),
+            .on_window_back(
                 cx.listener(|this, _, w, cx| {
                     if this.back(w, cx) {
                         cx.stop_propagation();

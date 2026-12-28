@@ -1154,10 +1154,10 @@ fn input(field: &Entity<Input>, t: &Theme, w: &Window, cx: &App, search: bool) -
 impl Render for Library {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.store.read(cx).theme();
+        use mpc_preferences::WindowBack as _;
         column()
             .id("playback-library")
-            .on_mouse_up(
-                MouseButton::Navigate(NavigationDirection::Back),
+            .on_window_back(
                 cx.listener(|this, _, w, cx| {
                     if this.tab == Tab::Add && this.back.is_some() {
                         cx.stop_propagation();

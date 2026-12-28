@@ -2301,24 +2301,28 @@ impl Render for Player {
                     p.mouse_command(if d.y > px(0.) { 7 } else { 8 }, e.modifiers, w, cx)
                 }
             }));
+        use mpc_preferences::WindowBack as _;
         for (button, action) in [
             (MouseButton::Middle, 3),
             (MouseButton::Navigate(NavigationDirection::Back), 5),
             (MouseButton::Navigate(NavigationDirection::Forward), 6),
         ] {
-            root = root
-                .on_mouse_down(button, cx.listener(|p, _, _, _| p.end_press()))
-                .on_mouse_up(
+            root = root.on_mouse_down(button, cx.listener(|p, _, _, _| p.end_press()));
+            if let Some(command) = menu_keys::mouse_back(action, self.menu_keys.parent()) {
+                root = root.on_window_back(cx.listener(move |p, _, w, cx| {
+                    cx.stop_propagation();
+                    p.dispatch(command.clone(), w, cx);
+                }));
+            } else {
+                root = root.on_mouse_up(
                     button,
                     cx.listener(move |p, e: &MouseUpEvent, w, cx| {
-                        if let Some(command) = menu_keys::mouse_back(action, p.menu_keys.parent()) {
-                            cx.stop_propagation();
-                            p.dispatch(command, w, cx);
-                        } else if p.panel == Panel::None {
+                        if p.panel == Panel::None {
                             p.mouse_command(action, e.modifiers, w, cx)
                         }
                     }),
                 );
+            }
         }
         if let Some(view) = loading_view {
             root = root.child(view);

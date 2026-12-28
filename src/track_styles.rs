@@ -1543,10 +1543,10 @@ impl Render for Editor {
                     .child(icon("close", t.text, 17.))
                     .on_click(|_, w, _| w.remove_window()),
             );
+        use mpc_preferences::WindowBack as _;
         column()
             .id("track-styles")
-            .on_mouse_up(
-                MouseButton::Navigate(NavigationDirection::Back),
+            .on_window_back(
                 cx.listener(|this, _, w, cx| {
                     if this.picker.is_some() && this.invalid.is_empty() {
                         cx.stop_propagation();
