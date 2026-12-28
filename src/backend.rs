@@ -109,7 +109,7 @@ unsafe extern "C" {
     fn mpc_preview_enabled(enabled: i32);
     fn mpc_preview_seek(ms: i64) -> i32;
     fn mpc_preview_frame(out: *mut u8, size: usize) -> i32;
-    fn mpc_load_subtitle(path: *const u16) -> i32;
+    fn mpc_load_subtitle(path: *const u16, original: *const u16, video: *const u16) -> i32;
     fn mpc_subtitle_off() -> i32;
     fn mpc_select_subtitle_track(i: i32) -> i32;
     fn mpc_select_audio_track(i: i32) -> i32;
@@ -412,8 +412,15 @@ impl Backend {
     pub fn open(&self, path: &str) -> bool {
         !path.contains('\0') && unsafe { mpc_open(wide(path).as_ptr()) != 0 }
     }
-    pub fn subtitle(&self, path: &str) -> bool {
-        !path.contains('\0') && unsafe { mpc_load_subtitle(wide(path).as_ptr()) != 0 }
+    pub fn subtitle(&self, path: &str, original: &str, video: &str) -> bool {
+        ![path, original, video].iter().any(|s| s.contains('\0'))
+            && unsafe {
+                mpc_load_subtitle(
+                    wide(path).as_ptr(),
+                    wide(original).as_ptr(),
+                    wide(video).as_ptr(),
+                ) != 0
+            }
     }
     pub fn goto_info(&self) -> (i64, i64, f64, bool) {
         let (mut pos, mut duration, mut fps) = (0, 0, 0.);

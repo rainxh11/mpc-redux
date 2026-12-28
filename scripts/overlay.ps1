@@ -11,8 +11,10 @@ function Write-OverlayFile($name, $value) {
         $value = $value -replace '\bAfxMessageBox\(', 'canopy_notice(' -replace '\bMessageBoxW\(', 'canopy_message('
     }
     $path = Join-Path $app $name
-    # MSVC otherwise interprets the nested section delimiter in the system ANSI code page.
-    $bom = $name -like 'catalog*.cpp'
+    # MSVC reads unmarked files in the system code page. Mark UTF-8 for
+    # native labels too, including track names and the DVD audio separator.
+    $bom = $name -like 'catalog*.cpp' -or
+        ($value -cmatch '[^\x00-\x7F]' -and (Test-Path -LiteralPath "$root/native/$name"))
     if (!(Test-Path $path) -or [IO.File]::ReadAllText($path) -cne $value -or
         ($bom -and [IO.File]::ReadAllBytes($path)[0] -ne 0xef)) {
         [IO.File]::WriteAllText($path, $value, [Text.UTF8Encoding]::new($bom))

@@ -4,6 +4,7 @@
 #include "WicUtils.h"
 #include "filters/switcher/AudioSwitcher/IAudioSwitcherFilter.h"
 #include "Subtitles/RTS.h"
+#include "Subtitles/SubtitleHelpers.h"
 #include "SubPic/MemSubPic.h"
 #include "DSUtil/DSUtil.h"
 #include "DSUtil/DXVAState.h"
@@ -540,7 +541,7 @@ struct CanopyBridge {
         if (AfxGetAppSettings().fEnableSubtitles) f->ToggleSubtitleOnOff(false);
         return 1;
     }
-    static int load_sub(const wchar_t* path) {
+    static int load_sub(const wchar_t* path, const wchar_t* original, const wchar_t* video) {
         auto f = frame(); if (!loaded(f) || !path || !*path) return 0;
         if (f->m_pDVS) { if (FAILED(f->m_pDVS->put_FileName(const_cast<LPWSTR>(path)))) return 0; f->m_pDVS->put_SelectedLanguage(0); f->m_pDVS->put_HideSubtitles(true); f->m_pDVS->put_HideSubtitles(false); }
         else {
@@ -559,7 +560,19 @@ struct CanopyBridge {
                     break;
                 }
             }
-            if (!stream && !f->LoadSubtitle(CExtraFileItem(path), &stream, false)) return 0;
+            if (!stream) {
+                // Torrent filenames are display metadata only. Use the same
+                // language and hearing-impaired suffixes as a local sidecar.
+                CString title;
+                if (original && *original) {
+                    CString name(original);
+                    name.Replace(L'/', L'\\');
+                    title = Subtitle::GuessSubtitleName(name, video);
+                    const int slash = name.ReverseFind(L'\\');
+                    if (slash > 0) title += L"  ·  " + name.Left(slash);
+                }
+                if (!f->LoadSubtitle(CExtraFileItem(path, title.GetString()), &stream, false)) return 0;
+            }
             f->SetSubtitle(stream);
             f->AddSubtitlePathsAddons(path);
         }
@@ -764,7 +777,9 @@ int32_t mpc_subtitle_track_count(void) { return CanopyBridge::sub_count(); }
 int32_t mpc_subtitle_track(int32_t i, wchar_t* b, size_t n, int32_t* s, int32_t* e) { return CanopyBridge::sub(i,b,n,s,e); }
 int32_t mpc_select_subtitle_track(int32_t i) { return CanopyBridge::select_sub(i); }
 int32_t mpc_subtitle_off(void) { return CanopyBridge::sub_off(); }
-int32_t mpc_load_subtitle(const wchar_t* p) { return CanopyBridge::load_sub(p); }
+int32_t mpc_load_subtitle(const wchar_t* p, const wchar_t* original, const wchar_t* video) {
+    return CanopyBridge::load_sub(p, original, video);
+}
 int32_t mpc_set_subtitle_delay(int32_t d) { return CanopyBridge::delay(d); }
 void* mpc_frame_hwnd(void) { auto f = CanopyBridge::frame(); return f ? f->GetSafeHwnd() : nullptr; }
 void* mpc_video_hwnd(void) { return CanopyBridge::video(); }

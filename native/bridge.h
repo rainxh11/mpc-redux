@@ -71,7 +71,7 @@ int32_t mpc_subtitle_track_count(void);
 int32_t mpc_subtitle_track(int32_t index, wchar_t *name, size_t capacity, int32_t *selected, int32_t *external);
 int32_t mpc_select_subtitle_track(int32_t index);
 int32_t mpc_subtitle_off(void);
-int32_t mpc_load_subtitle(const wchar_t *path);
+int32_t mpc_load_subtitle(const wchar_t *path, const wchar_t *original, const wchar_t *video);
 int32_t mpc_set_subtitle_delay(int32_t delay_ms);
 typedef struct mpc_cue {
     int32_t start, end, preview_start, preview_end;

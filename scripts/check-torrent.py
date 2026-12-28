@@ -25,7 +25,7 @@ import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from smoke import ROOT, USER, check_display, display_settings, dimensions, http_origin, wait_for, windows
+from smoke import ROOT, USER, buttons, check_display, display_settings, dimensions, http_origin, wait_for, windows
 
 
 def bencode(value):
@@ -151,12 +151,15 @@ def fixture(root):
     piece_length = 16384
     padding = bytes((-sum(map(len, videos))) % piece_length)
     subtitle = b"[00:00.00]Torrent subtitle caption\n[00:58.00]End\n"
-    data = b"".join(videos) + padding + subtitle
-    sub_piece = (len(data) - len(subtitle)) // piece_length
+    other = b"[00:00.00]Alternate translation\n[00:58.00]End\n"
+    data = b"".join(videos) + padding
+    sub_piece = len(data) // piece_length
+    data += subtitle + other
     files = [(videos[0], ["first", "movie.mkv"]), (videos[1], ["second", "movie.mkv"])]
     if padding:
         files.append((padding, ["padding.dat"]))
-    files.append((subtitle, ["subtitles", "custom.LRC"]))
+    files.append((subtitle, ["subtitles", "movie.en.hi.LRC"]))
+    files.append((other, ["alternate", "movie.en.hi.LRC"]))
     info = {b"name": b"fixture", b"private": 1, b"piece length": piece_length,
             b"pieces": b"".join(hashlib.sha1(data[i:i + piece_length]).digest()
                                  for i in range(0, len(data), piece_length)),
@@ -554,6 +557,19 @@ def main():
                 USER.PostMessageW(ui, 0x100, code, 1)
                 USER.PostMessageW(ui, 0x101, code, 0xc0000001)
 
+            def choose_caption(loaded=False):
+                key(0x7b)
+                time.sleep(.7)
+                rows = buttons(ui)
+                names = [b["name"] for b in rows]
+                if loaded:
+                    title = "movie.en.hi.LRC [English] [hearing impaired]  ·  subtitles"
+                    assert names.count(title) == 1, ("Loaded torrent subtitle name", names)
+                row, = [b for b in rows if b["name"].startswith("subtitles/movie.en.hi.LRC · ")]
+                width, height = dimensions(ui)
+                scale = USER.GetDpiForWindow(ui) / 96
+                click((row["x"] - .5) * width / scale, (row["y"] - .5) * height / scale)
+
             click(0, 40)  # second video in the centered chooser
             wait_for(lambda: find("Zed::Window", "second/movie.mkv"), 60)
             frame = wait_for(lambda: find("MPC-BE"), 30)
@@ -563,9 +579,7 @@ def main():
             before = snapshot(app, ui, "before")
             assert not any(index == sub_piece for index, _, _ in seed.requests), (
                 "Subtitle piece was downloaded before it was selected")
-            key(0x7b)  # GPUI subtitles chooser
-            time.sleep(.7)
-            click(0, 8)  # torrent subtitle row after Off and the section heading
+            choose_caption()
             wait_for(lambda: any(index == sub_piece for index, _, _ in seed.requests), 30)
             time.sleep(1)
             loaded = snapshot(app, ui, "loaded")
@@ -575,11 +589,7 @@ def main():
             assert snapshot(app, ui, "off") == before, "Disabling subtitles did not restore the original frame"
             cached = list(root.glob("mpc-stream-*/caption-*/subtitle.lrc"))
             assert len(cached) == 1, cached
-            key(0x7b)
-            time.sleep(.7)
-            # The added External tracks section can push the torrent row
-            # against the footer at 125% DPI. Click inside the filename.
-            click(0, 62)
+            choose_caption(loaded=True)
             time.sleep(.8)
             assert snapshot(app, ui, "reselected") == loaded, "Reselecting the torrent caption changed its pixels"
             assert list(root.glob("mpc-stream-*/caption-*/subtitle.lrc")) == cached

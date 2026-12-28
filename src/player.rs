@@ -150,7 +150,9 @@ struct SourceSession {
     opening: Opening,
     fullscreen: bool,
     subtitle_job: Option<usize>,
-    pending_subtitles: Vec<PathBuf>,
+    // A torrent caption may finish before its video graph opens. Retain its
+    // entry ID so the cache filename never becomes the visible track title.
+    pending_subtitles: Vec<(PathBuf, Option<usize>)>,
     pending_tracks: Option<open_media::Tracks>,
 }
 
@@ -174,6 +176,27 @@ impl SourceSession {
         self.opening = Opening::Waiting(id);
         true
     }
+}
+
+fn torrent_track_names(entries: &[Entry], id: usize, video: Option<usize>) -> (&str, &str) {
+    fn leaf(name: &str) -> &str {
+        name.rsplit(['/', '\\']).next().unwrap_or(name)
+    }
+    let Some(track) = entries
+        .iter()
+        .find(|e| e.id == id && e.kind == EntryKind::Subtitle)
+    else {
+        return ("", "");
+    };
+    let name = leaf(&track.name);
+    let duplicate = entries.iter().any(|e| {
+        e.id != id && e.kind == EntryKind::Subtitle && name.eq_ignore_ascii_case(leaf(&e.name))
+    });
+    let movie = entries
+        .iter()
+        .find(|e| Some(e.id) == video && e.kind == EntryKind::Video)
+        .map_or("", |e| leaf(&e.name));
+    (if duplicate { &track.name } else { name }, movie)
 }
 
 #[derive(Clone)]
@@ -406,7 +429,7 @@ impl Player {
         if paths.len() == 1 && !append {
             self.open_with_tracks(source, tracks);
             if self.error.is_empty() {
-                self.session.pending_subtitles = subtitles;
+                self.session.pending_subtitles = subtitles.into_iter().map(|p| (p, None)).collect();
             }
         } else if paths.iter().any(|p| {
             media::is_torrent(&p.to_string_lossy())
@@ -437,7 +460,7 @@ impl Player {
                 started,
             );
             if started {
-                self.session.pending_subtitles = subtitles;
+                self.session.pending_subtitles = subtitles.into_iter().map(|p| (p, None)).collect();
             }
         }
     }
@@ -590,7 +613,7 @@ impl Player {
             }
             Event::SubtitleReady { id, path } if self.session.subtitle_job == Some(id) => {
                 self.stop_subtitle_job();
-                self.load_sub(path);
+                self.load_caption(path, Some(id));
             }
             Event::SubtitleFailed { id, message } if self.session.subtitle_job == Some(id) => {
                 self.stop_subtitle_job();
@@ -631,24 +654,38 @@ impl Player {
         self.notice = Some((message, Instant::now() + Duration::from_secs(6)));
     }
     fn load_sub(&mut self, path: PathBuf) {
+        self.load_caption(path, None);
+    }
+    fn load_caption(&mut self, path: PathBuf, torrent_id: Option<usize>) {
         if self.session.opening != Opening::Idle {
-            self.session.pending_subtitles.push(path);
+            self.session.pending_subtitles.push((path, torrent_id));
             if self.session.opening == Opening::Choosing && self.panel == Panel::None {
                 self.panel = Panel::Files;
             }
         } else if self.state.load == 2 && self.error.is_empty() {
             self.stop_subtitle_job();
-            self.attach_sub(path);
+            self.attach_sub(path, torrent_id);
         } else {
             self.show_notice("Open a video before loading subtitles.".into());
         }
     }
-    fn attach_sub(&mut self, path: PathBuf) {
+    fn attach_sub(&mut self, path: PathBuf, torrent_id: Option<usize>) {
         let path = media::subtitle_path(&path);
-        if !self.services.engine.subtitle(&path.to_string_lossy()) {
+        let (original, video) = torrent_id.map_or(("", ""), |id| {
+            torrent_track_names(&self.entries, id, self.selected.map(|(id, _)| id))
+        });
+        if !self
+            .services
+            .engine
+            .subtitle(&path.to_string_lossy(), original, video)
+        {
             self.show_notice(format!(
                 "Could not load subtitles from {}.",
-                path.file_name().unwrap_or_default().to_string_lossy()
+                if original.is_empty() {
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                } else {
+                    original.into()
+                }
             ));
         }
     }
@@ -807,8 +844,8 @@ impl Player {
             }
             self.session.opening = Opening::Idle;
             self.message.clear();
-            for path in std::mem::take(&mut self.session.pending_subtitles) {
-                self.attach_sub(path);
+            for (path, torrent_id) in std::mem::take(&mut self.session.pending_subtitles) {
+                self.attach_sub(path, torrent_id);
             }
             self.chapters = self
                 .services
@@ -1565,7 +1602,39 @@ pub extern "C" fn canopy_run() -> i32 {
 
 #[cfg(test)]
 mod opening_tests {
-    use super::{Instant, Opening, PathBuf, SourceSession, State};
+    use super::{
+        Entry, EntryKind, Instant, Opening, PathBuf, SourceSession, State, torrent_track_names,
+    };
+
+    #[test]
+    fn torrent_subtitles_keep_their_native_name_and_distinguish_duplicate_files() {
+        let entry = |id, kind, name: &str| Entry {
+            id,
+            kind,
+            name: name.to_owned(),
+            bytes: 40,
+        };
+        let entries = [
+            entry(2, EntryKind::Video, "Season 1/Movie.mkv"),
+            entry(4, EntryKind::Subtitle, "Captions/Movie.en.hi.srt"),
+            entry(7, EntryKind::Subtitle, "Arabic/Film.ass"),
+            entry(9, EntryKind::Subtitle, "French/film.ASS"),
+        ];
+        assert_eq!(
+            torrent_track_names(&entries, 4, Some(2)),
+            ("Movie.en.hi.srt", "Movie.mkv")
+        );
+        assert_eq!(
+            torrent_track_names(&entries, 7, Some(2)),
+            ("Arabic/Film.ass", "Movie.mkv")
+        );
+        assert_eq!(
+            torrent_track_names(&entries, 9, None),
+            ("French/film.ASS", "")
+        );
+        assert_eq!(torrent_track_names(&entries, 2, Some(2)), ("", ""));
+        assert_eq!(torrent_track_names(&entries, 10, None), ("", ""));
+    }
 
     #[test]
     fn fullscreen_switch_obeys_each_topmost_mode() {
@@ -1619,7 +1688,7 @@ mod opening_tests {
             let mut session = SourceSession {
                 opening,
                 fullscreen: true,
-                pending_subtitles: vec![PathBuf::from("first.srt")],
+                pending_subtitles: vec![(PathBuf::from("first.srt"), Some(12))],
                 subtitle_job: Some(17),
                 ..SourceSession::default()
             };
@@ -1628,7 +1697,10 @@ mod opening_tests {
             assert!(!session.select(3));
             assert_eq!(session.generation, picker);
             assert!(session.fullscreen);
-            assert_eq!(session.pending_subtitles, [PathBuf::from("first.srt")]);
+            assert_eq!(
+                session.pending_subtitles,
+                [(PathBuf::from("first.srt"), Some(12))]
+            );
             assert_eq!(session.subtitle_job, Some(17));
 
             assert!(session.select(8));
@@ -1652,7 +1724,7 @@ mod opening_tests {
             let mut session = SourceSession {
                 opening,
                 subtitle_job: Some(7),
-                pending_subtitles: vec![PathBuf::from("old.srt")],
+                pending_subtitles: vec![(PathBuf::from("old.srt"), None)],
                 ..SourceSession::default()
             };
             let picker = session.generation;
