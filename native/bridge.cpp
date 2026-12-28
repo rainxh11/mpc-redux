@@ -310,7 +310,38 @@ struct CanopyBridge {
     }
     static int command(uint32_t id) {
         auto f = frame(); if (!f || id > 0xffff) return 0;
+        // The original command map reserves three more IDs than its s_ar table.
+        if (id > ID_ASPECTRATIO_185_100 && id <= ID_ASPECTRATIO_END) return 0;
         f->SendMessageW(WM_COMMAND, MAKEWPARAM(id, 0), 0); return 1;
+    }
+    static int video_framing(mpc_video_framing* out) {
+        auto f = frame();
+        if (!out || !loaded(f) || f->m_bAudioOnly) return 0;
+        *out = {};
+        const auto& settings = AfxGetAppSettings();
+        if (f->m_iVideoSize >= 0 && f->m_iVideoSize <= ID_VIEW_VF_ZOOM2 - ID_VIEW_VF_HALF) {
+            out->size = ID_VIEW_VF_HALF + f->m_iVideoSize;
+        }
+        // OnUpdateViewAspectRatio requires an actual MFC menu. Match its exact
+        // SIZE comparison, including the two unnormalised cinema presets.
+        static constexpr SIZE ratios[] = {{0,0}, {4,3}, {5,4}, {16,9}, {235,100}, {185,100}};
+        static_assert(std::size(ratios) == ID_ASPECTRATIO_185_100 - ID_ASPECTRATIO_SOURCE + 1);
+        for (UINT i = 0; i < std::size(ratios); ++i) {
+            if (settings.sizeAspectRatio == ratios[i]) {
+                out->aspect = ID_ASPECTRATIO_SOURCE + i;
+                break;
+            }
+        }
+        out->keep_aspect = settings.fKeepAspectRatio;
+        out->compensate = settings.fCompMonDeskARDiff;
+        // DXR inherits the no-op transforms. madVR supports rotation only.
+        if (f->m_pCAP && f->m_clsidCAP != CLSID_DXRAllocatorPresenter) {
+            out->can_transform = 1;
+            out->rotation = f->m_pCAP->GetRotation();
+            out->can_flip = f->m_clsidCAP != CLSID_madVRAllocatorPresenter;
+            out->flipped = out->can_flip && f->m_pCAP->GetFlip();
+        }
+        return 1;
     }
     static double playback_menu(void* ctx, mpc_playback_visitor visit) {
         auto f = frame();
@@ -833,6 +864,7 @@ int32_t mpc_seek(int64_t p) { return CanopyBridge::seek(p); }
 int32_t mpc_set_volume(int32_t v) { return CanopyBridge::volume(v); }
 int32_t mpc_set_mute(int32_t v) { return CanopyBridge::mute(v); }
 int32_t mpc_command(uint32_t id) { return CanopyBridge::command(id); }
+int32_t mpc_get_video_framing(mpc_video_framing* out) { return CanopyBridge::video_framing(out); }
 double mpc_playback_menu(void* ctx, mpc_playback_visitor visit) {
     try { return CanopyBridge::playback_menu(ctx, visit); }
     catch (CException* e) { e->Delete(); }

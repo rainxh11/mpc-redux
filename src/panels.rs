@@ -26,6 +26,10 @@ fn shortcut_hint(keys: &[prefs::Shortcut], id: &str) -> String {
         "numpad-multiply" => hint.push_str("Numpad Multiply"),
         "numpad-divide" => hint.push_str("Numpad Divide"),
         "numpad-decimal" => hint.push_str("Numpad Decimal"),
+        _ if key.starts_with("numpad") && key.len() == 7 => {
+            hint.push_str("Numpad ");
+            hint.push_str(&key[6..]);
+        }
         _ => hint.push_str(&key.to_uppercase()),
     }
     hint
@@ -155,6 +159,122 @@ fn repeat_rows(state: &State, back: Panel, keys: &[prefs::Shortcut]) -> Vec<Menu
         }
     }
     rows
+}
+
+fn frame_entry(state: &State) -> Option<MenuRow> {
+    (state.load == 2 && state.audio_only == 0).then(|| {
+        (
+            "frame",
+            "Video frame".into(),
+            String::new(),
+            Command::Show(Panel::VideoFrame),
+        )
+    })
+}
+
+fn frame_choice(frame: VideoFraming, id: u32) -> Option<(Role, bool)> {
+    Some(match id {
+        835..=842 => (Role::RadioButton, frame.size == id),
+        850..=855 => (Role::RadioButton, frame.aspect == id),
+        844 => (Role::CheckBox, frame.keep_aspect != 0),
+        845 => (Role::CheckBox, frame.compensate != 0),
+        880 => (Role::CheckBox, frame.flipped != 0),
+        _ => return None,
+    })
+}
+
+fn frame_rows(
+    panel: Panel,
+    frame: VideoFraming,
+    back: Panel,
+    keys: &[prefs::Shortcut],
+) -> Vec<MenuRow> {
+    let action = |id: u32, image: &'static str, label: &str| -> MenuRow {
+        (
+            image,
+            label.into(),
+            shortcut_hint(keys, &id.to_string()),
+            Command::Frame(id),
+        )
+    };
+    let parent = (
+        "chevron-left",
+        "Video frame".into(),
+        String::new(),
+        Command::Show(Panel::VideoFrame),
+    );
+    match panel {
+        Panel::VideoFrame => {
+            let mut rows = vec![
+                (
+                    "chevron-left",
+                    "Player".into(),
+                    String::new(),
+                    Command::Show(back),
+                ),
+                (
+                    "frame",
+                    "Aspect ratio".into(),
+                    String::new(),
+                    Command::Show(Panel::AspectRatio),
+                ),
+                (
+                    "position",
+                    "Pan and scan".into(),
+                    String::new(),
+                    Command::Show(Panel::PanScan),
+                ),
+                action(835, "frame", "Half size"),
+                action(836, "frame", "Normal size"),
+                action(837, "frame", "Double size"),
+                action(838, "frame", "Stretch to window"),
+                action(839, "frame", "Fit inside window"),
+                action(840, "frame", "Fill window"),
+                action(841, "frame", "Zoom 1"),
+                action(842, "frame", "Zoom 2"),
+                action(844, "lock", "Keep aspect ratio"),
+                action(845, "video", "Correct monitor aspect ratio"),
+            ];
+            if frame.allows(881) {
+                rows.push(action(881, "reset", "Rotate counterclockwise"));
+                rows.push(action(882, "rotate-clockwise", "Rotate clockwise"));
+            }
+            if frame.allows(880) {
+                rows.push(action(880, "flip-horizontal", "Flip horizontally"));
+            }
+            rows
+        }
+        // Only six entries exist in the native aspect ratio table.
+        Panel::AspectRatio => vec![
+            parent,
+            action(850, "frame", "Source"),
+            action(851, "frame", "4:3"),
+            action(852, "frame", "5:4"),
+            action(853, "frame", "16:9"),
+            action(854, "frame", "2.35:1"),
+            action(855, "frame", "1.85:1"),
+        ],
+        Panel::PanScan => vec![
+            parent,
+            action(861, "reset", "Reset pan and scan"),
+            action(862, "fullscreen", "Increase size"),
+            action(863, "exit-fullscreen", "Decrease size"),
+            action(864, "fullscreen", "Increase width"),
+            action(865, "exit-fullscreen", "Decrease width"),
+            action(866, "fullscreen", "Increase height"),
+            action(867, "exit-fullscreen", "Decrease height"),
+            action(876, "position", "Center"),
+            action(868, "arrow-left", "Move left"),
+            action(869, "arrow-right", "Move right"),
+            action(870, "arrow-up", "Move up"),
+            action(871, "arrow-down", "Move down"),
+            action(872, "arrow-up-left", "Move up left"),
+            action(873, "arrow-up-right", "Move up right"),
+            action(874, "arrow-down-left", "Move down left"),
+            action(875, "arrow-down-right", "Move down right"),
+        ],
+        _ => unreachable!(),
+    }
 }
 
 fn native_shortcut(stroke: &Keystroke, shortcuts: &[prefs::Shortcut]) -> bool {
@@ -339,6 +459,7 @@ impl Player {
     fn panel(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
         let mut rows: Vec<MenuRow> = vec![];
         let captions = self.panel == Panel::Captions;
+        let framing = self.panel.framing();
         let chooser = captions
             || matches!(
                 self.panel,
@@ -468,6 +589,14 @@ impl Player {
             Panel::Repeat => {
                 rows = repeat_rows(&self.state, self.repeat_back, keys);
                 "A–B repeat"
+            }
+            Panel::VideoFrame | Panel::AspectRatio | Panel::PanScan => {
+                rows = frame_rows(self.panel, self.framing, self.frame_back, keys);
+                match self.panel {
+                    Panel::AspectRatio => "Aspect ratio",
+                    Panel::PanScan => "Pan and scan",
+                    _ => "Video frame",
+                }
             }
             Panel::AfterPlayback => {
                 rows.push((
@@ -638,6 +767,7 @@ impl Player {
                 }
                 rows.extend(playback_entry(&self.state));
                 rows.extend(repeat_entry(&self.state));
+                rows.extend(frame_entry(&self.state));
                 let (image, label, target) = if archive && !self.entries.is_empty() {
                     ("folder", "Archive videos", Panel::Files)
                 } else {
@@ -931,6 +1061,9 @@ impl Player {
                     Panel::Presets => "presets",
                     Panel::AfterPlayback => "after",
                     Panel::Repeat => "repeat",
+                    Panel::VideoFrame => "video-frame",
+                    Panel::AspectRatio => "aspect-ratio",
+                    Panel::PanScan => "pan-scan",
                     Panel::Export => "export",
                     _ => "choices",
                 }
@@ -958,7 +1091,17 @@ impl Player {
         }
         let hover = rgb(t.raised);
         for (index, (img, label, info, cmd)) in rows.into_iter().enumerate() {
-            if let Some((_, heading)) = headings.iter().find(|(start, _)| *start == index) {
+            let heading = match cmd {
+                Command::Frame(835) => Some("Frame size"),
+                Command::Frame(844) => Some("Display"),
+                Command::Frame(862) => Some("Size"),
+                Command::Frame(876) => Some("Position"),
+                _ => headings
+                    .iter()
+                    .find(|(start, _)| *start == index)
+                    .map(|(_, title)| *title),
+            };
+            if let Some(heading) = heading {
                 content = content.child(
                     div()
                         .flex_none()
@@ -968,13 +1111,18 @@ impl Player {
                         .typeset(Type::Help)
                         .text_color(rgb(t.muted))
                         .id(("choice-heading", index))
-                        .when(self.panel == Panel::Playback, |label| {
-                            label.role(Role::Label).aria_label(*heading)
+                        .when(self.panel == Panel::Playback || framing, |label| {
+                            label.role(Role::Label).aria_label(heading)
                         })
-                        .child(*heading),
+                        .child(heading),
                 );
             }
+            let frame_state = match &cmd {
+                Command::Frame(id) => frame_choice(self.framing, *id),
+                _ => None,
+            };
             let current = selected_row == Some(index)
+                || frame_state.is_some_and(|(_, selected)| selected)
                 || match &cmd {
                     Command::PlayItem(id) => *id == self.state.playlist_id,
                     Command::Video(id) => self.selected.is_some_and(|(active, _)| active == *id),
@@ -990,10 +1138,13 @@ impl Player {
                 (label.as_str(), None)
             };
             let video_choice = video_start.is_some_and(|start| index >= start);
-            let submenu = self.panel == Panel::Repeat
+            let submenu = framing
+                || self.panel == Panel::Repeat
                 || matches!(
                     cmd,
-                    Command::Show(Panel::Repeat | Panel::Playback | Panel::Disc)
+                    Command::Show(
+                        Panel::Repeat | Panel::Playback | Panel::Disc | Panel::VideoFrame
+                    )
                 );
             let interactive = playlist || chooser || submenu;
             content = content.child(
@@ -1012,6 +1163,9 @@ impl Player {
                             .when(matches!(cmd, Command::Playback(967)), |row| {
                                 row.role(Role::CheckBox)
                                     .aria_toggled(self.playback.repeat_forever.into())
+                            })
+                            .when_some(frame_state, |row, (role, selected)| {
+                                row.role(role).aria_toggled(selected.into())
                             })
                             .aria_label(if info.is_empty() {
                                 full.clone()
@@ -1043,7 +1197,11 @@ impl Player {
                     .rounded(px(7.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
-                    .child(icon(img, t.accent, 18.))
+                    .child(icon(
+                        if framing && current { "check" } else { img },
+                        t.accent,
+                        18.,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -1232,6 +1390,21 @@ impl Player {
                                         .child(speed),
                                 )
                             })
+                            .when(
+                                self.panel == Panel::VideoFrame && self.framing.can_transform != 0,
+                                |header| {
+                                    let rotation = format!("Rotation {}°", self.framing.rotation);
+                                    header.child(
+                                        div()
+                                            .id("frame-rotation")
+                                            .role(Role::Label)
+                                            .aria_label(rotation.clone())
+                                            .typeset(Type::ChapterTime)
+                                            .text_color(rgb(t.muted))
+                                            .child(rotation),
+                                    )
+                                },
+                            )
                             .when(playlist && self.selected.is_none(), |header| {
                                 header.child(button(
                                     cx,
@@ -1915,6 +2088,100 @@ impl Render for Player {
                 }
             },
         )))
+    }
+}
+
+#[cfg(test)]
+mod framing_tests {
+    use super::{
+        Command, MenuRow, Panel, Role, State, VideoFraming, frame_choice, frame_entry, frame_rows,
+        prefs,
+    };
+
+    fn ids(rows: &[MenuRow]) -> Vec<u32> {
+        rows.iter()
+            .filter_map(|row| match row.3 {
+                Command::Frame(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_loaded_video_offers_framing_and_back_tracks_the_player_menu() {
+        let mut state = State::default();
+        assert!(frame_entry(&state).is_none());
+        state.load = 2;
+        assert!(matches!(
+            frame_entry(&state).unwrap().3,
+            Command::Show(Panel::VideoFrame)
+        ));
+        state.audio_only = 1;
+        assert!(frame_entry(&state).is_none());
+        for back in [Panel::Short, Panel::More] {
+            let rows = frame_rows(Panel::VideoFrame, VideoFraming::default(), back, &[]);
+            assert!(matches!(rows[0].3, Command::Show(panel) if panel == back));
+            assert!(matches!(rows[1].3, Command::Show(Panel::AspectRatio)));
+            assert!(matches!(rows[2].3, Command::Show(Panel::PanScan)));
+            for child in [Panel::AspectRatio, Panel::PanScan] {
+                let rows = frame_rows(child, VideoFraming::default(), back, &[]);
+                assert!(matches!(rows[0].3, Command::Show(Panel::VideoFrame)));
+            }
+        }
+    }
+
+    #[test]
+    fn frame_controls_follow_native_choices_and_renderer_capabilities() {
+        let mut frame = VideoFraming {
+            size: 839,
+            aspect: 853,
+            keep_aspect: 1,
+            flipped: 1,
+            ..VideoFraming::default()
+        };
+        let commands = |panel, frame| ids(&frame_rows(panel, frame, Panel::More, &[]));
+        let mut expected = vec![835, 836, 837, 838, 839, 840, 841, 842, 844, 845];
+        assert_eq!(commands(Panel::VideoFrame, frame), expected);
+        frame.can_transform = 1;
+        expected.extend([881, 882]);
+        assert_eq!(commands(Panel::VideoFrame, frame), expected);
+        frame.can_flip = 1;
+        expected.push(880);
+        assert_eq!(commands(Panel::VideoFrame, frame), expected);
+        assert_eq!(
+            commands(Panel::AspectRatio, frame),
+            [850, 851, 852, 853, 854, 855]
+        );
+        for id in (835..=842).chain(850..=855) {
+            assert_eq!(
+                frame_choice(frame, id),
+                Some((Role::RadioButton, matches!(id, 839 | 853)))
+            );
+        }
+        for (id, checked) in [(844, true), (845, false), (880, true)] {
+            assert_eq!(frame_choice(frame, id), Some((Role::CheckBox, checked)));
+        }
+        assert!(frame_choice(frame, 882).is_none());
+    }
+
+    #[test]
+    fn pan_and_scan_includes_diagonals_and_uses_configured_keypad_hints() {
+        let keys = [prefs::Shortcut {
+            id: "875".into(),
+            key: "ctrl-numpad3".into(),
+            label: String::new(),
+            default: String::new(),
+        }];
+        let rows = frame_rows(Panel::PanScan, VideoFraming::default(), Panel::Short, &keys);
+        let mut commands = ids(&rows);
+        commands.sort_unstable();
+        assert_eq!(commands, (861..=876).collect::<Vec<_>>());
+        let row = rows
+            .iter()
+            .find(|row| matches!(row.3, Command::Frame(875)))
+            .unwrap();
+        assert_eq!(row.1, "Move down right");
+        assert_eq!(row.2, "Ctrl+Numpad 3");
     }
 }
 

@@ -1,7 +1,7 @@
 use crate::{
     APP_NAME,
     assets::Assets,
-    backend::{Backend, PlaybackMenu, State},
+    backend::{Backend, PlaybackMenu, State, VideoFraming},
     file_info, media,
 };
 use gpui::{prelude::*, *};
@@ -74,6 +74,9 @@ enum Panel {
     Export,
     AfterPlayback,
     Playback,
+    VideoFrame,
+    AspectRatio,
+    PanScan,
     Repeat,
     Presets,
     Short,
@@ -87,6 +90,10 @@ enum Panel {
     Disc,
 }
 impl Panel {
+    fn framing(self) -> bool {
+        matches!(self, Self::VideoFrame | Self::AspectRatio | Self::PanScan)
+    }
+
     fn editing(self) -> bool {
         matches!(self, Self::Link | Self::GoTime | Self::GoFrame)
     }
@@ -234,6 +241,7 @@ enum Command {
     SaveImage(bool),
     AfterPlayback(u32),
     Playback(u32),
+    Frame(u32),
     Repeat(u32),
     Disc(u32),
     ActiveFilters(Option<usize>),
@@ -255,6 +263,8 @@ struct Player {
     repeat_back: Panel,
     playback_back: Panel,
     playback: PlaybackMenu,
+    framing: VideoFraming,
+    frame_back: Panel,
     state: State,
     logo: Option<std::sync::Arc<RenderImage>>,
     source: String,
@@ -324,6 +334,8 @@ impl Player {
             repeat_back: Panel::More,
             playback_back: Panel::More,
             playback: PlaybackMenu::default(),
+            framing: VideoFraming::default(),
+            frame_back: Panel::More,
             state: State::default(),
             logo: None,
             source: String::new(),
@@ -766,8 +778,20 @@ impl Player {
         if !loaded || self.state.playlist_id != next.playlist_id {
             self.click_restore = None;
             // A stream ordinal belongs to one graph only.
-            if matches!(self.panel, Panel::Playback | Panel::Repeat) {
+            if matches!(self.panel, Panel::Playback | Panel::Repeat) || self.panel.framing() {
                 self.show(Panel::None, w, cx);
+            }
+        }
+        // The native renderer can also change via hotkeys or the web interface.
+        // Only query its transform state while these controls are visible.
+        if self.panel.framing() {
+            match self.services.engine.video_framing() {
+                Some(frame) if self.framing != frame => {
+                    self.framing = frame;
+                    dirty = true;
+                }
+                None => self.show(Panel::None, w, cx),
+                _ => {}
             }
         }
         // MPC-BE's Info and Statistics bars are clipped with the owner. Reuse
@@ -969,6 +993,16 @@ impl Player {
         if panel == Panel::Playback {
             self.playback_back = self.panel;
             self.playback = self.services.engine.playback_menu();
+        }
+        if panel.framing() {
+            let Some(frame) = self.services.engine.video_framing() else {
+                self.show(Panel::None, w, cx);
+                return;
+            };
+            self.framing = frame;
+            if matches!(self.panel, Panel::More | Panel::Short) {
+                self.frame_back = self.panel;
+            }
         }
         self.panel = panel;
         self.services
@@ -1247,7 +1281,12 @@ impl Player {
         }
         self.wake();
         self.click_restore = None;
-        if self.panel != Panel::None && !matches!(cmd, Command::Show(_) | Command::Jump) {
+        if self.panel != Panel::None
+            && !matches!(
+                cmd,
+                Command::Show(_) | Command::Jump | Command::Frame(861..=876)
+            )
+        {
             self.show(Panel::None, w, cx)
         }
         match cmd {
@@ -1378,6 +1417,25 @@ impl Player {
             }
             Command::Help => command_help::open(self.services.prefs.clone(), w, cx),
             Command::AfterPlayback(id) => self.services.engine.command(id),
+            Command::Frame(id) => {
+                let engine = &self.services.engine;
+                if let Some(before) = engine.video_framing()
+                    && before.allows(id)
+                {
+                    engine.command(id);
+                    if matches!(id, 844 | 845) {
+                        self.refresh(false, cx);
+                    } else if matches!(id, 880..=882)
+                        && let Some(after) = engine.video_framing()
+                        && before.rotation == after.rotation
+                        && before.flipped == after.flipped
+                    {
+                        self.show_notice(
+                            "The active video renderer could not apply this change.".into(),
+                        );
+                    }
+                }
+            }
             Command::Playback(id) => {
                 if self.playback.allows(id) {
                     if id == 889 {

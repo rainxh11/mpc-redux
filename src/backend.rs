@@ -61,6 +61,30 @@ pub struct State {
     pub repeat_b_ms: i64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct VideoFraming {
+    pub size: u32,
+    pub aspect: u32,
+    pub keep_aspect: i32,
+    pub compensate: i32,
+    pub can_transform: i32,
+    pub can_flip: i32,
+    pub flipped: i32,
+    pub rotation: i32,
+}
+
+impl VideoFraming {
+    pub fn allows(self, id: u32) -> bool {
+        match id {
+            835..=842 | 844..=845 | 850..=855 | 861..=876 => true,
+            880 => self.can_flip != 0,
+            881 | 882 => self.can_transform != 0,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PlaybackMenu {
     pub rate: f64,
@@ -107,7 +131,21 @@ impl PlaybackMenu {
 
 #[cfg(test)]
 mod playback_bridge_tests {
-    use super::{PlaybackMenu, ptr};
+    use super::{PlaybackMenu, VideoFraming, ptr};
+
+    #[test]
+    fn framing_respects_renderer_capabilities_and_the_six_native_ratio_entries() {
+        let mut frame = VideoFraming::default();
+        assert!((850..=855).all(|id| frame.allows(id)));
+        assert!((856..=858).all(|id| !frame.allows(id)));
+        assert!((861..=876).all(|id| frame.allows(id)));
+        assert!((880..=882).all(|id| !frame.allows(id)));
+        frame.can_transform = 1;
+        assert!(!frame.allows(880) && frame.allows(881) && frame.allows(882));
+        frame.can_flip = 1;
+        assert!(frame.allows(880));
+        assert!(!frame.allows(889));
+    }
 
     #[test]
     fn preserves_native_ordinals_and_copies_temporary_stream_labels() {
@@ -177,6 +215,7 @@ unsafe extern "C" {
     fn mpc_hold(start: i32, flags: i32) -> i32;
     fn mpc_toggle_playback() -> i32;
     fn mpc_command(id: u32) -> i32;
+    fn mpc_get_video_framing(framing: *mut VideoFraming) -> i32;
     fn mpc_playback_menu(
         context: *mut c_void,
         visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, i32),
@@ -462,6 +501,10 @@ impl Backend {
         unsafe {
             mpc_command(id);
         }
+    }
+    pub fn video_framing(&self) -> Option<VideoFraming> {
+        let mut frame = VideoFraming::default();
+        (unsafe { mpc_get_video_framing(&mut frame) } != 0).then_some(frame)
     }
     pub fn playback_menu(&self) -> PlaybackMenu {
         let mut menu = PlaybackMenu::default();

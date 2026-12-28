@@ -59,6 +59,13 @@ int32_t mpc_seek(int64_t position_ms);
 int32_t mpc_set_volume(int32_t volume);
 int32_t mpc_set_mute(int32_t muted);
 int32_t mpc_command(uint32_t command_id);
+/* Current graph, independent of the default video size used for the next file.
+   size and aspect are command IDs. Zero denotes a non-preset value. */
+typedef struct mpc_video_framing {
+    uint32_t size, aspect;
+    int32_t keep_aspect, compensate, can_transform, can_flip, flipped, rotation;
+} mpc_video_framing;
+int32_t mpc_get_video_framing(mpc_video_framing* framing);
 /* Enumerate enabled commands and the current source's video streams/angles.
    Plain commands have a null label. The return value is the playback rate. */
 typedef void (*mpc_playback_visitor)(void*, uint32_t, const wchar_t*, int32_t);

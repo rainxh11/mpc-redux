@@ -353,6 +353,12 @@ Both menus now expose the playback commands that MPC-BE enables for the current 
 
 The x64 player linked successfully. All 120 workspace tests, 56 native-feature tests with overlapping coverage and eight project checks passed. Tests include an unnamed first stream, a second UTF-16 title, hidden singleton choices, availability, speed formatting and both menu layouts. FFprobe confirmed the red and blue video streams in the new fixture. The secondary display remained disconnected, so playback interaction, saved repeat state and decoded stream colors still need a live check with scripts/check-playback-menu.py.
 
+### Live video framing
+
+The existing default frame setting and preset editor left the current video without a frame menu. Both GPUI menus now offer the eight native sizes, six aspect ratios, monitor correction, pan and scan, and renderer-specific rotation and flip controls. The original handlers retain the scaling increments, clamping, reset and subtitle positioning logic. The menu reads the active frame while open. It excludes audio-only sources and the three reserved IDs beyond the native aspect-ratio table.
+
+The x64 player linked and the binary contained the names and path data of all nine new SVGs. The workspace passed 120 tests, the native-feature suite passed 60 with overlapping coverage, and the eight evaluation areas passed. FFprobe verified the 640 × 360 pattern fixture. Live selection, 4:3 persistence and displayed-frame comparisons after zoom and reset remain pending a connected secondary display for scripts/check-video-frame.py.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
