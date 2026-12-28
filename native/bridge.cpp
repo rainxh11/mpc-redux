@@ -5,10 +5,12 @@
 #include "filters/switcher/AudioSwitcher/IAudioSwitcherFilter.h"
 #include "filters/transform/MpaDecFilter/MpaDecFilter.h"
 #include "audio_processing.h"
+#include "filters/switcher/AudioSwitcher/audio_origin.h"
 #include "Subtitles/RTS.h"
 #include "Subtitles/SubtitleHelpers.h"
 #include "SubPic/MemSubPic.h"
 #include "DSUtil/DSUtil.h"
+#include "DSUtil/FileHandle.h"
 #include "DSUtil/DXVAState.h"
 #include <moreuuids.h>
 #include <clsids.h>
@@ -692,10 +694,10 @@ struct CanopyBridge {
     static int dvd_count(CMainFrame* f, bool audio, int* selected = nullptr) {
         ULONG count = 0, current = 0;
         BOOL disabled = FALSE;
-        if (!f->m_pDVDI) return 0;
+        if (!f->m_pDVDI) return -1;
         const HRESULT hr = audio ? f->m_pDVDI->GetCurrentAudio(&count, &current)
                                  : f->m_pDVDI->GetCurrentSubpicture(&count, &current, &disabled);
-        if (FAILED(hr)) return 0;
+        if (FAILED(hr) || count > INT32_MAX) return -1;
         if (selected) *selected = !disabled && current < count ? static_cast<int>(current) : -1;
         return static_cast<int>(count);
     }
@@ -737,39 +739,89 @@ struct CanopyBridge {
         }
         return label;
     }
-    static int dvd_track(CMainFrame* f, bool audio, int i, wchar_t* name, size_t cap, int32_t* selected) {
-        int current = -1;
-        if (i < 0 || i >= dvd_count(f, audio, &current)) return 0;
-        if (selected) *selected = i == current;
-        return copy(dvd_track_label(f, audio, i), name, cap);
+    static bool audio_switcher_mode(CMainFrame* f) {
+        return f->GetPlaybackMode() == PM_FILE ||
+            (f->GetPlaybackMode() == PM_CAPTURE && AfxGetAppSettings().iDefaultCaptureDevice == 1);
     }
-    static int audio_count() {
+    static int collect_audio(void* context, mpc_track_visitor visit) {
         auto f = frame();
-        if (!loaded(f)) return 0;
-        if (f->GetPlaybackMode() == PM_DVD) return dvd_count(f, true);
-        CComQIPtr<IAMStreamSelect> ss = f->m_pSwitcherFilter.p;
-        DWORD n = 0;
-        return ss && SUCCEEDED(ss->Count(&n)) ? static_cast<int>(n) : 0;
-    }
-    static int audio(int i, wchar_t* name, size_t cap, int32_t* selected) {
-        auto f = frame(); if (!loaded(f) || i < 0) return 0;
-        if (f->GetPlaybackMode() == PM_DVD) return dvd_track(f, true, i, name, cap, selected);
-        if (i >= audio_count()) return 0;
-        CComQIPtr<IAMStreamSelect> ss = f->m_pSwitcherFilter.p; WCHAR* n = nullptr; DWORD flags = 0;
-        HRESULT hr = ss->Info(i, nullptr, &flags, nullptr, nullptr, &n, nullptr, nullptr);
-        if (FAILED(hr)) { CoTaskMemFree(n); return 0; }
-        int ok = copy(CString(n ? n : L""), name, cap); CoTaskMemFree(n);
-        if (selected) *selected = !!(flags & (AMSTREAMSELECTINFO_ENABLED | AMSTREAMSELECTINFO_EXCLUSIVE)); return ok;
-    }
-    static int select_audio(int i) {
-        auto f = frame(); if (!loaded(f) || i < 0 || i >= audio_count()) return 0;
+        if (!loaded(f) || !visit) return 0;
+        std::vector<Track> tracks;
         if (f->GetPlaybackMode() == PM_DVD) {
-            return f->m_pDVDC && SUCCEEDED(f->m_pDVDC->SelectAudioStream(i, DVD_CMD_FLAG_Block, nullptr));
+            int current = -1;
+            const int count = dvd_count(f, true, &current);
+            if (count < 0) return 0;
+            for (int i = 0; i < count; ++i) {
+                tracks.push_back({dvd_track_label(f, true, i), false, i == current});
+            }
+        } else {
+            if (!audio_switcher_mode(f)) return 0;
+            CComQIPtr<IAMStreamSelect> ss = f->m_pSwitcherFilter.p;
+            DWORD count = 0;
+            if (!ss || FAILED(ss->Count(&count)) || count > INT32_MAX) return 0;
+            // Copy the playlist identities before querying the provider. A
+            // refresh must never leave us dereferencing a retired playlist item.
+            CString primary;
+            std::vector<CString> companions;
+            if (auto item = f->m_wndPlaylistBar.GetCur()) {
+                primary = item->m_fi.GetPath();
+                for (const auto& file : item->m_auds) {
+                    if (!file.GetPath().IsEmpty()) companions.push_back(file.GetPath());
+                }
+            }
+            CComQIPtr<ICanopyAudioTracks> origins = ss.p;
+            for (DWORD i = 0; i < count; ++i) {
+                DWORD flags = 0;
+                CComHeapPtr<WCHAR> raw, origin;
+                const HRESULT hr = origins
+                    ? origins->InfoWithSource(i, nullptr, &flags, nullptr, nullptr, &raw, nullptr, nullptr, &origin)
+                    : ss->Info(i, nullptr, &flags, nullptr, nullptr, &raw, nullptr, nullptr);
+                if (FAILED(hr)) return 0;
+                CString name(raw ? raw.m_pData : L"");
+                CString path;
+                const auto source = origin && *origin ? origin.m_pData : name.GetString();
+                for (const auto& file : companions) {
+                    if (!file.CompareNoCase(source) && !PathIsURLW(file)) {
+                        path = file;
+                        CString leaf = GetFileName(file);
+                        if (!name.IsEmpty() && name.CompareNoCase(file) && name.CompareNoCase(leaf)
+                            && name.CompareNoCase(L"Audio")) {
+                            leaf += L" · " + name;
+                        }
+                        name = leaf;
+                        break;
+                    }
+                }
+                if (companions.empty() && !primary.IsEmpty() && !name.CompareNoCase(primary)) {
+                    name = GetFileName(primary);
+                }
+                tracks.push_back({name, !path.IsEmpty(), flags != 0, path});
+            }
         }
-        f->SetAudioTrackIdx(i);
+        // Never publish partial rows or shift selector ordinals after an Info error.
+        for (size_t i = 0; i < tracks.size(); ++i) {
+            const auto& track = tracks[i];
+            visit(context, static_cast<int32_t>(i), track.name.GetString(), track.selected, track.external,
+                  track.path.GetString());
+        }
         return 1;
     }
-    static int collect_subtitles(void* context, mpc_subtitle_visitor visit) {
+    static int select_audio(int i) {
+        auto f = frame();
+        if (!loaded(f) || i < 0) return 0;
+        if (f->GetPlaybackMode() == PM_DVD) {
+            return i < dvd_count(f, true) && f->m_pDVDC &&
+                SUCCEEDED(f->m_pDVDC->SelectAudioStream(i, DVD_CMD_FLAG_Block, nullptr));
+        }
+        // OnNavigateAudio also handles digital capture. SetAudioTrackIdx is
+        // file-only and discards the HRESULT from the switcher.
+        if (!audio_switcher_mode(f)) return 0;
+        CComQIPtr<IAMStreamSelect> ss = f->m_pSwitcherFilter.p;
+        DWORD count = 0;
+        return ss && SUCCEEDED(ss->Count(&count)) && static_cast<DWORD>(i) < count &&
+            SUCCEEDED(ss->Enable(i, AMSTREAMSELECTENABLE_ENABLE));
+    }
+    static int collect_subtitles(void* context, mpc_track_visitor visit) {
         auto f = frame();
         if (!loaded(f) || !visit) return 0;
         std::vector<Track> tracks;
@@ -1148,10 +1200,17 @@ int32_t mpc_jump_select(int32_t kind, uint32_t id) {
     return 0;
 }
 int32_t mpc_chapter(int32_t i, int64_t* p, wchar_t* b, size_t n) { return CanopyBridge::chapter(i,p,b,n); }
-int32_t mpc_audio_track_count(void) { return CanopyBridge::audio_count(); }
-int32_t mpc_audio_track(int32_t i, wchar_t* b, size_t n, int32_t* s) { return CanopyBridge::audio(i,b,n,s); }
-int32_t mpc_select_audio_track(int32_t i) { return CanopyBridge::select_audio(i); }
-int32_t mpc_subtitle_tracks(void* context, mpc_subtitle_visitor visit) {
+int32_t mpc_audio_tracks(void* context, mpc_track_visitor visit) {
+    try { return CanopyBridge::collect_audio(context, visit); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
+}
+int32_t mpc_select_audio_track(int32_t i) {
+    try { return CanopyBridge::select_audio(i); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
+}
+int32_t mpc_subtitle_tracks(void* context, mpc_track_visitor visit) {
     try { return CanopyBridge::collect_subtitles(context, visit); }
     catch (CException* error) { error->Delete(); } catch (...) {}
     return 0;

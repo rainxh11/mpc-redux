@@ -236,6 +236,20 @@ pub struct Track {
     pub path: Option<PathBuf>,
 }
 
+impl Track {
+    fn source(&self) -> (TrackKind, i32, &str, Option<&Path>) {
+        (self.kind, self.id, &self.label, self.path.as_deref())
+    }
+
+    fn audio_folder(&self) -> Option<std::borrow::Cow<'_, str>> {
+        if self.kind != TrackKind::Audio {
+            return None;
+        }
+        let parent = self.path.as_deref()?.parent()?;
+        (!parent.as_os_str().is_empty()).then(|| parent.to_string_lossy())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     ExportSettings(PathBuf),
@@ -585,6 +599,7 @@ pub struct Store {
     themes: OnceCell<InterfaceThemes>,
     interface_preview: Option<InterfaceStyle>,
     snapshot: Snapshot,
+    track_revision: u64,
     handler: Box<Handler>,
     dialog_action: Option<DialogAction>,
     reload: Option<Box<dyn Fn() -> Snapshot>>,
@@ -627,6 +642,7 @@ impl Store {
             prefs,
             path,
             snapshot,
+            track_revision: 0,
             handler: Box::new(handler),
             dialog_action: None,
             reload: None,
@@ -715,6 +731,17 @@ impl Store {
     pub fn replace(&mut self, mut snapshot: Snapshot, cx: &mut Context<Self>) {
         snapshot.retain_opacity_link(&self.snapshot);
         if self.snapshot != snapshot {
+            // A stream ordinal may be reused between mouse-down and mouse-up.
+            // A keyboard change to the selected track alone keeps the same rows.
+            if self
+                .snapshot
+                .tracks
+                .iter()
+                .map(Track::source)
+                .ne(snapshot.tracks.iter().map(Track::source))
+            {
+                self.track_revision = self.track_revision.wrapping_add(1);
+            }
             if self.snapshot.interface != snapshot.interface {
                 self.themes.take();
             }

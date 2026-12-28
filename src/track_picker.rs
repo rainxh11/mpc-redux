@@ -119,12 +119,20 @@ fn local_source<'a>(source: &'a str, saved: Option<&'a Path>, streaming: bool) -
     Some(Path::new(source))
 }
 
-fn same_track(before: &[prefs::Track], now: &[prefs::Track], kind: TrackKind, id: i32) -> bool {
+fn same_track(
+    before: &[prefs::Track],
+    now: &[prefs::Track],
+    kind: TrackKind,
+    id: i32,
+    path: Option<&Path>,
+) -> bool {
     let matches = |t: &&prefs::Track| t.kind == kind && t.id == id;
     let (Some(old), Some(new)) = (before.iter().find(matches), now.iter().find(matches)) else {
         return false;
     };
-    old.label == new.label && old.path == new.path
+    // The clicked row can predate the latest picker snapshot, and the graph
+    // can reuse a stream ID for another file with the same leaf name.
+    old.path.as_deref() == path && old.label == new.label && old.path == new.path
 }
 
 impl Player {
@@ -147,11 +155,7 @@ impl Player {
         let engine = &self.services.engine;
         self.panel.track_kind() == Some(kind)
             && self.picker.matches(&self.session, &engine.state())
-            && self
-                .tracks
-                .iter()
-                .any(|t| t.kind == kind && t.id == id && t.path.as_deref() == path)
-            && same_track(&self.tracks, &engine.tracks(kind), kind, id)
+            && same_track(&self.tracks, &engine.tracks(kind), kind, id, path)
     }
 
     pub(super) fn refresh_picker(&mut self, force: bool, cx: &mut Context<Self>) -> bool {
@@ -405,14 +409,40 @@ mod tests {
         }];
         let mut after = before.clone();
         after[0].selected = false;
-        assert!(same_track(&before, &after, kind, 2));
-        assert!(!same_track(&before, &after, TrackKind::Audio, 2));
-        assert!(!same_track(&before, &[], kind, 2));
+        assert!(same_track(&before, &after, kind, 2, None));
+        assert!(!same_track(&before, &after, TrackKind::Audio, 2, None));
+        assert!(!same_track(&before, &[], kind, 2, None));
         after[0].label = "External  ·  English".to_string();
-        assert!(!same_track(&before, &after, kind, 2));
+        assert!(!same_track(&before, &after, kind, 2, None));
         let mut first = after.clone();
         first[0].path = Some("one/english.srt".into());
         after[0].path = Some("two/english.srt".into());
-        assert!(!same_track(&first, &after, kind, 2));
+        assert!(!same_track(
+            &first,
+            &after,
+            kind,
+            2,
+            first[0].path.as_deref()
+        ));
+    }
+
+    #[test]
+    fn external_audio_requires_the_clicked_folder_in_both_picker_and_live_graph() {
+        let kind = TrackKind::Audio;
+        let first = [prefs::Track {
+            kind,
+            id: 4,
+            label: "dub.wav".into(),
+            selected: false,
+            path: Some("one/dub.wav".into()),
+        }];
+        let clicked = first[0].path.as_deref();
+        let mut second = first.clone();
+        second[0].selected = true;
+        assert!(same_track(&first, &second, kind, 4, clicked));
+        assert!(!same_track(&first, &second, kind, 4, None));
+        second[0].path = Some("two/dub.wav".into());
+        assert!(!same_track(&first, &second, kind, 4, clicked));
+        assert!(!same_track(&second, &second, kind, 4, clicked));
     }
 }

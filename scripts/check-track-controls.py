@@ -61,10 +61,20 @@ def fixture(root):
         ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,channels",
          "-of", "json", str(external)], encoding="utf-8"))["streams"]
     assert len(external_streams) == 1 and external_streams[0] == {"codec_type": "audio", "channels": 2}, external_streams
-    return clip, external, external_sub, sibling
+    duplicate_audio = []
+    for folder in ("external one", "external two"):
+        directory = root / folder
+        directory.mkdir()
+        path = directory / "shared audio.wav"
+        shutil.copyfile(external, path)
+        duplicate_audio.append(path)
+    assert duplicate_audio[0].name == duplicate_audio[1].name
+    assert duplicate_audio[0].parent != duplicate_audio[1].parent
+    assert all(p.is_file() and p.stat().st_size == external.stat().st_size for p in duplicate_audio)
+    return clip, external, external_sub, sibling, duplicate_audio
 
 
-def exercise(root, clip, external, external_sub, sibling):
+def exercise(root, clip, external, external_sub, sibling, duplicate_audio):
     app = root / "app"
     app.mkdir()
     exe = app / "MPC-REDUX.exe"
@@ -75,7 +85,8 @@ def exercise(root, clip, external, external_sub, sibling):
         "EnableTimeShift=0\nTimeShift=140\n[Settings]\n"
         f"{display_settings()}KeepHistory=0\nShowOSD=0\nEnableSubtitles=1\n"
         "ForcedSubtitles=0\nUseDefaultsubtitlesStyle=0\nSubDelayInterval=500\n"
-        "WindowModeStartup=2\nSpecifiedWindowSize=1152;864\n[Video]\nVideoRenderer=5\n",
+        "WindowModeStartup=2\nSpecifiedWindowSize=1152;864\n[Video]\nVideoRenderer=5\n"
+        '[Commands2]\nCommandMod0=952 3 7b "" 5 0 0 0\nCommandMod1=953 3 7a "" 5 0 0 0\n',
         encoding="utf-16")
     env = dict(os.environ, TEMP=str(root), TMP=str(root), LOCALAPPDATA=str(root))
     proc = subprocess.Popen([str(exe), "/new", str(clip)], cwd=app, env=env)
@@ -222,6 +233,7 @@ def exercise(root, clip, external, external_sub, sibling):
                 if len(edits) == len(opens) == 1:
                     return edits[0], opens[0]
             edit, confirm = wait_for(ready)
+            USER.SendMessageW(edit, 0x00B1, 0, -1)  # EM_SETSEL
             for char in str(path):
                 USER.PostMessageW(edit, 0x102, ord(char), 1)  # WM_CHAR
             USER.PostMessageW(confirm, 0x00F5, 0, 0)  # BM_CLICK
@@ -269,6 +281,36 @@ def exercise(root, clip, external, external_sub, sibling):
         selected(added, True)
         selected(before_selected[0], False)
         print("Native audio picker loaded a distinct external track")
+
+        # Equal leaf names remain independently selectable and expose their
+        # full containing folders, while embedded stream labels stay intact.
+        duplicate_names = [f"{path.name} · {path.parent}" for path in duplicate_audio]
+        for path, expected in zip(duplicate_audio, duplicate_names):
+            click("Load audio file…")
+            fill_picker("Choose audio files", path)
+            selected(expected, True)  # Native loading selects the last added stream.
+        visible = [r["name"] for r in rows()]
+        for expected in duplicate_names:
+            assert visible.count(expected) == 1, (expected, visible)
+        assert visible.index("External audio") < visible.index(duplicate_names[0]) < visible.index(duplicate_names[1]), visible
+        assert all(name in visible for name in audio_names), visible
+        assert max(visible.index(name) for name in audio_names) < visible.index("External audio"), visible
+        for target in duplicate_names:
+            click(target)
+            command(1000)
+            shown("Audio controls")
+            selected(target, True)
+            selected(next(name for name in duplicate_names if name != target), False)
+        # F12/F11 are isolated-profile bindings for native next/previous audio.
+        # They must still resolve while the GPUI chooser is open.
+        key(0x7a)  # F11: previous, from the second duplicate to the first.
+        selected(duplicate_names[0], True)
+        selected(duplicate_names[1], False)
+        key(0x7b)  # F12: next returns to the second duplicate.
+        selected(duplicate_names[1], True)
+        selected(duplicate_names[0], False)
+        assert row("Audio controls") is not None, "Native audio shortcuts dismissed the chooser"
+        print("Duplicate external audio paths remained distinct, selectable and keyboard navigable")
         click("Audio controls")
         shown("Audio delay 0 ms")
         click("Audio later by 10 ms")
@@ -412,11 +454,11 @@ def main():
         secondary_display()  # Fail before creating or launching any player.
     with tempfile.TemporaryDirectory(prefix="redux-track-controls-") as temp:
         root = Path(temp)
-        clip, external, external_sub, sibling = fixture(root)
+        clip, external, external_sub, sibling, duplicate_audio = fixture(root)
         if args.fixture_only:
-            print("Fixture has video, titled embedded tracks, two external SRTs and a silent WAV")
+            print("Fixture has video, titled tracks, external SRTs and duplicate-name WAVs in separate folders")
             return
-        exercise(root, clip, external, external_sub, sibling)
+        exercise(root, clip, external, external_sub, sibling, duplicate_audio)
 
 
 if __name__ == "__main__":

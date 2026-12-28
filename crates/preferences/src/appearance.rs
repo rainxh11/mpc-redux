@@ -1613,6 +1613,100 @@ fn shortcut_reset_warns_about_hidden_commands_and_keeps_both_bindings() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn track_search_distinguishes_audio_folders_without_exposing_subtitle_cache_paths() {
+    let audio = |id, name: &str, path: Option<&str>| Track {
+        kind: TrackKind::Audio,
+        id,
+        label: name.into(),
+        selected: false,
+        path: path.map(Into::into),
+    };
+    let data = Snapshot {
+        tracks: vec![
+            audio(1, "Main / Commentary", None),
+            audio(2, "voice.mka", Some("Dubs/voice.mka")),
+            audio(3, "voice.mka", Some("Extras/voice.mka")),
+            Track {
+                kind: TrackKind::Subtitle,
+                ..audio(1, "French", Some("privatecache/secret.srt"))
+            },
+        ],
+        ..Default::default()
+    };
+    let (_dir, store, mut cx) = show(data);
+    click(&mut cx, "Audio");
+    assert!(cx.debug_bounds("Main / Commentary").is_some());
+    assert!(cx.debug_bounds("voice.mka · Dubs").is_some());
+    assert!(cx.debug_bounds("voice.mka · Extras").is_some());
+    click(&mut cx, "Search audio");
+    cx.simulate_keystrokes("d u b s");
+    draw(&mut cx);
+    assert!(cx.debug_bounds("voice.mka · Extras").is_none());
+    click(&mut cx, "voice.mka · Dubs");
+    assert!(cx.update(|_, cx| store.read(cx).snapshot.tracks[1].selected));
+    search_all(&mut cx, "audio extras voice");
+    assert!(cx.debug_bounds("voice.mka · Extras").is_some());
+    assert!(cx.debug_bounds("voice.mka · Dubs").is_none());
+    search_all(&mut cx, "French");
+    assert!(cx.debug_bounds("French").is_some());
+    for query in ["privatecache", "secret.srt"] {
+        search_all(&mut cx, query);
+        assert!(
+            cx.debug_bounds("No matches. Try a different search.")
+                .is_some()
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn track_clicks_survive_selection_changes_but_reject_reused_streams() {
+    use gpui::MouseButton;
+    for (kind, page, initial) in [
+        (TrackKind::Audio, "Audio", "French · First"),
+        (TrackKind::Subtitle, "Subtitles", "French"),
+    ] {
+        let mut data = Snapshot {
+            tracks: vec![Track {
+                kind,
+                id: 7,
+                label: "French".into(),
+                selected: false,
+                path: Some("First/track".into()),
+            }],
+            ..Default::default()
+        };
+        let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = changes.clone();
+        let (_dir, store, mut cx) = show_with(data.clone(), move |change, _| {
+            log.borrow_mut().push(change);
+            Ok(())
+        });
+        click(&mut cx, page);
+        let point = cx.debug_bounds(initial).unwrap().center();
+        let press_and_refresh = |cx: &mut VisualTestContext, data: &Snapshot, redraw| {
+            cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+            store.update(cx, |s, cx| s.replace(data.clone(), cx));
+            if redraw {
+                draw(cx);
+            }
+            cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+            draw(cx);
+        };
+        data.tracks[0].path = Some("Second/track".into());
+        press_and_refresh(&mut cx, &data, true);
+        assert!(changes.take().is_empty());
+        data.tracks[0].label = "Spanish".into();
+        press_and_refresh(&mut cx, &data, false);
+        assert!(changes.take().is_empty());
+        data.tracks[0].selected = true;
+        press_and_refresh(&mut cx, &data, true);
+        assert_eq!(changes.take(), [Change::SelectTrack { kind, id: 7 }]);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn rendered_media_callbacks_and_backend_veto_are_exact() {
     use std::{cell::RefCell, rc::Rc};
     let mut data = Snapshot::default();

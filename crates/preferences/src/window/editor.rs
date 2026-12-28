@@ -298,7 +298,7 @@ impl Settings {
                         let used = data.collision(&id, &Value::Choice(i));
                         let label = used
                             .map_or_else(|| choice.clone(), |other| format!("{choice} · {other}"));
-                        selection(("choice", i), &label, selected, t).on_click(cx.listener(
+                        selection(("choice", i), &label, None, selected, t).on_click(cx.listener(
                             move |this, _, w, cx| {
                                 this.send(
                                     Change::Set {
@@ -857,18 +857,35 @@ impl Settings {
                 .tracks
                 .iter()
                 .enumerate()
-                .filter(|(_, track)| track.kind == kind && filter.matches(&["Track", &track.label]))
+                .filter(|(_, track)| track.kind == kind)
+                .filter_map(|(i, track)| {
+                    let folder = track.audio_folder();
+                    filter
+                        .matches(&["Track", &track.label, folder.as_deref().unwrap_or_default()])
+                        .then_some((i, track, folder))
+                })
                 .peekable();
             if tracks.peek().is_some() {
                 rows.push(group_heading("Track", t).into_any_element());
-                for (i, track) in tracks {
+                let revision = self.store.read(cx).track_revision;
+                for (i, track, folder) in tracks {
                     let id = track.id;
+                    // GPUI retains a pending press by element ID across redraws.
+                    // Also check the live revision if the old listener is still painted.
                     rows.push(
-                        selection(("track", i), &track.label, track.selected, t)
-                            .on_click(cx.listener(move |this, _, w, cx| {
+                        selection(
+                            format!("track-{revision}-{i}"),
+                            &track.label,
+                            folder.as_deref(),
+                            track.selected,
+                            t,
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if this.store.read(cx).track_revision == revision {
                                 this.send(Change::SelectTrack { kind, id }, w, cx)
-                            }))
-                            .into_any_element(),
+                            }
+                        }))
+                        .into_any_element(),
                     );
                 }
             } else if query.is_empty() {
@@ -1148,15 +1165,32 @@ fn primary(label: &'static str, t: &Theme) -> Stateful<Div> {
         .hover(|s| s.bg(rgb(t.accent).opacity(0.88)))
         .active(|s| s.bg(rgb(t.accent).opacity(0.82)))
 }
-fn selection(id: impl Into<ElementId>, label: &str, selected: bool, t: &Theme) -> Stateful<Div> {
-    button(id, label.to_owned(), t)
+fn selection(
+    id: impl Into<ElementId>,
+    label: &str,
+    folder: Option<&str>,
+    selected: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let name = folder.map_or_else(|| label.to_owned(), |path| format!("{label} · {path}"));
+    button(id, name, t)
         .aria_selected(selected)
         .min_h(px(44.))
         .flex_none()
         .gap(px(10.))
         .px(px(10.))
         .when(selected, |d| d.bg(rgb(t.accent).opacity(0.16)))
-        .child(div().flex_1().child(label.to_owned()))
+        .child(
+            column()
+                .flex_1()
+                .min_w_0()
+                .child(label.to_owned())
+                .when_some(folder, |d, path| {
+                    d.py(px(4.))
+                        .gap(px(2.))
+                        .child(support(path, t).truncate().text_ellipsis_middle())
+                }),
+        )
         .when(selected, |d| d.child(icon("check", 16., t.accent)))
 }
 pub(super) fn shortcut_label(key: &str) -> String {

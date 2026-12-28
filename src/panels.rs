@@ -2,6 +2,8 @@ use super::*;
 use mpc_typography::{Type, Typeset};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
 
+#[path = "audio_menu.rs"]
+mod audio_menu;
 #[path = "disc_menu.rs"]
 mod disc_menu;
 #[path = "jump_menu.rs"]
@@ -1124,17 +1126,10 @@ impl Player {
                 "Subtitles"
             }
             Panel::Audio => {
-                for tr in self.tracks.iter().filter(|tr| tr.kind == TrackKind::Audio) {
-                    if tr.selected {
-                        selected_row = Some(rows.len());
-                    }
-                    rows.push((
-                        if tr.selected { "check" } else { "volume" },
-                        tr.label.clone(),
-                        String::new(),
-                        Command::Track(TrackKind::Audio, tr.id, None),
-                    ));
-                }
+                let choices = audio_menu::choices(&self.tracks);
+                rows = choices.rows;
+                headings = choices.headings;
+                selected_row = choices.selected;
                 rows.extend(track_menu::audio_actions(&self.track_controls, keys));
                 "Audio"
             }
@@ -1282,7 +1277,11 @@ impl Player {
                         .when(
                             matches!(
                                 self.panel,
-                                Panel::Playback | Panel::OpenDisc | Panel::JumpTo | Panel::Captions
+                                Panel::Playback
+                                    | Panel::OpenDisc
+                                    | Panel::JumpTo
+                                    | Panel::Captions
+                                    | Panel::Audio
                             ) || framing
                                 || window_menu
                                 || renderer_menu
@@ -1311,9 +1310,8 @@ impl Player {
                     _ => false,
                 };
             // Keep the extension and the folder hierarchy independently legible.
-            let subtitle_source =
-                matches!(cmd, Command::Track(TrackKind::Subtitle, ..)) && !info.is_empty();
-            let (name, folder) = if subtitle_source {
+            let track_source = matches!(cmd, Command::Track(..)) && !info.is_empty();
+            let (name, folder) = if track_source {
                 (label.as_str(), Some(info.as_str()))
             } else if matches!(
                 cmd,
@@ -1387,7 +1385,7 @@ impl Player {
                                 |row, text| choice_hint(row, text, t.scrim),
                             )
                         } else if chooser && !matches!(cmd, Command::Track(_, -1, _)) {
-                            let hint = if subtitle_source {
+                            let hint = if track_source {
                                 format!("{full} · {info}")
                             } else {
                                 full
@@ -1464,7 +1462,7 @@ impl Player {
                                 )
                             }),
                     )
-                    .when(!stack_duration && !subtitle_source, |row| {
+                    .when(!stack_duration && !track_source, |row| {
                         row.child(
                             div()
                                 .typeset_scaled(

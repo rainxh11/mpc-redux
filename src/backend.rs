@@ -210,10 +210,19 @@ impl TrackControls {
 
 type PlaylistRows = (Vec<(u32, String, String, bool)>, HashMap<u32, String>);
 
-#[derive(Default)]
-struct SubtitleRows(Vec<Track>);
+struct TrackRows {
+    kind: TrackKind,
+    rows: Vec<Track>,
+}
 
-impl SubtitleRows {
+impl TrackRows {
+    fn new(kind: TrackKind) -> Self {
+        Self {
+            kind,
+            rows: Vec::new(),
+        }
+    }
+
     unsafe extern "C" fn visit(
         ctx: *mut c_void,
         id: i32,
@@ -222,23 +231,33 @@ impl SubtitleRows {
         external: i32,
         path: *const u16,
     ) {
-        // SAFETY: the caller passes a live SubtitleRows for the collection.
+        // SAFETY: the caller passes a live TrackRows for the collection.
         // Both native strings are borrowed only for the duration of this visit.
         let (this, name, path) = unsafe { (&mut *ctx.cast::<Self>(), label(name), label(path)) };
-        let source = if external != 0 {
-            "External"
-        } else {
-            "Embedded"
-        };
         let name = if name.trim().is_empty() {
-            format!("Subtitle {}", id.saturating_add(1))
+            let kind = match this.kind {
+                TrackKind::Audio => "Audio",
+                TrackKind::Subtitle => "Subtitle",
+            };
+            format!("{kind} {}", id.saturating_add(1))
         } else {
             name
         };
-        this.0.push(Track {
-            kind: TrackKind::Subtitle,
+        let label = match this.kind {
+            TrackKind::Audio => name,
+            TrackKind::Subtitle => {
+                let source = if external != 0 {
+                    "External"
+                } else {
+                    "Embedded"
+                };
+                format!("{source}  ·  {name}")
+            }
+        };
+        this.rows.push(Track {
+            kind: this.kind,
             id,
-            label: format!("{source}  ·  {name}"),
+            label,
             selected: selected != 0,
             path: (external != 0 && !path.is_empty()).then(|| path.into()),
         });
@@ -246,30 +265,33 @@ impl SubtitleRows {
 
     fn finish(mut self, complete: bool) -> Vec<Track> {
         if !complete {
-            self.0.clear();
+            self.rows.clear();
+        }
+        if self.kind == TrackKind::Audio {
+            return self.rows;
         }
         // Native stream names are often just a language. Qualify repeated
         // names within each group, keeping the actual selector ordinal.
         let mut names = HashMap::new();
-        for row in &self.0 {
+        for row in &self.rows {
             *names.entry(row.label.trim().to_lowercase()).or_insert(0) += 1;
         }
-        for row in &mut self.0 {
+        for row in &mut self.rows {
             if names[&row.label.trim().to_lowercase()] > 1
                 && let Some((source, name)) = row.label.split_once("  ·  ")
             {
                 row.label = format!("{source}  ·  Track {} · {name}", row.id.saturating_add(1));
             }
         }
-        let off = !self.0.iter().any(|row| row.selected);
-        self.0.push(Track {
+        let off = !self.rows.iter().any(|row| row.selected);
+        self.rows.push(Track {
             kind: TrackKind::Subtitle,
             id: -1,
             label: "Off".into(),
             selected: off,
             path: None,
         });
-        self.0
+        self.rows
     }
 }
 
@@ -393,16 +415,50 @@ mod playback_bridge_tests {
     }
 
     #[test]
+    fn audio_snapshot_keeps_long_identity_and_drops_failed_enumerations() {
+        use super::{TrackKind, TrackRows, wide};
+        let origin = format!(r"D:\Dubs\{}\音声.wav", "nested\\".repeat(600));
+        for complete in [true, false] {
+            let mut audio = TrackRows::new(TrackKind::Audio);
+            let ctx = ptr::from_mut(&mut audio).cast();
+            unsafe {
+                TrackRows::visit(ctx, 0, ptr::null(), 0, 0, ptr::null());
+                TrackRows::visit(
+                    ctx,
+                    1,
+                    wide("音声.wav").as_ptr(),
+                    1,
+                    1,
+                    wide(&origin).as_ptr(),
+                );
+            }
+            let rows = audio.finish(complete);
+            if !complete {
+                assert!(rows.is_empty());
+                continue;
+            }
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].label, "Audio 1");
+            assert!(!rows[0].selected && rows[0].path.is_none());
+            assert_eq!(rows[1].kind, TrackKind::Audio);
+            assert_eq!(rows[1].id, 1);
+            assert_eq!(rows[1].label, "音声.wav");
+            assert!(rows[1].selected);
+            assert_eq!(rows[1].path.as_deref(), Some(std::path::Path::new(&origin)));
+        }
+    }
+
+    #[test]
     fn subtitle_snapshot_copies_every_ordinal_and_keeps_the_selected_source() {
-        use super::{SubtitleRows, TrackKind, wide};
-        let mut rows = SubtitleRows::default();
+        use super::{TrackKind, TrackRows, wide};
+        let mut rows = TrackRows::new(super::TrackKind::Subtitle);
         let context = ptr::from_mut(&mut rows).cast();
         for (id, label, selected, external) in
             [(0, "日本語", 0, 1), (1, "日本語", 1, 0), (2, "", 0, 0)]
         {
             let name = wide(label);
             unsafe {
-                SubtitleRows::visit(context, id, name.as_ptr(), selected, external, ptr::null());
+                TrackRows::visit(context, id, name.as_ptr(), selected, external, ptr::null());
             }
         }
         let rows = rows.finish(true);
@@ -422,8 +478,8 @@ mod playback_bridge_tests {
 
     #[test]
     fn duplicate_track_names_keep_native_ordinals_and_private_file_origins() {
-        use super::{SubtitleRows, wide};
-        let mut rows = SubtitleRows::default();
+        use super::{TrackRows, wide};
+        let mut rows = TrackRows::new(super::TrackKind::Subtitle);
         for (id, origin) in [
             (0, ""),
             (1, ""),
@@ -433,7 +489,7 @@ mod playback_bridge_tests {
             let name = wide(if id == 1 { "english" } else { "English" });
             let path = wide(origin);
             unsafe {
-                SubtitleRows::visit(
+                TrackRows::visit(
                     ptr::from_mut(&mut rows).cast(),
                     id,
                     name.as_ptr(),
@@ -462,11 +518,11 @@ mod playback_bridge_tests {
 
     #[test]
     fn hidden_and_incomplete_subtitle_lists_do_not_claim_an_active_track() {
-        use super::SubtitleRows;
+        use super::TrackRows;
         for complete in [false, true] {
-            let mut rows = SubtitleRows::default();
+            let mut rows = TrackRows::new(super::TrackKind::Subtitle);
             unsafe {
-                SubtitleRows::visit(
+                TrackRows::visit(
                     ptr::from_mut(&mut rows).cast(),
                     0,
                     ptr::null(),
@@ -687,8 +743,10 @@ unsafe extern "C" {
         context: *mut c_void,
         visit: unsafe extern "C" fn(*mut c_void, i32, *const u16, i32, i32, *const u16),
     ) -> i32;
-    fn mpc_audio_track_count() -> i32;
-    fn mpc_audio_track(i: i32, b: *mut u16, n: usize, on: *mut i32) -> i32;
+    fn mpc_audio_tracks(
+        context: *mut c_void,
+        visit: unsafe extern "C" fn(*mut c_void, i32, *const u16, i32, i32, *const u16),
+    ) -> i32;
     fn mpc_chapter_count() -> i32;
     fn mpc_chapter(i: i32, ms: *mut i64, b: *mut u16, n: usize) -> i32;
     fn mpc_information(stats: i32, i: i32, out: *mut u16, size: usize) -> i32;
@@ -1470,34 +1528,16 @@ impl Backend {
         s
     }
     pub fn tracks(&self, kind: TrackKind) -> Vec<Track> {
-        if kind == TrackKind::Subtitle {
-            let mut subtitles = SubtitleRows::default();
-            // The visitor copies the strings synchronously on the graph thread.
-            let complete = unsafe {
-                mpc_subtitle_tracks(ptr::from_mut(&mut subtitles).cast(), SubtitleRows::visit)
-            };
-            return subtitles.finish(complete != 0);
-        }
-        let mut tracks = vec![];
-        // SAFETY: out-pointers borrow live locals and sized UTF-16 buffers only during the call.
-        unsafe {
-            for i in 0..mpc_audio_track_count() {
-                let mut on = 0;
-                let name = text(|b, n| mpc_audio_track(i, b, n, &mut on));
-                tracks.push(Track {
-                    kind: TrackKind::Audio,
-                    id: i,
-                    label: if name.is_empty() {
-                        format!("Audio {}", i + 1)
-                    } else {
-                        name
-                    },
-                    selected: on != 0,
-                    path: None,
-                })
+        let mut rows = TrackRows::new(kind);
+        let context = ptr::from_mut(&mut rows).cast();
+        // SAFETY: native enumeration visits each row synchronously on this graph thread.
+        let complete = unsafe {
+            match kind {
+                TrackKind::Audio => mpc_audio_tracks(context, TrackRows::visit),
+                TrackKind::Subtitle => mpc_subtitle_tracks(context, TrackRows::visit),
             }
-        }
-        tracks
+        };
+        rows.finish(complete != 0)
     }
     pub fn chapters(&self) -> Vec<Chapter> {
         let mut chapters = Vec::new();
