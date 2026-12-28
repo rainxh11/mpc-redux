@@ -51,6 +51,7 @@ try {
     try { Wait-Player $child.Id ($processStarted + 1) $processPath; throw 'Wrong process identity accepted' } catch { if ($_.Exception.Message -eq 'Wrong process identity accepted') { throw } }
     Wait-Player $child.Id $processStarted $processPath
     if (!$child.HasExited) { throw 'Wait returned while player was running' }
+    Wait-Player 2147483647 $processStarted $processPath # Already exited before helper startup
     $fake = Join-Path $temp 'scoop.ps1'; $env:MPC_FAKE_LOG = Join-Path $temp 'calls.txt'
     @'
 Add-Content -LiteralPath $env:MPC_FAKE_LOG -Value ($args -join ' ')

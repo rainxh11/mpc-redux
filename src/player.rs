@@ -576,14 +576,23 @@ impl Player {
         });
         cx.observe(&services.updates, |this, updates, cx| {
             let updates = updates.read(cx);
-            if updates.automatic
-                && let updates::Status::Available(version) = &updates.status
-            {
-                this.show_notice(format!(
-                    "MPC-REDUX {version} is available. Open About to view the release."
-                ));
-                cx.notify();
+            if !updates.automatic {
+                return;
             }
+            let message = match &updates.status {
+                updates::Status::Available(version) => {
+                    format!("MPC-REDUX {version} is available. Open About to view the release.")
+                }
+                updates::Status::Scheduled => {
+                    "MPC-REDUX will update after you close the player.".into()
+                }
+                updates::Status::InstallFailed => {
+                    "Couldn’t schedule the update. Open About to try again.".into()
+                }
+                _ => return,
+            };
+            this.show_notice(message);
+            cx.notify();
         })
         .detach();
         cx.observe(&services.prefs, |this, store, cx| {

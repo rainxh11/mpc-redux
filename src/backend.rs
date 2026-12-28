@@ -1763,6 +1763,8 @@ impl Backend {
                     _ => Value::Int(opt.value.into()),
                 };
                 let description = match label(opt.id).as_str() {
+                    "nUpdaterDelay" => "Use 0 to check at every startup, or choose 1–365 days.".into(),
+                    "bInstallOnExit" => "Install new versions after closing the player. Scoop installations update through Scoop.".into(),
                     "strWinLircAddr" => "Host and port, for example 127.0.0.1:8765".into(),
                     "bPauseMinimizedVideo" => "Resume on restore only if minimizing paused playback.".into(),
                     "fPreventMinimize" => "Applies when fullscreen moves the player to another monitor.".into(),

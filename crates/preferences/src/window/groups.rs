@@ -149,6 +149,7 @@ pub(super) fn section_for(s: &Setting) -> &str {
         (
             "Advanced",
             "Check for updates automatically"
+            | "Install updates automatically on exit"
             | "Update check interval (days)"
             | "Write crash minidumps",
         ) => "Updates and diagnostics",

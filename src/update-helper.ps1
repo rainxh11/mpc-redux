@@ -109,15 +109,15 @@ function Get-ReleaseFile([string]$url, [string]$destination, [long]$limit) {
             }
             $response.EnsureSuccessStatusCode() | Out-Null
             if ($response.Content.Headers.ContentLength -gt $limit) { throw 'Download too large' }
-            $input = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+            $stream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
             $output = [IO.File]::Open($destination, [IO.FileMode]::CreateNew)
             try {
                 $buffer = New-Object byte[] 65536; $size = 0L
-                while (($n = $input.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                while (($n = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
                     $size += $n; if ($size -gt $limit) { throw 'Download too large' }
                     $output.Write($buffer, 0, $n)
                 }
-            } finally { $output.Dispose(); $input.Dispose(); $response.Dispose() }
+            } finally { $output.Dispose(); $stream.Dispose(); $response.Dispose() }
             return
         }
         throw 'Too many redirects'
@@ -125,7 +125,10 @@ function Get-ReleaseFile([string]$url, [string]$destination, [long]$limit) {
 }
 
 function Wait-Player([int]$processId, [long]$started, [string]$exe) {
-    $player = Get-Process -Id $processId -ErrorAction Stop
+    # A quick exit can beat PowerShell startup. A live, reused PID must
+    # still pass both the creation time and executable checks.
+    $player = Get-Process -Id $processId -ErrorAction SilentlyContinue
+    if (!$player) { return }
     if ($player.StartTime.ToFileTimeUtc() -ne $started -or $player.Path -ine $exe) { throw 'Player process changed' }
     $player.WaitForExit()
 }

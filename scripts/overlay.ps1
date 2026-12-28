@@ -191,6 +191,7 @@ $cpp = $cpp.Replace('m_pWnd->SendMessageW(WM_COMMAND, wc.cmd);','canopy_queue(wc
 $cpp = $cpp.Replace('void CRemoteCtrlClient::ExecuteCommand(', "BOOL canopy_queue(UINT);`nvoid CRemoteCtrlClient::ExecuteCommand(")
 # Keep WinLIRC framing state on the client that owns the socket.
 $settingsHeader = [IO.File]::ReadAllText("$original/AppSettings.h")
+$settingsHeader = $settingsHeader.Replace('bUpdaterAutoCheck;', "bUpdaterAutoCheck;`n`tbool bInstallOnExit = false;")
 $settingsHeader = $settingsHeader.Replace('CString m_addr;', 'CString m_addr;
     CStringA m_canopyLine;
     bool m_canopyDiscard = false;')
@@ -228,7 +229,7 @@ if (!$cpp.Contains('if (!m_bRunAdmin) {') -or !$cpp.Contains('commandHelpExit = 
 }
 if ($cpp.Contains('CPPageSheet options(')) { throw 'Unexpected legacy options entry point' }
 $cpp = $cpp -replace '(?s)void CMPlayerCApp::OnAppAbout\(\).*?\r?\n\}', "void CMPlayerCApp::OnAppAbout() { extern BOOL canopy_queue(UINT); canopy_queue(ID_APP_ABOUT); }"
-# Keep the original opt-in and interval checks, including when a file or
+# Honor saved preferences and interval checks, including when a file or
 # fullscreen mode was requested at startup. GPUI owns
 # the network task, notification and manual release link.
 $updateCondition = 'if (m_s.bUpdaterAutoCheck && m_s.slFiles.empty() && !m_s.fLaunchfullscreen) {'
@@ -294,6 +295,16 @@ $reserve = @'
 $accel = $accel.Replace('s.wmcmds = m_wmcmds;', $reserve.Replace('COMMANDS','m_wmcmds') + "`n    s.wmcmds = m_wmcmds;")
 Write-OverlayFile 'PPageAccelTbl.cpp' $accel
 $cpp = [IO.File]::ReadAllText("$original/AppSettings.cpp")
+# Check at each launch by default. An existing profile can disable checks
+# or retain its daily interval. Installation is a separate opt-in.
+$cpp = $cpp.Replace('bUpdaterAutoCheck = false;', "bUpdaterAutoCheck = true;`n`tbInstallOnExit = false;")
+$cpp = $cpp.Replace('nUpdaterDelay = 7;', 'nUpdaterDelay = 0;')
+$cpp = $cpp.Replace('nUpdaterDelay, 1, 365', 'nUpdaterDelay, 0, 365')
+foreach ($method in 'ReadBool','WriteBool') {
+    $marker = "profile.$method(IDS_R_UPDATER, IDS_RS_UPDATER_AUTO_CHECK, bUpdaterAutoCheck);"
+    if (!$cpp.Contains($marker)) { throw "Missing updater $method" }
+    $cpp = $cpp.Replace($marker, "$marker`n`tprofile.$method(IDS_R_UPDATER, L`"InstallOnExit`", bInstallOnExit);")
+}
 # A new profile starts with a consistent Canopy palette. ReadBool still
 # honors DarkDialogs=0 in existing MPC-BE and MPC-REDUX profiles.
 $cpp = $cpp.Replace('bDarkDialogs = false;', 'bDarkDialogs = true;')

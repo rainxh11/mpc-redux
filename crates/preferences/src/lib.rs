@@ -326,10 +326,10 @@ impl Snapshot {
             ) if parent("Startup window size") != Some(&Value::Choice(2)) => {
                 Some("Choose Specified size for Startup window size first.")
             }
-            ("Advanced", "Update check interval (days)")
+            ("Advanced", "Update check interval (days)" | "Install updates automatically on exit")
                 if parent("Check for updates automatically") == Some(&Value::Bool(false)) =>
             {
-                Some("Turn on automatic update checks to set the interval.")
+                Some("Turn on automatic update checks first.")
             }
             ("Audio", "Second audio renderer")
                 if parent("Dual audio output") != Some(&Value::Bool(true)) =>

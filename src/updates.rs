@@ -8,7 +8,7 @@ const LATEST: &str = "https://api.github.com/repos/rainxh11/mpc-redux/releases/l
 const MAX_RESPONSE: usize = 1024 * 1024;
 
 unsafe extern "C" {
-    fn mpc_update_checked();
+    fn mpc_update_checked() -> i32;
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -47,12 +47,14 @@ impl Updates {
             let _ = weak.update(cx, |this, cx| {
                 // Match MPC-BE's scheduling. A failed check should retry next
                 // startup and a manual check must not move the automatic timer.
-                if automatic && result.is_ok() {
-                    // SAFETY: GPUI updates run on the native player's STA.
-                    unsafe { mpc_update_checked() };
-                }
+                // SAFETY: GPUI updates run on the native player's STA.
+                let install = automatic && result.is_ok() && unsafe { mpc_update_checked() != 0 };
                 this.status = result.unwrap_or(Status::Failed);
-                cx.notify();
+                if install && matches!(this.status, Status::Available(_)) {
+                    this.schedule(cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();

@@ -79,9 +79,11 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - **Player** includes always-on-top modes, mouse assignments, window sizing, history, OSD styling and file associations. **Playback** includes HTTP connection count and destination. **Subtitles → Subtitle style** includes typeface, size, weight, character set, colors, opacity, placement, outlines and shadows. Set default text encoding in the Subtitles group.
 - **Filters** includes built-in readers, splitters and decoders, external filter ordering and media type preferences. Third-party COM filters and renderers can provide their own property windows. The application options pages are rendered in GPUI.
 - Ctrl+F1 or **About MPC-REDUX** in the player menu opens version information and a searchable offline license collection. See the [catalog notes](../licenses/README.md) before redistribution.
-- **About → Check for updates** compares the installed version with the latest stable MPC-REDUX release on GitHub. **View release on GitHub** opens the release page in your browser when an update is available. The player never installs a download automatically. For optional background checks, search Settings for **Check for updates automatically**. The default interval is seven days. Automatic checks run on an idle start with no media arguments and fullscreen startup disabled. Failed checks leave the previous check date unchanged.
-- Choose **Settings → Player → Export settings** to save the native MPC-BE profile. The picker suggests `.reg` for registry settings or `.ini` for a file-based profile. Use a different file from the live INI. Back up `%LOCALAPPDATA%\MPC-REDUX` separately for appearance and downloads. Keep profile backups private because they can contain personal file paths and account settings.
-- The native hotkey table drives command dispatch. GPUI appearance and download options are stored under `%LOCALAPPDATA%\MPC-REDUX`. MPC-BE settings still use its profile and portable INI support.
+- **About → Check for updates** compares your version with the latest stable MPC-REDUX release on GitHub. Choose **View release on GitHub** to see the notes or **Update on exit** to apply it after closing the player.
+- Under **Settings → Advanced → Updates and diagnostics**, new profiles check at every launch, including when opening media or starting fullscreen. Set the interval to 0 for every launch or 1–365 for a delay in days. Existing check preferences are preserved. Automatic installation is off by default. Enable **Install updates automatically on exit** to schedule new versions when a startup check finds one.
+- For Scoop installs the updater runs `scoop update` followed by `scoop update mpc-redux` after exit. Other installs need a writable player folder. The updater checks the portable ZIP against its published SHA-256 checksum before replacing the program files. If an update fails, see `%TEMP%\MPC-REDUX-update-error.log`.
+- **Settings → Player → Export settings** saves a TOML backup of native player preferences, appearance and download settings. The live file is `%USERPROFILE%\.mpc-redux\config.toml`. Close the player before replacing it with a backup. Keep backups private because they can include personal paths.
+- An existing `MPC-REDUX.ini` beside the executable keeps the legacy portable profile. In that mode, export saves the native profile separately. Back up the JSON settings under `%LOCALAPPDATA%\MPC-REDUX` too.
 
 ### Download subtitles from SubSource
 
@@ -97,7 +99,7 @@ During capture, Escape cancels and Delete or Backspace clears the binding. To us
 
 **Reassign shortcut** removes the key from the other commands listed in the warning. **Reset bindings** restores the selected commands' defaults, including mouse, media and remote assignments. A reset can leave two commands with the same key. The first matching command in MPC-BE's table wins. Select the command you want, enter the shared shortcut again and confirm reassignment to resolve the conflict.
 
-See [settings storage and TOML migration](config-toml.md) for the application-directory profile options and migration considerations.
+See [configuration storage](config-storage-rust.md) for migration, backup and test details.
 
 ### Use a WinLIRC remote
 

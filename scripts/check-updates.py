@@ -27,15 +27,31 @@ def check_binary(player):
 
 
 def exercise(folder, player, enabled, last_check, manual):
-    exe = folder / "MPC-REDUX.exe"
+    # Exercise a complete post-exit update against a private Scoop fixture.
+    managed = enabled is None
+    if managed:
+        app = folder / "apps/mpc-redux/current"
+        app.mkdir(parents=True)
+        (app / "manifest.json").write_text("{}")
+        command = folder / "apps/scoop/current/bin/scoop.ps1"
+        command.parent.mkdir(parents=True)
+        command.write_text(
+            'if (Get-Process -Id $env:TEST_PID -ErrorAction SilentlyContinue) { exit 3 }\n'
+            'Add-Content -LiteralPath $env:TEST_LOG -Value ($args -join " ")\n')
+    else:
+        app = folder
+    exe = app / "MPC-REDUX.exe"
     shutil.copy2(player, exe)
     ini = exe.with_suffix(".ini")
+    schedule = "" if managed else (
+        "[Settings\\Updater]\nUpdaterDelay=7\n"
+        f"UpdaterAutoCheck={int(enabled)}\nUpdaterLastCheck={last_check}\n")
     ini.write_text(
         f"; MPC-BE\n[Settings]\n{display_settings()}KeepHistory=0\nWindowModeStartup=2\n"
-        "SpecifiedWindowSize=960;540\n[Settings\\Updater]\nUpdaterDelay=7\n"
-        f"UpdaterAutoCheck={int(enabled)}\nUpdaterLastCheck={last_check}\n",
+        f"SpecifiedWindowSize=960;540\n{schedule}",
         encoding="utf-16")
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
+    env.pop("MPC_REDUX_CONFIG_DIR", None)
     start = int(time.time())
     proc = subprocess.Popen([str(exe), "/new"], cwd=folder, env=env)
     try:
@@ -44,12 +60,12 @@ def exercise(folder, player, enabled, last_check, manual):
             return next((h for h, c, t in windows(proc.pid)
                          if c == cls and (title is None or t == title)), None)
 
-        frame = wait_for(lambda: find("MPC-BE"), 20)
         ui = wait_for(lambda: find("Zed::Window", "MPC-REDUX"), 20)
-        check_display(frame, ui)
+        check_display(ui)
+        frame = wait_for(lambda: USER.GetWindow(ui, 4))  # GW_OWNER, hidden when idle
         assert USER.PostMessageW(frame, 0x111, 1032 if manual == "command" else 943, 0)
         about = wait_for(lambda: find("Zed::Window", "About MPC-REDUX"))
-        check_display(frame, ui, about)
+        check_display(ui, about)
         if manual == "button":
             row = wait_for(lambda: next((b for b in buttons(about)
                                          if b["name"] == "Check for updates"), None))
@@ -69,10 +85,35 @@ def exercise(folder, player, enabled, last_check, manual):
                     and "View release on GitHub" in names)
 
         wait_for(status, 25)
+        if managed:
+            helper = folder / "fixture.ps1"
+            shutil.copy2(ROOT / "src/update-helper.ps1", helper)
+            calls = folder / "calls.txt"
+            ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            args = [str(ps), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
+            created = subprocess.check_output(
+                args + ["-Command", f"(Get-Process -Id {proc.pid}).StartTime.ToFileTimeUtc()"],
+                creationflags=subprocess.CREATE_NO_WINDOW, text=True).strip()
+            task = subprocess.Popen(
+                args + ["-File", str(helper), "-Version", "1.2.3", "-PlayerId", str(proc.pid),
+                        "-Started", created, "-Executable", str(exe)],
+                env=dict(env, SCOOP=str(folder), SCOOP_GLOBAL=str(folder / "global"),
+                         TEST_LOG=str(calls), TEST_PID=str(proc.pid)),
+                creationflags=subprocess.CREATE_NO_WINDOW)
+            time.sleep(1)
+            assert task.poll() is None and not calls.exists()
         assert USER.PostMessageW(about, 16, 0, 0)
         wait_for(lambda: not USER.IsWindow(about))
         assert USER.PostMessageW(ui, 16, 0, 0)
         assert proc.wait(15) == 0
+        if managed:
+            assert task.wait(20) == 0
+            assert not (folder / "MPC-REDUX-update-error.log").exists()
+            assert calls.read_text().splitlines() == ["update", "update mpc-redux"]
+            text = ini.read_text(encoding="utf-8-sig")
+            assert "UpdaterAutoCheck=1" in text and "UpdaterDelay=0" in text
+            assert "InstallOnExit=0" in text
+            print("Verified fresh defaults and both Scoop commands after player exit")
         match = re.search(r"(?m)^UpdaterLastCheck=(\d+)\s*$", ini.read_text(encoding="utf-8-sig"))
         assert match, "Missing last check time"
         saved = int(match[1])
@@ -85,6 +126,7 @@ def exercise(folder, player, enabled, last_check, manual):
         if proc.poll() is None:
             proc.terminate()
             proc.wait()
+        time.sleep(.4)  # Give the crash helper time to release the executable.
 
 
 def main():
@@ -97,7 +139,8 @@ def main():
         return
     if not secondary_display():
         raise RuntimeError("Set MPC_TEST_SECONDARY=1 to run the interactive check")
-    for case in [(False, 1, "button"), (True, int(time.time()) - 120, "command"), (True, 1, None)]:
+    for case in [(False, 1, "button"), (True, int(time.time()) - 120, "command"), (True, 1, None),
+                 (None, 0, None)]:
         with tempfile.TemporaryDirectory(prefix="mpc-updates-") as tmp:
             exercise(Path(tmp), args.player, *case)
 

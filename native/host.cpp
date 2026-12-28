@@ -20,8 +20,10 @@ extern "C" int canopy_run();
 extern "C" void canopy_release_catalog();
 extern bool canopy_formats_closed();
 
-extern "C" void mpc_update_checked() {
-    AfxGetAppSettings().tUpdaterLastCheck = std::time(nullptr);
+extern "C" int mpc_update_checked() {
+    auto& settings = AfxGetAppSettings();
+    settings.tUpdaterLastCheck = std::time(nullptr);
+    return settings.bUpdaterAutoCheck && settings.bInstallOnExit;
 }
 
 int CMPlayerCApp::Run() {
