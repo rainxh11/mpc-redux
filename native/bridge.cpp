@@ -235,7 +235,7 @@ struct CanopyBridge {
                 else if (path.Right(1) == L":") label = path;
                 else label.TrimRight(L'>');
             }
-            visitor(context, item.m_id, label, item.GetLabel(1), item.m_bDirectory);
+            visitor(context, item.m_id, label, item.GetLabel(1), item.m_bDirectory, item.m_fi.GetPath());
         }
     }
     static int item_path(uint32_t id, wchar_t* path, size_t count) {

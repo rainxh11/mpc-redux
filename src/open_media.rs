@@ -314,7 +314,7 @@ impl Selection {
             if !added {
                 return Err("Could not add these files to the playlist.");
             }
-            player.playlist = player.services.engine.playlist();
+            player.read_playlist();
             player.panel = Panel::Playlist;
         } else if self.sources.len() > 1 {
             player.open_paths(&self.sources, false);

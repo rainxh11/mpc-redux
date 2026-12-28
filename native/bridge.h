@@ -43,7 +43,7 @@ typedef void (*mpc_path_visitor)(void*, const wchar_t*, size_t);
 void mpc_take_drop(void* context, mpc_path_visitor visitor);
 int32_t mpc_open(const wchar_t *path_or_url);
 int32_t mpc_files(const wchar_t* const* paths, size_t count, int32_t append, int64_t start);
-typedef void (*mpc_playlist_visitor)(void*, uint32_t, const wchar_t*, const wchar_t*, int);
+typedef void (*mpc_playlist_visitor)(void*, uint32_t, const wchar_t*, const wchar_t*, int, const wchar_t*);
 void mpc_playlist(void* context, mpc_playlist_visitor visitor);
 int32_t mpc_play_item(uint32_t id);
 // Returns the previous DirectShow state, or -1 when no graph was loaded.

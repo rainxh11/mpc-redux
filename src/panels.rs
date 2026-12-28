@@ -4,6 +4,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
 
 #[path = "disc_menu.rs"]
 mod disc_menu;
+#[path = "playlist_menu.rs"]
+mod playlist_menu;
 #[path = "renderer_menu.rs"]
 mod renderer_menu;
 #[path = "track_menu.rs"]
@@ -472,6 +474,10 @@ impl Player {
         let framing = self.panel.framing();
         let window_menu = matches!(self.panel, Panel::View | Panel::WindowSize | Panel::OnTop);
         let renderer_menu = self.panel.renderer_menu();
+        let playlist = self.panel == Panel::Playlist;
+        let playlist_menu = self.panel.playlist_menu();
+        let search = playlist && self.search_visible();
+        let stack_playlist = playlist && w.viewport_size().width < px(350.);
         let chooser = captions
             || matches!(
                 self.panel,
@@ -947,6 +953,9 @@ impl Player {
             }
             Panel::Playlist => {
                 for (id, name, duration, folder) in &self.playlist {
+                    if search && !self.playlist_matches(name) {
+                        continue;
+                    }
                     rows.push((
                         if *folder {
                             "folder"
@@ -961,6 +970,29 @@ impl Player {
                     ));
                 }
                 "Playlist"
+            }
+            Panel::PlaylistOptions => {
+                rows = playlist_menu::options_rows(
+                    &self.playlist_options,
+                    !self.playlist.is_empty(),
+                    keys,
+                );
+                "Playlist options"
+            }
+            Panel::PlaylistItem => {
+                rows = playlist_menu::item_rows(
+                    &self.playlist_options,
+                    &self.playlist,
+                    self.playlist_item,
+                    self.playlist_item
+                        .and_then(|id| self.playlist_paths.get(&id))
+                        .map(String::as_str),
+                );
+                "Playlist item"
+            }
+            Panel::ClearPlaylist => {
+                rows = playlist_menu::clear_rows(&self.playlist_options, !self.playlist.is_empty());
+                "Clear playlist"
             }
             Panel::Files => {
                 for e in self.entries.iter().filter(|e| e.kind == EntryKind::Video) {
@@ -1092,6 +1124,9 @@ impl Player {
             Panel::Link => "Open a link",
             Panel::GoTime | Panel::GoFrame => "Go to position",
         };
+        let reserved = if captions { 164. } else { 116. }
+            + if search { 46. } else { 0. }
+            + if stack_playlist { 50. } else { 0. };
         let mut content = div()
             .id(if captions {
                 "caption-choices"
@@ -1120,6 +1155,10 @@ impl Player {
                     Panel::Renderer => "video-renderer",
                     Panel::Stereo => "stereo-3d",
                     Panel::ResetRenderer => "reset-renderer",
+                    Panel::Playlist => "playlist-items",
+                    Panel::PlaylistItem => "playlist-item",
+                    Panel::PlaylistOptions => "playlist-options-menu",
+                    Panel::ClearPlaylist => "clear-playlist",
                     Panel::AudioControls => "audio-controls",
                     Panel::SubtitleControls => "subtitle-adjustments",
                     Panel::Export => "export",
@@ -1127,24 +1166,35 @@ impl Player {
                 }
             })
             .overflow_y_scroll()
-            .max_h((w.viewport_size().height - px(if captions { 164. } else { 116. })).max(px(68.)))
+            .max_h(
+                (w.viewport_size().height - px(reserved)).max(px(if playlist { 44. } else { 68. })),
+            )
             .flex()
             .flex_col()
             .gap(px(2.));
-        let playlist = self.panel == Panel::Playlist;
         let row_scale = if playlist {
             self.state.playlist_font_percent.clamp(100, 200) as f32 / 100.
         } else {
             1.
         };
-        if playlist && self.playlist.is_empty() {
+        if playlist && rows.is_empty() {
+            let message = if search && !self.playlist_query.is_empty() {
+                "No matching playlist items"
+            } else if self.playlist_options.explorer() {
+                "This folder is empty."
+            } else {
+                "Add files or drop videos here to start a playlist."
+            };
             content = content.child(
                 div()
+                    .id("playlist-status")
+                    .role(Role::Status)
+                    .aria_label(message)
                     .py(px(16.))
                     .px(px(10.))
                     .typeset(Type::Help)
                     .text_color(rgb(t.muted))
-                    .child("Add files or drop videos here to start a playlist."),
+                    .child(message),
             );
         }
         let hover = rgb(t.raised);
@@ -1159,6 +1209,18 @@ impl Player {
                 Command::View(827) => Some("Layout presets".into()),
                 Command::Show(Panel::ResetRenderer) => Some("Defaults".into()),
                 Command::Renderer(id) => renderer_menu::heading(&self.renderer, id),
+                Command::PlaylistEdit(1) => Some("Order".into()),
+                Command::PlaylistEdit(11) => Some("Cleanup".into()),
+                Command::PlaylistEdit(9) => Some("Playback".into()),
+                Command::PlaylistEdit(17) => Some("Display".into()),
+                Command::PlaylistEdit(12) => {
+                    Some("Remove all items from this playlist? Files on disk will be kept.".into())
+                }
+                Command::PlayItem(id) if self.panel == Panel::PlaylistItem => self
+                    .playlist
+                    .iter()
+                    .find(|item| item.0 == id)
+                    .map(|item| item.1.clone().into()),
                 Command::Adjust(id) => track_menu::heading(&self.track_controls, id),
                 _ => headings
                     .iter()
@@ -1180,6 +1242,7 @@ impl Player {
                                 || framing
                                 || window_menu
                                 || renderer_menu
+                                || playlist_menu
                                 || adjusting,
                             |label| label.role(Role::Label).aria_label(heading.clone()),
                         )
@@ -1190,13 +1253,14 @@ impl Player {
                 Command::Frame(id) => frame_choice(self.framing, *id),
                 Command::View(id) => view_menu::choice(&self.state, *id),
                 Command::Renderer(id) => renderer_menu::choice(&self.renderer, *id),
+                Command::PlaylistEdit(id) => playlist_menu::choice(&self.playlist_options, *id),
                 Command::Adjust(id) => track_menu::choice(&self.track_controls, *id),
                 _ => None,
             };
             let current = selected_row == Some(index)
                 || choice_state.is_some_and(|(_, selected)| selected)
                 || match &cmd {
-                    Command::PlayItem(id) => *id == self.state.playlist_id,
+                    Command::PlayItem(id) => playlist && *id == self.state.playlist_id,
                     Command::Video(id) => self.selected.is_some_and(|(active, _)| active == *id),
                     _ => false,
                 };
@@ -1210,9 +1274,13 @@ impl Player {
                 (label.as_str(), None)
             };
             let video_choice = video_start.is_some_and(|start| index >= start);
+            let stack_duration = playlist
+                && !info.is_empty()
+                && w.viewport_size().width < px(280. + 100. * row_scale);
             let submenu = framing
                 || window_menu
                 || renderer_menu
+                || playlist_menu
                 || adjusting
                 || self.panel == Panel::Repeat
                 || matches!(
@@ -1232,6 +1300,7 @@ impl Player {
                 div()
                     .id(match &cmd {
                         Command::Optical(letter) => ("optical-drive", usize::from(*letter)),
+                        Command::PlayItem(id) if playlist => ("playlist-row", *id as usize),
                         _ => ("choice", index),
                     })
                     .when(interactive, |row| {
@@ -1261,7 +1330,17 @@ impl Player {
                             .when(chooser || submenu, |row| {
                                 row.focus_visible(|s| s.bg(rgb(t.accent).opacity(0.18)))
                             });
-                        if chooser && !matches!(cmd, Command::Track(_, -1)) {
+                        if let Command::PlayItem(id) = cmd
+                            && playlist
+                            && self.selected.is_none()
+                            && self.playlist_options.checked(19)
+                        {
+                            let path = self.playlist_paths.get(&id).map(String::as_str);
+                            row.when_some(
+                                playlist_menu::item_hint(full, path, img == "folder"),
+                                |row, text| choice_hint(row, text, t.scrim),
+                            )
+                        } else if chooser && !matches!(cmd, Command::Track(_, -1)) {
                             choice_hint(row, full, t.scrim)
                         } else {
                             row
@@ -1294,7 +1373,9 @@ impl Player {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .when(folder.is_some(), |el| el.flex().flex_col().gap(px(2.)))
+                            .when(folder.is_some() || stack_duration, |el| {
+                                el.flex().flex_col().gap(px(2.))
+                            })
                             .child(
                                 div()
                                     .typeset_scaled(Type::Label, row_scale)
@@ -1303,6 +1384,15 @@ impl Player {
                                     })
                                     .child(name.to_owned()),
                             )
+                            .when(stack_duration, |el| {
+                                el.child(
+                                    div()
+                                        .typeset_scaled(Type::ChapterTime, row_scale)
+                                        .text_color(rgb(t.muted))
+                                        .truncate()
+                                        .child(info.clone()),
+                                )
+                            })
                             .when_some(folder, |el, dir| {
                                 el.child(
                                     div()
@@ -1314,39 +1404,38 @@ impl Player {
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .typeset_scaled(
-                                if playlist || chooser {
-                                    Type::ChapterTime
-                                } else {
-                                    Type::Help
-                                },
-                                row_scale,
-                            )
-                            .when(playlist || chooser, |time| {
-                                time.flex_none().whitespace_nowrap()
-                            })
-                            .text_color(rgb(t.muted))
-                            .child(info),
-                    )
+                    .when(!stack_duration, |row| {
+                        row.child(
+                            div()
+                                .typeset_scaled(
+                                    if playlist || chooser {
+                                        Type::ChapterTime
+                                    } else {
+                                        Type::Help
+                                    },
+                                    row_scale,
+                                )
+                                .when(playlist || chooser, |time| {
+                                    time.flex_none().whitespace_nowrap()
+                                })
+                                .text_color(rgb(t.muted))
+                                .child(info),
+                        )
+                    })
                     .when_some(
                         match &cmd {
-                            Command::PlayItem(id) if img != "folder" => Some(*id),
+                            Command::PlayItem(id) if playlist => Some(*id),
                             _ => None,
                         },
                         |row, id| {
-                            let action = div()
-                                .id(("item-info", index))
-                                .p(px(4.))
-                                .rounded(px(4.))
-                                .hover(move |s| s.bg(hover))
-                                .child(icon("properties", t.muted, 16.))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    cx.stop_propagation();
-                                    this.dispatch(Command::Properties(Some(id)), w, cx);
-                                }));
-                            row.child(choice_hint(action, "File properties".into(), t.scrim))
+                            playlist_menu::item_action(
+                                row,
+                                id,
+                                &label,
+                                self.selected.is_none() && self.playlist_options.valid,
+                                t,
+                                cx,
+                            )
                         },
                     )
                     .on_click(cx.listener(move |this, _, w, cx| {
@@ -1510,48 +1599,8 @@ impl Player {
                                     )
                                 },
                             )
-                            .when(playlist && self.selected.is_none(), |header| {
-                                header.child(button(
-                                    cx,
-                                    "playlist-tabs",
-                                    "layers",
-                                    "Tabs",
-                                    Command::PlaylistTabs(0x10009),
-                                    t,
-                                    false,
-                                ))
-                            })
-                            .when(
-                                playlist
-                                    && !self.playlist.is_empty()
-                                    && self.selected.is_none()
-                                    && w.viewport_size().width > px(465.),
-                                |header| {
-                                    header.child(button(
-                                        cx,
-                                        "playlist-save",
-                                        "download",
-                                        "Save",
-                                        Command::SavePlaylist,
-                                        t,
-                                        false,
-                                    ))
-                                },
-                            )
-                            .when(playlist, |header| {
-                                header.child(button(
-                                    cx,
-                                    "playlist-add",
-                                    "plus",
-                                    if self.selected.is_some() {
-                                        "Open files"
-                                    } else {
-                                        "Add files"
-                                    },
-                                    Command::AddFiles,
-                                    t,
-                                    false,
-                                ))
+                            .when(playlist && !stack_playlist, |header| {
+                                header.child(playlist_menu::header_actions(self, t, w, cx))
                             })
                             .child(
                                 div()
@@ -1569,6 +1618,12 @@ impl Player {
                                     })),
                             ),
                     )
+                    .when(stack_playlist, |panel| {
+                        panel.child(playlist_menu::header_actions(self, t, w, cx).justify_center())
+                    })
+                    .when(search, |panel| {
+                        panel.child(playlist_menu::search_field(self, t, w, cx))
+                    })
                     .child(content)
                     .when(captions, |panel| {
                         let width = w.viewport_size().width;
@@ -1701,6 +1756,9 @@ impl Player {
         }
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.playlist_key(e, w, cx) {
+            return;
+        }
         let key = e.keystroke.key.as_str();
         if e.is_held {
             if key == "escape" || (key == "enter" && self.panel.editing()) {

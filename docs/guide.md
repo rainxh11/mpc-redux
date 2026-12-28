@@ -28,6 +28,8 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Ctrl+G opens **Go to position**. Enter a time such as `01:23.500` or choose **Frame** and enter a frame number. A comma followed by a rate such as `240, 24` overrides the detected frame rate. Enter submits the field and Escape cancels.
 - Ctrl+6 opens **Subtitle resync**. Pick a cue to seek, adjust timing or edit text and style metadata. F1 and F2 release start and end anchors, F3 and F4 pin the original times, and F5 and F6 pin the current playback time. The editor applies timing to the live track. Choose **Save a copy** to write a file. This uses MPC-BE’s text and VobSub timing support.
 - Ctrl+7 opens the playlist. Select several local videos in the file picker, drop them together, or pass them on the command line. Use **Add files** to extend the current playlist. For archives and torrents this shortcut opens the video chooser.
+- In the playlist, press F3 to focus search if that key is unassigned. Type part of a name and press Enter to play the first match. Escape clears the search and returns focus to the list.
+- Right-click an item or use its **…** button to copy its path, inspect file properties, move it or remove it. Removing an entry leaves the file on disk. **Playlist options** lets you sort, shuffle, restore the original order or clear the list after confirmation. Explorer tabs can sort by name, date or size and refresh the current folder.
 - Ctrl+8 opens **Capture**. Opening a device and recording are separate actions. Ctrl+9 opens the **Shader editor**. Choose a DX9 or DX11 source, use Ctrl+Enter to compile and preview, and Ctrl+S to save. Closing the editor restores the configured shader chain.
 - Right-click for the player menu. Alt+S opens the subtitle chooser, Alt+A opens audio tracks, and Ctrl+L opens the Windows subtitle file picker. The chooser lists files beside the video and in the active torrent, including timed LRC captions. Selecting a file again reuses its track. When opening multiple local videos together, explicitly selected subtitles apply to the first video.
 - Open **Alt+S → Controls** to enable subtitles, force the default style, show only forced subtitles, choose a stereo layout or adjust timing. The menu uses the delay step from Settings. Position, text size, track styles and reload appear when supported by the active renderer and track.
@@ -60,7 +62,7 @@ After changing file icons or context menu actions, select **Apply shell integrat
 
 Hover over the taskbar icon to preview the current video. The preview uses the displayed image from compatible video renderers. For audio, it uses embedded cover art when available. Search Settings for **Taskbar thumbnail controls** to turn the playback buttons and progress indicator on or off.
 
-- Shift+F10 opens **File properties** for the current video. The tabs show file details, clip metadata, embedded resources when available, and a MediaInfo report for a file on disk. Select the document icon beside a playlist item to inspect it without starting playback. **Save as** exports attachment bytes or a UTF-16LE report.
+- Shift+F10 opens **File properties** for the current video. The tabs show file details, clip metadata, embedded resources when available, and a MediaInfo report for a file on disk. Choose **File properties** from a playlist item's menu to inspect it without starting playback. **Save as** exports attachment bytes or a UTF-16LE report.
 - Use the player menu for **Open folder**, **History**, **Favorites** and **Add favorite**. Only local playlist items and stable media addresses can be saved for later. The temporary addresses used by the streaming server expire with the session.
 - **Playback tools** includes **Select shaders**, **Shader editor**, **Active filters**, **Pan and scan**, **Subtitle styles**, **Subtitle timing**, capture and tuner controls. A shader draft previews on the active renderer. Cancel restores the previous chain. Subtitle styles edit the playing text track. Use Settings for global subtitle defaults.
 - **Save media** offers a copy of the media, a still image, a sheet of thumbnails, the current subtitle track, or a playlist. The destination picker belongs to Windows. Use **Tabs** in the playlist to create or rename playlists and Explorer tabs.
@@ -131,6 +133,7 @@ python -B scripts/check-hotkeys.py
 python -B scripts/check-playback-menu.py
 python -B scripts/check-video-frame.py
 python -B scripts/check-renderer-menu.py
+python -B scripts/check-playlist-edit.py
 python -B scripts/check-track-controls.py
 python -B scripts/check-click-latency.py
 ```

@@ -12,7 +12,7 @@ use mpc_preferences::{
     Change, Chapter, Page, Setting, Shortcut, Snapshot, Track, TrackKind, Value,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{ffi::c_void, ptr};
+use std::{collections::HashMap, ffi::c_void, ptr};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 #[repr(C)]
@@ -171,6 +171,60 @@ impl TrackControls {
     }
 }
 
+type PlaylistRows = (Vec<(u32, String, String, bool)>, HashMap<u32, String>);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlaylistOptions {
+    pub tab_id: u32,
+    pub flags: u32,
+    pub sort: u32,
+    pub valid: bool,
+}
+
+impl PlaylistOptions {
+    // Native Explorer marks a child with ">" and stores the *current*
+    // directory with "<" for its parent entry. Neither marker is a path.
+    pub fn path(path: String, directory: bool) -> Option<String> {
+        if path.is_empty() || path.starts_with("http://127.0.0.1:") {
+            return None;
+        }
+        if !directory {
+            return Some(path);
+        }
+        if let Some(current) = path.strip_suffix('<') {
+            let parent = std::path::Path::new(current).parent()?;
+            return (!parent.as_os_str().is_empty()).then(|| parent.to_string_lossy().into_owned());
+        }
+        if path.ends_with(':') {
+            return Some(format!("{path}\\"));
+        }
+        Some(path.trim_end_matches('>').to_owned())
+    }
+
+    pub fn explorer(self) -> bool {
+        self.flags & 1 != 0
+    }
+    pub fn allows(self, action: u32) -> bool {
+        self.valid
+            && match action {
+                1 | 6 | 9 | 14 | 15 | 17..=19 => true,
+                2..=4 | 10 => self.explorer(),
+                5 | 7 | 8 | 11..=13 | 16 | 20 | 21 => !self.explorer(),
+                _ => false,
+            }
+    }
+    pub fn checked(self, action: u32) -> bool {
+        self.allows(action)
+            && match action {
+                1..=4 => self.explorer() && self.sort == action,
+                6 => self.explorer() && self.flags & 4 != 0,
+                9 => self.flags & 2 != 0,
+                14..=19 => self.flags & (1 << (action - 11)) != 0,
+                _ => false,
+            }
+    }
+}
+
 #[derive(Default)]
 pub struct PlaybackMenu {
     pub rate: f64,
@@ -218,6 +272,17 @@ impl PlaybackMenu {
 #[cfg(test)]
 mod playback_bridge_tests {
     use super::{PlaybackMenu, RendererControls, TrackControls, VideoFraming, ptr};
+
+    #[test]
+    fn explorer_markers_and_internal_stream_urls_are_not_copyable_paths() {
+        use super::PlaylistOptions;
+        let path = |value: &str| PlaylistOptions::path(value.to_owned(), true);
+        assert_eq!(path("D:").as_deref(), Some(r"D:\"));
+        assert_eq!(path(r"D:\Media\TV>").as_deref(), Some(r"D:\Media\TV"));
+        assert_eq!(path(r"D:\Media\TV<").as_deref(), Some(r"D:\Media"));
+        assert_eq!(path("D:<"), None);
+        assert!(PlaylistOptions::path("http://127.0.0.1:8000/file".into(), false).is_none());
+    }
 
     #[test]
     fn renderer_commands_follow_the_current_presenter() {
@@ -343,9 +408,11 @@ struct OptionInfo {
 unsafe extern "C" {
     fn mpc_frame_hwnd() -> *mut c_void;
     fn mpc_files(paths: *const *const u16, count: usize, append: i32, start: i64) -> i32;
+    fn mpc_playlist_options(tab_id: *mut u32, flags: *mut u32, sort: *mut u32) -> i32;
+    fn mpc_playlist_edit(tab_id: u32, action: u32, item_id: u32) -> i32;
     fn mpc_playlist(
         context: *mut c_void,
-        visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, *const u16, i32),
+        visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, *const u16, i32, *const u16),
     );
     fn mpc_play_item(id: u32) -> i32;
     fn mpc_after_playback_checked(id: u32) -> i32;
@@ -687,19 +754,50 @@ impl Backend {
         // SAFETY: the native call copies path strings before returning.
         unsafe { mpc_files(ptrs.as_ptr(), ptrs.len(), append.into(), start) != 0 }
     }
-    pub fn playlist(&self) -> Vec<(u32, String, String, bool)> {
-        type Rows = Vec<(u32, String, String, bool)>;
+    pub fn playlist_options(&self) -> PlaylistOptions {
+        let mut state = PlaylistOptions::default();
+        state.valid = unsafe {
+            mpc_playlist_options(&mut state.tab_id, &mut state.flags, &mut state.sort) != 0
+        };
+        state
+    }
+    pub fn playlist_edit(
+        &self,
+        options: PlaylistOptions,
+        action: u32,
+        item: Option<u32>,
+    ) -> Result<bool, &'static str> {
+        if !options.allows(action) || (matches!(action, 13 | 20 | 21) && item.is_none()) {
+            return Err("This action is unavailable for the current playlist.");
+        }
+        // The native side verifies the active tab and resolves item IDs again.
+        match unsafe { mpc_playlist_edit(options.tab_id, action, item.unwrap_or_default()) } {
+            1 => Ok(false),
+            2 => Ok(true),
+            -1 => Err("The playlist changed. Select an item and try again."),
+            _ => Err("Could not edit the playlist."),
+        }
+    }
+    pub fn playlist(&self) -> PlaylistRows {
         unsafe extern "C" fn visit(
             ctx: *mut c_void,
             id: u32,
             name: *const u16,
             duration: *const u16,
             folder: i32,
+            path: *const u16,
         ) {
-            // SAFETY: synchronous visitor receives two temporary UTF-16 strings.
-            unsafe { (*ctx.cast::<Rows>()).push((id, label(name), label(duration), folder != 0)) }
+            // SAFETY: the native visitor borrows these strings for this call.
+            // Collect paths here to avoid a second linear search for each row.
+            unsafe {
+                let rows = &mut *ctx.cast::<PlaylistRows>();
+                rows.0.push((id, label(name), label(duration), folder != 0));
+                if let Some(path) = PlaylistOptions::path(label(path), folder != 0) {
+                    rows.1.insert(id, path);
+                }
+            }
         }
-        let mut rows = Rows::new();
+        let mut rows = PlaylistRows::default();
         unsafe { mpc_playlist(ptr::from_mut(&mut rows).cast(), visit) };
         rows
     }

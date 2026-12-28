@@ -1,7 +1,10 @@
 use crate::{
     APP_NAME,
     assets::Assets,
-    backend::{Backend, PlaybackMenu, RendererControls, State, TrackControls, VideoFraming},
+    backend::{
+        Backend, PlaybackMenu, PlaylistOptions, RendererControls, State, TrackControls,
+        VideoFraming,
+    },
     file_info, media,
 };
 use gpui::{prelude::*, *};
@@ -34,6 +37,8 @@ mod open_media;
 mod pan_scan;
 #[path = "panels.rs"]
 mod panels;
+#[path = "playlist_edit.rs"]
+mod playlist_edit;
 #[path = "playlist_tabs.rs"]
 mod playlist_tabs;
 #[path = "properties.rs"]
@@ -94,6 +99,9 @@ enum Panel {
     GoFrame,
     Files,
     Playlist,
+    PlaylistItem,
+    PlaylistOptions,
+    ClearPlaylist,
     Captions,
     Audio,
     AudioControls,
@@ -112,6 +120,13 @@ impl Panel {
 
     fn framing(self) -> bool {
         matches!(self, Self::VideoFrame | Self::AspectRatio | Self::PanScan)
+    }
+
+    fn playlist_menu(self) -> bool {
+        matches!(
+            self,
+            Self::Playlist | Self::PlaylistItem | Self::PlaylistOptions | Self::ClearPlaylist
+        )
     }
 
     fn editing(self) -> bool {
@@ -244,6 +259,9 @@ enum Command {
     Jump,
     AddFiles,
     PlayItem(u32),
+    PlaylistEdit(u32),
+    PlaylistItem(u32),
+    CopyPlaylistPath,
     Link,
     Video(usize),
     TorrentSub(usize),
@@ -317,6 +335,11 @@ struct Player {
     chapters: Vec<(u64, String)>,
     entries: Vec<Entry>,
     playlist: Vec<(u32, String, String, bool)>,
+    playlist_paths: std::collections::HashMap<u32, String>,
+    playlist_options: PlaylistOptions,
+    playlist_item: Option<u32>,
+    playlist_search: Entity<Input>,
+    playlist_query: String,
     selected: Option<(usize, u64)>,
     availability: Vec<(f64, f64)>,
     transfer: String,
@@ -356,6 +379,12 @@ impl Player {
         window.focus(&focus, cx);
         let link = cx.new(Input::new);
         let theme = services.prefs.read(cx).theme().clone();
+        let playlist_search = cx.new(Input::new);
+        playlist_search.update(cx, |input, cx| {
+            input.set_theme(&theme, cx);
+            input.set_placeholder("Search playlist", cx);
+        });
+        Self::init_playlist_search(&playlist_search, window, cx);
         link.update(cx, |i, cx| {
             i.set_theme(&theme, cx);
             i.set_placeholder("Paste a magnet link or media URL", cx)
@@ -378,6 +407,8 @@ impl Player {
                 .previews(store.read(cx).appearance().seek_previews);
             let theme = store.read(cx).theme().clone();
             this.link.update(cx, |i, cx| i.set_theme(&theme, cx));
+            this.playlist_search
+                .update(cx, |i, cx| i.set_theme(&theme, cx));
             cx.notify();
         })
         .detach();
@@ -410,6 +441,11 @@ impl Player {
             chapters: vec![],
             entries: vec![],
             playlist: vec![],
+            playlist_paths: Default::default(),
+            playlist_options: Default::default(),
+            playlist_item: None,
+            playlist_search,
+            playlist_query: String::new(),
             selected: None,
             availability: vec![],
             transfer: String::new(),
@@ -531,7 +567,7 @@ impl Player {
             ));
         } else if append {
             if self.services.engine.files(paths, true, -1) {
-                self.playlist = self.services.engine.playlist();
+                self.read_playlist();
                 self.panel = Panel::Playlist;
             } else {
                 self.error = "Could not add these files to the playlist.".into();
@@ -908,9 +944,12 @@ impl Player {
         if w.is_fullscreen() && next.exit_end != 0 && self.state.ended == 0 && next.ended != 0 {
             w.toggle_fullscreen()
         }
-        self.services
-            .engine
-            .sync(loaded, self.panel.editing(), w, cx);
+        self.services.engine.sync(
+            loaded,
+            self.panel.editing() || self.playlist_search_focused(w, cx),
+            w,
+            cx,
+        );
         self.services.engine.update_taskbar(&next);
         let opened = self.session.opening.opened(&self.state, &next);
         if loaded
@@ -942,7 +981,7 @@ impl Player {
                 self.tracks.clear();
             }
             if self.panel == Panel::Playlist {
-                self.playlist = self.services.engine.playlist();
+                self.read_playlist();
             }
         }
         if opened
@@ -1081,16 +1120,10 @@ impl Player {
             panel
         };
         if panel == Panel::Playlist {
-            self.playlist = if self.selected.is_some() {
-                vec![(
-                    self.state.playlist_id,
-                    self.title.clone(),
-                    String::new(),
-                    false,
-                )]
-            } else {
-                self.services.engine.playlist()
-            };
+            self.read_playlist();
+            if !self.panel.playlist_menu() {
+                self.clear_playlist_search(cx);
+            }
         }
         if panel == Panel::Repeat && matches!(self.panel, Panel::More | Panel::Short) {
             self.repeat_back = self.panel;
@@ -1457,11 +1490,13 @@ impl Player {
             1172 => Command::TrackStyles,
             974 => Command::Tuner,
             0x10004 => Command::PanScan,
-            824 => Command::Show(if matches!(self.panel, Panel::Playlist | Panel::Files) {
-                Panel::None
-            } else {
-                Panel::Playlist
-            }),
+            824 => Command::Show(
+                if self.panel.playlist_menu() || self.panel == Panel::Files {
+                    Panel::None
+                } else {
+                    Panel::Playlist
+                },
+            ),
             815 => Command::Ui(Action::Settings),
             0xe140 => Command::About,
             939 => {
@@ -1568,7 +1603,11 @@ impl Player {
         }
         self.wake();
         self.click_restore = None;
+        let keep_playlist = matches!(cmd, Command::Ui(Action::Fullscreen))
+            && self.panel == Panel::Playlist
+            && (w.is_fullscreen() || !self.playlist_options.checked(17));
         if self.panel != Panel::None
+            && !keep_playlist
             && !matches!(
                 cmd,
                 Command::Show(_)
@@ -1576,6 +1615,9 @@ impl Player {
                     | Command::Frame(861..=876)
                     | Command::Adjust(_)
                     | Command::Renderer(_)
+                    | Command::PlaylistEdit(_)
+                    | Command::PlaylistItem(_)
+                    | Command::CopyPlaylistPath
                     | Command::RefreshDiscs
             )
         {
@@ -1873,6 +1915,18 @@ impl Player {
             Command::Show(p) => self.show(p, w, cx),
             Command::File(sub) => self.pick(sub, false, cx),
             Command::AddFiles => self.pick(false, self.selected.is_none(), cx),
+            Command::PlaylistItem(id) => {
+                if self.panel == Panel::Playlist
+                    && self.playlist_options.valid
+                    && self.selected.is_none()
+                    && self.playlist.iter().any(|row| row.0 == id)
+                {
+                    self.playlist_item = Some(id);
+                    self.show(Panel::PlaylistItem, w, cx);
+                }
+            }
+            Command::PlaylistEdit(action) => self.edit_playlist(action, w, cx),
+            Command::CopyPlaylistPath => self.copy_playlist_path(w, cx),
             Command::PlayItem(id) => {
                 if self.selected.is_none() && playlist_tabs::navigate(id) {
                     self.show(Panel::Playlist, w, cx);

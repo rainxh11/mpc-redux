@@ -389,6 +389,12 @@ The inherited checker still compared the upstream player version with the latest
 
 The x64 build, 120 workspace tests, 80 overlapping native-feature tests and the eight evaluation areas passed. The separately enabled network test reached GitHub and returned Current for 0.1.5. The linked executable passed scripts/check-updates.py --binary-only and the 740-entry license catalog check. The build overlay removes UpdateChecker.cpp and the binary no longer contains the upstream update endpoint. Live interaction and profile timestamps in the interactive test are pending a connected secondary display.
 
+### Playlist editing and search
+
+The GPUI playlist now edits the active MPC-BE tab. Commands resolve a stable item ID against the current tab before moving or removing an entry. Explorer tabs have folder-specific ordering and refresh actions. The search field filters names, respects assigned F3 shortcuts and keeps typing out of playback commands. Clearing a playlist requires confirmation.
+
+The x64 link, 120 workspace tests, 85 overlapping native-feature tests, all eight evaluation areas, embedded icons and license checks passed. The new tests cover menu choices, stale IDs, move boundaries, confirmation, search hints and path normalization. The disposable four-file fixture was generated successfully. The live check in scripts/check-playlist-edit.py needs a secondary display and remains pending.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
