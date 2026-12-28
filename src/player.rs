@@ -1,7 +1,7 @@
 use crate::{
     APP_NAME,
     assets::Assets,
-    backend::{Backend, PlaybackMenu, State, TrackControls, VideoFraming},
+    backend::{Backend, PlaybackMenu, RendererControls, State, TrackControls, VideoFraming},
     file_info, media,
 };
 use gpui::{prelude::*, *};
@@ -74,6 +74,9 @@ enum Panel {
     Export,
     AfterPlayback,
     Playback,
+    Renderer,
+    Stereo,
+    ResetRenderer,
     VideoFrame,
     AspectRatio,
     PanScan,
@@ -98,6 +101,10 @@ enum Panel {
 impl Panel {
     fn adjusting_tracks(self) -> bool {
         matches!(self, Self::AudioControls | Self::SubtitleControls)
+    }
+
+    fn renderer_menu(self) -> bool {
+        matches!(self, Self::Renderer | Self::Stereo | Self::ResetRenderer)
     }
 
     fn framing(self) -> bool {
@@ -264,6 +271,7 @@ enum Command {
     SaveImage(bool),
     AfterPlayback(u32),
     Playback(u32),
+    Renderer(u32),
     Frame(u32),
     View(u32),
     Repeat(u32),
@@ -287,6 +295,9 @@ struct Player {
     repeat_back: Panel,
     playback_back: Panel,
     playback: PlaybackMenu,
+    renderer: RendererControls,
+    renderer_back: Panel,
+    next_renderer_update: Option<Instant>,
     framing: VideoFraming,
     frame_back: Panel,
     view_back: Panel,
@@ -366,6 +377,9 @@ impl Player {
             playback_back: Panel::More,
             playback: PlaybackMenu::default(),
             framing: VideoFraming::default(),
+            renderer: Default::default(),
+            renderer_back: Panel::More,
+            next_renderer_update: None,
             frame_back: Panel::More,
             view_back: Panel::More,
             disc_back: Panel::More,
@@ -818,10 +832,24 @@ impl Player {
             // A stream ordinal belongs to one graph only.
             if matches!(self.panel, Panel::Playback | Panel::Repeat)
                 || self.panel.framing()
+                || self.panel.renderer_menu()
                 || self.panel.adjusting_tracks()
                 || (self.state.load == 2 && matches!(self.panel, Panel::Audio | Panel::Captions))
             {
                 self.show(Panel::None, w, cx);
+            }
+        }
+        if self.panel.renderer_menu()
+            && self
+                .next_renderer_update
+                .is_none_or(|t| Instant::now() >= t)
+        {
+            let previous = self.renderer;
+            if !self.read_renderer() {
+                self.show(Panel::None, w, cx);
+                dirty = true;
+            } else {
+                dirty |= previous != self.renderer;
             }
         }
         if self.panel.adjusting_tracks()
@@ -1018,6 +1046,15 @@ impl Player {
             .prefs
             .update(cx, |s, cx| s.replace(snapshot, cx));
     }
+    fn read_renderer(&mut self) -> bool {
+        let Some(controls) = self.services.engine.renderer_controls() else {
+            return false;
+        };
+        self.renderer = controls;
+        // Query third-party presenters only while the menu is open.
+        self.next_renderer_update = Some(Instant::now() + Duration::from_millis(250));
+        true
+    }
     fn read_track_controls(&mut self) {
         self.track_controls = self.services.engine.track_controls().unwrap_or_default();
         self.next_track_update = Some(Instant::now() + Duration::from_millis(250));
@@ -1049,6 +1086,15 @@ impl Player {
         }
         if panel == Panel::View && matches!(self.panel, Panel::More | Panel::Short) {
             self.view_back = self.panel;
+        }
+        if panel.renderer_menu() {
+            if !self.read_renderer() {
+                self.show(Panel::None, w, cx);
+                return;
+            }
+            if matches!(self.panel, Panel::More | Panel::Short) {
+                self.renderer_back = self.panel;
+            }
         }
         if panel.framing() {
             let Some(frame) = self.services.engine.video_framing() else {
@@ -1499,6 +1545,7 @@ impl Player {
                     | Command::Jump
                     | Command::Frame(861..=876)
                     | Command::Adjust(_)
+                    | Command::Renderer(_)
                     | Command::RefreshDiscs
             )
         {
@@ -1653,6 +1700,29 @@ impl Player {
                 self.native_command(id as i32, w, cx);
                 if matches!(id, 817..=822 | 827..=829 | 883..=886) {
                     self.refresh(false, cx);
+                }
+            }
+            Command::Renderer(id) => {
+                // The active graph can change while a menu is open. Recheck
+                // both the source and the presenter before sending a command.
+                let current = self.services.engine.state();
+                if self.panel.renderer_menu()
+                    && (id != 1075 || self.panel == Panel::ResetRenderer)
+                    && current.playlist_id == self.state.playlist_id
+                    && self.read_renderer()
+                    && self.renderer.allows(id)
+                {
+                    self.services.engine.command(id);
+                    if id == 1075 {
+                        self.show(Panel::Renderer, w, cx);
+                    } else {
+                        self.read_renderer();
+                    }
+                    if self.services.prefs.read(cx).is_open(cx) {
+                        self.refresh(false, cx);
+                    }
+                } else {
+                    self.show(Panel::None, w, cx);
                 }
             }
             Command::Frame(id) => {

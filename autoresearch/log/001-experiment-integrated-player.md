@@ -377,6 +377,12 @@ Both GPUI player menus expose the DVD and Blu-ray folder picker, the active imag
 
 The x64 link, 120 workspace tests, 73 overlapping native-feature tests and all eight evaluation areas passed. The generated handlers matched the original resource IDs 801 and 1090. The fixture produced VIDEO_TS.IFO and the headless assertions in scripts/check-disc-picker.py passed. Windows detected only the primary monitor. Dialog ownership, cancellation, folder playback and live track selection still need the secondary display. The fixture does not test a physical drive or mount an image.
 
+### Renderer diagnostics and stereo output
+
+The player queries the active presenter for display statistics, tearing and synchronization controls. The new GPUI menus show the presenter's statistics level or toggle and the current stereo output mode. They send the original commands for stereo output, swapping views and timing adjustments. Renderer reset requires confirmation because it also restores subtitle rendering defaults.
+
+The Windows x64 link succeeded. All 120 workspace tests, 78 overlapping native-feature tests and eight evaluation areas passed. The binary contains the new menu labels. The silent 640 × 360 fixture passed FFprobe inspection. Only the primary display was available. The live presenter, persisted stereo choices, control scrolling and comparison with native commands in scripts/check-renderer-menu.py remain unverified.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

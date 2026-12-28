@@ -66,6 +66,15 @@ typedef struct mpc_video_framing {
     int32_t keep_aspect, compensate, can_transform, can_flip, flipped, rotation;
 } mpc_video_framing;
 int32_t mpc_get_video_framing(mpc_video_framing* framing);
+/* Active presenter capabilities, not the renderer selected for the next file.
+   stats is -1 for binary statistics, otherwise an EVR/Sync detail level. */
+typedef struct mpc_renderer_controls {
+    int32_t can_evr, can_sync, can_stats, can_reset_stats;
+    int32_t stats_enabled, tearing, exclusive, correction, vsync, internal;
+    int32_t stereo, swapped, stats;
+    double offset_ms;
+} mpc_renderer_controls;
+int32_t mpc_get_renderer_controls(mpc_renderer_controls* controls);
 typedef struct mpc_track_controls {
     int32_t can_load_audio, can_audio, audio_delay, audio_shift, auto_volume;
     int32_t subtitle_delay, subtitle_step, can_delay, can_reload, can_style;

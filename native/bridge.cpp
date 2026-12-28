@@ -321,6 +321,37 @@ struct CanopyBridge {
         void Enable(BOOL value) override { enabled = !!value; }
         void SetCheck(int value) override { checked = !!value; }
     };
+    static int renderer_controls(mpc_renderer_controls* out) {
+        static_assert(sizeof(mpc_renderer_controls) == 64);
+        auto f = frame();
+        if (!out || !loaded(f) || f->m_bAudioOnly) return 0;
+        *out = {};
+        // Query the graph, including MPC Video Renderer's own statsEnable flag.
+        Probe stats, tearing, exclusive, correction;
+        f->OnUpdateViewDisplayStats(&stats);
+        f->OnUpdateViewTearingTest(&tearing);
+        f->OnUpdateViewD3DFullscreen(&exclusive);
+        f->OnUpdateViewEnableFrameTimeCorrection(&correction);
+        const auto& settings = AfxGetAppSettings();
+        const auto& extra = settings.m_VRSettings.ExtraSets;
+        out->can_evr = f->m_clsidCAP == CLSID_EVRAllocatorPresenter;
+        out->can_sync = f->m_clsidCAP == CLSID_SyncAllocatorPresenter;
+        out->can_stats = stats.enabled;
+        // The base presenter implements ResetStats as a no-op. Only the
+        // DX9 EVR and Sync presenters override it.
+        out->can_reset_stats = !!f->m_pCAP && (out->can_evr || out->can_sync);
+        out->stats_enabled = stats.checked;
+        out->stats = (out->can_evr || out->can_sync) ? int(extra.iDisplayStats) : -1;
+        out->tearing = tearing.checked;
+        out->exclusive = exclusive.checked;
+        out->correction = correction.checked;
+        out->vsync = extra.bVSync;
+        out->internal = extra.bVSyncInternal;
+        out->offset_ms = extra.dTargetSyncOffset;
+        out->stereo = ID_STEREO3D_AUTO + settings.iStereo3DMode;
+        out->swapped = settings.bStereo3DSwapLR;
+        return 1;
+    }
     static int track_controls(mpc_track_controls* out) {
         auto f = frame();
         if (!out || !loaded(f)) return 0;
@@ -941,6 +972,7 @@ int32_t mpc_set_volume(int32_t v) { return CanopyBridge::volume(v); }
 int32_t mpc_set_mute(int32_t v) { return CanopyBridge::mute(v); }
 int32_t mpc_command(uint32_t id) { return CanopyBridge::command(id); }
 int32_t mpc_get_video_framing(mpc_video_framing* out) { return CanopyBridge::video_framing(out); }
+int32_t mpc_get_renderer_controls(mpc_renderer_controls* out) { return CanopyBridge::renderer_controls(out); }
 int32_t mpc_get_track_controls(mpc_track_controls* out) { return CanopyBridge::track_controls(out); }
 size_t mpc_load_audio(uint32_t id, LPCWSTR const* paths, size_t count) {
     try { return CanopyBridge::load_audio(id, paths, count); }

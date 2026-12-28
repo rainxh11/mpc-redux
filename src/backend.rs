@@ -87,6 +87,54 @@ impl VideoFraming {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
+pub struct RendererControls {
+    pub can_evr: i32,
+    pub can_sync: i32,
+    pub can_stats: i32,
+    pub can_reset_stats: i32,
+    pub stats_enabled: i32,
+    pub tearing: i32,
+    pub exclusive: i32,
+    pub correction: i32,
+    pub vsync: i32,
+    pub internal: i32,
+    pub stereo: i32,
+    pub swapped: i32,
+    pub stats: i32,
+    pub offset_ms: f64,
+}
+
+impl RendererControls {
+    pub fn allows(self, id: u32) -> bool {
+        match id {
+            1040 => self.can_reset_stats != 0,
+            1041 | 1075 => self.can_evr != 0 || self.can_sync != 0,
+            1042 => self.can_stats != 0,
+            1046 | 1053 | 1066 | 1067 => self.can_evr != 0,
+            1070 | 1071 => self.can_sync != 0,
+            1110..=1115 | 1120 => true,
+            _ => false,
+        }
+    }
+
+    pub fn checked(self, id: u32) -> bool {
+        self.allows(id)
+            && match id {
+                1041 => self.tearing != 0,
+                1042 => self.stats_enabled != 0,
+                1046 => self.exclusive != 0,
+                1053 => self.correction != 0,
+                1066 => self.vsync != 0,
+                1067 => self.internal != 0,
+                1110..=1115 => self.stereo == id as i32,
+                1120 => self.swapped != 0,
+                _ => false,
+            }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
 pub struct TrackControls {
     pub can_load_audio: i32,
     pub can_audio: i32,
@@ -169,7 +217,46 @@ impl PlaybackMenu {
 
 #[cfg(test)]
 mod playback_bridge_tests {
-    use super::{PlaybackMenu, TrackControls, VideoFraming, ptr};
+    use super::{PlaybackMenu, RendererControls, TrackControls, VideoFraming, ptr};
+
+    #[test]
+    fn renderer_commands_follow_the_current_presenter() {
+        assert_eq!(std::mem::size_of::<RendererControls>(), 64);
+        assert_eq!(std::mem::offset_of!(RendererControls, offset_ms), 56);
+        let mut controls = RendererControls {
+            can_stats: 1,
+            stats_enabled: 1,
+            stats: -1,
+            vsync: 1,
+            stereo: 1114,
+            ..Default::default()
+        };
+        assert!(controls.checked(1042));
+        assert!(!controls.checked(1066));
+        assert!(!controls.allows(1075));
+        assert_eq!(
+            (1110..=1120)
+                .filter(|id| controls.checked(*id))
+                .collect::<Vec<_>>(),
+            [1114]
+        );
+        controls.can_sync = 1;
+        assert!(
+            [1041, 1070, 1071, 1075]
+                .into_iter()
+                .all(|id| controls.allows(id))
+        );
+        assert!(!controls.allows(1053));
+        controls.can_sync = 0;
+        controls.can_evr = 1;
+        assert!(controls.checked(1066));
+        assert!(
+            [1041, 1046, 1053, 1067, 1075]
+                .into_iter()
+                .all(|id| controls.allows(id))
+        );
+        assert!(!controls.allows(1070) && !controls.allows(1116));
+    }
 
     #[test]
     fn track_adjustments_follow_the_graph_and_automatic_volume_setting() {
@@ -273,6 +360,7 @@ unsafe extern "C" {
     fn mpc_toggle_playback() -> i32;
     fn mpc_command(id: u32) -> i32;
     fn mpc_get_video_framing(framing: *mut VideoFraming) -> i32;
+    fn mpc_get_renderer_controls(controls: *mut RendererControls) -> i32;
     fn mpc_get_track_controls(controls: *mut TrackControls) -> i32;
     fn mpc_load_audio(playlist_id: u32, paths: *const *const u16, count: usize) -> usize;
     fn mpc_playback_menu(
@@ -564,6 +652,10 @@ impl Backend {
     pub fn video_framing(&self) -> Option<VideoFraming> {
         let mut frame = VideoFraming::default();
         (unsafe { mpc_get_video_framing(&mut frame) } != 0).then_some(frame)
+    }
+    pub fn renderer_controls(&self) -> Option<RendererControls> {
+        let mut controls = RendererControls::default();
+        (unsafe { mpc_get_renderer_controls(&mut controls) } != 0).then_some(controls)
     }
     pub fn track_controls(&self) -> Option<TrackControls> {
         let mut controls = TrackControls::default();

@@ -4,6 +4,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
 
 #[path = "disc_menu.rs"]
 mod disc_menu;
+#[path = "renderer_menu.rs"]
+mod renderer_menu;
 #[path = "track_menu.rs"]
 mod track_menu;
 #[path = "view_menu.rs"]
@@ -469,6 +471,7 @@ impl Player {
         let adjusting = self.panel.adjusting_tracks();
         let framing = self.panel.framing();
         let window_menu = matches!(self.panel, Panel::View | Panel::WindowSize | Panel::OnTop);
+        let renderer_menu = self.panel.renderer_menu();
         let chooser = captions
             || matches!(
                 self.panel,
@@ -617,6 +620,14 @@ impl Player {
                     Panel::WindowSize => "Window size",
                     Panel::OnTop => "Always on top",
                     _ => "Window",
+                }
+            }
+            Panel::Renderer | Panel::Stereo | Panel::ResetRenderer => {
+                rows = renderer_menu::rows(self.panel, &self.renderer, self.renderer_back, keys);
+                match self.panel {
+                    Panel::Stereo => "Stereo 3D",
+                    Panel::ResetRenderer => "Reset renderer settings",
+                    _ => "Video renderer",
                 }
             }
             Panel::AfterPlayback => {
@@ -801,6 +812,7 @@ impl Player {
                     String::new(),
                     Command::Show(Panel::View),
                 ));
+                rows.extend(renderer_menu::entry(&self.state));
                 let (image, label, target) = if archive && !self.entries.is_empty() {
                     ("folder", "Archive videos", Panel::Files)
                 } else {
@@ -1105,6 +1117,9 @@ impl Player {
                     Panel::View => "window-controls",
                     Panel::WindowSize => "window-size",
                     Panel::OnTop => "always-on-top",
+                    Panel::Renderer => "video-renderer",
+                    Panel::Stereo => "stereo-3d",
+                    Panel::ResetRenderer => "reset-renderer",
                     Panel::AudioControls => "audio-controls",
                     Panel::SubtitleControls => "subtitle-adjustments",
                     Panel::Export => "export",
@@ -1142,6 +1157,8 @@ impl Player {
                 Command::Frame(876) => Some("Position".into()),
                 Command::View(817) => Some("Visible controls".into()),
                 Command::View(827) => Some("Layout presets".into()),
+                Command::Show(Panel::ResetRenderer) => Some("Defaults".into()),
+                Command::Renderer(id) => renderer_menu::heading(&self.renderer, id),
                 Command::Adjust(id) => track_menu::heading(&self.track_controls, id),
                 _ => headings
                     .iter()
@@ -1162,6 +1179,7 @@ impl Player {
                             matches!(self.panel, Panel::Playback | Panel::OpenDisc)
                                 || framing
                                 || window_menu
+                                || renderer_menu
                                 || adjusting,
                             |label| label.role(Role::Label).aria_label(heading.clone()),
                         )
@@ -1171,6 +1189,7 @@ impl Player {
             let choice_state = match &cmd {
                 Command::Frame(id) => frame_choice(self.framing, *id),
                 Command::View(id) => view_menu::choice(&self.state, *id),
+                Command::Renderer(id) => renderer_menu::choice(&self.renderer, *id),
                 Command::Adjust(id) => track_menu::choice(&self.track_controls, *id),
                 _ => None,
             };
@@ -1193,6 +1212,7 @@ impl Player {
             let video_choice = video_start.is_some_and(|start| index >= start);
             let submenu = framing
                 || window_menu
+                || renderer_menu
                 || adjusting
                 || self.panel == Panel::Repeat
                 || matches!(
@@ -1204,6 +1224,7 @@ impl Player {
                             | Panel::Disc
                             | Panel::VideoFrame
                             | Panel::View
+                            | Panel::Renderer
                     )
                 );
             let interactive = playlist || chooser || submenu;
