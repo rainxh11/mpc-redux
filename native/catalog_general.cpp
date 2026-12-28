@@ -6,6 +6,8 @@
 #include "WicUtils.h"
 #include "DSUtil/SysVersion.h"
 
+extern HWND canopy_player_window();
+
 struct CatalogGeneral {
     static void logo(CMainFrame* f) { if (f) f->m_wndView.LoadLogo(); }
     static void title(CMainFrame* f) { if (f) f->UpdateWindowTitle(); }
@@ -27,6 +29,23 @@ struct CatalogGeneral {
         return ok ? CString() : CString(L"Could not change the settings location.");
     }
     static void reset(CMainFrame* f) { if (f) f->m_wndPlaylistBar.TDeleteAllPlaylists(); }
+    static CString currentSize(CAppSettings& s) {
+        if (s.nStartupWindowMode != STARTUPWND_SPECIFIED)
+            return CString(L"Choose Specified size for Startup window size first.");
+        // host.cpp restores the outer GPUI rectangle. The clipped MFC frame
+        // includes hidden controls, and GPUI removes WS_THICKFRAME in fullscreen.
+        const HWND ui = canopy_player_window();
+        if (!IsWindow(ui)) return CString(L"The player window is unavailable.");
+        if (IsIconic(ui) || IsZoomed(ui) || !(GetWindowLongPtr(ui, GWL_STYLE) & WS_THICKFRAME))
+            return CString(L"Restore the player to a normal window and try again.");
+        CRect rect;
+        if (!GetWindowRect(ui, &rect)) return CString(L"Could not read the player window size.");
+        // The profile loader rejects the entire pair if either value is out of range.
+        if (rect.Width() < 300 || rect.Width() > 3840 || rect.Height() < 200 || rect.Height() > 2160)
+            return CString(L"Resize the player to 300–3840 pixels wide and 200–2160 pixels high.");
+        s.szSpecifiedWndSize = rect.Size();
+        return CString();
+    }
 };
 
 void catalog_general(Catalog& c)
@@ -154,6 +173,9 @@ void catalog_general(Catalog& c)
     c.group = L"Window size";
     NUM_ROW(L"width", "Specified window width", szSpecifiedWndSize.cx, 300, 3840);
     NUM_ROW(L"height", "Specified window height", szSpecifiedWndSize.cy, 200, 2160);
+    c.action(L"general.currentsize", L"Use current window size", false, [&s]() {
+        return CatalogGeneral::currentSize(s);
+    }).help = L"Copy the player window's width and height for the next startup.";
     c.choice(L"general.scale", L"Video scale", s.nAutoScaleFactor == 50 ? 0 : s.nAutoScaleFactor == 200 ? 2 : 1, d.nAutoScaleFactor == 50 ? 0 : d.nAutoScaleFactor == 200 ? 2 : 1,
         {L"50%", L"100%", L"200%"}, [&s](int v) { static const int scales[] = {50, 100, 200}; s.nAutoScaleFactor = scales[v]; return CString(); });
     c.group = L"Advanced";

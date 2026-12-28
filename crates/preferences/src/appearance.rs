@@ -775,6 +775,70 @@ fn click(cx: &mut VisualTestContext, label: &'static str) {
 
 #[cfg(debug_assertions)]
 #[test]
+fn specified_window_size_enables_capture_and_refreshes_both_dimensions() {
+    use std::{cell::RefCell, rc::Rc};
+    let row = |name, value| option(Page::Player, "Window size", name, value);
+    let data = Snapshot {
+        options: vec![
+            Setting {
+                choices: vec![
+                    "Default".into(),
+                    "Remember last".into(),
+                    "Specified size".into(),
+                ],
+                ..row("Startup window size", Value::Choice(0))
+            },
+            row("Specified window width", Value::Int(460)),
+            row("Specified window height", Value::Int(390)),
+            Setting {
+                id: "catalog.general.currentsize".into(),
+                ..row("Use current window size", Value::Action { confirm: false })
+            },
+        ],
+        ..Snapshot::default()
+    };
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let changes = sent.clone();
+    let (_dir, store, mut cx) = show_with(data, move |change, _| {
+        changes.borrow_mut().push(change);
+        Ok(())
+    });
+    click(&mut cx, "Player");
+    click(&mut cx, "Specified window width · 460");
+    assert!(cx.debug_bounds("Save").is_none());
+    click(&mut cx, "Use current window size");
+    assert!(sent.borrow().is_empty());
+    click(&mut cx, "Startup window size · Default");
+    click(&mut cx, "Remember last");
+    click(&mut cx, "Specified window height · 390");
+    assert!(cx.debug_bounds("Save").is_none());
+    click(&mut cx, "Use current window size");
+    assert_eq!(sent.take().len(), 1);
+    click(&mut cx, "Startup window size · Remember last");
+    click(&mut cx, "Specified size");
+    sent.take();
+    cx.update(|_, cx| {
+        store.update(cx, |s, _| {
+            let mut next = s.snapshot.clone();
+            next.options[1].value = Value::Int(1280);
+            next.options[2].value = Value::Int(720);
+            s.reload = Some(Box::new(move || next.clone()));
+        });
+    });
+    click(&mut cx, "Use current window size");
+    assert_eq!(
+        sent.take(),
+        [Change::Set {
+            id: "catalog.general.currentsize".into(),
+            value: Value::Action { confirm: false },
+        }]
+    );
+    assert!(cx.debug_bounds("Specified window width · 1280").is_some());
+    assert!(cx.debug_bounds("Specified window height · 720").is_some());
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn update_interval_requires_automatic_checks_even_in_search_results() {
     let data = Snapshot {
         options: vec![

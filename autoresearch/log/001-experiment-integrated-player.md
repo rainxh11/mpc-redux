@@ -503,6 +503,10 @@ The chooser used to list only files beside the video, even when the native profi
 
 The linked x64 check found Unicode absolute folders, wildcard folders and an arbitrary caption under Subs\Show. It excluded another episode's caption and a directory named like a subtitle, collapsed overlapping paths and the IDX/SUB pair, and picked up a new file after restart. It also verified an empty profile path list and rejection of a remote URL. The 142 workspace tests, 140 overlapping native tests, live updater check, eight evaluation areas, icon inventory and linked license catalog passed. The picker test now adds two same-name captions after the graph opens and checks the rendered cue and selection. This desktop test still needs a secondary display.
 
+### Capture the current player dimensions
+
+The original Window size page had a button for copying the current size. Settings now enables the width, height and capture action together in Specified size mode. The action reads the normal outer GPUI window in physical pixels. It leaves both values intact on failure. A hidden Win32 window fixture exercised resizes, the two accepted boundary sizes, out-of-range sizes and unavailable, minimized, maximized and fullscreen windows. The headless GPUI test verified mode-dependent controls and refresh of both values. The linked player retained 300 × 200, 1280 × 720 and 3840 × 2160 after restart.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

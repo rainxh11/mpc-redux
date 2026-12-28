@@ -278,6 +278,12 @@ impl Snapshot {
                 .map(|s| &s.value)
         };
         match (row.group.as_str(), row.label.as_str()) {
+            (
+                "Window size",
+                "Specified window width" | "Specified window height" | "Use current window size",
+            ) if parent("Startup window size") != Some(&Value::Choice(2)) => {
+                Some("Choose Specified size for Startup window size first.")
+            }
             ("Advanced", "Update check interval (days)")
                 if parent("Check for updates automatically") == Some(&Value::Bool(false)) =>
             {
