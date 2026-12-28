@@ -26,10 +26,20 @@ extern "C" int mpc_update_checked() {
     return settings.bUpdaterAutoCheck && settings.bInstallOnExit;
 }
 
+// The video is an owner, not a child. Hiding or destroying its GPUI popup
+// does not remove the last presented frame from the desktop.
+void canopy_hide_video(HWND frame) {
+    if (frame && IsWindowVisible(frame)) {
+        SetWindowPos(frame, nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOACTIVATE |
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+    }
+}
+
 int CMPlayerCApp::Run() {
     // GPUI owns the STA message pump. Graph events, MFC timers and window
     // messages continue on the same thread as InitInstance.
     int status = canopy_run();
+    canopy_hide_video(static_cast<HWND>(mpc_frame_hwnd()));
     canopy_formats_closed();
     canopy_release_catalog();
     if (m_pMainWnd && IsWindow(m_pMainWnd->GetSafeHwnd())) {
@@ -603,22 +613,12 @@ extern "C" int mpc_present_tray(HWND popup, int rows) {
 
 static void align_surfaces(HWND ui, bool visible, bool fullscreen) {
     canopy_crash_display(ui);
-    HWND frame = static_cast<HWND>(mpc_frame_hwnd());
+    auto* player = AfxGetMainFrame();
+    HWND frame = player ? player->GetSafeHwnd() : nullptr;
     HWND video = static_cast<HWND>(mpc_video_hwnd());
-    if (!frame || !video || !IsWindow(ui)) return;
-    if (chrome != ui) {
-        chrome = ui;
-        SetWindowSubclass(frame, frame_proc, 2, 0);
-        SetWindowLongPtr(frame, GWL_EXSTYLE, (GetWindowLongPtr(frame, GWL_EXSTYLE) & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
-        // An owned window needs APPWINDOW for its own taskbar and Alt+Tab entry.
-        SetWindowLongPtr(ui, GWL_EXSTYLE, GetWindowLongPtr(ui, GWL_EXSTYLE) | WS_EX_APPWINDOW);
-        SetWindowLongPtr(ui, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(frame));
-        // The saved mode was applied before GPUI existed. Reapply after
-        // ownership is established so Windows pins the complete owner chain.
-        mpc_restore_on_top();
-    }
+    if (!frame || !IsWindow(ui)) return;
     if (IsIconic(ui) || !IsWindowVisible(ui)) {
-        if (IsWindowVisible(frame)) ShowWindow(frame, SW_HIDE);
+        canopy_hide_video(frame);
         return;
     }
     CRect target, window, outer, view;
@@ -626,8 +626,10 @@ static void align_surfaces(HWND ui, bool visible, bool fullscreen) {
     MapWindowPoints(ui, nullptr, reinterpret_cast<POINT*>(&target), 2);
     const int radius = fullscreen || IsZoomed(ui) ? 0 : MulDiv(playerRadius, GetDpiForWindow(ui), 96);
     uiClip.apply(ui, target - window.TopLeft(), radius, false);
-    if (!visible || (audioWindow.requested && !fullscreen && !IsZoomed(ui))) {
-        if (IsWindowVisible(frame)) ShowWindow(frame, SW_HIDE);
+    // A resize can arrive during graph teardown, before the next GPUI poll.
+    if (!visible || !video || player->GetLoadState() != MLS_LOADED ||
+            (audioWindow.requested && !fullscreen && !IsZoomed(ui))) {
+        canopy_hide_video(frame);
         return;
     }
     GetWindowRect(frame, &outer);
@@ -643,6 +645,10 @@ static void align_surfaces(HWND ui, bool visible, bool fullscreen) {
 }
 
 extern "C" void mpc_align(HWND ui, int visible, int fullscreen) {
+    if (!IsWindowVisible(ui)) {
+        canopy_hide_video(static_cast<HWND>(mpc_frame_hwnd()));
+        return;
+    }
     const bool entering = fullscreen && !wasFullscreen;
     position_player(ui, visible != 0, fullscreen != 0);
     if (!IsIconic(ui)) {
@@ -799,6 +805,10 @@ extern "C" int mpc_taskbar_light() {
 }
 
 static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_DESTROY || (msg == WM_WINDOWPOSCHANGING &&
+            (reinterpret_cast<WINDOWPOS*>(l)->flags & SWP_HIDEWINDOW))) {
+        canopy_hide_video(static_cast<HWND>(mpc_frame_hwnd()));
+    }
     if (playerMove.button && (msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE ||
             msg == WM_KILLFOCUS || msg == WM_NCDESTROY || msg == WM_LBUTTONUP ||
             msg == WM_RBUTTONUP || (msg == WM_MOUSEMOVE && !(w & playerMove.button)))) {
@@ -963,6 +973,19 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
 }
 
 extern "C" int mpc_attach(HWND ui) {
+    // Finalize both windows while hidden. Changing the owner after the first
+    // show races Explorer's registration of the player's taskbar button.
+    HWND frame = static_cast<HWND>(mpc_frame_hwnd());
+    if (!frame || !SetWindowSubclass(frame, frame_proc, 2, 0)) return 0;
+    SetWindowLongPtr(frame, GWL_EXSTYLE, (GetWindowLongPtr(frame, GWL_EXSTYLE) &
+        ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+    SetWindowLongPtr(ui, GWL_EXSTYLE, (GetWindowLongPtr(ui, GWL_EXSTYLE) &
+        ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+    SetWindowLongPtr(ui, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(frame));
+    if (GetWindow(ui, GW_OWNER) != frame) return 0;
+    chrome = ui;
+    // Pin the complete owner chain according to the saved always-on-top mode.
+    mpc_restore_on_top();
     for (int kind : { ICON_SMALL, ICON_BIG }) {
         const int size = GetSystemMetrics(kind == ICON_SMALL ? SM_CXSMICON : SM_CXICON);
         auto icon = LoadImageW(AfxGetInstanceHandle(), MAKEINTRESOURCEW(IDR_MAINFRAME),

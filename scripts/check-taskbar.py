@@ -19,6 +19,7 @@ DWM = c.windll.dwmapi
 GDI = c.windll.gdi32
 USER.CreateWindowExW.restype = w.HWND
 USER.GetDC.restype = w.HDC
+USER.ReleaseDC.argtypes = (w.HWND, w.HDC)
 GDI.GetPixel.argtypes = (w.HDC, c.c_int, c.c_int)
 DWM.DwmRegisterThumbnail.argtypes = (w.HWND, w.HWND, c.POINTER(w.HANDLE))
 DWM.DwmUnregisterThumbnail.argtypes = (w.HANDLE,)

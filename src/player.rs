@@ -2749,6 +2749,9 @@ pub extern "C" fn canopy_run() -> i32 {
                 size0 = size(px(1120. * ratio), px(630. * ratio));
             }
             let options = WindowOptions {
+                // Let the backend establish the owner chain before Explorer
+                // sees the player for the first time.
+                show: false,
                 display_id,
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     display_id, size0, cx,
@@ -2764,6 +2767,7 @@ pub extern "C" fn canopy_run() -> i32 {
             };
             let player = cx.open_window(options, |w, cx| {
                 let engine = Rc::new(Backend::new(w).expect("attach player window"));
+                w.activate_window();
                 let native = engine.clone();
                 let store = cx.new(|_| {
                     let reload = engine.clone();

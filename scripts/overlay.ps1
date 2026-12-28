@@ -562,8 +562,12 @@ $main = $main.Replace('pBar->LoadState(this);','pBar->ShowWindow(SW_HIDE);')
 $main = $main.Replace('pBar->SaveState();','/* GPUI tool windows do not change the legacy dock profile. */')
 $main = $main -replace '(void CMainFrame::ShowControlBarInternal\(CControlBar\* pBar, BOOL bShow\)\s*\{)', '$1 if (bShow && dynamic_cast<CPlayerBar*>(pBar)) return;'
 $main = $main.Replace('ResStr(IDS_RECENT_FILES_QUESTION)', 'L"Clear the playback history? Your media files will be kept."')
-# Drop live COM references before the player tears down the graph.
-$main = $main.Replace('CanopyThumbnails::closing(this);', 'CanopyThumbnails::closing(this); mpc_active_close();')
+# Retire the last presented frame before potentially blocking graph cleanup.
+$main = $main.Replace('CanopyThumbnails::closing(this);', @'
+extern void canopy_hide_video(HWND);
+    canopy_hide_video(GetSafeHwnd());
+    CanopyThumbnails::closing(this); mpc_active_close();
+'@)
 # Preserve the native preset math. The item after the final preset opens the editor.
 $main = $main -replace '(?s)CPnSPresetsDlg dlg;.*?s\.SaveSettings\(\);\s*\}\s*return;\s*\}', 'extern BOOL canopy_queue(UINT); canopy_queue(0x10004); return; } if ((INT_PTR)nID >= s.m_pnspresets.GetCount()) return;'
 $main = $main.Replace('#include "MediaTypesDlg.h"', "#include ""BaseGraph.h""`n#include ""active_filters.h""`nvoid canopy_graph_report(IGraphBuilderDeadEnd*);")
