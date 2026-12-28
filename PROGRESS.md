@@ -22,15 +22,15 @@ All resumed visible checks used non-primary DISPLAY1 at `(-3840, -156, 0, 2004)`
 | Archives | Fifteen tests passed with supplied multipart RAR. Actual ZIP/RAR playback advanced and sought both directions without extracted media; ZIP buffer strip followed seeks. An opt-in test measured 536,870,912 cache bytes at the 512 MiB cap, verified 2/4 MiB resizing and freed pages on cancellation. This bounds cache pages, not total process memory. |
 | GPU, HDR and DVD | GPU indication followed hardware decode, software fallback and restoration with EVR CP/MPCVR, including supplied 4K HEVC Main10 BT.2020/PQ media. A generated DVD menu matched stock navigation/activation. Windows reports secondary HDR with RGB 8 bits per channel. These do not prove HDR fidelity or physical optical/capture/tuner behavior. |
 | Assets and architecture | Checks passed 773 icon frames, 740 license entries, 701 license texts, five native license inputs, English-only PE resources, embedded fonts and updater endpoint. Dependency review confirmed GPUI stable 0.3.0. Imports and payload inspection do not replace clean-machine acceptance. |
-| Existing release | v0.1.21 portable/setup and checksum files were downloaded again and matched. Installer tests passed 14 cases, bucket tests seven, fresh Scoop download verified public ZIP. New source changes are absent from those packages. |
+| Release 0.1.22 | Public portable/setup and all checksum files were downloaded again and matched. Five-file payload and import checks passed, installer tests passed 14 cases, bucket tests seven, and a fresh Scoop download verified the public ZIP. The live updater passed. Separate uncommitted SubSource work is excluded. |
 
-## Work being finalized
+## Final integration and open acceptance
 
 - [x] Independent GPUI crash report committed as `13020c1`. Ten actual native IPC tests, four protocol checks and both real synthetic GPUI dialog cases passed, including monitor placement and topmost state. No player was crashed during visible acceptance.
 - [ ] Menu routing and accessible labels are implemented and native fixtures passed. The full background track driver still fails intermittently: the latest End/Down/Down sequence focused Off instead of Caption Alpha. Isolated paused/playing audio checks passed, but the cause is unestablished. Preserve failing evidence; do not claim full keyboard parity.
 - [x] Final regular source-export build passed. The saved native pin mode is reapplied after GPUI ownership is established; all owned-dialog/export checks passed, including startup pinning. Committed as `adf9378`. Concurrent SubSource changes remain excluded.
 - [x] Final play/pause regression passed without implementation changes. Video, play button and fullscreen each verified 64 transitions; mouse-down maxima were 7.28, 12.65 and 11.89 ms. Localhost probes include observation overhead and do not establish display-frame latency. Rapid/custom assignments passed. No further optimization is authorized.
-- [x] Feature commits and release `e1ac61f`, tagged v0.1.22. Portable/setup and all checksum files are published; five public downloads matched and passed package preflight. The live updater passed. The final Scoop manifest matches the public ZIP and seven bucket tests passed; fresh isolated download follows its push. Existing releases remain intact.
+- [x] Feature commits and release `e1ac61f`, tagged v0.1.22. Portable/setup and all checksum files are published; five public downloads matched and passed package preflight. The live updater passed. The final Scoop manifest matches the public ZIP, seven bucket tests passed, and a fresh isolated Scoop download succeeded with the expected hash. Existing releases remain intact.
 
 ## Remaining acceptance across the full goal
 
@@ -47,6 +47,6 @@ Original requirement IDs remain below. Focused passes close their tested cases; 
 9. **HTTP.** Stream suite and linked playback passed, including cancellation/private endpoints. Retain changed-content, retry and sequential-warning regression coverage.
 10. **Archives.** Real multipart RAR, ZIP playback, seek strip and measured cache bounds passed. Unusual codecs/damaged real-world volumes and every combination are not universally established.
 11. **Distribution.** Architecture/assets passed inspection. No verified clean Windows VM is available; Hyper-V inventory was denied and Sandbox availability needs elevation. Clean portable launch, install/update/uninstall and profile retention remain unperformed there.
-12. **Publication.** Version 0.1.22 is published with the recorded acceptance limits and verified public hashes. The in-repository Scoop manifest is updated from the public ZIP; complete its fresh isolated download check.
+12. **Publication.** Version 0.1.22 is published with the recorded acceptance limits and verified public hashes. The in-repository Scoop manifest and fresh isolated download both match the public ZIP. Publication acceptance is complete.
 
 The [TOML study](docs/config-toml.md) is complete; storage migration was not requested. Official Scoop Extras submission and any adoption exception request remain deferred by the user.

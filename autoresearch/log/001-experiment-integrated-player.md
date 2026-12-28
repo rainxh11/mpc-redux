@@ -727,3 +727,5 @@ The broad background track-navigation driver still fails intermittently. This is
 ## Published 0.1.22
 
 Release commit e1ac61f is tagged v0.1.22. All five uploaded assets passed GitHub size/digest checks and independent public-download hashes. The downloaded portable and setup payloads, Windows imports and checksum lists passed preflight. The live GitHub updater test passed. The final Scoop manifest uses the public ZIP hash and passed all seven bucket tests. Existing releases and concurrent SubSource work remain intact.
+
+The fresh isolated Scoop download fetched the public 0.1.22 ZIP, passed Scoop hash verification and independently matched 308000f92b21bacf67cd9fb795037cdc8c1dee77727cdf2156a6a829a0a77cc7. No installation, association or user profile was changed. Publication acceptance is complete. The broader goal remains open for the documented keyboard and environment/provider checks.
