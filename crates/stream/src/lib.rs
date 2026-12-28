@@ -123,7 +123,12 @@ pub enum Event {
     },
 }
 
-type Queued = (u64, u64, Request);
+type Queued = (u64, u64, u64, Request);
+#[derive(Clone, Copy)]
+enum Revision {
+    Subtitle(u64),
+    Playback(u64),
+}
 type Worker = (
     async_mpsc::UnboundedSender<Queued>,
     std::thread::JoinHandle<()>,
@@ -133,23 +138,39 @@ pub struct StreamService {
     worker: Mutex<Option<Worker>>,
     generation: AtomicU64,
     subtitle_revision: Arc<AtomicU64>,
-    rx: Mutex<mpsc::Receiver<(u64, Option<u64>, Event)>>,
+    playback_revision: AtomicU64,
+    rx: Mutex<mpsc::Receiver<(u64, Option<Revision>, Event)>>,
 }
 
 #[derive(Clone)]
 struct Events {
     generation: u64,
     subtitle_revision: u64,
-    tx: mpsc::Sender<(u64, Option<u64>, Event)>,
+    playback_revision: u64,
+    tx: mpsc::Sender<(u64, Option<Revision>, Event)>,
 }
 impl Events {
     fn send(&self, event: Event) {
-        let revision = matches!(
-            event,
-            Event::SubtitleReady { .. } | Event::SubtitleFailed { .. }
-        )
-        .then_some(self.subtitle_revision);
+        let revision = match event {
+            Event::SubtitleReady { .. } | Event::SubtitleFailed { .. } => {
+                Some(Revision::Subtitle(self.subtitle_revision))
+            }
+            Event::PlaybackReady { .. }
+            | Event::Buffered { .. }
+            | Event::VerifiedSpans { .. }
+            | Event::Progress { .. } => Some(Revision::Playback(self.playback_revision)),
+            _ => None,
+        };
         let _ = self.tx.send((self.generation, revision, event));
+    }
+    fn selection_error(&self, message: impl std::fmt::Display) {
+        let _ = self.tx.send((
+            self.generation,
+            Some(Revision::Playback(self.playback_revision)),
+            Event::Error {
+                message: message.to_string(),
+            },
+        ));
     }
 }
 
@@ -174,6 +195,7 @@ impl StreamService {
                     Events {
                         generation: 0,
                         subtitle_revision: 0,
+                        playback_revision: 0,
                         tx: events,
                     },
                 )),
@@ -192,6 +214,7 @@ impl StreamService {
             worker: Mutex::new(Some((tx, join))),
             generation: AtomicU64::new(0),
             subtitle_revision,
+            playback_revision: AtomicU64::new(0),
             rx: Mutex::new(rx),
         }
     }
@@ -222,14 +245,27 @@ impl StreamService {
             } else {
                 self.subtitle_revision.load(Ordering::Acquire)
             };
-            let _ = tx.send((generation, revision, request));
+            let playback = if matches!(request, Request::SelectVideo { .. }) {
+                self.playback_revision.fetch_add(1, Ordering::AcqRel) + 1
+            } else {
+                self.playback_revision.load(Ordering::Acquire)
+            };
+            let _ = tx.send((generation, revision, playback, request));
         }
     }
     pub fn poll(&self) -> Option<Event> {
         let rx = self.rx.lock().ok()?;
         while let Ok((generation, revision, event)) = rx.try_recv() {
             if generation == self.generation.load(Ordering::Acquire)
-                && revision.is_none_or(|r| r == self.subtitle_revision.load(Ordering::Acquire))
+                && match revision {
+                    None => true,
+                    Some(Revision::Subtitle(r)) => {
+                        r == self.subtitle_revision.load(Ordering::Acquire)
+                    }
+                    Some(Revision::Playback(r)) => {
+                        r == self.playback_revision.load(Ordering::Acquire)
+                    }
+                }
             {
                 return Some(event);
             }
@@ -508,14 +544,14 @@ impl Active {
                 tokio::select! {
                     result = &mut prefix => {
                         if let Err(e) = result {
-                            error(&events, format!("Could not buffer the video header. {e:#}"));
+                            events.selection_error(format!("Could not buffer the video header. {e:#}"));
                             return;
                         }
                         break;
                     }
                     _ = tokio::time::sleep(Duration::from_millis(500)) => {
                         if let Some(message) = torrent.stats().error {
-                            events.send(Event::Error { message });
+                            events.selection_error(message);
                             return;
                         }
                     }
@@ -544,7 +580,7 @@ impl Active {
                 }
                 let stats = torrent.stats();
                 if let Some(message) = stats.error {
-                    events.send(Event::Error { message });
+                    events.selection_error(message);
                     break;
                 }
                 let bytes_per_second = stats.live.map_or(0, |s| s.download_speed.as_bytes());
@@ -651,21 +687,22 @@ fn verified_spans(
 
 async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Events) {
     let mut download: Option<JoinHandle<()>> = None;
-    let mut archive: Option<async_mpsc::UnboundedSender<Request>> = None;
+    let mut archive: Option<async_mpsc::UnboundedSender<(Request, u64)>> = None;
     let mut active: Option<Active> = None;
     let mut opening: Option<JoinHandle<anyhow::Result<Active>>> = None;
     loop {
         tokio::select! {
             request=requests.recv()=>{
-                if matches!(request,None|Some((_,_,Request::Open{..}|Request::Http{..}|Request::Archive{..}|Request::Cancel))){
+                if matches!(request,None|Some((_,_,_,Request::Open{..}|Request::Http{..}|Request::Archive{..}|Request::Cancel))){
                     archive = None;
                     if let Some(h)=download.take(){h.abort();let _=h.await;}
                     if let Some(h)=opening.take(){h.abort();let _=h.await;}
                     if let Some(a)=active.take(){a.close().await;}
                 }
-                let Some((generation,revision,request))=request else{break};
+                let Some((generation,revision,playback,request))=request else{break};
                 events.generation=generation;
                 events.subtitle_revision=revision;
+                events.playback_revision=playback;
                 match request {
                     Request::Archive {path,seconds,cap_mib} => {
                         let (tx,rx) = async_mpsc::unbounded_channel();
@@ -678,7 +715,7 @@ async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Ev
                         }));
                     }
                     request @ (Request::SelectVideo{..}|Request::ArchiveDuration{..}) if archive.is_some() => {
-                        if let Some(tx) = &archive { let _ = tx.send(request); }
+                        if let Some(tx) = &archive { let _ = tx.send((request, playback)); }
                     }
                     Request::ArchiveDuration {..} => {}
                     Request::Http{source,folder,connections}=>{
@@ -695,7 +732,7 @@ async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Ev
                         let Some(a)=active.as_mut() else{
                             if let Request::DownloadSubtitle{id} = request {
                                 events.send(Event::SubtitleFailed{id, message:"No torrent is open".into()});
-                            } else { error(&events,"No torrent is open"); }
+                            } else { events.selection_error("No torrent is open"); }
                             continue
                         };
                         let result=match request{
@@ -708,7 +745,7 @@ async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Ev
                             },
                             _=>unreachable!(),
                         };
-                        if let Err(e)=result{error(&events,e)}
+                        if let Err(e)=result{events.selection_error(e)}
                     }
                 }
             }
@@ -998,6 +1035,7 @@ mod torrent {
         let old = Events {
             generation: 0,
             subtitle_revision: 0,
+            playback_revision: 0,
             tx,
         };
         old.send(Event::SubtitleReady {
@@ -1009,6 +1047,44 @@ mod torrent {
         sender.send(queued).unwrap();
         *service.rx.lock().unwrap() = replacement_rx;
         service.send(Request::SelectVideo { id: 1 });
+        assert!(service.poll().is_none());
+        service.shutdown();
+    }
+
+    #[test]
+    fn same_video_reselection_discards_queued_playback_events_and_errors() {
+        let service = StreamService::new();
+        service.send(Request::SelectVideo { id: 7 });
+        let (tx, rx) = mpsc::channel();
+        let events = Events {
+            generation: 0,
+            subtitle_revision: 0,
+            playback_revision: 1,
+            tx,
+        };
+        events.send(Event::PlaybackReady {
+            id: 7,
+            url: "old".into(),
+            bytes: 100,
+        });
+        events.send(Event::Buffered {
+            id: 7,
+            span: Span { start: 0, end: 10 },
+            capacity: 10,
+        });
+        events.send(Event::VerifiedSpans {
+            id: 7,
+            spans: vec![],
+        });
+        events.send(Event::Progress {
+            id: 7,
+            downloaded: 10,
+            total: Some(100),
+            bytes_per_second: 1,
+        });
+        events.selection_error("old failure");
+        *service.rx.lock().unwrap() = rx;
+        service.send(Request::SelectVideo { id: 7 });
         assert!(service.poll().is_none());
         service.shutdown();
     }
@@ -1170,6 +1246,7 @@ mod torrent {
         let events = Events {
             generation: 0,
             subtitle_revision: 0,
+            playback_revision: 0,
             tx,
         };
         let mut active = Active {
@@ -1214,15 +1291,48 @@ mod torrent {
         };
         active.subtitle(subtitle, &again).await?;
         assert!(rx.try_iter().any(|(_, revision, event)| {
-            revision == Some(1) && matches!(event, Event::SubtitleReady { id, path } if id == subtitle && path == response)
+            matches!(revision, Some(Revision::Subtitle(1))) && matches!(event, Event::SubtitleReady { id, path } if id == subtitle && path == response)
         }), "a complete pair should be reselected under its original path");
         let response = reqwest::Client::new()
-            .get(url)
+            .get(&url)
             .header("Range", "bytes=100-199")
             .send()
             .await?;
         assert_eq!(response.status(), 206);
         assert_eq!(response.bytes().await?.as_ref(), &movie[100..200]);
+        let reselected = Events {
+            playback_revision: 1,
+            ..events.clone()
+        };
+        active.select(video, &reselected).await?;
+        let new_url = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match rx.try_recv() {
+                    Ok((_, Some(Revision::Playback(1)), Event::PlaybackReady { id, url, .. }))
+                        if id == video =>
+                    {
+                        break url;
+                    }
+                    Ok((_, Some(Revision::Playback(1)), Event::Error { message })) => {
+                        panic!("{message}")
+                    }
+                    _ => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await?;
+        assert_ne!(url, new_url);
+        assert_eq!(
+            reqwest::Client::new()
+                .get(new_url)
+                .header("Range", "bytes=200-299")
+                .send()
+                .await?
+                .bytes()
+                .await?
+                .as_ref(),
+            &movie[200..300]
+        );
         active.close().await;
         seed_session.stop().await;
         Ok(())
@@ -1287,6 +1397,7 @@ mod torrent {
         let events = Events {
             generation: 1,
             subtitle_revision: 0,
+            playback_revision: 0,
             tx,
         };
         tokio::time::timeout(Duration::from_secs(3), async {

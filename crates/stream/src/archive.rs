@@ -12,6 +12,7 @@ struct Selection {
     buffer: Arc<ArchiveBuffer>,
     server: JoinHandle<()>,
     last: Option<(Span, usize)>,
+    events: Events,
 }
 
 impl Drop for Selection {
@@ -37,7 +38,7 @@ pub(super) async fn run(
     path: PathBuf,
     seconds: usize,
     cap_mib: usize,
-    mut rx: UnboundedReceiver<Request>,
+    mut rx: UnboundedReceiver<(Request, u64)>,
     events: &Events,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -78,12 +79,13 @@ pub(super) async fn run(
             _ = clock.tick(), if selected.is_some() => {
                 if let Some(s) = &mut selected {
                     if let Some(message) = s.buffer.failure() {
-                        anyhow::bail!("Could not read the video from the archive. {message}");
+                        s.events.selection_error(format!("Could not read the video from the archive. {message}"));
+                        return Ok(());
                     }
                     let span = s.buffer.span();
                     let state = (span.clone(), s.capacity);
                     if s.last.as_ref() != Some(&state) {
-                        events.send(Event::Buffered { id: s.id, span, capacity: s.capacity });
+                        s.events.send(Event::Buffered { id: s.id, span, capacity: s.capacity });
                         s.last = Some(state);
                     }
                 }
@@ -92,17 +94,32 @@ pub(super) async fn run(
         };
         match request {
             None => break,
-            Some(Request::SelectVideo { id }) => {
-                let bytes = entries
-                    .iter()
-                    .find(|e| e.id == id)
-                    .ok_or_else(|| anyhow::anyhow!("Video not found in archive"))?
-                    .bytes;
+            Some((Request::SelectVideo { id }, revision)) => {
+                let mut selection_events = events.clone();
+                selection_events.playback_revision = revision;
+                let Some(bytes) = entries.iter().find(|e| e.id == id).map(|e| e.bytes) else {
+                    selection_events.selection_error("Video not found in archive");
+                    continue;
+                };
                 drop(selected.take());
                 let capacity = target(bytes, 0, seconds, cap);
-                let buffer = Arc::new(ArchiveBuffer::new(path.clone(), id, bytes, capacity, cap)?);
+                let buffer = match ArchiveBuffer::new(path.clone(), id, bytes, capacity, cap) {
+                    Ok(buffer) => Arc::new(buffer),
+                    Err(e) => {
+                        selection_events.selection_error(e);
+                        continue;
+                    }
+                };
                 let (url, server) =
-                    start_source(HttpSource::Archive(buffer.clone()), id, bytes).await?;
+                    match start_source(HttpSource::Archive(buffer.clone()), id, bytes).await {
+                        Ok(server) => server,
+                        Err(e) => {
+                            buffer.cancel();
+                            selection_events.selection_error(e);
+                            continue;
+                        }
+                    };
+                selection_events.send(Event::PlaybackReady { id, url, bytes });
                 selected = Some(Selection {
                     id,
                     bytes,
@@ -110,10 +127,10 @@ pub(super) async fn run(
                     buffer,
                     server,
                     last: None,
+                    events: selection_events,
                 });
-                events.send(Event::PlaybackReady { id, url, bytes });
             }
-            Some(Request::ArchiveDuration { id, ms }) => {
+            Some((Request::ArchiveDuration { id, ms }, _)) => {
                 if let Some(s) = selected.as_mut().filter(|s| s.id == id && ms > 0) {
                     let size = target(s.bytes, ms, seconds, cap);
                     if size != s.capacity {
@@ -194,6 +211,18 @@ mod tests {
         let Event::PlaybackReady { url, .. } = next(&service).await else {
             panic!()
         };
+        service.send(Request::SelectVideo { id });
+        let new_url = loop {
+            if let Event::PlaybackReady {
+                id: ready_id, url, ..
+            } = next(&service).await
+            {
+                assert_eq!(ready_id, id);
+                break url;
+            }
+        };
+        assert_ne!(url, new_url);
+        let url = new_url;
         service.send(Request::ArchiveDuration { id, ms: 12000 });
         let client = reqwest::Client::builder()
             .no_proxy()

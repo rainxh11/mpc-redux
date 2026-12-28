@@ -21,3 +21,4 @@
 - `Event::Cancelled` and `Event::Error { message: String }`.
 
 Events may arrive asynchronously. Cancel invalidates all previous IDs, URLs and temporary paths.
+Each video selection invalidates queued playback, buffer, progress and selection-error events from earlier selections, including reselection of the same ID.
