@@ -84,7 +84,11 @@ void catalog_general(Catalog& c)
     c.action(L"general.profile_registry", L"Store settings in the registry", true, [f]() { return CatalogGeneral::location(f, SETS_REGISTRY); }).disabled = AfxGetProfile().GetSettingsLocation() == SETS_REGISTRY ? L"Current location" : L"";
     c.action(L"general.profile_user", L"Store settings in a user profile INI file", true, [f]() { return CatalogGeneral::location(f, SETS_USERPROFILE); }).disabled = AfxGetProfile().GetSettingsLocation() == SETS_USERPROFILE ? L"Current location" : L"";
     c.action(L"general.profile_program", L"Store settings in an INI file beside the player", true, [f]() { return CatalogGeneral::location(f, SETS_PROGRAMDIR); }).disabled = AfxGetProfile().GetSettingsLocation() == SETS_PROGRAMDIR ? L"Current location" : L"";
-    c.action(L"general.export", L"Export settings", false, []() { AfxGetMyApp()->ExportSettings(); return CString(); });
+    c.action(L"general.export", L"Export settings", false, []() {
+        return CString(L"Choose a destination in Settings first.");
+    }).help = AfxGetProfile().GetSettingsLocation() == SETS_REGISTRY
+        ? L"Save the native MPC-BE registry settings to a .reg file. Appearance and downloads are stored separately."
+        : L"Save a copy of the native MPC-BE profile to an .ini file. Appearance and downloads are stored separately.";
     c.group = L"History";
     BOOL_ROW(L"urltitle", "Show web page titles in recent files", bRecentFilesShowUrlTitle);
     NUM_ROW(L"recentcount", "Recent files in menu", iRecentFilesNumber, APP_RECENTFILES_MIN, APP_RECENTFILES_MAX);

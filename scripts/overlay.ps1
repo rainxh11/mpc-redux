@@ -208,6 +208,19 @@ if ($cpp.Contains('UpdateChecker::') -or !$cpp.Contains('canopy_queue(0x10016);'
 }
 $cpp = & "$PSScriptRoot/overlay-help.ps1" -Cpp $cpp -Original $original -App $app -Root $root
 $cpp = $cpp -replace '(BOOL CMPlayerCApp::InitInstance\(\)\s*\{)', '$1 canopy_check_alert(m_lpCmdLine);'
+# The GPUI Settings window owns Save As. Keep MPC-BE's registry serialization,
+# releasing the key and value buffer on all error and exception paths.
+$start = $cpp.IndexOf('static bool ExportRegistryKey(')
+$end = $cpp.IndexOf('void CMPlayerCApp::ExportSettings()')
+$next = $cpp.IndexOf('void CMPlayerCApp::PreProcessCommandLine()')
+if ($start -lt 0 -or $end -lt $start -or $next -lt $end) { throw 'Missing profile export hooks' }
+$writer = $cpp.Substring($start, $end - $start)
+$writer = $writer.Replace('HKEY hKey = nullptr;', 'CRegKey hKey;').Replace('RegOpenKeyExW(hKeyRoot, keyName, 0, KEY_READ, &hKey)', 'hKey.Open(hKeyRoot, keyName, KEY_READ)').Replace('RegCloseKey(hKey);', '')
+$writer = $writer.Replace('BYTE* data = DNew BYTE[maxValueDataLen];', 'std::vector<BYTE> bytes(maxValueDataLen + sizeof(WCHAR)); BYTE* data = bytes.data();').Replace('delete [] data;', '')
+$writer = $writer -replace '(?s)default:\s*\{\s*CString msg;.*?return false;', 'default: return false;'
+$rest = $cpp.Substring($next)
+$cpp = $cpp.Substring(0, $start) + "#include <filesystem>" + [Environment]::NewLine
+$cpp += $writer + [IO.File]::ReadAllText("$root/native/profile_export.inc") + $rest
 Write-OverlayFile 'mplayerc.cpp' $cpp
 $video = [IO.File]::ReadAllText("$original/PPageVideo.cpp")
 Write-OverlayFile 'PPageVideo.cpp' ($video + "`nHRESULT canopy_renderer(int type) { return IsRendererAvailable(type); }`n")

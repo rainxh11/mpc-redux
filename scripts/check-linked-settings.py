@@ -15,7 +15,7 @@ PROFILE = ("; MPC-BE\n[Settings]\nKeepHistory=0\nTrayIcon=0\nUseGlobalMedia=0\n"
            "UpdaterAutoCheck=0\n[WebServer]\nEnableWebServer=0\n")
 
 
-def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None, video=None, audio=None):
+def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None, video=None, audio=None, export=False):
     folder = exe.parent
     settings, bindings = folder / "settings.tsv", folder / "bindings.tsv"
     for path in (settings, bindings):
@@ -58,6 +58,10 @@ def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts
             env["MPC_REDUX_EDIT_SHORTCUTS"] = "1"
         else:
             env.pop("MPC_REDUX_EDIT_SHORTCUTS", None)
+    if export:
+        env["MPC_REDUX_EXPORT_REPORT"] = str(folder / "backup.ini")
+    else:
+        env.pop("MPC_REDUX_EXPORT_REPORT", None)
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = subprocess.SW_HIDE
@@ -414,6 +418,28 @@ def audio_settings(exe):
     print("Verified distinct audio outputs, unavailable devices, processing presets, compand and gain on restart")
 
 
+def export_settings(exe):
+    backup = exe.parent / "backup.ini"
+    mismatched = backup.with_suffix(".reg")
+    backup.write_bytes(b"old export")
+    mismatched.write_bytes(b"keep this registry backup")
+    profile = "[Audio]\nVolume=38\nDualAudioOtput=1\n"
+    _, bindings = report(exe, profile, shortcuts="edit", audio="edit", export=True)
+    assert mismatched.read_bytes() == b"keep this registry backup"
+    assert not list(exe.parent.glob(".mpc-redux-settings-*"))
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.read(backup, encoding="utf-8-sig")
+    assert ini.getint("Audio", "Volume") == 38
+    assert ini["Audio"]["Filter1"] == "compand=attacks=0.3:decays=0.8"
+    expected = bindings.read_bytes()
+    shutil.copyfile(backup, exe.with_suffix(".ini"))
+    _, bindings = report(exe, None, audio="read")
+    assert bindings.read_bytes() == expected, "Bindings changed while reopening exported settings"
+    settings = json.loads((exe.parent / "audio.json").read_text(encoding="utf-8"))[0]
+    assert settings["catalog.av.gain"]["value"] == 2.5
+    print("Verified native settings export, rejected mismatched format and reopened edited profile")
+
+
 def volume_settings(exe):
     for step, muted in [(1, 0), (4, 1), (5, 0), (7, 1), (10, 0)]:
         profile = PROFILE.replace("[WebServer]", f"ShowOSD=0\nVolumeStep={step}\n[WebServer]")
@@ -443,6 +469,7 @@ def main():
         clock_settings(exe)
         volume_settings(exe)
         audio_settings(exe)
+        export_settings(exe)
         shortcut_edits(exe)
         subtitle_search(exe)
         settings, bindings = report(exe)

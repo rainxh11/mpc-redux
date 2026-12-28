@@ -187,6 +187,7 @@ enum Mode {
     },
     Edit(Box<Setting>),
     Confirm(Box<Setting>),
+    ReplaceExport(std::path::PathBuf),
     Choices(Box<Setting>),
     Capture(ShortcutCapture),
     Conflict {
@@ -213,6 +214,7 @@ pub(super) struct Settings {
     fonts: Option<Vec<String>>,
     subtitle_sample: Option<preview::Sample>,
     logo: Option<logo::Draft>,
+    last_export: Option<String>,
     font_scroll: UniformListScrollHandle,
     detail_scroll: ScrollHandle,
     slider: Slider,
@@ -387,6 +389,7 @@ impl Settings {
             fonts: None,
             subtitle_sample: None,
             logo: None,
+            last_export: None,
             font_scroll: UniformListScrollHandle::default(),
             detail_scroll: ScrollHandle::new(),
             slider: Slider::new(cx),

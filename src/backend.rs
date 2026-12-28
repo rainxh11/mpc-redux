@@ -5,6 +5,8 @@ mod catalog;
 mod cues;
 #[path = "playlist_delete.rs"]
 mod playlist_delete;
+#[path = "profile_export.rs"]
+mod profile_export;
 #[path = "subtitle_search.rs"]
 mod subtitle_search;
 pub use playlist_delete::Deletion;
@@ -909,6 +911,18 @@ impl Backend {
         {
             return 1;
         }
+        if let Some(path) = std::env::var_os("MPC_REDUX_EXPORT_REPORT") {
+            let path = std::path::PathBuf::from(path);
+            if Self::isolated_profile(&path).is_err()
+                || path.file_name() != Some(std::ffi::OsStr::new("backup.ini"))
+                || backend
+                    .change(Change::ExportSettings(path.with_extension("reg")))
+                    .is_ok()
+                || backend.change(Change::ExportSettings(path)).is_err()
+            {
+                return 1;
+            }
+        }
         let snapshot = backend.settings(true);
         let invalid = snapshot.shortcuts.is_empty()
             || snapshot
@@ -1681,6 +1695,7 @@ impl Backend {
         // SAFETY: native setters validate indices and ranges. No pointer escapes this call.
         unsafe {
             match change {
+                Change::ExportSettings(path) => profile_export::save(&path),
                 Change::ResetBindings(ids) => {
                     let ids = ids
                         .iter()

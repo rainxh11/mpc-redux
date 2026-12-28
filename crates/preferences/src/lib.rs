@@ -238,6 +238,7 @@ pub struct Track {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
+    ExportSettings(PathBuf),
     ResetBindings(Vec<String>),
     FilterGroup {
         group: String,
@@ -515,7 +516,7 @@ impl Snapshot {
                     s.value = Value::Int(n.into())
                 }
             }
-            Change::Seek(_) => {}
+            Change::Seek(_) | Change::ExportSettings(_) => {}
         }
     }
 }

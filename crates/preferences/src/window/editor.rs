@@ -349,6 +349,19 @@ impl Settings {
                         cx.listener(move |this, _, w, cx| this.send(change.clone(), w, cx)),
                     ));
             }
+            Mode::ReplaceExport(path) => {
+                let path = path.clone();
+                detail = detail
+                    .child(section("Replace existing settings file?"))
+                    .child(support(
+                        "The file with the required extension already exists.",
+                        t,
+                    ))
+                    .child(path.display().to_string())
+                    .child(primary("Replace file", t).on_click(
+                        cx.listener(move |this, _, w, cx| this.export_to(path.clone(), w, cx)),
+                    ));
+            }
             Mode::Confirm(s) => {
                 let id = s.id.clone();
                 detail = detail
@@ -495,6 +508,19 @@ impl Settings {
         let setting = match &s.value {
             Value::Action { confirm } => {
                 let confirm = *confirm;
+                let caption = caption.when(id == paths::EXPORT, |d| {
+                    d.when_some(self.last_export.as_ref(), |d, message| {
+                        d.child(
+                            support(message, t)
+                                .id("export-status")
+                                .debug_selector(|| "Settings exported".into())
+                                .role(Role::Status)
+                                .aria_label(message.clone())
+                                .truncate()
+                                .text_ellipsis_middle(),
+                        )
+                    })
+                });
                 return setting.child(
                     button(("action", i), s.label.clone(), t)
                         .min_h(px(46.))
@@ -511,7 +537,9 @@ impl Settings {
                         .when(disabled, |d| d.cursor_not_allowed().tab_stop(false))
                         .when(!disabled, |d| {
                             d.on_click(cx.listener(move |this, _, w, cx| {
-                                if confirm {
+                                if id == paths::EXPORT {
+                                    this.choose_export(w, cx);
+                                } else if confirm {
                                     let Some(row) =
                                         this.store.read(cx).snapshot().options.get(i).filter(|s| {
                                             s.id == id

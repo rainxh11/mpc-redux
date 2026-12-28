@@ -73,6 +73,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - **Filters** includes built-in readers, splitters and decoders, external filter ordering and media type preferences. Third-party COM filters and renderers can provide their own property windows. The application options pages are rendered in GPUI.
 - Ctrl+F1 or **About MPC-REDUX** in the player menu opens version information and a searchable offline license collection. See the [catalog notes](../licenses/README.md) before redistribution.
 - **About → Check for updates** compares the installed version with the latest stable MPC-REDUX release on GitHub. **View release on GitHub** opens the release page in your browser when an update is available. The player never installs a download automatically. For optional background checks, search Settings for **Check for updates automatically**. The default interval is seven days. Automatic checks run on an idle start with no media arguments and fullscreen startup disabled. Failed checks leave the previous check date unchanged.
+- Choose **Settings → Player → Export settings** to save the native MPC-BE profile. The picker suggests `.reg` for registry settings or `.ini` for a file-based profile. Use a different file from the live INI. Back up `%LOCALAPPDATA%\MPC-REDUX` separately for appearance and downloads. Keep profile backups private because they can contain personal file paths and account settings.
 - The native hotkey table drives command dispatch. GPUI appearance and download options are stored under `%LOCALAPPDATA%\MPC-REDUX`. MPC-BE settings still use its profile and portable INI support.
 
 ### Change a shortcut
@@ -164,6 +165,7 @@ python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-audio-processing.ps1
 ./scripts/check-compact-audio.ps1
 ./scripts/check-tray.ps1
+./scripts/check-profile-export.ps1
 ./scripts/check-folder-actions.ps1
 ./scripts/check-subtitle-tracks.ps1
 ./scripts/check-subtitle-resync.ps1

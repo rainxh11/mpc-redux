@@ -1998,6 +1998,92 @@ fn filter_group_actions_are_confirmed_and_confined_to_the_requested_group() {
 }
 
 #[cfg(debug_assertions)]
+fn export_options(registry: bool) -> Snapshot {
+    Snapshot {
+        options: vec![
+            Setting {
+                id: "catalog.general.profile_registry".into(),
+                unavailable: registry.then(|| "Current location".into()),
+                ..option(
+                    Page::Player,
+                    "Player",
+                    "Store settings in the registry",
+                    Value::Action { confirm: true },
+                )
+            },
+            Setting {
+                id: "catalog.general.export".into(),
+                ..option(
+                    Page::Player,
+                    "Player",
+                    "Export settings",
+                    Value::Action { confirm: false },
+                )
+            },
+        ],
+        ..Snapshot::default()
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn export_settings_uses_the_current_profile_and_only_dispatches_after_save() {
+    for (registry, selected, expected) in [
+        (false, "Réglages", "Réglages.ini"),
+        (true, "Backup.ini", "Backup.reg"),
+        (true, "Backup.REG", "Backup.REG"),
+    ] {
+        let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = changes.clone();
+        let (dir, _store, mut cx) = show_with(export_options(registry), move |change, _| {
+            log.borrow_mut().push(change);
+            Ok(())
+        });
+        click(&mut cx, "Search all settings");
+        cx.simulate_keystrokes("e x p o r t");
+        click(&mut cx, "Export settings");
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert!(changes.borrow().is_empty());
+        assert!(cx.debug_bounds("Settings exported").is_none());
+        click(&mut cx, "Export settings");
+        cx.simulate_new_path_selection(|_| Some(dir.path().join(selected)));
+        cx.run_until_parked();
+        draw(&mut cx);
+        assert_eq!(
+            changes.take(),
+            [Change::ExportSettings(dir.path().join(expected))]
+        );
+        assert!(cx.debug_bounds("Settings exported").is_some());
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn export_settings_confirms_corrected_destination_and_reports_provider_failure() {
+    let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = changes.clone();
+    let (dir, _store, mut cx) = show_with(export_options(false), move |change, _| {
+        log.borrow_mut().push(change);
+        Err("Cannot write settings.".into())
+    });
+    let existing = dir.path().join("backup.ini");
+    fs::write(&existing, b"original").unwrap();
+    click(&mut cx, "Player");
+    for answer in ["Cancel", "Replace file"] {
+        click(&mut cx, "Export settings");
+        cx.simulate_new_path_selection(|_| Some(dir.path().join("backup")));
+        cx.run_until_parked();
+        assert!(changes.borrow().is_empty());
+        click(&mut cx, answer);
+    }
+    assert_eq!(changes.take(), [Change::ExportSettings(existing.clone())]);
+    assert_eq!(fs::read(existing).unwrap(), b"original");
+    assert!(cx.debug_bounds("Dismiss").is_some());
+    assert!(cx.debug_bounds("Settings exported").is_none());
+}
+
+#[cfg(debug_assertions)]
 #[test]
 fn path_picker_selection_stays_in_the_draft_and_respects_manual_edits() {
     let data = Snapshot {

@@ -551,6 +551,12 @@ MPC-BE handles a tray right-click separately from restoring the main window. The
 
 A headless GPUI test exercised scrolling, Escape, Enter and pointer selection, and checked that the popup closes before dispatch. `scripts/check-tray.ps1` exercised the production positioning helpers with simulated Win32 calls, including DPI, negative coordinates, foreground denial and a disconnected secondary display. Workspace and native-feature tests passed, along with the linked settings, shortcut, icon, license and update checks. The live tray test needs a second monitor.
 
+### Exporting native settings from GPUI
+
+The export action used the legacy frame’s dialog, and the registry writer constructed a stream even when opening the destination failed. The GPUI Settings window now owns the picker, asks before replacing an existing file at a corrected path, and displays success or failure. The native writer retains MPC-BE’s INI or registry representation. Rust stages exports in the chosen folder, syncs the written file and only then replaces the target.
+
+A linked player exported its isolated INI and reopened the edited shortcuts, gain and compand arguments. A mismatched registry destination retained its original bytes. `scripts/check-profile-export.ps1` exercised the registry writer on a temporary volatile tree, including Unicode and escaped strings, multiple sections, binary data, numbers and a failed open. Headless tests covered Save As cancellation, overwrite confirmation, locked targets and provider failure. The combined build passed 152 workspace and 154 native-feature tests, all eight evaluation areas, the live update test and the linked catalog, icon, license and update checks. Interactive Save As ownership still needs a secondary display.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

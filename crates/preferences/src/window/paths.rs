@@ -1,5 +1,101 @@
 use super::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+pub(super) const EXPORT: &str = "catalog.general.export";
+
+impl Snapshot {
+    fn export_extension(&self) -> &'static str {
+        if self
+            .options
+            .iter()
+            .any(|s| s.id == "catalog.general.profile_registry" && s.unavailable.is_some())
+        {
+            "reg"
+        } else {
+            "ini"
+        }
+    }
+}
+
+fn export_target(path: &Path, extension: &str) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+    {
+        path.to_owned()
+    } else {
+        path.with_extension(extension)
+    }
+}
+
+impl Settings {
+    pub(super) fn choose_export(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        self.last_export = None;
+        let extension = self.store.read(cx).snapshot().export_extension();
+        let name = format!("MPC-REDUX-settings.{extension}");
+        // GPUI captures the active HWND here, before we yield the Settings click.
+        let picker = cx.prompt_for_new_path(Path::new(""), Some(&name));
+        cx.notify();
+        cx.spawn_in(w, async move |weak, cx| {
+            let selection = match picker.await {
+                Ok(Ok(None)) => return,
+                Ok(Ok(Some(path))) => {
+                    // Save As only confirms replacement of the exact path typed.
+                    // Checking a corrected path can involve a network share.
+                    cx.background_executor()
+                        .spawn(async move {
+                            let target = export_target(&path, extension);
+                            let confirm = target != path
+                                && target.try_exists().map_err(|error| {
+                                    format!("Could not check the export destination. {error}")
+                                })?;
+                            Ok((target, confirm))
+                        })
+                        .await
+                }
+                _ => Err("Could not open the settings export dialog.".to_owned()),
+            };
+            let _ = cx.update(|w, cx| {
+                weak.update(cx, |this, cx| {
+                    if this.mode != Mode::Browse {
+                        return;
+                    }
+                    match selection {
+                        Ok((path, false)) => this.export_to(path, w, cx),
+                        Ok((path, true)) => {
+                            this.mode = Mode::ReplaceExport(path);
+                            this.detail_scroll = ScrollHandle::new();
+                            w.focus(&this.focus, cx);
+                        }
+                        Err(error) => this.error = Some(error),
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn export_to(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+        let data = self.store.read(cx).snapshot();
+        if export_target(&path, data.export_extension()) != path
+            || !data
+                .options
+                .iter()
+                .any(|s| s.id == EXPORT && s.unavailable.is_none())
+        {
+            self.cancel(w, cx);
+            self.error = Some("The settings location changed. Choose a new export file.".into());
+            return;
+        }
+        let message = format!("Settings exported to {}", path.display());
+        self.send(Change::ExportSettings(path), w, cx);
+        if self.error.is_none() {
+            self.last_export = Some(message);
+        }
+    }
+}
 
 /// The editor owns the draft. Choosing a path never saves the setting.
 #[derive(Clone, Copy, PartialEq, Eq)]
