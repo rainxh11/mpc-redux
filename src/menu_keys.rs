@@ -25,62 +25,61 @@ pub(super) struct MenuKeys {
     count: usize,
     focused: Option<usize>,
     reveal: bool,
-    back: Option<Panel>,
-    origin: Option<Panel>,
+    parents: Vec<Panel>,
 }
 
 impl MenuKeys {
-    pub(super) fn transition(&self, from: Panel, to: Panel) -> Self {
+    pub(super) fn transition(&mut self, from: Panel, to: Panel) -> Self {
         // Choosers without a Back row return to their actual parent. A
         // shortcut invoked outside a menu should dismiss directly on Left.
-        let origin = match (from, to) {
-            (
-                Panel::More | Panel::Short,
-                Panel::Audio
-                | Panel::Captions
-                | Panel::Files
-                | Panel::Disc
-                | Panel::Volume
-                | Panel::Favorites
-                | Panel::Recent,
-            ) => Some(from),
-            (Panel::Audio, Panel::AudioControls)
-            | (Panel::AudioControls, Panel::Audio)
-            | (Panel::Captions, Panel::SubtitleControls)
-            | (Panel::SubtitleControls, Panel::Captions)
-            | (Panel::Recent, Panel::ClearHistory)
-            | (Panel::ClearHistory, Panel::Recent)
-            | (Panel::Favorites, Panel::Favorites)
-            | (Panel::Recent, Panel::Recent) => self.origin,
-            _ => None,
-        };
+        use super::Step;
+        use Panel::*;
+        let mut parents = std::mem::take(&mut self.parents);
+        if let Some(index) = parents.iter().position(|&panel| panel == to) {
+            // Cancel and completed actions can return several levels at once.
+            parents.truncate(index);
+        } else {
+            match (from, to) {
+                (_, None | More | Short | Clock | TorrentLimit) => parents.clear(),
+                // Refreshes and the two input modes are the same navigation level.
+                _ if from == to => {}
+                (GoTime | GoFrame, GoTime | GoFrame) => {}
+                // F2 opens Rename directly, but Cancel opens the item menu.
+                (RenamePlaylistItem, PlaylistItem) if parents.last() == Some(&Playlist) => {}
+                (More | Short, _)
+                | (Tools, AfterPlayback | Presets)
+                | (Renderer, Stereo | ResetRenderer)
+                | (VideoFrame, AspectRatio | PanScan)
+                | (View, WindowSize | OnTop)
+                | (
+                    Playlist,
+                    PlaylistItem | PlaylistOptions | RenamePlaylistItem | DeletePlaylistFiles,
+                )
+                | (PlaylistItem, RenamePlaylistItem | DeletePlaylistFiles)
+                | (PlaylistOptions, ClearPlaylist)
+                | (Audio, AudioControls)
+                | (Captions, SubtitleControls | Online(Step::Query))
+                | (Online(_), Online(_))
+                | (Recent, ClearHistory) => parents.push(from),
+                // A different shortcut replaces the current menu.
+                _ => parents.clear(),
+            }
+        }
         Self {
-            origin,
+            parents,
             ..Default::default()
         }
     }
 
-    pub(super) fn menu_parent(&self) -> Panel {
-        self.origin.unwrap_or(Panel::More)
+    pub(super) fn parent(&self) -> Option<Panel> {
+        self.parents.last().copied()
     }
 
     // Register the exact rendered commands, including conditional and async
     // choices. An index alone could silently switch the target of Enter.
-    pub(super) fn row(
-        &mut self,
-        command: &Command,
-        label: &str,
-        child: Option<usize>,
-        back: bool,
-    ) -> bool {
+    pub(super) fn row(&mut self, command: &Command, label: &str, child: Option<usize>) -> bool {
         let index = self.count;
         self.count += 1;
-        if index == 0 {
-            self.back = match command {
-                Command::Show(parent) if back => Some(*parent),
-                _ => None,
-            };
-        }
         if let Some(row) = self.rows.get_mut(index) {
             if row.command != *command || row.label != label {
                 if self.focused == Some(index) {
@@ -103,9 +102,6 @@ impl MenuKeys {
     pub(super) fn finish(&mut self) {
         self.rows.truncate(self.count);
         self.focused = self.focused.filter(|&i| i < self.count);
-        if self.count == 0 {
-            self.back = None;
-        }
         self.count = 0;
     }
 
@@ -136,16 +132,12 @@ impl MenuKeys {
         }
         match key {
             "escape" => return Some(Command::Show(Panel::None)),
-            "left" => {
-                return Some(Command::Show(
-                    self.back.or(self.origin).unwrap_or(Panel::None),
-                ));
-            }
+            "left" => return Some(Command::Show(self.parent().unwrap_or(Panel::None))),
             "enter" => return Some(self.rows.get(self.focused?)?.command.clone()),
             "right" => {
                 let index = self.focused?;
                 if let Command::Show(panel) = self.rows.get(index)?.command
-                    && !(index == 0 && self.back.is_some())
+                    && Some(panel) != self.parent()
                     && panel != Panel::None
                 {
                     return Some(Command::Show(panel));
@@ -186,12 +178,31 @@ fn navigation(key: &str, mods: Modifiers) -> Option<&str> {
 
 impl Player {
     pub(super) fn menu_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.panel.uses_menu_keys() {
+        if e.keystroke.key == "left"
+            && e.keystroke.modifiers == Modifiers::alt()
+            && (self.panel.editing() || self.playlist_search_focused(w, cx))
+            && let Some(parent) = self.menu_keys.parent()
+        {
+            cx.stop_propagation();
+            w.prevent_default();
+            if !e.is_held {
+                self.dispatch(Command::Show(parent), w, cx);
+            }
             return;
         }
         let Some(key) = navigation(&e.keystroke.key, e.keystroke.modifiers) else {
             return;
         };
+        // The playlist owns selection keys, and Left still moves the caret
+        // inside its search field. Never intercept arrow keys in editors.
+        if !self.panel.uses_menu_keys()
+            && !(key == "left"
+                && self.menu_keys.parent().is_some()
+                && matches!(self.panel, Panel::Playlist | Panel::DeletePlaylistFiles)
+                && !self.playlist_search_focused(w, cx))
+        {
+            return;
+        }
         // Consume even a no-op before a focused button or native accelerator
         // can treat the same key as a second action.
         cx.stop_propagation();
@@ -211,9 +222,116 @@ mod tests {
 
     fn items(menu: &mut MenuKeys, ids: &[usize]) {
         for (i, id) in ids.iter().enumerate() {
-            menu.row(&Command::Video(*id), "Movie", Some(i + 1), false);
+            menu.row(&Command::Video(*id), "Movie", Some(i + 1));
         }
         menu.finish();
+    }
+
+    #[test]
+    fn back_returns_one_level_for_both_context_menus_and_nested_panels() {
+        use super::super::Step;
+        use Panel::*;
+        for root in [More, Short] {
+            for route in [
+                &[Audio, AudioControls][..],
+                &[Captions, SubtitleControls],
+                &[
+                    Captions,
+                    Online(Step::Query),
+                    Online(Step::Titles),
+                    Online(Step::Languages),
+                    Online(Step::Releases),
+                    Online(Step::Files),
+                ],
+                &[VideoTracks],
+                &[Playback],
+                &[Volume],
+                &[Speed],
+                &[Repeat],
+                &[Link],
+                &[OpenDisc],
+                &[Disc],
+                &[Panel::Files],
+                &[Export],
+                &[JumpTo],
+                &[GoFrame],
+                &[GoTime],
+                &[Favorites],
+                &[Recent, ClearHistory],
+                &[Tools, Presets],
+                &[Tools, AfterPlayback],
+                &[Renderer, Stereo],
+                &[Renderer, ResetRenderer],
+                &[VideoFrame, AspectRatio],
+                &[VideoFrame, PanScan],
+                &[View, WindowSize],
+                &[View, OnTop],
+                &[Playlist, PlaylistOptions, ClearPlaylist],
+                &[Playlist, PlaylistItem, DeletePlaylistFiles],
+                &[Playlist, PlaylistItem, RenamePlaylistItem],
+                &[Playlist, RenamePlaylistItem],
+                &[Playlist, DeletePlaylistFiles],
+            ] {
+                let mut menu = MenuKeys::default();
+                let mut current = root;
+                for &child in route {
+                    menu = menu.transition(current, child);
+                    assert!(menu.parent() == Some(current));
+                    current = child;
+                }
+                for &parent in route.iter().rev().skip(1).chain([&root]) {
+                    assert!(menu.press("enter", false).is_none());
+                    assert!(menu.press("left", false) == Some(Command::Show(parent)));
+                    menu.row(&Command::Show(parent), "Back", Option::None);
+                    menu.finish();
+                    menu.press("home", false);
+                    assert!(menu.press("right", false).is_none());
+                    assert!(menu.press("enter", false) == Some(Command::Show(parent)));
+                    menu = menu.transition(current, parent);
+                    current = parent;
+                }
+                assert!(menu.parent().is_none());
+                assert!(menu.press("left", false) == Some(Command::Show(None)));
+            }
+        }
+    }
+
+    #[test]
+    fn refresh_mode_change_cancel_and_dismiss_do_not_leave_stale_parents() {
+        use Panel::*;
+        let mut menu = MenuKeys::default().transition(More, GoTime);
+        menu = menu.transition(GoTime, GoFrame);
+        menu = menu.transition(GoFrame, GoFrame);
+        assert!(menu.parents == [More]);
+        menu = menu.transition(GoFrame, None);
+        for direct in [
+            Audio,
+            Captions,
+            JumpTo,
+            Files,
+            AfterPlayback,
+            Recent,
+            Playlist,
+            Clock,
+            TorrentLimit,
+        ] {
+            menu = menu.transition(None, direct);
+            assert!(menu.parent().is_none());
+            menu = menu.transition(direct, None);
+        }
+        menu = menu.transition(Short, Playlist);
+        menu = menu.transition(Playlist, RenamePlaylistItem);
+        menu = menu.transition(RenamePlaylistItem, PlaylistItem);
+        assert!(menu.parents == [Short, Playlist]);
+        menu = menu.transition(PlaylistItem, DeletePlaylistFiles);
+        menu = menu.transition(DeletePlaylistFiles, Playlist);
+        assert!(menu.parents == [Short]);
+        menu = menu.transition(Playlist, Audio);
+        assert!(menu.parent().is_none());
+        menu = menu.transition(Audio, AudioControls);
+        assert!(menu.parents == [Audio]);
+        menu = menu.transition(AudioControls, More);
+        assert!(menu.parent().is_none());
     }
 
     #[test]
@@ -266,7 +384,7 @@ mod tests {
         ] {
             assert!(menu.press(key, false).is_none());
         }
-        menu.row(&Command::PlaylistEdit(12), "Clear playlist", Some(1), false);
+        menu.row(&Command::PlaylistEdit(12), "Clear playlist", Some(1));
         menu.finish();
         assert!(menu.press("enter", false).is_none());
         menu.press("down", false);
@@ -283,9 +401,9 @@ mod tests {
     #[test]
     fn movement_wraps_and_includes_fixed_actions_after_the_last_scrollable_row() {
         let mut menu = MenuKeys::default();
-        menu.row(&Command::Video(1), "First", Some(0), false);
-        menu.row(&Command::Video(2), "Second", Some(2), false);
-        menu.row(&Command::Resync, "Timing", None, false);
+        menu.row(&Command::Video(1), "First", Some(0));
+        menu.row(&Command::Video(2), "Second", Some(2));
+        menu.row(&Command::Resync, "Timing", None);
         menu.finish();
         assert_eq!(menu.rows[1].child, Some(2)); // child 1 is a section heading
         for (key, index) in [
@@ -320,7 +438,7 @@ mod tests {
             menu.press("home", false);
             menu.press("down", false);
         }
-        menu.row(&Command::Video(2), "Different movie", Some(0), false);
+        menu.row(&Command::Video(2), "Different movie", Some(0));
         menu.finish();
         assert!(menu.press("enter", false).is_none());
     }
@@ -335,7 +453,6 @@ mod tests {
             &Command::Show(Panel::ClearHistory),
             "Clear history",
             Some(0),
-            false,
         );
         menu.finish();
         menu.press("down", false);
@@ -344,13 +461,8 @@ mod tests {
             Some(Command::Show(Panel::ClearHistory))
         ));
         menu = menu.transition(Panel::Recent, Panel::ClearHistory);
-        menu.row(&Command::Show(Panel::Recent), "Cancel", Some(0), true);
-        menu.row(
-            &Command::ConfirmClearHistory,
-            "Clear history",
-            Some(2),
-            false,
-        );
+        menu.row(&Command::Show(Panel::Recent), "Cancel", Some(0));
+        menu.row(&Command::ConfirmClearHistory, "Clear history", Some(2));
         menu.finish();
         assert!(menu.press("enter", false).is_none());
         menu.press("end", false);
@@ -382,7 +494,6 @@ mod tests {
             &Command::Show(Panel::AudioControls),
             "Audio controls",
             Some(0),
-            false,
         );
         menu.finish();
         menu.press("down", false);
@@ -392,7 +503,7 @@ mod tests {
         ));
         menu = menu.transition(Panel::Audio, Panel::AudioControls);
         assert!(menu.press("enter", false).is_none());
-        menu.row(&Command::Show(Panel::Audio), "Audio", Some(0), true);
+        menu.row(&Command::Show(Panel::Audio), "Audio", Some(0));
         menu.finish();
         menu.press("home", false);
         assert!(menu.press("right", false).is_none());

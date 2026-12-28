@@ -490,19 +490,12 @@ struct Player {
     quick_error: Option<String>,
     opening_tray: Option<Task<()>>,
     destinations: jump_targets::Destinations,
-    jump_back: Panel,
-    repeat_back: Panel,
-    playback_back: Panel,
     playback: PlaybackMenu,
     menu_summary: String,
     menu_volume: prefs::Slider,
     renderer: RendererControls,
-    renderer_back: Panel,
     next_renderer_update: Option<Instant>,
     framing: VideoFraming,
-    frame_back: Panel,
-    view_back: Panel,
-    disc_back: Panel,
     disc_sources: open_media::DiscSources,
     disc_scan: Option<Task<()>>,
     state: State,
@@ -638,19 +631,12 @@ impl Player {
             quick_error: None,
             opening_tray: None,
             destinations: Default::default(),
-            jump_back: Panel::More,
-            repeat_back: Panel::More,
-            playback_back: Panel::More,
             playback: PlaybackMenu::default(),
             menu_summary: String::new(),
             menu_volume: prefs::Slider::new(cx),
             framing: VideoFraming::default(),
             renderer: Default::default(),
-            renderer_back: Panel::More,
             next_renderer_update: None,
-            frame_back: Panel::More,
-            view_back: Panel::More,
-            disc_back: Panel::More,
             disc_sources: Default::default(),
             disc_scan: None,
             state: State::default(),
@@ -1423,8 +1409,6 @@ impl Player {
         self.track_controls = self.services.engine.track_controls().unwrap_or_default();
         self.next_track_update = Some(Instant::now() + Duration::from_millis(250));
     }
-    // Source changes can replace a panel outside show(), including when a
-    // torrent finishes resolving. A previous row must never be actionable.
     fn read_menu(&mut self) {
         self.playback = self.services.engine.playback_menu();
         self.playlist_options = self.services.engine.playlist_options();
@@ -1432,6 +1416,12 @@ impl Player {
     }
 
     fn set_panel(&mut self, panel: Panel) {
+        // Source changes (including asynchronous file choice) start a new route.
+        self.menu_keys = Default::default();
+        self.apply_panel(panel);
+    }
+
+    fn apply_panel(&mut self, panel: Panel) {
         self.menu_volume.stop();
         if matches!(panel, Panel::More | Panel::Short) {
             self.read_menu();
@@ -1458,16 +1448,12 @@ impl Player {
         if self.panel == Panel::JumpTo {
             self.destinations.clear();
         }
-        if panel == Panel::JumpTo {
-            self.jump_back = if self.panel == Panel::Short {
-                Panel::Short
-            } else {
-                Panel::More
-            };
-        }
-        self.menu_keys = self.menu_keys.transition(self.panel, panel);
         self.panel = panel;
-        self.services.engine.set_menu_keys(panel.uses_menu_keys());
+        self.services.engine.set_menu_keys(
+            panel.uses_menu_keys()
+                || (self.menu_keys.parent().is_some()
+                    && matches!(panel, Panel::Playlist | Panel::DeletePlaylistFiles)),
+        );
         if panel == Panel::JumpTo {
             self.refresh_jump(true);
         }
@@ -1514,23 +1500,13 @@ impl Player {
             self.playlist_label
                 .update(cx, |input, cx| input.reset(row.1.clone(), cx));
         }
-        if panel == Panel::Repeat && matches!(self.panel, Panel::More | Panel::Short) {
-            self.repeat_back = self.panel;
-        }
         if matches!(panel, Panel::Playback | Panel::VideoTracks | Panel::Speed) {
-            self.playback_back = self.panel;
             self.playback = self.services.engine.playback_menu();
-        }
-        if panel == Panel::View && matches!(self.panel, Panel::More | Panel::Short) {
-            self.view_back = self.panel;
         }
         if panel.renderer_menu() {
             if !self.read_renderer() {
                 self.show(Panel::None, w, cx);
                 return;
-            }
-            if matches!(self.panel, Panel::More | Panel::Short) {
-                self.renderer_back = self.panel;
             }
         }
         if panel.framing() {
@@ -1539,23 +1515,18 @@ impl Player {
                 return;
             };
             self.framing = frame;
-            if matches!(self.panel, Panel::More | Panel::Short) {
-                self.frame_back = self.panel;
-            }
         }
         if panel.adjusting_tracks() || panel.track_kind().is_some() {
             self.read_track_controls();
         }
         if panel == Panel::OpenDisc {
-            if matches!(self.panel, Panel::More | Panel::Short) {
-                self.disc_back = self.panel;
-            }
             self.disc_sources = open_media::DiscSources::current();
             self.scan_discs(cx);
         } else {
             self.disc_scan = None;
         }
-        self.set_panel(panel);
+        self.menu_keys = self.menu_keys.transition(self.panel, panel);
+        self.apply_panel(panel);
         self.services.engine.sync(
             self.state.load == 2,
             panel.editing(),
@@ -2181,6 +2152,8 @@ impl Player {
             && !matches!(
                 cmd,
                 Command::Show(_)
+                    // The native Go To handler queues the time/frame panel.
+                    | Command::GoTo
                     | Command::Online(_)
                     | Command::PlaySession(..)
                     | Command::ConfirmClearHistory

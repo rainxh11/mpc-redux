@@ -89,7 +89,7 @@ impl Menu<'_, '_> {
         let Some(cmd) = cmd else {
             return base.opacity(0.5);
         };
-        let focused = self.keys.row(&cmd, label, None, false);
+        let focused = self.keys.row(&cmd, label, None);
         let reveal = focused && self.keys.take_reveal();
         let scroll = self.keys.scroll.clone();
         base.cursor_pointer()

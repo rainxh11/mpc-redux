@@ -652,6 +652,8 @@ impl Player {
         }
         let mut rows: Vec<MenuRow> = vec![];
         let menu_keys = self.panel.uses_menu_keys();
+        let parent = self.menu_keys.parent();
+        let back = parent.unwrap_or(Panel::None);
         let captions = self.panel == Panel::Captions;
         let adjusting = self.panel.adjusting_tracks();
         let framing = self.panel.framing();
@@ -660,7 +662,8 @@ impl Player {
         let playlist = self.panel == Panel::Playlist;
         let playlist_menu = self.panel.playlist_menu();
         let search = playlist && self.search_visible();
-        let stack_playlist = playlist && w.viewport_size().width < px(350.);
+        let stack_playlist = playlist
+            && w.viewport_size().width < px(if parent.is_some() { 390. } else { 350. });
         let online = matches!(self.panel, Panel::Online(_));
         let chooser = captions || online
             || matches!(
@@ -728,7 +731,7 @@ impl Player {
                 "Save media"
             }
             Panel::OpenDisc => {
-                rows = disc_menu::rows(&self.disc_sources, self.disc_back, keys);
+                rows = disc_menu::rows(&self.disc_sources, back, keys);
                 "Open disc"
             }
             Panel::Disc => {
@@ -736,7 +739,7 @@ impl Player {
                     "chevron-left",
                     "Player".into(),
                     String::new(),
-                    Command::Show(self.menu_keys.menu_parent()),
+                    Command::Show(back),
                 ));
                 let allowed = self.services.engine.dvd_commands();
                 for (heading, items) in [
@@ -816,16 +819,16 @@ impl Player {
                 "Playback time"
             }
             Panel::Volume => {
-                rows = volume_rows(&self.state, self.menu_keys.menu_parent(), keys);
+                rows = volume_rows(&self.state, back, keys);
                 "Volume"
             }
             Panel::Speed => {
-                rows = playback_rows(&self.state, &self.playback, self.playback_back, keys);
+                rows = playback_rows(&self.state, &self.playback, back, keys);
                 rows.retain(|r| matches!(r.3, Command::Show(_) | Command::Playback(894..=896)));
                 "Playback speed"
             }
             Panel::Playback | Panel::VideoTracks => {
-                rows = playback_rows(&self.state, &self.playback, self.playback_back, keys);
+                rows = playback_rows(&self.state, &self.playback, back, keys);
                 let tracks = self.panel == Panel::VideoTracks;
                 if tracks {
                     rows.retain(|r| {
@@ -872,11 +875,11 @@ impl Player {
                 }
             }
             Panel::Repeat => {
-                rows = repeat_rows(&self.state, self.repeat_back, keys);
+                rows = repeat_rows(&self.state, back, keys);
                 "A–B repeat"
             }
             Panel::VideoFrame | Panel::AspectRatio | Panel::PanScan => {
-                rows = frame_rows(self.panel, self.framing, self.frame_back, keys);
+                rows = frame_rows(self.panel, self.framing, back, keys);
                 match self.panel {
                     Panel::AspectRatio => "Aspect ratio",
                     Panel::PanScan => "Pan and scan",
@@ -884,7 +887,7 @@ impl Player {
                 }
             }
             Panel::View | Panel::WindowSize | Panel::OnTop => {
-                rows = view_menu::rows(self.panel, &self.state, self.view_back, keys);
+                rows = view_menu::rows(self.panel, &self.state, back, keys);
                 match self.panel {
                     Panel::WindowSize => "Window size",
                     Panel::OnTop => "Always on top",
@@ -892,7 +895,7 @@ impl Player {
                 }
             }
             Panel::Renderer | Panel::Stereo | Panel::ResetRenderer => {
-                rows = renderer_menu::rows(self.panel, &self.renderer, self.renderer_back, keys);
+                rows = renderer_menu::rows(self.panel, &self.renderer, back, keys);
                 match self.panel {
                     Panel::Stereo => "Stereo 3D",
                     Panel::ResetRenderer => "Reset renderer settings",
@@ -1089,7 +1092,7 @@ impl Player {
                 }
             }
             Panel::JumpTo => {
-                rows = jump_menu::rows(&self.destinations.targets, self.jump_back);
+                rows = jump_menu::rows(&self.destinations.targets, back);
                 "Jump to"
             }
             Panel::Files => {
@@ -1264,8 +1267,62 @@ impl Player {
             );
         }
         let hover = rgb(t.raised);
+        // Promote the existing parent action to the fixed header. Keep row
+        // indices intact for section headings, stream selection and UIA.
+        let parent_row = matches!(
+            rows.first(),
+            Some(("chevron-left", _, _, Command::Show(_)))
+        );
+        let back_button = parent.map(|target| {
+            let command = Command::Show(target);
+            let focused = menu_keys && self.menu_keys.row(&command, "Back", None);
+            // Retain the accessible destination of existing nested links.
+            let label = if parent_row && !online && !matches!(target, Panel::More | Panel::Short) {
+                rows[0].1.clone()
+            } else {
+                "Back".to_owned()
+            };
+            let tip = if label == "Back" || label == "Cancel" {
+                "Back".to_owned()
+            } else {
+                format!("Back to {label}")
+            };
+            let control = button(cx, "panel-back", "chevron-left", "", command, t, false)
+                .accessibility_id("panel-back")
+                .aria_label(label)
+                .size(px(32.))
+                .px(px(0.))
+                .gap(px(0.))
+                .when(focused, |s| {
+                    s.aria_active_descendant()
+                        .border_2()
+                        .border_color(rgb(t.accent))
+                })
+                .focus_visible(|s| s.bg(rgb(t.accent).opacity(0.18)));
+            choice_hint(control, tip, t.scrim)
+        });
         let mut child = 0;
         for (index, (img, label, info, cmd)) in rows.into_iter().enumerate() {
+            if index == 0 && parent_row {
+                // Search results also used this row for the query, title or page.
+                if online && !info.is_empty() {
+                    let detail = if self.panel == Panel::Online(Step::Languages) {
+                        label
+                    } else {
+                        info
+                    };
+                    child += 1;
+                    content = content.child(
+                        div()
+                            .flex_none()
+                            .px(px(10.))
+                            .typeset(Type::Help)
+                            .text_color(rgb(t.muted))
+                            .child(detail),
+                    );
+                }
+                continue;
+            }
             let heading: Option<SharedString> = match cmd {
                 Command::JumpTarget(i) => jump_menu::heading(&self.destinations.targets, i),
                 Command::RefreshDiscs => Some("Optical drives".into()),
@@ -1374,9 +1431,7 @@ impl Player {
             let disabled = matches!(cmd, Command::JumpTarget(i) if !jump_menu::enabled(&self.destinations.targets, i));
             let focused = menu_keys
                 && !disabled
-                && self
-                    .menu_keys
-                    .row(&cmd, &label, Some(child), img == "chevron-left");
+                && self.menu_keys.row(&cmd, &label, Some(child));
             child += 1;
             content = content.child(
                 div()
@@ -1731,8 +1786,9 @@ impl Player {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .pl(px(10.))
+                            .when(parent.is_none(), |header| header.pl(px(10.)))
                             .gap(px(8.))
+                            .children(back_button)
                             .child(
                                 div()
                                     .flex_1()
@@ -1790,7 +1846,7 @@ impl Player {
                             .when(captions && self.picker.can_refresh(), |header| {
                                 let label = "Refresh subtitle files";
                                 let command = Command::RefreshSubtitles;
-                                let focused = self.menu_keys.row(&command, label, None, false);
+                                let focused = self.menu_keys.row(&command, label, None);
                                 let refresh =
                                     button(cx, "subtitle-refresh", "replay", "", command, t, false)
                                         .size(px(32.))
@@ -1913,7 +1969,7 @@ impl Player {
                                 .children(actions.map(
                                     |(id, image, short, label, key, command)| {
                                         let focused =
-                                            self.menu_keys.row(&command, label, None, false);
+                                            self.menu_keys.row(&command, label, None);
                                         let tip = if key.is_empty() {
                                             label.to_owned()
                                         } else {

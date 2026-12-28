@@ -143,11 +143,14 @@ def main():
             def submenu():
                 rows = smoke.buttons(player)
                 back = next((r for r in rows if r["kind"] == "ControlType.Button" and
-                             r["name"] in ("Player", "Back")), None)
+                             r["name"] == "Back" and 0 < r["x"] < 1 and 0 < r["y"] < 1), None)
                 return (rows, back) if back and not row_for(rows, "Open file") else None
 
-            for name in ("Video tracks", "Playback", "Speed"):
+            for name in ("Subtitles", "Audio tracks", "Video tracks", "Playback", "Speed",
+                         "Magnet or URL", "Go to position", "Playlist", "Recent files",
+                         "Favorites", "Window"):
                 target = row_for(rows, name)
+                assert target, name
                 if not 0 < target["y"] < 1:
                     continue  # Off screen on compact windows.
                 click(player, target)
@@ -157,6 +160,15 @@ def main():
                                for r in submenu_rows), submenu_rows
                 if name == "Speed":
                     assert row_for(submenu_rows, "Faster") and row_for(submenu_rows, "Slower")
+                if name == "Magnet or URL":
+                    key(player, 0x25)  # Left in an editor must stay in the text field.
+                    assert submenu(), "Caret navigation dismissed the editor"
+                if name == "Window":
+                    click(player, row_for(submenu_rows, "Always on top"))
+                    smoke.wait_for(lambda: row_for(smoke.buttons(player), "While playing video"))
+                    key(player, 0x25)  # Left goes up one level.
+                    submenu_rows, back = smoke.wait_for(submenu)
+                    assert row_for(submenu_rows, "Always on top"), submenu_rows
                 click(player, back)
                 rows = smoke.wait_for(root_rows)
                 print(name, "submenu and return passed", flush=True)
