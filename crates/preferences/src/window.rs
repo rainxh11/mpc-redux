@@ -654,7 +654,17 @@ impl Settings {
             .py(px(6.))
             .bg(rgb(t.raised))
             .child(icon("warning", 18., t.text))
-            .child(div().flex_1().typeset(Type::Help).child(text))
+            .child(
+                div()
+                    .id(if retry { "save-error" } else { "action-error" })
+                    .role(Role::Alert)
+                    .aria_label(text.clone())
+                    .debug_selector(|| text.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .typeset(Type::Help)
+                    .child(text),
+            )
             .child(
                 button(
                     if retry { "retry" } else { "dismiss" },

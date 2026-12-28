@@ -5,6 +5,9 @@ if (!$overlay.Contains("'m_ExternalSubstreams.clear();' = 'canopySubtitlePaths.c
     throw 'DVS origin is not cleared with graph subtitle state'
 }
 $bridge = [IO.File]::ReadAllText("$root/native/bridge.cpp")
+$trackStart = $bridge.IndexOf('    struct Track {')
+$trackEnd = $bridge.IndexOf('    static CMainFrame* frame(', $trackStart)
+if ($trackStart -lt 0 -or $trackEnd -le $trackStart) { throw 'Subtitle track structure anchors changed' }
 $start = $bridge.IndexOf('    static int external_languages(')
 $end = $bridge.IndexOf('    static int open(', $start)
 if ($start -lt 0 -or $end -le $start) { throw 'Subtitle collector anchors changed' }
@@ -14,12 +17,26 @@ $nativeEnd = $native.IndexOf('REFERENCE_TIME CMainFrame::GetPos()', $nativeStart
 if ($nativeStart -lt 0 -or $nativeEnd -le $nativeStart) { throw 'Native subtitle getter anchors changed' }
 $cache = Join-Path $root '.cache'
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
+[IO.File]::WriteAllText((Join-Path $cache 'subtitle_track_fixture.inc'), $bridge.Substring($trackStart, $trackEnd - $trackStart))
 [IO.File]::WriteAllText((Join-Path $cache 'subtitle_collector_fixture.inc'), $bridge.Substring($start, $end - $start))
 [IO.File]::WriteAllText((Join-Path $cache 'subtitle_getter_fixture.inc'), $native.Substring($nativeStart, $nativeEnd - $nativeStart))
+$oracleFunction = $native.IndexOf('void CMainFrame::SelectSubtilesAMStream(')
+$oracleStart = $native.IndexOf('if (GetPlaybackMode() == PM_FILE && m_pDVS)', $oracleFunction)
+$oracleEnd = $native.IndexOf('if ((GetPlaybackMode() == PM_FILE ||', $oracleStart)
+if ($oracleFunction -lt 0 -or $oracleStart -lt 0 -or $oracleEnd -le $oracleStart) { throw 'Native DVS selector anchors changed' }
+[IO.File]::WriteAllText((Join-Path $cache 'subtitle_dvs_native_fixture.inc'), $native.Substring($oracleStart, $oracleEnd - $oracleStart))
+$selectStart = $bridge.IndexOf('    static bool select_dvs(')
+$selectEnd = $bridge.IndexOf('    static int load_sub(', $selectStart)
+if ($selectStart -lt 0 -or $selectEnd -le $selectStart) { throw 'Subtitle selector anchors changed' }
+[IO.File]::WriteAllText((Join-Path $cache 'subtitle_selector_fixture.inc'), $bridge.Substring($selectStart, $selectEnd - $selectStart))
 $mksStart = $overlay.IndexOf('                if (CComQIPtr<IFileSourceFilter> source = pBF)')
 $mksEnd = $overlay.IndexOf("'@", $mksStart)
 if ($mksStart -lt 0 -or $mksEnd -le $mksStart) { throw 'MKS source check anchors changed' }
 [IO.File]::WriteAllText((Join-Path $cache 'subtitle_mks_fixture.inc'), $overlay.Substring($mksStart, $mksEnd - $mksStart))
+$selectWrapperStart = $bridge.IndexOf('int32_t mpc_select_subtitle_track(')
+$selectWrapperEnd = $bridge.IndexOf('int32_t mpc_load_subtitle(', $selectWrapperStart)
+if ($selectWrapperStart -lt 0 -or $selectWrapperEnd -le $selectWrapperStart) { throw 'Subtitle selection wrapper anchors changed' }
+[IO.File]::WriteAllText((Join-Path $cache 'subtitle_selection_wrappers_fixture.inc'), $bridge.Substring($selectWrapperStart, $selectWrapperEnd - $selectWrapperStart))
 $wrapperStart = $bridge.IndexOf('int32_t mpc_load_subtitle(')
 $wrapperEnd = $bridge.IndexOf('int32_t mpc_set_subtitle_delay(', $wrapperStart)
 if ($wrapperStart -lt 0 -or $wrapperEnd -le $wrapperStart) { throw 'Subtitle load wrapper anchors changed' }

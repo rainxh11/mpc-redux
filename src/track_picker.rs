@@ -14,6 +14,7 @@ pub(super) struct Picker {
     search_task: Option<Task<()>>,
     show_progress: bool,
     pub(super) search: Vec<PathBuf>,
+    pub(super) error: Option<String>,
 }
 
 impl SourceSession {
@@ -34,6 +35,22 @@ impl Panel {
 }
 
 impl Picker {
+    // Only the native graph knows which stream survived a failed switch.
+    // Keep the chooser open and never check the requested row speculatively.
+    pub(super) fn selection_result(
+        &mut self,
+        result: Result<(), String>,
+        rows: &mut Vec<prefs::Track>,
+        read_actual: impl FnOnce() -> Vec<prefs::Track>,
+    ) -> bool {
+        self.error = result.err();
+        if self.error.is_some() {
+            *rows = read_actual();
+            return false;
+        }
+        true
+    }
+
     pub(super) fn has_graph(&self) -> bool {
         self.graph.is_some()
     }
@@ -136,6 +153,14 @@ fn same_track(
 }
 
 impl Player {
+    pub(super) fn track_notice(&mut self, message: String) {
+        if self.panel.track_kind().is_some() {
+            self.picker.error = Some(message);
+        } else {
+            self.show_notice(message);
+        }
+    }
+
     pub(super) fn valid_sidecar(&self, path: &Path) -> bool {
         self.panel == Panel::Captions
             && self
@@ -294,6 +319,57 @@ mod tests {
         local_source, neighbors, prefs, same_track,
     };
     use std::{fs, path::Path, time::SystemTime};
+
+    #[test]
+    fn failed_switch_reports_the_backend_message_and_shows_only_native_selection() {
+        for kind in [TrackKind::Audio, TrackKind::Subtitle] {
+            let mut picker = Picker::default();
+            let mut rows = [1, 2, 3]
+                .map(|id| prefs::Track {
+                    kind,
+                    id,
+                    label: format!("Track {id}"),
+                    selected: id == 1,
+                    path: None,
+                })
+                .to_vec();
+            // A switch aimed at row 2 failed while the native graph moved to row 3.
+            let mut actual = rows.clone();
+            actual[0].selected = false;
+            actual[2].selected = true;
+            let error = "The renderer could not switch tracks.";
+            assert!(!picker.selection_result(Err(error.into()), &mut rows, || actual.clone()));
+            assert_eq!(picker.error.as_deref(), Some(error));
+            assert_eq!(rows, actual);
+
+            // A successful retry can dismiss the picker. It must not synthesize a check mark.
+            assert!(picker.selection_result(Ok(()), &mut rows, || unreachable!()));
+            assert!(picker.error.is_none());
+            assert_eq!(rows, actual);
+        }
+    }
+
+    #[test]
+    fn failed_subtitle_off_drops_stale_rows_if_the_graph_disappears() {
+        let mut picker = Picker::default();
+        let mut rows = vec![prefs::Track {
+            kind: TrackKind::Subtitle,
+            id: -1,
+            label: "Off".into(),
+            selected: false,
+            path: None,
+        }];
+        assert!(!picker.selection_result(
+            Err("Could not turn subtitles off.".into()),
+            &mut rows,
+            Vec::new
+        ));
+        assert!(rows.is_empty());
+        assert_eq!(
+            picker.error.as_deref(),
+            Some("Could not turn subtitles off.")
+        );
+    }
 
     #[test]
     fn subtitle_load_uses_the_graph_command_state_but_allows_queuing_while_opening() {

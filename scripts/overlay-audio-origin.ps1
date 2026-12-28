@@ -67,6 +67,26 @@ if (bFound) {
                 }
             }
 '@
+# Enable pauses the graph before looking up the requested ordinal. The
+# upstream implementation skipped ResumeGraph on stale ordinals and ignored
+# the splitter result, leaving a different input active on a failed switch.
+$selection = [regex]::Match($cpp, '(?s)if \(!pNewInputPin\) \{\s*return E_INVALIDARG;\s*\}\s*SelectInput\(pNewInputPin\);.*?ResumeGraph;\s*return S_OK;')
+if (!$selection.Success) { throw 'Audio switcher selection branch not found.' }
+$cpp = Replace-SwitcherAnchor $cpp $selection.Value @'
+HRESULT result = E_INVALIDARG;
+    if (pNewInputPin) {
+        auto previous = m_pInput;
+        SelectInput(pNewInputPin);
+        result = S_OK;
+        if (CComPtr<IAMStreamSelect> pSSF = pNewInputPin->GetStreamSelectionFilter()) {
+            result = pSSF->Enable(i, dwFlags);
+            if (FAILED(result) && previous != pNewInputPin) SelectInput(previous);
+        }
+    }
+
+    ResumeGraph;
+    return result;
+'@
 Write-SwitcherFile 'audio_origin.h' ([IO.File]::ReadAllText("$Root/native/audio_origin.h"))
 Write-SwitcherFile 'StreamSwitcher.h' $h
 Write-SwitcherFile 'StreamSwitcher.cpp' $cpp

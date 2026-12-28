@@ -883,7 +883,7 @@ impl Player {
             }
             Event::SubtitleFailed { id, message } if self.session.subtitle_job == Some(id) => {
                 self.stop_subtitle_job();
-                self.show_notice(format!("Could not download subtitles. {message}"));
+                self.track_notice(format!("Could not download subtitles. {message}"));
             }
             Event::Error { message } => {
                 self.reset_opening();
@@ -919,30 +919,38 @@ impl Player {
         self.wake();
         self.notice = Some((message, Instant::now() + Duration::from_secs(6)));
     }
-    fn load_captions(&mut self, batch: CaptionBatch) {
+    fn load_captions(&mut self, batch: CaptionBatch) -> bool {
+        self.picker.error = None;
         if self.session.opening != Opening::Idle {
             self.session.pending_subtitles.push(batch);
             if self.session.opening == Opening::Choosing && self.panel == Panel::None {
                 self.set_panel(Panel::Files);
             }
+            true
         } else if self.state.load == 2 && self.error.is_empty() {
-            self.stop_subtitle_job();
-            self.attach_batch(batch);
+            let loaded = self.attach_batch(batch);
+            if loaded {
+                self.stop_subtitle_job();
+            }
+            loaded
         } else {
-            self.show_notice("Open a video before loading subtitles.".into());
+            self.track_notice("Open a video before loading subtitles.".into());
+            false
         }
     }
-    fn attach_batch(&mut self, batch: CaptionBatch) {
+    fn attach_batch(&mut self, batch: CaptionBatch) -> bool {
         let controls = self.services.engine.track_controls().unwrap_or_default();
         if controls.can_load_subtitle == 0 {
-            self.show_notice("This video cannot load external subtitles.".into());
-            return;
+            self.track_notice("This video cannot load external subtitles.".into());
+            return false;
         }
+        let mut loaded = false;
         for (path, torrent_id) in batch.files(controls.direct_vobsub != 0) {
-            self.attach_sub(path, torrent_id);
+            loaded |= self.attach_sub(path, torrent_id);
         }
+        loaded
     }
-    fn attach_sub(&mut self, path: PathBuf, torrent_id: Option<usize>) {
+    fn attach_sub(&mut self, path: PathBuf, torrent_id: Option<usize>) -> bool {
         let (original, video) = torrent_id.map_or(("", ""), |id| {
             torrent_track_names(&self.entries, id, self.selected.map(|(id, _)| id))
         });
@@ -951,7 +959,7 @@ impl Player {
             .engine
             .subtitle(&path.to_string_lossy(), original, video)
         {
-            self.show_notice(format!(
+            self.track_notice(format!(
                 "Could not load subtitles from {}.",
                 if original.is_empty() {
                     path.file_name().unwrap_or_default().to_string_lossy()
@@ -959,9 +967,12 @@ impl Player {
                     original.into()
                 }
             ));
-        } else if let Some(id) = torrent_id {
+            return false;
+        }
+        if let Some(id) = torrent_id {
             self.session.torrent_subtitles.insert(id, path);
         }
+        true
     }
     fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = graph_reports::poll(&self.services.prefs, w, cx) {
@@ -1490,6 +1501,16 @@ impl Player {
             TrackKind::Subtitle => self.session.can_load_subtitle(&current, &controls),
         };
         if !allowed {
+            if self.panel.track_kind() == Some(kind) {
+                self.read_track_controls();
+                self.track_notice(
+                    match kind {
+                        TrackKind::Audio => "This source cannot load external audio.",
+                        TrackKind::Subtitle => "This source cannot load external subtitles.",
+                    }
+                    .into(),
+                );
+            }
             return;
         }
         let source = engine.path();
@@ -1504,7 +1525,7 @@ impl Player {
         let dialog = match open_media::pick_tracks(kind, &initial, w) {
             Ok(dialog) => dialog,
             Err(message) => {
-                self.show_notice(message.into());
+                self.track_notice(message.into());
                 return;
             }
         };
@@ -1545,21 +1566,25 @@ impl Player {
                             }
                             let Some(playlist_id) = target else { return };
                             let accepted = this.services.engine.load_audio(playlist_id, &files);
-                            if accepted != 0 {
+                            if this.panel == Panel::Audio {
+                                this.picker.error = None;
+                                this.read_track_controls();
+                                this.refresh_picker(true, cx);
+                            } else if accepted != 0 {
                                 this.show(Panel::Audio, w, cx);
-                                if this.services.prefs.read(cx).is_open(cx) {
-                                    this.refresh(false, cx);
-                                }
+                            }
+                            if accepted != 0 && this.services.prefs.read(cx).is_open(cx) {
+                                this.refresh(false, cx);
                             }
                             if accepted != files.len() {
-                                this.show_notice(format!(
+                                this.track_notice(format!(
                                     "Could not load {} of {} audio files.",
                                     files.len() - accepted,
                                     files.len()
                                 ));
                             }
                         }
-                        _ => this.show_notice(
+                        _ => this.track_notice(
                             match kind {
                                 TrackKind::Audio => "Could not open the audio file picker.",
                                 TrackKind::Subtitle => "Could not open the subtitle file picker.",
@@ -1926,6 +1951,11 @@ impl Player {
         };
         if stale {
             self.refresh_picker(true, cx);
+            if self.panel.track_kind().is_some() {
+                self.track_notice(
+                    "That track is no longer available. Choose another track.".into(),
+                );
+            }
             cx.notify();
             return;
         }
@@ -1937,9 +1967,12 @@ impl Player {
         if self.panel != Panel::None
             && !keep_playlist
             && !(self.panel == Panel::Captions && matches!(cmd, Command::File(true)))
+            && !(self.panel == Panel::Audio && matches!(cmd, Command::LoadAudio))
             && !matches!(
                 cmd,
                 Command::Show(_)
+                    | Command::Track(..)
+                    | Command::Sidecar(_)
                     | Command::Jump
                     | Command::JumpTarget(_)
                     | Command::Frame(861..=876)
@@ -2318,17 +2351,38 @@ impl Player {
                     self.error = "Could not play this playlist item.".into();
                 }
             }
-            Command::Sidecar(path) => self.load_captions(CaptionBatch::Local(vec![path])),
-            Command::Track(kind, id, _) => {
-                if kind == TrackKind::Subtitle {
-                    self.stop_subtitle_job();
+            Command::Sidecar(path) => {
+                if self.load_captions(CaptionBatch::Local(vec![path])) {
+                    let next = if self.session.opening == Opening::Choosing {
+                        Panel::Files
+                    } else {
+                        Panel::None
+                    };
+                    self.show(next, w, cx);
+                } else {
+                    self.read_track_controls();
+                    self.refresh_picker(true, cx);
                 }
-                if let Err(e) = self
-                    .services
-                    .engine
-                    .change(Change::SelectTrack { kind, id })
+                if self.services.prefs.read(cx).is_open(cx) {
+                    self.refresh(false, cx);
+                }
+            }
+            Command::Track(kind, id, _) => {
+                let engine = &self.services.engine;
+                let result = engine.change(Change::SelectTrack { kind, id });
+                if self
+                    .picker
+                    .selection_result(result, &mut self.tracks, || engine.tracks(kind))
                 {
-                    self.error = e
+                    if kind == TrackKind::Subtitle {
+                        self.stop_subtitle_job();
+                    }
+                    self.show(Panel::None, w, cx);
+                } else {
+                    self.read_track_controls();
+                }
+                if self.services.prefs.read(cx).is_open(cx) {
+                    self.refresh(false, cx);
                 }
             }
             Command::Video(id) => self.choose(id),

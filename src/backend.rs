@@ -1800,11 +1800,22 @@ impl Backend {
                         .collect::<Result<Vec<_>, _>>()?;
                     checked(mpc_bind(id, code, clear.as_ptr(), clear.len()))
                 }
-                Change::SelectTrack { kind, id } => checked(match kind {
-                    TrackKind::Audio => mpc_select_audio_track(id),
-                    TrackKind::Subtitle if id < 0 => mpc_subtitle_off(),
-                    TrackKind::Subtitle => mpc_select_subtitle_track(id),
-                }),
+                Change::SelectTrack { kind, id } => {
+                    let (ok, message) = match (kind, id) {
+                        (TrackKind::Audio, _) => (
+                            mpc_select_audio_track(id),
+                            "Could not select this audio track.",
+                        ),
+                        (TrackKind::Subtitle, -1) => {
+                            (mpc_subtitle_off(), "Could not turn off subtitles.")
+                        }
+                        (TrackKind::Subtitle, _) => (
+                            mpc_select_subtitle_track(id),
+                            "Could not select this subtitle track.",
+                        ),
+                    };
+                    (ok != 0).then_some(()).ok_or_else(|| message.to_owned())
+                }
                 Change::Seek(ms) => checked(mpc_seek(ms as i64)),
                 Change::Set { id, value } => {
                     if let Some(key) = id.strip_prefix("catalog.") {

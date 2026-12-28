@@ -57,6 +57,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Open **Alt+S → Controls** to enable subtitles, force the default style, show only forced subtitles, choose a stereo layout or adjust timing. The menu uses the delay step from Settings. Position, text size, track styles and reload appear when supported by the active renderer and track.
 - When saving a VobSub track, keep the exported `.idx` and `.sub` files together. You can continue viewing and seeking through the original track after export.
 - Choose **Settings → Audio → Audio renderer properties** to reach the built-in MPC Audio Renderer controls, including WASAPI mode and sound device. External renderers can provide their own property pages. DirectSound system default and null outputs have no property page.
+- If a track switch fails, the chooser stays open and shows the current selection. Choose another track or retry. A rejected subtitle switch leaves any pending torrent subtitle download in progress.
 - **Alt+A** groups attached files under **External audio**. Check the folder under each filename to distinguish copies. You can also search for the folder name in **Settings → Audio**.
 - Open **Alt+A → Load audio file…** to attach one or more external audio files to the playing video. The last newly added track becomes active. **Audio controls** adjusts delay in 10 ms steps and switches the saved delay on or off. It also shows the gain and center level in dB. Automatic volume control hides the manual gain commands.
 - Right-click and choose **Open disc**. Ctrl+D opens the DVD or Blu-ray folder picker directly. Select the disc root, `VIDEO_TS` or `BDMV`. The image picker lists formats supported by your active disc image driver. Choose **Refresh drives** after inserting a disc. Hidden optical drives stay hidden.
@@ -166,12 +167,16 @@ python scripts/verify-icons.py
 python scripts/check-taskbar.py --renderer evr-cp
 python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-audio-processing.ps1
+./scripts/check-audio-tracks.ps1
+./scripts/check-audio-switcher.ps1
 ./scripts/check-compact-audio.ps1
 ./scripts/check-tray.ps1
 ./scripts/check-profile-export.ps1
 ./scripts/check-settings-dialogs.ps1
 ./scripts/check-folder-actions.ps1
 ./scripts/check-subtitle-tracks.ps1
+./scripts/check-subtitle-export.ps1
+./scripts/check-vobsub.ps1
 ./scripts/check-subtitle-resync.ps1
 ./scripts/check-track-styles.ps1
 ./scripts/check-jump-targets.ps1

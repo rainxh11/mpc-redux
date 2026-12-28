@@ -51,6 +51,7 @@ def fixture(root):
     external_dir.mkdir()
     external = external_dir / "distinct external audio.wav"
     external_sub = external_dir / "unmatched external caption.srt"
+    (external_dir / "empty.srt").write_bytes(b"")
     external_sub.write_text("1\n00:00:00,000 --> 00:00:58,000\nExternal caption\n", encoding="utf-8")
     sibling = root / "unmatched sibling caption.srt"
     sibling.write_text("1\n00:00:00,000 --> 00:00:58,000\nSibling caption\n", encoding="utf-8")
@@ -365,7 +366,16 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio):
         # Its unrelated basename prevents implicit sidecar loading on startup.
         before_sub_names = {r["name"] for r in rows()}
         assert external_sub.name not in " ".join(before_sub_names)
+        invalid = external_sub.with_name("empty.srt")
+        failure = f"Could not load subtitles from {invalid.name}."
         command(809)  # ID_FILE_LOAD_SUBTITLE
+        fill_picker("Load subtitles", invalid)
+        # AccessKit exposes the Status and may also expose its text child.
+        wait_for(lambda: any(item["name"] == failure for item in rows()))
+        shown("Subtitle controls")
+        selected(other, True)
+        assert not any(item["name"] == "Retry" for item in rows()), rows()
+        command(809)
         fill_picker("Load subtitles", external_sub)
         def loaded_subtitle():
             current = rows()
@@ -375,6 +385,7 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio):
                                                                   for name in subtitle_names) else None
         external_name = wait_for(loaded_subtitle, 20)[0]
         selected(external_name, True)
+        assert not any(item["name"] == failure for item in rows()), rows()
         assert [r["name"] for r in rows() if r["name"] in subtitle_names] == subtitle_names
         print("Open Audio and CC choosers refreshed after native stream changes and external subtitle load")
 

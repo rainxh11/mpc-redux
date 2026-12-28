@@ -1144,12 +1144,17 @@ impl Player {
             Panel::Link => "Open a link",
             Panel::GoTime | Panel::GoFrame => "Go to position",
         };
-        let playlist_notice = self
-            .notice
-            .as_ref()
-            .filter(|_| playlist_menu && self.panel != Panel::DeletePlaylistFiles);
+        let track_picker = self.panel.track_kind().is_some();
+        let panel_notice = if track_picker {
+            self.picker.error.as_ref()
+        } else {
+            self.notice
+                .as_ref()
+                .filter(|_| playlist_menu && self.panel != Panel::DeletePlaylistFiles)
+                .map(|(message, _)| message)
+        };
         let reserved = if captions { 164. } else { 116. }
-            + if playlist_notice.is_some() { 58. } else { 0. }
+            + if panel_notice.is_some() { 58. } else { 0. }
             + if search { 46. } else { 0. }
             + if stack_playlist { 50. } else { 0. };
         let mut content = div()
@@ -1770,10 +1775,14 @@ impl Player {
                     .when(search, |panel| {
                         panel.child(playlist_menu::search_field(self, t, w, cx))
                     })
-                    .when_some(playlist_notice, |panel, (message, _)| {
+                    .when_some(panel_notice, |panel, message| {
                         panel.child(
                             div()
-                                .id("playlist-notice")
+                                .id(if track_picker {
+                                    "track-notice"
+                                } else {
+                                    "playlist-notice"
+                                })
                                 .role(Role::Status)
                                 .aria_label(message.clone())
                                 .rounded(px(7.))
@@ -1782,6 +1791,11 @@ impl Player {
                                 .typeset(Type::Help)
                                 .bg(rgb(t.raised))
                                 .text_color(rgb(t.text))
+                                .when(track_picker, |notice| {
+                                    choice_hint(notice, message.clone(), t.scrim)
+                                        .max_h(px(48.))
+                                        .overflow_y_scroll()
+                                })
                                 .child(message.clone()),
                         )
                     })

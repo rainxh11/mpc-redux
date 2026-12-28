@@ -1707,6 +1707,73 @@ fn track_clicks_survive_selection_changes_but_reject_reused_streams() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn rejected_track_selection_keeps_the_previous_track_and_reports_the_provider_error() {
+    use TrackKind::{Audio, Subtitle};
+    let track = |kind, id, label: &str| Track {
+        kind,
+        id,
+        label: label.into(),
+        selected: id == 1,
+        path: None,
+    };
+    let data = Snapshot {
+        tracks: vec![
+            track(Audio, 1, "Main audio"),
+            track(Audio, 2, "Commentary"),
+            track(Subtitle, 1, "English"),
+            track(Subtitle, 2, "French"),
+            track(Subtitle, -1, "Off"),
+        ],
+        ..Default::default()
+    };
+    for (kind, page, id, label, message) in [
+        (Audio, "Audio", 2, "Commentary", "Audio stream unavailable."),
+        (
+            Subtitle,
+            "Subtitles",
+            2,
+            "French",
+            "Subtitle stream unavailable.",
+        ),
+        (
+            Subtitle,
+            "Subtitles",
+            -1,
+            "Off",
+            "Could not turn subtitles off.",
+        ),
+    ] {
+        let mut first = true;
+        let (_dir, store, mut cx) = show_with(data.clone(), move |change, _| {
+            assert_eq!(change, Change::SelectTrack { kind, id });
+            if std::mem::take(&mut first) {
+                Err(message.into())
+            } else {
+                Ok(())
+            }
+        });
+        click(&mut cx, page);
+        click(&mut cx, label);
+        assert!(cx.debug_bounds(message).is_some());
+        assert!(cx.debug_bounds("Dismiss").is_some());
+        assert_eq!(cx.update(|_, cx| store.read(cx).snapshot.clone()), data);
+
+        click(&mut cx, label);
+        assert!(cx.debug_bounds(message).is_none());
+        assert!(cx.debug_bounds("Dismiss").is_none());
+        cx.update(|_, cx| {
+            for row in &store.read(cx).snapshot.tracks {
+                assert_eq!(
+                    row.selected,
+                    row.id == if row.kind == kind { id } else { 1 }
+                );
+            }
+        });
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn rendered_media_callbacks_and_backend_veto_are_exact() {
     use std::{cell::RefCell, rc::Rc};
     let mut data = Snapshot::default();
