@@ -199,23 +199,47 @@ impl Settings {
                     detail = detail.child(support(&s.description, t));
                 }
                 if matches!(self.mode, Mode::Edit(_)) {
-                    detail = detail
+                    let field = self
+                        .field(&self.value, &s.label, t, cx)
+                        .when(s.color_picker(), |d| {
+                            d.when_some(
+                                pickers::parse_rgb(&self.value.read(cx).content),
+                                |d, color| d.child(pickers::swatch(color, t)),
+                            )
+                        })
                         .child(
-                            self.field(&self.value, &s.label, t, cx)
-                                .when(s.color_picker(), |d| {
-                                    d.when_some(
-                                        pickers::parse_rgb(&self.value.read(cx).content),
-                                        |d, color| d.child(pickers::swatch(color, t)),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h(px(20.))
-                                        .child(self.value.clone()),
-                                ),
-                        )
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(20.))
+                                .child(self.value.clone()),
+                        );
+                    detail = if let Some(picker) = s.path_picker(data) {
+                        let id = s.id.clone();
+                        let browse = picker.button(
+                            format!("Browse for {}", s.label),
+                            &self.value,
+                            t,
+                            cx,
+                            move |this| matches!(&this.mode, Mode::Edit(row) if row.id == id),
+                            |this, error| this.error = error,
+                        );
+                        let input = row()
+                            .gap(px(6.))
+                            .child(field.flex_1().min_w_0())
+                            .child(browse);
+                        detail
+                            .child(input)
+                            .when(picker == PathPicker::SearchFolders, |d| {
+                                d.child(support(
+                                    "Choose folders to add, or separate paths with semicolons.",
+                                    t,
+                                ))
+                            })
+                    } else {
+                        detail.child(field)
+                    };
+                    detail = detail
                         .when(s.color_picker(), |d| d.child(self.colors(t, cx)))
                         .when(s.font_picker(), |d| d.child(self.families(t, cx)))
                         .when(s.logo_picker(), |d| d.child(self.logo_controls(t, cx)))
@@ -596,6 +620,30 @@ impl Settings {
                     .when(!reset_visible, |d| d.pr(px(30.)))
                     .child(caption.flex_1().min_w_0().mr(px(8.)))
                     .child(control)
+                    .when_some(s.browse_action(data), |d, action| {
+                        let id = action.id.clone();
+                        d.child(
+                            button(("browse", i), action.label.clone(), t)
+                                .size(px(34.))
+                                .flex_none()
+                                .child(icon("folder", 17., t.text))
+                                .when(disabled || action.unavailable.is_some(), |d| {
+                                    d.opacity(0.45).tab_stop(false).cursor_not_allowed()
+                                })
+                                .when(!disabled && action.unavailable.is_none(), |d| {
+                                    d.on_click(cx.listener(move |this, _, w, cx| {
+                                        this.send(
+                                            Change::Set {
+                                                id: id.clone(),
+                                                value: Value::Action { confirm: false },
+                                            },
+                                            w,
+                                            cx,
+                                        )
+                                    }))
+                                }),
+                        )
+                    })
             }
         };
         let id = s.id.clone();
@@ -872,6 +920,17 @@ impl Settings {
                 && section.is_none_or(|name| name == groups::topic(s))
         }) {
             let group_name = groups::section_for(s);
+            // Existing native browse commands apply immediately. Keep them
+            // next to the saved value and retain stand-alone search hits.
+            if matches!(s.value, Value::Action { confirm: false })
+                && s.id.ends_with(".browse")
+                && data.options.iter().any(|target| {
+                    target.browse_id() == Some(s.id.as_str())
+                        && filter.setting(target, data).is_some()
+                })
+            {
+                continue;
+            }
             if !matching_formats.contains(s.group.as_str()) {
                 match filter.setting(s, data) {
                     None => continue,

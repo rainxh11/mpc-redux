@@ -1588,3 +1588,140 @@ fn filter_group_actions_are_confirmed_and_confined_to_the_requested_group() {
             .all(|s| s.value == Value::Bool(true))
     }));
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn path_picker_selection_stays_in_the_draft_and_respects_manual_edits() {
+    let data = Snapshot {
+        options: vec![
+            Setting {
+                id: "http.folder".into(),
+                ..option(
+                    Page::Playback,
+                    "Downloads",
+                    "Download folder",
+                    Value::Text("initial".into()),
+                )
+            },
+            option(
+                Page::Advanced,
+                "Advanced",
+                "FFmpeg executable",
+                Value::Text("ffmpeg.exe".into()),
+            ),
+            option(
+                Page::Audio,
+                "Audio",
+                "External audio search paths",
+                Value::Text("Audio;".into()),
+            ),
+            option(
+                Page::Subtitles,
+                "Subtitles",
+                "External subtitle search paths",
+                Value::Text(".;Subs".into()),
+            ),
+        ],
+        ..Snapshot::default()
+    };
+    let (_dir, store, mut cx) = show(data);
+    let saved = |cx: &mut VisualTestContext, i: usize| {
+        cx.update(|_, cx| store.read(cx).snapshot.options[i].value.clone())
+    };
+    click(&mut cx, "Playback");
+    click(&mut cx, "Download folder · initial");
+    click(&mut cx, "Browse for Download folder");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(!options.files && options.directories && !options.multiple);
+        Some(vec![r"D:\Vidéos 2026".into()])
+    });
+    cx.run_until_parked();
+    assert_eq!(saved(&mut cx, 0), Value::Text("initial".into()));
+    click(&mut cx, "Browse for Download folder");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    click(&mut cx, "Save");
+    assert_eq!(saved(&mut cx, 0), Value::Text(r"D:\Vidéos 2026".into()));
+
+    click(&mut cx, "Advanced");
+    click(&mut cx, "FFmpeg executable · ffmpeg.exe");
+    click(&mut cx, "Browse for FFmpeg executable");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        Some(vec![r"D:\Tools\ffmpeg.exe".into()])
+    });
+    cx.run_until_parked();
+    click(&mut cx, "Cancel");
+    assert_eq!(saved(&mut cx, 1), Value::Text("ffmpeg.exe".into()));
+
+    click(&mut cx, "Audio");
+    click(&mut cx, "External audio search paths · Audio;");
+    click(&mut cx, "Browse for External audio search paths");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(!options.files && options.directories && options.multiple);
+        Some(vec![
+            r"D:\Audio".into(),
+            r"E:\Tracks".into(),
+            r"d:\audio".into(),
+        ])
+    });
+    cx.run_until_parked();
+    click(&mut cx, "Save");
+    assert_eq!(
+        saved(&mut cx, 2),
+        Value::Text(r"Audio;D:\Audio;E:\Tracks".into())
+    );
+
+    click(&mut cx, "Subtitles");
+    click(&mut cx, "External subtitle search paths · .;Subs");
+    click(&mut cx, "Browse for External subtitle search paths");
+    cx.simulate_path_prompt_response(|_| Some(vec![r"D:\Subtitles".into()]));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-a s u b s");
+    click(&mut cx, "Save");
+    assert_eq!(saved(&mut cx, 3), Value::Text("subs".into()));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn path_picker_keeps_native_browse_actions_beside_their_values() {
+    let data = Snapshot {
+        options: vec![
+            option(
+                Page::Playback,
+                "DVD",
+                "DVD path",
+                Value::Text("D:\\".into()),
+            ),
+            Setting {
+                id: "catalog.network.dvd.browse".into(),
+                ..option(
+                    Page::Playback,
+                    "DVD",
+                    "Browse for DVD path",
+                    Value::Action { confirm: false },
+                )
+            },
+        ],
+        ..Snapshot::default()
+    };
+    let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = changes.clone();
+    let (_dir, _store, mut cx) = show_with(data, move |change, _| {
+        log.borrow_mut().push(change);
+        Ok(())
+    });
+    click(&mut cx, "Playback");
+    let value = cx.debug_bounds("DVD path · D:\\").unwrap();
+    let browse = cx.debug_bounds("Browse for DVD path").unwrap();
+    assert_eq!(value.center().y, browse.center().y);
+    assert!(browse.left() >= value.right());
+    click(&mut cx, "Browse for DVD path");
+    assert_eq!(
+        changes.take(),
+        [Change::Set {
+            id: "catalog.network.dvd.browse".into(),
+            value: Value::Action { confirm: false }
+        }]
+    );
+}

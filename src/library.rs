@@ -6,7 +6,7 @@ use super::{
     sessions::{self, Action, Item, Snapshot, Tab},
 };
 use gpui::{prelude::*, *};
-use mpc_preferences::switch_row;
+use mpc_preferences::{PathPicker, switch_row};
 use mpc_typography::{Type, Typeset};
 use std::collections::BTreeSet;
 
@@ -296,8 +296,17 @@ impl Library {
         let item = &items(&self.data, self.tab)[index];
         self.mode = Mode::Edit(index);
         self.error = None;
-        self.path
-            .update(cx, |input, cx| input.reset(item.path.clone(), cx));
+        self.path.update(cx, |input, cx| {
+            input.set_placeholder(
+                if self.tab == Tab::Dvds {
+                    "DVD folder"
+                } else {
+                    "File path or URL"
+                },
+                cx,
+            );
+            input.reset(item.path.clone(), cx);
+        });
         self.set_name(title(item).to_owned(), w, cx);
         cx.notify();
     }
@@ -965,12 +974,38 @@ impl Library {
                         }),
                 );
         } else if matches!(self.mode, Mode::Edit(_)) {
+            let (tab, mode) = (self.tab, self.mode);
+            let (picker, label) = if tab == Tab::Dvds {
+                (PathPicker::Folder, "Browse for favorite DVD folder")
+            } else {
+                (PathPicker::File, "Browse for favorite file")
+            };
             content = content.child(
                 column()
                     .flex_none()
                     .gap(px(6.))
-                    .child(div().typeset(Type::GroupHeading).child("Path or URL"))
-                    .child(input(&self.path, t, w, cx, false)),
+                    .child(
+                        div()
+                            .typeset(Type::GroupHeading)
+                            .child(if tab == Tab::Dvds {
+                                "DVD folder"
+                            } else {
+                                "Path or URL"
+                            }),
+                    )
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .child(input(&self.path, t, w, cx, false).flex_1())
+                            .child(picker.button(
+                                label,
+                                &self.path,
+                                t,
+                                cx,
+                                move |this| this.tab == tab && this.mode == mode,
+                                |this, error| this.error = error,
+                            )),
+                    ),
             );
         } else if self.mode == Mode::Remove {
             let entries = items(&self.data, self.tab);

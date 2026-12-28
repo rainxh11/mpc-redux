@@ -16,6 +16,8 @@ pub(super) mod editor;
 mod groups;
 mod logo;
 mod palette;
+mod paths;
+pub use paths::PathPicker;
 mod pickers;
 mod preview;
 mod scrollbar;
