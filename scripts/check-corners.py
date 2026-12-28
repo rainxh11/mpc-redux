@@ -110,6 +110,27 @@ def check_resize(ui, x, y, width, height, scale):
         assert actual == hit, (dx, dy, hit, actual)
 
 
+def check_close_hover(ui):
+    x, y, width, height = client(ui)
+    scale = USER.GetDpiForWindow(ui) / 96
+    center = width - round(23 * scale), round(24 * scale)
+    dc = USER.GetDC(None)
+    try:
+        for i in range(3):
+            USER.SendMessageW(ui, 0x200, 0, (center[0] + i) | (center[1] << 16))
+            time.sleep(.06)
+        time.sleep(.14)
+        samples = [gdi.GetPixel(dc, x + dx, y + dy) for dx, dy in
+                   [(center[0], 1), (width - 2, center[1]), (width - 2, round(42 * scale))]]
+        for pixel in samples:
+            red, green, blue = [pixel >> shift & 255 for shift in (0, 8, 16)]
+            assert red > 125 and red > 2 * max(green, blue), [hex(p) for p in samples]
+        print("Close hover fills the top and right edges")
+    finally:
+        USER.ReleaseDC(None, dc)
+        USER.SendMessageW(ui, 0x200, 0, width // 3 | ((height // 2) << 16))
+
+
 def check_moves(ui, frame):
     # Send captured client coordinates, without moving the user's pointer.
     x, y, width, height = client(ui)
@@ -132,7 +153,7 @@ def check_moves(ui, frame):
 
 def run(root, media=None):
     exe = root / "MPC-REDUX.exe"
-    exe.with_suffix(".ini").write_text(f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nShowOSD=0\nOnTop=1\n", encoding="utf-16")
+    exe.with_suffix(".ini").write_text(f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nWindowModeStartup=2\nSpecifiedWindowSize=1800;1080\nShowOSD=0\nOnTop=1\n", encoding="utf-16")
     env = dict(os.environ, TMP=str(root), TEMP=str(root), LOCALAPPDATA=str(root))
     _, display = secondary_display()
     backdrop = USER.CreateWindowExW(0x08000088, "STATIC", "", 0x80000006,
@@ -157,6 +178,7 @@ def run(root, media=None):
         wait_for(lambda: not USER.IsZoomed(ui))
         settle()
         verify(ui, frame, backdrop, "playing" if media else "idle", True)
+        check_close_hover(ui)
         check_moves(ui, frame)
         if media:
             x, y, width, height = client(ui)

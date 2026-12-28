@@ -68,6 +68,7 @@ static bool playlistKeys = false;
 static bool explorerKeys = false;
 static bool multiRow = false;
 extern "C" void mpc_hide_cursor(HWND ui) {
+    if (GetCapture() == ui) return;
     POINT point;
     if (GetCursorPos(&point) && WindowFromPoint(point)==ui && GetForegroundWindow()==ui) SetCursor(nullptr);
 }
