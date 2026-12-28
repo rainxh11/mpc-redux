@@ -1,0 +1,33 @@
+# Fresh Windows Server package/backend evidence; this is not Windows 11 GUI acceptance.
+name: Published release acceptance (Windows Server)
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Published numeric release version, such as 0.1.23
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  published-headless:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check published packages and linked backend
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          python scripts/check-published-release.py --version "$env:RELEASE_VERSION" --output "$env:GITHUB_WORKSPACE/.cache/published-acceptance/reports"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain bounded reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: published-release-headless-reports
+          path: .cache/published-acceptance/reports/
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 7
