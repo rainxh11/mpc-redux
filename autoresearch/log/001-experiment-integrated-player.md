@@ -275,6 +275,16 @@ On the secondary display, `scripts/check-dvd.py` compared the linked player (SHA
 
 Opening the disc folder directly also passed. S switched to French, W hid it and W restored it. Those three fullscreen frames matched the corresponding stock frames, giving seven matches in total. The regular file picker check passed custom SRT selection, cancellation, visibility changes, mixed file lists and LRC rendering on the secondary display. Formatting, native compilation, 113 workspace tests, 39 overlapping native-feature tests and all eight evaluation areas passed.
 
+### DVD menus and playback clicks
+
+With a locally authored PAL DVD, stock MPC-BE highlighted the lower of two buttons on hover and played the second title on click. The old GPUI surface left the first button highlighted. DVD pointer events now use the native navigator and renderer viewport. The DVD navigation panel checks the disc’s permitted operations when listing and dispatching commands. The build overlay also corrects the stock Up handler, which compared a command ID with a string resource ID.
+
+On the secondary display at 125% scaling, hover and activation reached the lower button both fullscreen and after restoring the window. Alt+R returned to the root menu, Alt+Down and Alt+Up moved the highlight and a temporary F12 binding activated the first title. The GPUI panel also returned to the root menu. Both 2560 × 1440 title snapshots matched MPC-BE pixel for pixel. The stock comparison used pointer selection for Up. Clicking during title playback toggled play and pause before release. Physical discs and prohibited operations were not exercised.
+
+On the rebuilt default player, 96 presses across the video, play button and fullscreen switched playback before release. Median mouse-down times were 2.50, 2.38 and 2.51 ms respectively. With silent AAC at 60 fps, all 16 fullscreen pauses advanced at most one frame. All 16 resumes showed the next frame in 3.63–10.76 ms (median 6.98 ms). Every second frame followed in sequence. The first resumed frame remained visible for a median 27.52 ms while playback realigned to its clock. This measures desktop presentation on this machine and excludes physical input and panel latency.
+
+The DVD track regression check matched all seven fullscreen reference frames and verified both audio selections. Formatting, native compilation, 113 workspace tests, 39 overlapping native-feature tests and all eight evaluation areas passed.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

@@ -184,7 +184,7 @@ impl Player {
     fn panel(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
         let mut rows: Vec<(&str, String, String, Command)> = vec![];
         let captions = self.panel == Panel::Captions;
-        let chooser = captions || matches!(self.panel, Panel::Audio | Panel::Files);
+        let chooser = captions || matches!(self.panel, Panel::Audio | Panel::Files | Panel::Disc);
         let archive = media::is_archive(&self.source);
         let mut headings = Vec::new();
         let mut selected_row = None;
@@ -252,6 +252,56 @@ impl Player {
                     ));
                 }
                 "Save media"
+            }
+            Panel::Disc => {
+                rows.push((
+                    "chevron-left",
+                    "Player".into(),
+                    String::new(),
+                    Command::Show(Panel::More),
+                ));
+                let allowed = self.services.engine.dvd_commands();
+                for (heading, items) in [
+                    (
+                        "Disc menus",
+                        &[
+                            (924, "disc", "Root menu"),
+                            (923, "video", "Title menu"),
+                            (928, "chapters", "Chapter menu"),
+                            (926, "volume", "Audio menu"),
+                            (925, "subtitles", "Subtitle menu"),
+                            (927, "camera", "Angle menu"),
+                        ][..],
+                    ),
+                    (
+                        "Navigation",
+                        &[
+                            (933, "check", "Activate selection"),
+                            (929, "chevron-left", "Move left"),
+                            (930, "chevron-right", "Move right"),
+                            (931, "arrow-up", "Move up"),
+                            (932, "arrow-down", "Move down"),
+                            (934, "replay", "Return to previous menu"),
+                            (935, "play", "Resume title"),
+                        ][..],
+                    ),
+                ] {
+                    let start = rows.len();
+                    for &(id, icon, label) in items {
+                        if allowed.contains(&id) {
+                            rows.push((
+                                icon,
+                                label.into(),
+                                hint(&id.to_string()),
+                                Command::Disc(id),
+                            ));
+                        }
+                    }
+                    if rows.len() > start {
+                        headings.push((start, heading));
+                    }
+                }
+                "DVD navigation"
             }
             Panel::AfterPlayback => {
                 rows.push((
@@ -435,6 +485,14 @@ impl Player {
                     ))
                 }
                 if self.state.load == 2 {
+                    if self.state.dvd != 0 && !self.services.engine.dvd_commands().is_empty() {
+                        rows.push((
+                            "disc",
+                            "DVD navigation".into(),
+                            String::new(),
+                            Command::Show(Panel::Disc),
+                        ));
+                    }
                     rows.extend([
                         (
                             "subtitles",
@@ -693,6 +751,8 @@ impl Player {
                 "caption-choices"
             } else if self.panel == Panel::Audio {
                 "audio-choices"
+            } else if self.panel == Panel::Disc {
+                "dvd-choices"
             } else if chooser {
                 "video-choices"
             } else {
@@ -754,10 +814,11 @@ impl Player {
             } else {
                 (label.as_str(), None)
             };
+            let interactive = playlist || chooser || matches!(cmd, Command::Show(Panel::Disc));
             content = content.child(
                 div()
                     .id(("choice", index))
-                    .when(playlist || chooser, |row| {
+                    .when(interactive, |row| {
                         let full = match &cmd {
                             Command::Sidecar(path) => path.to_string_lossy().into_owned(),
                             _ => label.clone(),
@@ -1422,9 +1483,21 @@ impl Render for Player {
                     .inset_0()
                     .id("film")
                     .cursor_pointer()
+                    .when(self.state.dvd != 0, |film| {
+                        film.on_mouse_move(cx.listener(|p, e: &MouseMoveEvent, w, _| {
+                            p.services.engine.dvd_pointer(e.position, w, false);
+                        }))
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|p, e: &MouseDownEvent, w, cx| {
+                            if p.state.dvd != 0
+                                && p.services.engine.dvd_pointer(e.position, w, true)
+                            {
+                                p.press = None;
+                                p.click_restore = None;
+                                return;
+                            }
                             let flags = p.mouse_flags(e.modifiers);
                             if e.click_count == 2 {
                                 let double = p.services.engine.mouse(2, flags);

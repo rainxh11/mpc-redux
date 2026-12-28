@@ -25,7 +25,7 @@ typedef struct mpc_snapshot {
     int32_t playlist_font_percent, toolbar_size;
     uint32_t logo_revision;
     int32_t flybar_enabled, flybar_pinned;
-    int32_t on_top, audio_only;
+    int32_t on_top, audio_only, dvd;
 } mpc_snapshot;
 void mpc_toggle_flybar_pin(void);
 /* A null path reads the effective player logo. A path previews a file without applying it. */
@@ -42,6 +42,10 @@ void mpc_playlist(void* context, mpc_playlist_visitor visitor);
 int32_t mpc_play_item(uint32_t id);
 // Returns the previous DirectShow state, or -1 when no graph was loaded.
 int32_t mpc_toggle_playback(void);
+/* Physical client coordinates of the GPUI video surface. */
+int32_t mpc_dvd_pointer(void* ui, int32_t x, int32_t y, int32_t activate);
+/* Allowed DVD navigation actions, bit zero is ID_NAVIGATE_TITLEMENU. */
+uint32_t mpc_dvd_commands(void);
 int32_t mpc_play(void);
 int32_t mpc_pause(void);
 int32_t mpc_stop(void);

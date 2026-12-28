@@ -290,6 +290,8 @@ if (!$main.Contains('canopy_goto(m_wndSeekBar.GetPos()')) { throw 'Missing nativ
 # A native menu or remote must not unclip the old frame or open a hidden dock bar.
 $main = $main -replace '(?s)(void CMainFrame::OnFileOpenDevice\(\).*?ID_FILE_CLOSEMEDIA\);)\s*SetForegroundWindow\(\);\s*ShowWindow\(SW_SHOW\);', '$1'
 $main = $main.Replace('SendMessageW(WM_COMMAND, wc.cmd)', 'canopy_queue(wc.cmd)')
+# OnNavigateMenuItem receives command IDs. The stock Up case tests the string resource instead.
+$main = $main.Replace('case IDS_AG_DVD_MENU_UP:', 'case ID_NAVIGATE_MENU_UP:')
 # Explorer and a second invocation send WM_COPYDATA to the native frame.
 # Keep its parser, filters and local playlist rules. Let the GPUI player
 # resolve managed sources, and notify it when a native open supersedes one.

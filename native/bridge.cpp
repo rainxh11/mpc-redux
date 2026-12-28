@@ -77,6 +77,41 @@ struct CanopyBridge {
         }
     }
     static bool loaded(CMainFrame* f) { return f && f->m_eMediaLoadState == MLS_LOADED; }
+    static uint32_t dvd_commands() {
+        auto f = frame();
+        ULONG blocked = 0;
+        if (!loaded(f) || f->GetPlaybackMode() != PM_DVD || !f->m_pDVDI ||
+            FAILED(f->m_pDVDI->GetCurrentUOPS(&blocked))) return 0;
+        uint32_t allowed = 0;
+        auto include = [&](UINT id) { allowed |= 1u << (id - ID_NAVIGATE_TITLEMENU); };
+        for (UINT id = ID_NAVIGATE_TITLEMENU; id <= ID_NAVIGATE_CHAPTERMENU; ++id) {
+            if (!(blocked & (UOP_FLAG_ShowMenu_Title << (id - ID_NAVIGATE_TITLEMENU)))) include(id);
+        }
+        ULONG buttons = 0, current = 0;
+        if (!(blocked & UOP_FLAG_Select_Or_Activate_Button)
+            && SUCCEEDED(f->m_pDVDI->GetCurrentButton(&buttons, &current)) && buttons) {
+            for (UINT id = ID_NAVIGATE_MENU_LEFT; id <= ID_NAVIGATE_MENU_ACTIVATE; ++id) include(id);
+        }
+        if (f->m_iDVDDomain == DVD_DOMAIN_VideoManagerMenu || f->m_iDVDDomain == DVD_DOMAIN_VideoTitleSetMenu) {
+            if (!(blocked & UOP_FLAG_ReturnFromSubMenu)) include(ID_NAVIGATE_MENU_BACK);
+            if (!(blocked & UOP_FLAG_Resume)) include(ID_NAVIGATE_MENU_LEAVE);
+        }
+        return allowed;
+    }
+    static bool dvd_pointer(HWND ui, CPoint point, bool activate) {
+        auto f = frame();
+        if (!loaded(f) || f->GetPlaybackMode() != PM_DVD || !f->m_pDVDI || !f->m_pDVDC) return false;
+        // Match CMainFrame::OnMouseMove and OnLButtonDown. The DVD navigator
+        // handles the aspect ratio, zoom and pan within the renderer's viewport.
+        const CRect video = f->m_wndView.GetVideoRect();
+        ::MapWindowPoints(ui, f->m_wndView.GetSafeHwnd(), &point, 1);
+        if (!video.PtInRect(point)) return false;
+        point -= video.TopLeft();
+        if (activate) return SUCCEEDED(f->m_pDVDC->ActivateAtPosition(point));
+        ULONG button = 0;
+        return SUCCEEDED(f->m_pDVDI->GetButtonAtPosition(point, &button)) && button
+            && SUCCEEDED(f->m_pDVDC->SelectButton(button));
+    }
     static int copy(const CString& s, wchar_t* out, size_t cap) {
         if (!out || !cap) return 0;
         size_t n = (std::min)(static_cast<size_t>(s.GetLength()), cap - 1);
@@ -310,6 +345,7 @@ struct CanopyBridge {
         s->exit_focus = settings.fExitFullScreenAtFocusLost;
         s->on_top = settings.iOnTop;
         s->audio_only = f->m_bAudioOnly;
+        s->dvd = loaded(f) && f->GetPlaybackMode() == PM_DVD;
         s->exit_end = settings.fExitFullScreenAtTheEnd;
         s->show_bars = settings.fShowBarsWhenFullScreen;
         s->volume = f->GetVolume(); s->muted = AfxGetAppSettings().fMute;
@@ -638,6 +674,10 @@ extern "C" int mpc_subtitle_sample(uint8_t* out, size_t size) {
     return 0;
 }
 extern "C" int mpc_hold(int start, int flags) { return CanopyBridge::hold(start != 0, flags); }
+uint32_t mpc_dvd_commands(void) { return CanopyBridge::dvd_commands(); }
+int32_t mpc_dvd_pointer(void* ui, int32_t x, int32_t y, int32_t activate) {
+    return CanopyBridge::dvd_pointer(static_cast<HWND>(ui), CPoint(x, y), activate != 0);
+}
 void canopy_apply_option(const wchar_t* id) { CanopyBridge::apply(id); }
 void canopy_watch_subtitles(bool enabled) { CanopyBridge::watch_subtitles(enabled); }
 void canopy_apply_audio() { CanopyBridge::apply_audio(); }

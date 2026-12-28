@@ -82,6 +82,7 @@ enum Panel {
     Playlist,
     Captions,
     Audio,
+    Disc,
 }
 impl Panel {
     fn editing(self) -> bool {
@@ -207,6 +208,7 @@ enum Command {
     SaveSubtitle,
     SaveImage(bool),
     AfterPlayback(u32),
+    Disc(u32),
     ActiveFilters(Option<usize>),
     TrackStyles,
     Tuner,
@@ -1312,6 +1314,13 @@ impl Player {
             }
             Command::Help => command_help::open(self.services.prefs.clone(), w, cx),
             Command::AfterPlayback(id) => self.services.engine.command(id),
+            Command::Disc(id) => {
+                if self.state.dvd != 0 && self.services.engine.dvd_commands().contains(&id) {
+                    self.services.engine.command(id);
+                } else {
+                    self.show_notice("This DVD action is unavailable here.".into());
+                }
+            }
             Command::SaveImage(sheet) => {
                 if let Err(e) = thumbnails::open(sheet, self.services.prefs.clone(), w, cx) {
                     self.show_notice(e.to_string())

@@ -49,6 +49,7 @@ pub struct State {
     pub flybar_pinned: i32,
     pub on_top: i32,
     pub audio_only: i32,
+    pub dvd: i32,
 }
 #[derive(Default)]
 #[repr(C)]
@@ -77,6 +78,8 @@ unsafe extern "C" {
     fn mpc_open(path: *const u16) -> i32;
     fn mpc_reset_bindings(ids: *const i32, count: usize) -> i32;
     fn mpc_mouse(action: i32, flags: i32) -> i32;
+    fn mpc_dvd_pointer(hwnd: *mut c_void, x: i32, y: i32, activate: i32) -> i32;
+    fn mpc_dvd_commands() -> u32;
     fn mpc_hold(start: i32, flags: i32) -> i32;
     fn mpc_toggle_playback() -> i32;
     fn mpc_command(id: u32) -> i32;
@@ -330,6 +333,23 @@ impl Backend {
     }
     pub fn mouse(&self, action: i32, flags: i32) -> i32 {
         unsafe { mpc_mouse(action, flags) }
+    }
+    pub fn dvd_commands(&self) -> Vec<u32> {
+        // The native mask starts at ID_NAVIGATE_TITLEMENU and ends at MENU_LEAVE.
+        let allowed = unsafe { mpc_dvd_commands() };
+        (923..=935)
+            .filter(|id| allowed & (1 << (id - 923)) != 0)
+            .collect()
+    }
+    pub fn dvd_pointer(
+        &self,
+        at: gpui::Point<gpui::Pixels>,
+        window: &Window,
+        activate: bool,
+    ) -> bool {
+        let physical = |v| (f32::from(v) * window.scale_factor()).round() as i32;
+        // SAFETY: the event belongs to this live window on the graph's GUI thread.
+        unsafe { mpc_dvd_pointer(self.0, physical(at.x), physical(at.y), activate.into()) != 0 }
     }
     pub fn hold(&self, start: bool, flags: i32) -> bool {
         unsafe { mpc_hold(start.into(), flags) != 0 }

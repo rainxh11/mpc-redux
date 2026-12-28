@@ -20,17 +20,18 @@ CHOICES = ("English", "French", "Off", "English-again")
 SHORTCUTS = {"Next": ("S", "French"), "Hide": ("W", "Off"), "Restore": ("W", "French")}
 
 
-def author(root):
-    def tool(name, *args, **io):
-        binary = ROOT / ".cache/dvd-tools/root/usr/bin" / name
-        if binary.exists():
-            binary = subprocess.check_output(
-                ["wsl", "-d", "Ubuntu", "--exec", "wslpath", "-u", str(binary)], text=True).strip()
-        else:
-            binary = name
-        subprocess.run(["wsl", "-d", "Ubuntu", "--cd", str(root), "--exec", "env",
-                        "VIDEO_FORMAT=PAL", binary, *args], check=True, **io)
+def tool(root, name, *args, **io):
+    binary = ROOT / ".cache/dvd-tools/root/usr/bin" / name
+    if binary.exists():
+        binary = subprocess.check_output(
+            ["wsl", "-d", "Ubuntu", "--exec", "wslpath", "-u", str(binary)], text=True).strip()
+    else:
+        binary = name
+    subprocess.run(["wsl", "-d", "Ubuntu", "--cd", str(root), "--exec", "env",
+                    "VIDEO_FORMAT=PAL", binary, *args], check=True, **io)
 
+
+def author(root):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
                     "color=c=0x203040:s=720x576:r=25:d=100", "-f", "lavfi", "-i",
                     "anullsrc=r=48000:cl=stereo:d=100", "-map", "0:v", "-map", "1:a", "-map",
@@ -49,14 +50,14 @@ def author(root):
         (root / "sub.xml").write_text(f"<subpictures><stream>{cues}</stream></subpictures>")
         dest = root / f"sub{i}.mpg"
         with source.open("rb") as src, dest.open("wb") as out:
-            tool("spumux", "-s", str(i), "sub.xml", stdin=src, stdout=out)
+            tool(root, "spumux", "-s", str(i), "sub.xml", stdin=src, stdout=out)
         source = dest
     (root / "disc.xml").write_text(
         '<dvdauthor dest="disc"><vmgm/><titleset><titles><video format="pal" aspect="4:3"/>'
         '<audio format="ac3" lang="en"/><audio format="ac3" lang="fr"/>'
         '<subpicture lang="en"/><subpicture lang="fr"/>'
         '<pgc><vob file="sub1.mpg" chapters="0,50"/></pgc></titles></titleset></dvdauthor>')
-    tool("dvdauthor", "-x", "disc.xml")
+    tool(root, "dvdauthor", "-x", "disc.xml")
     return root / "disc/VIDEO_TS/VIDEO_TS.IFO"
 
 
