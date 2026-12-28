@@ -806,7 +806,11 @@ async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Ev
                         let events=events.clone();
                         download=Some(tokio::spawn(async move{
                             if let Err(e)=http::run(source,folder,connections,events.clone()).await{
-                                error(&events,e);
+                                // Signed download URLs can include access tokens.
+                                match e.downcast::<reqwest::Error>() {
+                                    Ok(e) => error(&events, e.without_url()),
+                                    Err(e) => error(&events, e),
+                                }
                             }
                         }));
                     }

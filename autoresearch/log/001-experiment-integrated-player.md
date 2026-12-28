@@ -619,6 +619,12 @@ A concurrent workspace run stalled after the movie completed with one seed previ
 
 The worker now checks lightweight live counters while files are incomplete, respecting active connections and native backoff. It requeues idle peers at most once and confirms an empty peer table twice before restarting discovery at most once. Cancellation still joins the task before another selection. Eight paired loopback runs passed during compilation. Both subtitle timing cases also passed native VobSub and styled and unstyled SRT pixel comparisons. The full run passed 169 workspace tests, 171 native-feature tests, the separate live update check and eight evaluation areas.
 
+### Recovering direct HTTP downloads
+
+Three loopback regressions failed before the change. A 503 on one range terminated the whole download, a conflicting strong ETag was accepted and saved, and a completed chunked response served every seek as a full 200 response.
+
+Range workers now retry temporary failures in their existing connection slot and publish only complete blocks. Nine HTTP tests passed, including overwriting a truncated response, exact request counts for unaffected blocks, bounded retries, hiding signed query parameters on errors, rejecting conflicting ETags and encoded data, and seeking after a chunked transfer to an extensionless URL. The existing fallback and three- and eight-connection tests passed too.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

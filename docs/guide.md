@@ -140,6 +140,8 @@ You can also request subtitles after the video finishes downloading. If the last
 
 The subtitle size includes its matching companion files. For example, selecting `movie.en.srt` also loads `movie.en.srt.style` from the same torrent folder. A VobSub index uses its matching `.sub` or, if absent, a `.rar` containing subtitle packets. Older indexes read their palette from the matching `.ifo`. The player reads packed VobSub data in memory using its built-in RAR reader. Keep these files together for local playback too.
 
+A temporarily unavailable or incomplete HTTP range gets up to two retries. If the server reports that the file changed, reopen the link to download the new version. When a server omits the file size, the player can serve byte ranges to the decoder after the download finishes.
+
 Direct HTTP files are saved under Downloads/MPC-REDUX by default. The downloader probes a single byte, validates Content-Range and opens up to eight simultaneous range requests by default. Choose 1–32 connections under Playback. An origin that sends a whole response gets one sequential transfer and an on-screen warning. Seeking beyond available data then waits for the intervening bytes. Some files need metadata near the end before playback can start. Existing files are preserved. Closing or replacing unfinished media cancels the transfer. Adaptive playlists and web pages use the native player.
 
 ## Build

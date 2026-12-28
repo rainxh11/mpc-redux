@@ -88,7 +88,7 @@ impl Cache {
             total: self
                 .total
                 .or_else(|| map.complete.then_some(map.downloaded)),
-            bytes_per_second: rate,
+            bytes_per_second: if map.complete { 0 } else { rate },
         });
         events.send(Event::VerifiedSpans { id: 0, spans });
     }
@@ -104,7 +104,13 @@ async fn playback(
     let mut response = Response::builder()
         .header(header::CONTENT_TYPE, &cache.mime)
         .header(header::CACHE_CONTROL, "no-store");
-    let (mut at, end) = if let Some(total) = cache.total {
+    // A sequential, chunked origin has no length until EOF. New decoder
+    // requests can seek as soon as the download is complete.
+    let total = cache.total.or_else(|| {
+        let map = cache.map.lock().unwrap();
+        map.complete.then_some(map.downloaded)
+    });
+    let (mut at, end) = if let Some(total) = total {
         response = response.header(header::ACCEPT_RANGES, "bytes");
         if let Some(field) = headers.get(header::RANGE) {
             let Some((a, z)) = field.to_str().ok().and_then(|r| parse_range(r, total)) else {
@@ -173,7 +179,11 @@ fn filename(url: &Url) -> String {
         .take(150)
         .collect::<String>();
     let clean = clean.trim_matches([' ', '.']);
-    let ext = clean.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let ext = Path::new(clean)
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if !matches!(
         ext.as_str(),
         "mp4"
@@ -215,7 +225,10 @@ fn filename(url: &Url) -> String {
 fn finish(file: tempfile::NamedTempFile, folder: &Path, name: &str) -> Result<PathBuf> {
     let path = Path::new(name);
     let stem = path.file_stem().unwrap().to_string_lossy();
-    let ext = path.extension().unwrap().to_string_lossy();
+    let ext = path
+        .extension()
+        .context("Missing media file extension")?
+        .to_string_lossy();
     let mut file = file;
     for i in 0..10000 {
         let dest = folder.join(if i == 0 {
@@ -232,10 +245,108 @@ fn finish(file: tempfile::NamedTempFile, folder: &Path, name: &str) -> Result<Pa
     anyhow::bail!("Too many files with this name")
 }
 
+fn check_encoding(res: &reqwest::Response) -> Result<()> {
+    ensure!(
+        res.headers()
+            .get_all(header::CONTENT_ENCODING)
+            .iter()
+            .all(|v| v.as_bytes().eq_ignore_ascii_case(b"identity")),
+        "The server sent encoded data instead of the requested media bytes"
+    );
+    Ok(())
+}
+
+type Validator = (header::HeaderName, header::HeaderValue);
+
+async fn download_piece(
+    client: Client,
+    url: Url,
+    validator: Option<Validator>,
+    cache: Arc<Cache>,
+    piece: u64,
+) -> Result<u64> {
+    let total = cache.total.unwrap();
+    let start = piece * BLOCK;
+    let end = (start + BLOCK).min(total);
+    let expected = format!("bytes {start}-{}/{total}", end - 1);
+    let path = cache.path.lock().unwrap().clone();
+    let mut file = tokio::fs::OpenOptions::new().write(true).open(path).await?;
+    // A block becomes readable only after one complete, validated response.
+    // Retry in the same worker slot and overwrite any unpublished prefix.
+    let mut delays = [Duration::from_millis(250), Duration::from_secs(1)].into_iter();
+    'attempt: loop {
+        let mut req = client
+            .get(url.clone())
+            .header(header::RANGE, format!("bytes={start}-{}", end - 1));
+        if let Some((_, value)) = &validator {
+            req = req.header(header::IF_RANGE, value.clone());
+        }
+        let mut res = match req.send().await {
+            Ok(res) => res,
+            Err(e) => {
+                if (e.is_connect() || e.is_timeout() || e.is_request())
+                    && let Some(delay) = delays.next()
+                {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(e.into());
+            }
+        };
+        if matches!(res.status().as_u16(), 408 | 500 | 502 | 503 | 504)
+            && !res.headers().contains_key(header::RETRY_AFTER)
+            && let Some(delay) = delays.next()
+        {
+            drop(res);
+            tokio::time::sleep(delay).await;
+            continue;
+        }
+        res.error_for_status_ref()?;
+        check_encoding(&res)?;
+        ensure!(
+            res.status() == StatusCode::PARTIAL_CONTENT
+                && res
+                    .headers()
+                    .get(header::CONTENT_RANGE)
+                    .is_some_and(|v| v == expected.as_str()),
+            "The server changed the file or returned an unexpected range"
+        );
+        if let Some((key, value)) = &validator {
+            ensure!(
+                res.headers().get_all(key).iter().all(|v| v == value),
+                "The file changed during download. Open the link again."
+            );
+        }
+        file.seek(std::io::SeekFrom::Start(start)).await?;
+        let mut pos = start;
+        loop {
+            let bytes = match res.chunk().await {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) if pos == end => break,
+                result => {
+                    if let Some(delay) = delays.next() {
+                        drop(res);
+                        tokio::time::sleep(delay).await;
+                        continue 'attempt;
+                    }
+                    result?;
+                    anyhow::bail!("Incomplete range response");
+                }
+            };
+            pos += bytes.len() as u64;
+            ensure!(pos <= end, "Range response exceeded requested size");
+            file.write_all(&bytes).await?;
+        }
+        file.flush().await?;
+        cache.commit(start, end);
+        return Ok(piece);
+    }
+}
+
 async fn ranges(
     client: Client,
     url: Url,
-    validator: Option<axum::http::HeaderValue>,
+    validator: Option<Validator>,
     cache: Arc<Cache>,
     connections: usize,
 ) -> Result<()> {
@@ -267,45 +378,13 @@ async fn ranges(
                 }
             };
             busy.insert(piece);
-            let (client, url, validator, cache) = (
+            jobs.spawn(download_piece(
                 client.clone(),
                 url.clone(),
                 validator.clone(),
                 cache.clone(),
-            );
-            jobs.spawn(async move {
-                let start = piece * BLOCK;
-                let end = (start + BLOCK).min(total);
-                let expected = format!("bytes {start}-{}/{total}", end - 1);
-                let mut req = client
-                    .get(url)
-                    .header(header::RANGE, format!("bytes={start}-{}", end - 1));
-                if let Some(v) = validator {
-                    req = req.header(header::IF_RANGE, v);
-                }
-                let mut res = req.send().await?.error_for_status()?;
-                ensure!(
-                    res.status() == StatusCode::PARTIAL_CONTENT
-                        && res
-                            .headers()
-                            .get(header::CONTENT_RANGE)
-                            .is_some_and(|v| v == expected.as_str()),
-                    "The server changed the file or returned an unexpected range"
-                );
-                let path = cache.path.lock().unwrap().clone();
-                let mut file = tokio::fs::OpenOptions::new().write(true).open(path).await?;
-                file.seek(std::io::SeekFrom::Start(start)).await?;
-                let mut pos = start;
-                while let Some(bytes) = res.chunk().await? {
-                    pos += bytes.len() as u64;
-                    ensure!(pos <= end, "Range response exceeded requested size");
-                    file.write_all(&bytes).await?;
-                }
-                ensure!(pos == end, "Incomplete range response");
-                file.flush().await?;
-                cache.commit(start, end);
-                Ok::<_, anyhow::Error>(piece)
-            });
+                piece,
+            ));
         }
         let Some(job) = jobs.join_next().await else {
             break;
@@ -338,7 +417,13 @@ pub(super) async fn run(
     connections: usize,
     events: Events,
 ) -> Result<()> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::ACCEPT_ENCODING,
+        header::HeaderValue::from_static("identity"),
+    );
     let client = Client::builder()
+        .default_headers(headers)
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(45))
         .user_agent(concat!("MPC-REDUX/", env!("CARGO_PKG_VERSION")))
@@ -366,6 +451,7 @@ pub(super) async fn run(
         events.send(Event::NativeUrl);
         return Ok(());
     }
+    check_encoding(&probe)?;
     let ranged = probe.status() == StatusCode::PARTIAL_CONTENT;
     let total = if ranged {
         let len = probe
@@ -436,8 +522,13 @@ pub(super) async fn run(
             .headers()
             .get(header::ETAG)
             .filter(|v| !v.as_bytes().starts_with(b"W/"))
-            .or_else(|| probe.headers().get(header::LAST_MODIFIED))
-            .cloned();
+            .map(|value| (header::ETAG, value.clone()))
+            .or_else(|| {
+                probe
+                    .headers()
+                    .get(header::LAST_MODIFIED)
+                    .map(|value| (header::LAST_MODIFIED, value.clone()))
+            });
         ensure!(
             probe.chunk().await?.is_some_and(|c| c.len() == 1) && probe.chunk().await?.is_none(),
             "Invalid range probe"
