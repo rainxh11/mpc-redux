@@ -155,6 +155,45 @@ def exercise(root, clip, external, external_sub):
             check_display(frame, ui)
             USER.PostMessageW(frame, 0x111, value, 0)
 
+        def key(code):
+            check_display(frame, ui)
+            USER.PostMessageW(ui, 0x100, code, 1)  # WM_KEYDOWN
+            USER.PostMessageW(ui, 0x101, code, 0xc0000001)  # WM_KEYUP
+            time.sleep(.2)
+
+        def keyboard_tracks(open_command, marker, track_names, prepare):
+            # Verify actual UIA order before applying offsets: track rows precede
+            # action rows in both choosers. Activation checks avoid relying on
+            # UIA keyboard-focus support or an assumed initial cursor position.
+            visible = [r["name"] for r in rows()]
+            ordered = [name for name in visible if name in track_names]
+            assert len(ordered) >= 2 and len(ordered) == len(track_names), (track_names, visible)
+            assert visible.index(ordered[0]) < visible.index(ordered[1]) < visible.index(marker), visible
+            size = dimensions(ui)
+            for sequence, target in [
+                ((0x24, 0x26, 0x28), ordered[0]),  # Home, Up wraps, Down
+                ((0x23, 0x28), ordered[0]),        # End, Down wraps
+                ((0x24, 0x28), ordered[1]),        # Home, Down
+                ((0x23, 0x28, 0x28), ordered[1]), # End, Down wraps, Down
+            ]:
+                previous = prepare(target)
+                assert previous != target
+                for code in sequence:
+                    key(code)
+                key(0x0d)  # Enter activates the current row.
+                wait_for(lambda: row(marker) is None)
+                assert dimensions(ui) == size, f"Enter changed player size: {dimensions(ui)} != {size}"
+                command(open_command)
+                shown(marker)
+                selected(target, True)
+                selected(previous, False)
+                assert dimensions(ui) == size, "Track activation entered fullscreen"
+            key(0x1b)  # Escape dismisses the chooser.
+            wait_for(lambda: row(marker) is None)
+            assert dimensions(ui) == size
+            command(open_command)
+            shown(marker)
+
         def fill_picker(title, path, *, prompt=False):
             # GPUI sets the confirmation button label, leaving the dialog
             # title localized. The native audio picker sets the title.
@@ -204,6 +243,16 @@ def exercise(root, clip, external, external_sub):
         assert len(before_selected) == 1, before_rows
         audio_names = [r["name"] for r in before_rows if "Audio Alpha" in r["name"] or "Audio Beta" in r["name"]]
         assert len(audio_names) == 2 and before_selected[0] in audio_names, before_rows
+        def prepare_audio(target):
+            active = next(name for name in audio_names if row(name)["selected"] is True)
+            if active == target:
+                command(952)
+                active = next(name for name in audio_names if name != target)
+                selected(active, True)
+            return active
+        keyboard_tracks(1000, "Audio controls", audio_names, prepare_audio)
+        before_rows = rows()
+        before_selected = [r["name"] for r in before_rows if r["selected"] is True]
         other_audio = next(name for name in audio_names if name != before_selected[0])
         command(952)  # ID_STREAM_AUDIO_NEXT, while the Audio chooser stays open.
         selected(other_audio, True)
@@ -249,6 +298,18 @@ def exercise(root, clip, external, external_sub):
         subtitle_names = [r["name"] for r in subtitle_rows
                           if "Caption Alpha" in r["name"] or "Caption Beta" in r["name"]]
         assert len(subtitle_names) == 2, subtitle_rows
+        def prepare_subtitle(target):
+            choices = ["Off", *subtitle_names]
+            active = next(name for name in choices if row(name)["selected"] is True)
+            if active == target:
+                command(956)
+                if target == "Off":
+                    return wait_for(lambda: next((name for name in subtitle_names
+                                                   if row(name)["selected"] is True), None))
+                selected("Off", True)
+                return "Off"
+            return active
+        keyboard_tracks(1001, "Subtitle controls", ["Off", *subtitle_names], prepare_subtitle)
         if row("Off")["selected"]:
             command(956)  # ID_STREAM_SUB_ONOFF
             wait_for(lambda: not row("Off")["selected"])

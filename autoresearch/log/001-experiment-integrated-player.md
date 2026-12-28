@@ -413,6 +413,12 @@ The open choosers previously kept a snapshot until the next time they opened. Ea
 
 The MSVC check compared the collector with MPC-BE’s file selection method using simulated providers. It covered embedded and external ordering, disabled internal subtitles, Haali, capture, VSFilter and splitter failures. A list of 4,000 streams used 4,000 Info calls. The x64 build, 120 workspace tests, 101 overlapping offline native tests, the live update check and all eight evaluation areas passed. The media fixture includes two embedded audio and subtitle pairs plus external WAV and SRT files. Windows reported only the primary display. The updated interactive chooser test and checks with live capture providers remain pending.
 
+### Keyboard navigation in the player menus
+
+Windows GPUI delivers posted keystrokes before native accelerator handling. The menu now consumes its navigation keys during capture. Unmodified arrow, paging, Tab, Enter and Escape keys operate on the visible menu, and Shift+Tab moves backwards. The menu records the actual rendered choices, including the fixed subtitle actions. It skips headings when moving and discards focus if the command or label at that row changes. Enter requires an explicit choice. The playlist and text editors retain their local key handling.
+
+All 106 offline native tests and the native configuration check passed. Five new tests cover key routing, wraparound, submenu transitions, fixed actions, held keys and replacement of focused rows. The audio and caption keyboard script uses an isolated player and verifies the resulting selection and window size. Only the fixture ran because the secondary display was disconnected.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

@@ -29,6 +29,8 @@ mod command_help;
 mod graph_reports;
 #[path = "library.rs"]
 mod library;
+#[path = "menu_keys.rs"]
+mod menu_keys;
 #[path = "navigation.rs"]
 mod navigation;
 #[path = "open_media.rs"]
@@ -262,7 +264,7 @@ fn torrent_track_names(entries: &[Entry], id: usize, video: Option<usize>) -> (&
     (if duplicate { &track.name } else { name }, movie)
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Command {
     Ui(Action),
     Show(Panel),
@@ -331,6 +333,7 @@ struct Player {
     link: Entity<Input>,
     jump: crate::jump::Jump,
     panel: Panel,
+    menu_keys: menu_keys::MenuKeys,
     repeat_back: Panel,
     playback_back: Panel,
     playback: PlaybackMenu,
@@ -449,6 +452,7 @@ impl Player {
             link,
             jump: Default::default(),
             panel: Panel::None,
+            menu_keys: Default::default(),
             repeat_back: Panel::More,
             playback_back: Panel::More,
             playback: PlaybackMenu::default(),
@@ -562,7 +566,7 @@ impl Player {
         self.notice = None;
         self.saved = None;
         self.reset_opening();
-        self.panel = Panel::None;
+        self.set_panel(Panel::None);
         self.error.clear();
         self.click_restore = None;
         self.source = source;
@@ -603,7 +607,7 @@ impl Player {
         } else if append {
             if self.services.engine.files(paths, true, -1) {
                 self.read_playlist();
-                self.panel = Panel::Playlist;
+                self.set_panel(Panel::Playlist);
             } else {
                 self.error = "Could not add these files to the playlist.".into();
             }
@@ -721,7 +725,7 @@ impl Player {
                     (Some(_), Some(_)) => {
                         self.session.opening = Opening::Choosing;
                         self.message.clear();
-                        self.panel = Panel::Files;
+                        self.set_panel(Panel::Files);
                     }
                     _ => {
                         self.reset_opening();
@@ -796,7 +800,7 @@ impl Player {
             "Connecting to the stream…"
         }
         .into();
-        self.panel = Panel::None;
+        self.set_panel(Panel::None);
         self.services.stream.send(Request::SelectVideo { id });
         // SelectVideo cancels the worker's previous subtitle request, including
         // one made in the chooser before the first video was selected.
@@ -820,7 +824,7 @@ impl Player {
         if self.session.opening != Opening::Idle {
             self.session.pending_subtitles.push((path, torrent_id));
             if self.session.opening == Opening::Choosing && self.panel == Panel::None {
-                self.panel = Panel::Files;
+                self.set_panel(Panel::Files);
             }
         } else if self.state.load == 2 && self.error.is_empty() {
             self.stop_subtitle_job();
@@ -1152,6 +1156,13 @@ impl Player {
         self.track_controls = self.services.engine.track_controls().unwrap_or_default();
         self.next_track_update = Some(Instant::now() + Duration::from_millis(250));
     }
+    // Source changes can replace a panel outside show(), including when a
+    // torrent finishes resolving. A previous row must never be actionable.
+    fn set_panel(&mut self, panel: Panel) {
+        self.menu_keys = self.menu_keys.transition(self.panel, panel);
+        self.panel = panel;
+    }
+
     fn show(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
         if panel != Panel::DeletePlaylistFiles {
             self.deletion = None;
@@ -1223,7 +1234,7 @@ impl Player {
         } else {
             self.disc_scan = None;
         }
-        self.panel = panel;
+        self.set_panel(panel);
         self.services.engine.sync(
             self.state.load == 2,
             panel.editing(),
@@ -1391,7 +1402,7 @@ impl Player {
             .then(|| self.session.track_target(&self.services.engine.state()))
             .flatten();
         if sub && self.session.opening == Opening::Choosing {
-            self.panel = Panel::Files;
+            self.set_panel(Panel::Files);
         }
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -2040,7 +2051,7 @@ impl Player {
                 if self.session.opening == Opening::Idle {
                     self.message = "Downloading subtitles…".into();
                 } else if self.session.opening == Opening::Choosing {
-                    self.panel = Panel::Files;
+                    self.set_panel(Panel::Files);
                 }
                 self.session.subtitle_job = Some(id);
                 self.services.stream.send(Request::DownloadSubtitle { id })

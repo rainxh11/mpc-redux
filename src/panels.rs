@@ -467,8 +467,9 @@ impl Player {
                     )),
             )
     }
-    fn panel(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
+    fn panel(&mut self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
         let mut rows: Vec<MenuRow> = vec![];
+        let menu_keys = self.panel.uses_menu_keys();
         let captions = self.panel == Panel::Captions;
         let adjusting = self.panel.adjusting_tracks();
         let framing = self.panel.framing();
@@ -543,7 +544,7 @@ impl Player {
                     "chevron-left",
                     "Player".into(),
                     String::new(),
-                    Command::Show(Panel::More),
+                    Command::Show(self.menu_keys.disc_parent()),
                 ));
                 let allowed = self.services.engine.dvd_commands();
                 for (heading, items) in [
@@ -1174,6 +1175,7 @@ impl Player {
             })
             .overflow_y_scroll()
             .when(playlist, |el| el.track_scroll(&self.playlist_scroll))
+            .when(menu_keys, |el| el.track_scroll(&self.menu_keys.scroll))
             .max_h(
                 (w.viewport_size().height - px(reserved)).max(px(if playlist { 44. } else { 68. })),
             )
@@ -1204,6 +1206,7 @@ impl Player {
             );
         }
         let hover = rgb(t.raised);
+        let mut child = 0;
         for (index, (img, label, info, cmd)) in rows.into_iter().enumerate() {
             let heading: Option<SharedString> = match cmd {
                 Command::RefreshDiscs => Some("Optical drives".into()),
@@ -1237,6 +1240,7 @@ impl Player {
                     .map(|(_, title)| (*title).into()),
             };
             if let Some(heading) = heading {
+                child += 1;
                 content = content.child(
                     div()
                         .flex_none()
@@ -1286,25 +1290,12 @@ impl Player {
             let stack_duration = playlist
                 && !info.is_empty()
                 && w.viewport_size().width < px(280. + 100. * row_scale);
-            let submenu = framing
-                || window_menu
-                || renderer_menu
-                || playlist_menu
-                || adjusting
-                || self.panel == Panel::Repeat
-                || matches!(
-                    cmd,
-                    Command::Show(
-                        Panel::Repeat
-                            | Panel::Playback
-                            | Panel::OpenDisc
-                            | Panel::Disc
-                            | Panel::VideoFrame
-                            | Panel::View
-                            | Panel::Renderer
-                    )
-                );
-            let interactive = playlist || chooser || submenu;
+            let interactive = playlist || menu_keys;
+            let focused = menu_keys
+                && self
+                    .menu_keys
+                    .row(&cmd, &label, Some(child), img == "chevron-left");
+            child += 1;
             content = content.child(
                 div()
                     .id(match &cmd {
@@ -1336,7 +1327,7 @@ impl Player {
                             })
                             .aria_selected(current)
                             .tab_index(0)
-                            .when(chooser || submenu, |row| {
+                            .when(menu_keys, |row| {
                                 row.focus_visible(|s| s.bg(rgb(t.accent).opacity(0.18)))
                             });
                         if let Command::PlayItem(id) = cmd
@@ -1366,6 +1357,13 @@ impl Player {
                     .min_h(px(40. * row_scale))
                     .py(px(8.))
                     .px(px(10.))
+                    .when(focused, |row| {
+                        row.aria_active_descendant()
+                            .border_2()
+                            .border_color(rgb(t.accent))
+                            .py(px(6.))
+                            .px(px(8.))
+                    })
                     .rounded(px(7.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
@@ -1449,6 +1447,7 @@ impl Player {
                     )
                     .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                         cx.stop_propagation();
+                        this.menu_keys.clear_focus();
                         if let Command::PlayItem(id) = cmd
                             && playlist
                             && this.playlist_click(id, e.modifiers(), w, cx)
@@ -1570,7 +1569,7 @@ impl Player {
                     true,
                 ));
         }
-        div()
+        let panel = div()
             .absolute()
             .inset_0()
             .flex()
@@ -1725,6 +1724,8 @@ impl Player {
                                 .pt(px(10.))
                                 .children(actions.into_iter().map(
                                     |(id, image, short, label, key, command)| {
+                                        let focused =
+                                            self.menu_keys.row(&command, label, None, false);
                                         let tip = if key.is_empty() {
                                             label.to_owned()
                                         } else {
@@ -1735,6 +1736,11 @@ impl Player {
                                                 .role(Role::Button)
                                                 .aria_label(label)
                                                 .tab_index(0)
+                                                .when(focused, |s| {
+                                                    s.aria_active_descendant()
+                                                        .border_2()
+                                                        .border_color(rgb(t.accent))
+                                                })
                                                 .focus_visible(|s| {
                                                     s.bg(rgb(t.accent).opacity(0.18))
                                                 })
@@ -1748,7 +1754,9 @@ impl Player {
                         )
                     }),
             )
-            .into_any_element()
+            .into_any_element();
+        self.menu_keys.finish();
+        panel
     }
     fn flybar_strip(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // Capture real motion even over occluding buttons. A one-pixel crossing
@@ -1809,6 +1817,10 @@ impl Player {
         }
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.uses_menu_keys() && e.keystroke.key == "escape" {
+            // Capture handles plain Escape. Leave modified chords to native shortcuts.
+            return;
+        }
         if self.playlist_key(e, w, cx) {
             return;
         }
@@ -1993,6 +2005,9 @@ impl Render for Player {
         }
         let mut root = div()
             .id("player")
+            .when(self.panel.uses_menu_keys(), |el| {
+                el.role(Role::Group).aria_label("Player menu")
+            })
             .when(loaded && self.panel == Panel::None, |el| {
                 el.cursor_pointer()
             })
@@ -2002,6 +2017,7 @@ impl Render for Player {
             .track_focus(&self.focus)
             .typeset(Type::Label)
             .text_color(rgb(t.text))
+            .capture_key_down(cx.listener(Self::menu_key))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|p, e: &MouseMoveEvent, w, cx| {
                 if let Some(start) = p.press
