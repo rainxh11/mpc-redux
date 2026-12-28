@@ -4,6 +4,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $original = Join-Path $root 'MPC-BE-1.9.3/src/apps/mplayerc'
 $app = Join-Path $Source 'src/apps/mplayerc'
 if ((Resolve-Path $app).Path -eq (Resolve-Path $original).Path) { throw 'Build in a copy of the upstream archive.' }
+& "$root/native/native_profile_overlay.ps1" -Source $Source -Root $root
 & "$PSScriptRoot/overlay-vobsub.ps1" -Source $Source -Root $root
 & "$PSScriptRoot/overlay-audio-origin.ps1" -Source $Source -Root $root
 function Write-OverlayFile($name, $value) {

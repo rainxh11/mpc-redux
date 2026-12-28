@@ -8,12 +8,30 @@ unsafe extern "C" {
 pub(super) fn save(path: &Path) -> Result<(), String> {
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     publish(path, |stage, registry| {
+        let format = if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+        {
+            2
+        } else {
+            registry.into()
+        };
         // SAFETY: called synchronously on the MPC-BE STA. Both buffers are
         // NUL-terminated, owned for this call, and never retained.
-        match unsafe {
-            mpc_export_settings(wide(stage).as_ptr(), wide(path).as_ptr(), registry.into())
-        } {
+        match unsafe { mpc_export_settings(wide(stage).as_ptr(), wide(path).as_ptr(), format) } {
             1 => Ok(()),
+            2 => {
+                let config = mpc_preferences::config::config_path()
+                    .ok_or("The profile location changed. Choose a new export file.")?;
+                if fs::canonicalize(path)
+                    .is_ok_and(|p| fs::canonicalize(&config).is_ok_and(|c| c == p))
+                {
+                    return Err("Choose a backup file other than the current settings file.".into());
+                }
+                fs::copy(config, stage)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
             -1 => Err("The profile location changed. Choose a new export file.".into()),
             -2 => Err("Choose a backup file other than the current settings file.".into()),
             _ => Err("Could not export the native settings.".into()),
@@ -26,9 +44,9 @@ fn publish(
     write: impl FnOnce(&Path, bool) -> Result<(), String>,
 ) -> Result<(), String> {
     let registry = match path.extension() {
-        Some(ext) if ext.eq_ignore_ascii_case("ini") => false,
+        Some(ext) if ext.eq_ignore_ascii_case("ini") || ext.eq_ignore_ascii_case("toml") => false,
         Some(ext) if ext.eq_ignore_ascii_case("reg") => true,
-        _ => return Err("Choose an INI or registry file.".into()),
+        _ => return Err("Choose a TOML, INI or registry file.".into()),
     };
     let parent = path
         .parent()

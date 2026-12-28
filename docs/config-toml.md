@@ -1,5 +1,7 @@
 # MPC-REDUX: settings storage and a TOML migration
 
+> This is the original feasibility study. The [implemented configuration](config-storage-rust.md) uses the Windows user profile.
+
 ## Conclusion
 
 An executable-directory `config.toml` is feasible, but replacing the Rust JSON files alone would leave most player settings in the MPC-BE native profile. The native player, filters, and UI all use `CProfile`; a complete conversion needs one coordinated store exposed to both C++ and Rust. This is a design assessment from source, not an implementation or a runtime verification.

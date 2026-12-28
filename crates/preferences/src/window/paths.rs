@@ -8,6 +8,13 @@ impl Snapshot {
         if self
             .options
             .iter()
+            .any(|s| s.id == "catalog.general.profile_toml")
+        {
+            return "toml";
+        }
+        if self
+            .options
+            .iter()
             .any(|s| s.id == "catalog.general.profile_registry" && s.unavailable.is_some())
         {
             "reg"
@@ -87,6 +94,12 @@ impl Settings {
         {
             self.cancel(w, cx);
             self.error = Some("The settings location changed. Choose a new export file.".into());
+            return;
+        }
+        if data.export_extension() == "toml"
+            && let Err(error) = self.store.update(cx, |store, _| store.flush())
+        {
+            self.error = Some(format!("Could not save settings before export. {error}"));
             return;
         }
         let message = format!("Settings exported to {}", path.display());

@@ -1,12 +1,19 @@
 param([string]$Root, [string]$Source)
 $original = Join-Path $Root 'MPC-BE-1.9.3/src/DSUtil'
 $target = Join-Path $Source 'src/DSUtil'
+if ((Resolve-Path $original).Path -eq (Resolve-Path $target).Path) { throw 'Build in a copy of the upstream archive.' }
+function Write-ReduxProfileFile([string]$Name, [string]$Contents) {
+    $path = Join-Path $target $Name
+    if (!(Test-Path -LiteralPath $path) -or [IO.File]::ReadAllText($path) -cne $Contents) {
+        [IO.File]::WriteAllText($path, $Contents, [Text.UTF8Encoding]::new($true))
+    }
+}
 $header = [IO.File]::ReadAllText("$original/Profile.h")
 if ([regex]::Matches($header, 'CProfile\(\);').Count -ne 1 -or !$header.Contains('void InitIni();')) { throw 'Unexpected CProfile header' }
 $header = $header.Replace('CProfile();', "CProfile();`n`t~CProfile();`n`tbool UsesRedux() const { return m_Redux != nullptr; }`n`tbool SaveRedux() { if (!m_Redux) return false; m_bIniNeedFlush = true; Flush(true); return !m_bIniNeedFlush; }")
 $header = $header.Replace('void InitIni();', "void InitIni();`n`tvoid* m_Redux = nullptr;`n`tvoid InitRedux();`n`tvoid ImportReduxRegistry(HKEY, const CStringW&);`n`tbool FlushRedux();")
-[IO.File]::WriteAllText("$target/Profile.h", $header, [Text.UTF8Encoding]::new($true))
-[IO.File]::Copy("$Root/native/native_profile.inc", "$target/native_profile.inc", $true)
+Write-ReduxProfileFile 'Profile.h' $header
+Write-ReduxProfileFile 'native_profile.inc' ([IO.File]::ReadAllText("$Root/native/native_profile.inc"))
 $body = [IO.File]::ReadAllText("$original/Profile.cpp")
 $include = @'
 #include "native_profile.inc"
@@ -43,4 +50,4 @@ $body = [regex]::Replace($body, '(void CProfile::Clear\(\)\s*\{)', '$1' + "`n`ti
 foreach ($needle in 'if (m_Redux) return false;', 'if (m_Redux) { std::lock_guard', 'ReduxDword(it2->second', '@mpc-reg-binary:') {
     if (!$body.Contains($needle)) { throw "Missing CProfile patch: $needle" }
 }
-[IO.File]::WriteAllText("$target/Profile.cpp", $body, [Text.UTF8Encoding]::new($true))
+Write-ReduxProfileFile 'Profile.cpp' $body

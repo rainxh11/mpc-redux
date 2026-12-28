@@ -51,8 +51,7 @@ fn allowed(section: &str, key: &str, value: &str) -> bool {
     {
         return false;
     }
-    let lower = value.to_lowercase();
-    if let Some(start) = lower.find("://") {
+    if let Some(start) = value.find("://") {
         let url = &value[start + 3..];
         let authority = url.split(['/', '?', '#']).next().unwrap_or("");
         if authority.contains('@') || url.contains('?') {
@@ -131,19 +130,15 @@ unsafe extern "C" fn mpc_native_profile_visit(
             return 0;
         };
         for (section, entries) in &profile.current {
-            let section = wide(section);
+            let section_wide = wide(section);
             for (key, value) in entries {
-                if !allowed(
-                    &String::from_utf16_lossy(&section[..section.len() - 1]),
-                    key,
-                    value,
-                ) {
+                if !allowed(section, key, value) {
                     continue;
                 }
                 unsafe {
                     visit(
                         context,
-                        section.as_ptr(),
+                        section_wide.as_ptr(),
                         wide(key).as_ptr(),
                         wide(value).as_ptr(),
                     );
@@ -245,6 +240,7 @@ mod tests {
             "https://user:pass@example.test/a"
         ));
         assert!(!allowed("recent", "item", "https://example.test/a?token=x"));
+        assert!(!allowed("recent", "item", "İ https://ü:pass@example.test"));
         assert!(allowed("Settings", "Volume", "80"));
     }
     #[test]

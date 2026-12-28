@@ -18,6 +18,12 @@ static bool write_registry_backup(const wchar_t* path) {
 extern "C" int mpc_export_settings(const wchar_t* path, const wchar_t* destination, int registry) {
     try {
         auto& profile = AfxGetProfile();
+        if (profile.UsesRedux()) {
+            if (registry != 2) return -1;
+            AfxGetAppSettings().SaveSettings();
+            return profile.SaveRedux() ? 2 : 0;
+        }
+        if (registry == 2) return -1;
         if ((profile.GetSettingsLocation() == SETS_REGISTRY) != !!registry) return -1;
         if (!registry) {
             std::error_code ec;
