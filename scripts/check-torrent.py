@@ -248,7 +248,7 @@ def forward_launch(frame, proc, args):
     assert send(frame, 0x4A, 0, ctypes.byref(data), 2, 5000, ctypes.byref(result)) and result.value
 
 
-def check_magnet(player, direct, forward=False):
+def check_magnet(player, direct, forward=False, paste=None):
     """Resolve a fresh info hash over BEP 9 before requesting any movie pieces."""
     with tempfile.TemporaryDirectory(prefix="redux-magnet-") as temp:
         root = Path(temp)
@@ -301,7 +301,7 @@ def check_magnet(player, direct, forward=False):
         try:
             # The start offset belongs to the selected stream. Its numeric
             # argument must never be classified as a second input video.
-            args = [magnet, "/start", "12000"] if direct else []
+            args = [magnet, "/start", "12000"] if direct and not paste else []
             proc = subprocess.Popen([exe, "/new", *([movie] if forward else args)], cwd=temp, env=env)
 
             def gpui(name):
@@ -316,6 +316,10 @@ def check_magnet(player, direct, forward=False):
                 time.sleep(.6)
                 original = dimensions(ui)
                 forward_launch(frame, proc, [*args, "/fullscreen"])
+            elif paste:
+                ui = wait_for(lambda: gpui("MPC-REDUX"), 20)
+                time.sleep(.5)
+                paste(ui, proc, magnet)
             elif not direct:
                 ui = wait_for(lambda: gpui("MPC-REDUX"), 20)
                 time.sleep(.5)
@@ -356,7 +360,7 @@ def check_magnet(player, direct, forward=False):
             ui = wait_for(lambda: gpui("Magnet video.mp4"), 20)
             check_display(ui)
             first = wait_for(lambda: position() or None)
-            if direct:
+            if direct and not paste:
                 assert 12000 <= first < 18000, first
             last = wait_for(lambda: (p if (p := position()) >= first + 750 else None))
             if forward:
@@ -411,7 +415,7 @@ def check_magnet(player, direct, forward=False):
                 server.server_close()
 
 
-def check_delayed_seek(player):
+def check_delayed_seek(player, drop=drop_files):
     with tempfile.TemporaryDirectory(prefix="redux-slow-peer-") as temp:
         root = Path(temp)
         video = root / "slow.mp4"
@@ -461,7 +465,7 @@ def check_delayed_seek(player):
             ui = wait_for(lambda: window("Zed::Window"), 30)
             check_display(ui)
             time.sleep(.5)
-            drop_files(ui, proc, [torrent])
+            drop(ui, proc, [torrent])
             try:
                 wait_for(lambda: tracker.announces, 12)
             except TimeoutError as e:
@@ -470,7 +474,7 @@ def check_delayed_seek(player):
             sub = root / "external" / "delayed caption.srt"
             sub.parent.mkdir()
             sub.write_text("1\n00:00:00,000 --> 00:02:58,000\nDropped while connecting\n", encoding="utf-8-sig")
-            drop_files(ui, proc, [sub])
+            drop(ui, proc, [sub])
             time.sleep(.4)
             assert not seed.requests, "Test subtitle arrived after the first video bytes"
             frame = wait_for(lambda: window("MPC-BE"), 60)

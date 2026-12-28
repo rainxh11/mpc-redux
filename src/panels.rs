@@ -1422,13 +1422,6 @@ impl Render for Player {
                     }
                 }
             }))
-            .on_drop(cx.listener(|p, paths: &ExternalPaths, w, cx| {
-                if !paths.0.is_empty() {
-                    p.show(Panel::None, w, cx);
-                    p.open_paths(&paths.0, false);
-                    cx.notify()
-                }
-            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|p, _, _, _| {
@@ -1704,6 +1697,17 @@ impl Render for Player {
         if self.panel != Panel::None {
             root = root.child(self.panel(&t, w, cx))
         }
-        root
+        // GPUI only delivers drops to hovered hitboxes. The connecting screen,
+        // file chooser and transport intentionally occlude the film beneath.
+        // Paint a drop-only hitbox last so clicks still reach those controls.
+        root.child(div().absolute().inset_0().on_drop(cx.listener(
+            |p, paths: &ExternalPaths, w, cx| {
+                if !paths.0.is_empty() {
+                    p.show(Panel::None, w, cx);
+                    p.open_paths(&paths.0, false);
+                    cx.notify()
+                }
+            },
+        )))
     }
 }

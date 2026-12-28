@@ -285,9 +285,15 @@ On the rebuilt default player, 96 presses across the video, play button and full
 
 The DVD track regression check matched all seven fullscreen reference frames and verified both audio selections. Formatting, native compilation, 113 workspace tests, 39 overlapping native-feature tests and all eight evaluation areas passed.
 
+### Windows clipboard and shell drops
+
+The legacy WM_DROPFILES check passed, but two attempts through GPUI’s registered OLE target lost the subtitle dropped over the connecting screen. The overlay blocked hit testing on the player root. A transparent drop target now sits over the overlays, without handling clicks. With a delayed loopback peer, the player opened a Unicode torrent filename, accepted a subtitle before the first piece arrived and sought from 581 to 100,000 ms while the file was incomplete. Playback advanced to 100,503 ms. Hiding and restoring the subtitle changed and restored the same paused frame.
+
+The test-only native overlay sends Ctrl+V to the player thread and exposes an isolated noninteractive clipboard only while the player consumes the paste command. GPUI and the playback graph run on the secondary display. Both pasted HTTP files matched their source bytes with 11 requests for range support and one for sequential download. A direct-peer magnet started automatically and the two-video magnet requested no movie blocks before selection. Both played the selected video. The test uses a shell IDataObject and calls the registered OLE target in the test player. It does not move the desktop pointer or drive Explorer itself.
+
 ## Remaining checks
 
-Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, end-to-end Ctrl+V playback, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
+Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
 
 ## Reproduction
 
