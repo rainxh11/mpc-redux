@@ -92,6 +92,7 @@ enum Panel {
     Audio,
     AudioControls,
     SubtitleControls,
+    OpenDisc,
     Disc,
 }
 impl Panel {
@@ -251,6 +252,10 @@ enum Command {
     Help,
     OpenMedia,
     OpenFolder,
+    DiscFolder,
+    DiscImage,
+    Optical(u16),
+    RefreshDiscs,
     Navigation,
     PlaylistTabs(u32),
     SaveCopy,
@@ -285,6 +290,9 @@ struct Player {
     framing: VideoFraming,
     frame_back: Panel,
     view_back: Panel,
+    disc_back: Panel,
+    disc_sources: open_media::DiscSources,
+    disc_scan: Option<Task<()>>,
     state: State,
     logo: Option<std::sync::Arc<RenderImage>>,
     source: String,
@@ -304,7 +312,7 @@ struct Player {
     tracks: Vec<prefs::Track>,
     track_controls: TrackControls,
     next_track_update: Option<Instant>,
-    picking_audio: bool,
+    picking_media: bool,
     message: String,
     error: String,
     last_input: Instant,
@@ -360,6 +368,9 @@ impl Player {
             framing: VideoFraming::default(),
             frame_back: Panel::More,
             view_back: Panel::More,
+            disc_back: Panel::More,
+            disc_sources: Default::default(),
+            disc_scan: None,
             state: State::default(),
             logo: None,
             source: String::new(),
@@ -379,7 +390,7 @@ impl Player {
             tracks: vec![],
             track_controls: TrackControls::default(),
             next_track_update: None,
-            picking_audio: false,
+            picking_media: false,
             message: String::new(),
             error: String::new(),
             last_input: Instant::now(),
@@ -1052,6 +1063,15 @@ impl Player {
         if panel.adjusting_tracks() || panel == Panel::Audio {
             self.read_track_controls();
         }
+        if panel == Panel::OpenDisc {
+            if matches!(self.panel, Panel::More | Panel::Short) {
+                self.disc_back = self.panel;
+            }
+            self.disc_sources = open_media::DiscSources::current();
+            self.scan_discs(cx);
+        } else {
+            self.disc_scan = None;
+        }
         self.panel = panel;
         self.services
             .engine
@@ -1088,11 +1108,77 @@ impl Player {
             };
         }
     }
+    fn scan_discs(&mut self, cx: &mut Context<Self>) {
+        if !self.disc_sources.optical || self.disc_sources.scanning {
+            return;
+        }
+        self.disc_sources.scanning = true;
+        let scan = cx
+            .background_executor()
+            .spawn(async { open_media::DiscSources::scan() });
+        self.disc_scan = Some(cx.spawn(async move |weak, cx| {
+            let result = scan.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.panel != Panel::OpenDisc {
+                    return;
+                }
+                this.disc_sources.scanning = false;
+                match result {
+                    Ok(drives) => this.disc_sources.drives = drives,
+                    Err(message) => {
+                        this.disc_sources.drives.clear();
+                        this.show_notice(message.into());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn pick_disc(&mut self, image: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.picking_media {
+            return;
+        }
+        let generation = self.session.generation;
+        let dialog = match open_media::pick_disc(w, image) {
+            Ok(dialog) => dialog,
+            Err(message) => {
+                self.show_notice(message.into());
+                return;
+            }
+        };
+        self.picking_media = true;
+        cx.spawn(async move |weak, cx| {
+            while !dialog.is_finished() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+            let result = dialog.join();
+            let _ = weak.update(cx, |this, cx| {
+                this.picking_media = false;
+                if this.session.generation != generation {
+                    return;
+                }
+                let opened = match result {
+                    Ok((0, _)) => return,
+                    Ok((1, files)) if files.len() == 1 => open_media::open_disc(&files[0], image),
+                    _ => Err("Could not read the disc selection."),
+                };
+                if let Err(message) = opened {
+                    this.show_notice(message.into());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn pick_audio(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(playlist_id) = self.session.track_target(&self.services.engine.state()) else {
             return;
         };
-        if self.picking_audio
+        if self.picking_media
             || !self
                 .services
                 .engine
@@ -1110,7 +1196,7 @@ impl Player {
                 return;
             }
         };
-        self.picking_audio = true;
+        self.picking_media = true;
         cx.spawn_in(w, async move |weak, cx| {
             while !dialog.is_finished() {
                 cx.background_executor()
@@ -1120,7 +1206,7 @@ impl Player {
             let result = dialog.join();
             let _ = cx.update(|w, cx| {
                 weak.update(cx, |this, cx| {
-                    this.picking_audio = false;
+                    this.picking_media = false;
                     let current = this.services.engine.state();
                     if this.session.generation != generation
                         || this.session.track_target(&current) != Some(playlist_id)
@@ -1332,6 +1418,8 @@ impl Player {
             }
             969 => Command::File(false),
             800 => Command::OpenMedia,
+            801 => Command::DiscFolder,
+            1090 => Command::DiscImage,
             1016 => Command::OpenFolder,
             1009 => Command::Navigation,
             0x10009..=0x1000d => Command::PlaylistTabs(id as u32),
@@ -1407,7 +1495,11 @@ impl Player {
         if self.panel != Panel::None
             && !matches!(
                 cmd,
-                Command::Show(_) | Command::Jump | Command::Frame(861..=876) | Command::Adjust(_)
+                Command::Show(_)
+                    | Command::Jump
+                    | Command::Frame(861..=876)
+                    | Command::Adjust(_)
+                    | Command::RefreshDiscs
             )
         {
             self.show(Panel::None, w, cx)
@@ -1626,6 +1718,20 @@ impl Player {
             Command::SaveSubtitle => {
                 if let Err(e) = save_subtitle::open(self.services.prefs.clone(), w, cx) {
                     self.show_notice(e.to_string())
+                }
+            }
+            Command::RefreshDiscs => self.scan_discs(cx),
+            Command::DiscFolder => self.pick_disc(false, w, cx),
+            Command::DiscImage => self.pick_disc(true, w, cx),
+            Command::Optical(letter) => {
+                if self
+                    .disc_sources
+                    .drives
+                    .iter()
+                    .any(|(drive, _)| *drive == letter)
+                    && let Err(message) = open_media::open_drive(letter)
+                {
+                    self.show_notice(message.into());
                 }
             }
             Command::OpenFolder => {

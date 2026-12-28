@@ -2,6 +2,8 @@ use super::*;
 use mpc_typography::{Type, Typeset};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
 
+#[path = "disc_menu.rs"]
+mod disc_menu;
 #[path = "track_menu.rs"]
 mod track_menu;
 #[path = "view_menu.rs"]
@@ -470,7 +472,7 @@ impl Player {
         let chooser = captions
             || matches!(
                 self.panel,
-                Panel::Audio | Panel::Files | Panel::Disc | Panel::Playback
+                Panel::Audio | Panel::Files | Panel::OpenDisc | Panel::Disc | Panel::Playback
             );
         let archive = media::is_archive(&self.source);
         let mut headings = Vec::new();
@@ -522,6 +524,10 @@ impl Player {
                     ));
                 }
                 "Save media"
+            }
+            Panel::OpenDisc => {
+                rows = disc_menu::rows(&self.disc_sources, self.disc_back, keys);
+                "Open disc"
             }
             Panel::Disc => {
                 rows.push((
@@ -780,6 +786,12 @@ impl Player {
                         ));
                     }
                 }
+                rows.push((
+                    "disc",
+                    "Open disc".into(),
+                    String::new(),
+                    Command::Show(Panel::OpenDisc),
+                ));
                 rows.extend(playback_entry(&self.state));
                 rows.extend(repeat_entry(&self.state));
                 rows.extend(frame_entry(&self.state));
@@ -1073,6 +1085,8 @@ impl Player {
                 "caption-choices"
             } else if self.panel == Panel::Audio {
                 "audio-choices"
+            } else if self.panel == Panel::OpenDisc {
+                "open-disc-choices"
             } else if self.panel == Panel::Disc {
                 "dvd-choices"
             } else if self.panel == Panel::Playback {
@@ -1121,6 +1135,7 @@ impl Player {
         let hover = rgb(t.raised);
         for (index, (img, label, info, cmd)) in rows.into_iter().enumerate() {
             let heading: Option<SharedString> = match cmd {
+                Command::RefreshDiscs => Some("Optical drives".into()),
                 Command::Frame(835) => Some("Frame size".into()),
                 Command::Frame(844) => Some("Display".into()),
                 Command::Frame(862) => Some("Size".into()),
@@ -1144,7 +1159,10 @@ impl Player {
                         .text_color(rgb(t.muted))
                         .id(("choice-heading", index))
                         .when(
-                            self.panel == Panel::Playback || framing || window_menu || adjusting,
+                            matches!(self.panel, Panel::Playback | Panel::OpenDisc)
+                                || framing
+                                || window_menu
+                                || adjusting,
                             |label| label.role(Role::Label).aria_label(heading.clone()),
                         )
                         .child(heading),
@@ -1182,6 +1200,7 @@ impl Player {
                     Command::Show(
                         Panel::Repeat
                             | Panel::Playback
+                            | Panel::OpenDisc
                             | Panel::Disc
                             | Panel::VideoFrame
                             | Panel::View
@@ -1190,7 +1209,10 @@ impl Player {
             let interactive = playlist || chooser || submenu;
             content = content.child(
                 div()
-                    .id(("choice", index))
+                    .id(match &cmd {
+                        Command::Optical(letter) => ("optical-drive", usize::from(*letter)),
+                        _ => ("choice", index),
+                    })
                     .when(interactive, |row| {
                         let full = match &cmd {
                             Command::Sidecar(path) => path.to_string_lossy().into_owned(),
@@ -1310,6 +1332,23 @@ impl Player {
                         cx.stop_propagation();
                         this.dispatch(cmd.clone(), w, cx)
                     })),
+            );
+        }
+        if self.panel == Panel::OpenDisc
+            && let Some(status) = disc_menu::status(&self.disc_sources)
+        {
+            content = content.child(
+                div()
+                    .id("optical-status")
+                    .role(Role::Label)
+                    .aria_label(status)
+                    .flex_none()
+                    .min_h(px(40.))
+                    .py(px(8.))
+                    .px(px(10.))
+                    .typeset(Type::Help)
+                    .text_color(rgb(t.muted))
+                    .child(status),
             );
         }
         if self.panel.editing() {

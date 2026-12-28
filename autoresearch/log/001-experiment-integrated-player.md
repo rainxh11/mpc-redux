@@ -371,6 +371,12 @@ The original subtitle menu exposed controls that the GPUI chooser lacked. The ne
 
 The x64 build, 120 workspace tests, 69 overlapping native-feature tests and eight evaluation areas passed. All 28 track command IDs were compared with resource.h. The test fixture passed FFprobe checks for video, embedded captions and embedded and external stereo audio. The UI Automation helper reads checkbox toggle state and radio selection separately. With only one monitor connected, the interactive picker, delays, renderer output and persisted settings in scripts/check-track-controls.py still require secondary-display verification. The fixture-only check does not exercise those operations.
 
+### Open disc and drive selection
+
+Both GPUI player menus expose the DVD and Blu-ray folder picker, the active image driver's formats and a refreshable list of playable discs. Drive detection runs in the background. Selection rechecks the drive letter and the player discards stale picker results if the media changes. The generated native frame now delegates DVD and image actions to the GPUI host. Its indexed drive handler no longer shows the native frame.
+
+The x64 link, 120 workspace tests, 73 overlapping native-feature tests and all eight evaluation areas passed. The generated handlers matched the original resource IDs 801 and 1090. The fixture produced VIDEO_TS.IFO and the headless assertions in scripts/check-disc-picker.py passed. Windows detected only the primary monitor. Dialog ownership, cancellation, folder playback and live track selection still need the secondary display. The fixture does not test a physical drive or mount an image.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

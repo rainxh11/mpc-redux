@@ -2,6 +2,7 @@
 // downloads, archives and torrents before handing us the actual media URL.
 #include "stdafx.h"
 #include "MainFrm.h"
+#include "Misc.h"
 #include "mplayerc.h"
 #include "bridge.h"
 #include "DSUtil/FileHandle.h"
@@ -89,12 +90,52 @@ extern "C" int mpc_open_supports_tracks(LPCWSTR path) {
 }
 
 struct CanopyOpenMedia {
-    static int folder(LPCWSTR source, bool recursive) {
+    static CMainFrame* available() {
         auto* frame = DYNAMIC_DOWNCAST(CMainFrame, AfxGetMainWnd());
         if (!frame || !IsWindow(frame->m_wndPlaylistBar.GetSafeHwnd()) ||
             frame->m_eMediaLoadState == MLS_LOADING || frame->m_eMediaLoadState == MLS_CLOSING) {
-            return -1;
+            return nullptr;
         }
+        return frame;
+    }
+
+    static LPCWSTR image_types() {
+        auto* frame = available();
+        return frame && frame->m_DiskImage.DriveAvailable() ? frame->m_DiskImage.GetExts() : nullptr;
+    }
+
+    static int disc(LPCWSTR source, bool image, WCHAR drive) {
+        auto* frame = available();
+        if (!frame) return -1;
+        if (drive) {
+            if (drive < L'C' || drive > L'Z' || AfxGetAppSettings().bHideCDROMsSubMenu) return -4;
+            // Recheck the selected letter, not its ordinal among all drives.
+            // Removing a different disc must not change the requested source.
+            std::list<CString> files;
+            GetCDROMType(drive, files);
+            if (files.empty()) return -4;
+            frame->SendMessageW(WM_COMMAND, ID_FILE_CLOSEMEDIA);
+            frame->m_wndPlaylistBar.Open(files, true);
+        } else {
+            if (!source || !*source) return -2;
+            CString path(source);
+            if (image) {
+                if (!frame->m_DiskImage.DriveAvailable() || !frame->m_DiskImage.CheckExtension(path)
+                    || !PathFileExistsW(path) || PathIsDirectoryW(path)) return -3;
+            } else {
+                if (!frame->CheckDVD(path) && !frame->CheckBD(path)) return -2;
+                AfxGetAppSettings().strDVDPath = GetFolderPath(path);
+            }
+            frame->m_wndPlaylistBar.Open(path);
+        }
+        if (!frame->OpenCurPlaylistItem()) return 0;
+        canopy_queue(0x10003);
+        return 1;
+    }
+
+    static int folder(LPCWSTR source, bool recursive) {
+        auto* frame = available();
+        if (!frame) return -1;
         if (!source || !*source || !::PathIsDirectoryW(source)) return -2;
         const CString path = GetAddSlash(source);
         std::list<CString> folders{path};
@@ -148,6 +189,49 @@ extern "C" int mpc_open_folder(LPCWSTR source, int recursive) {
 
 using TextVisitor = void (*)(void*, LPCWSTR, size_t);
 
+extern "C" int mpc_disc_options(void* folder, void* masks, TextVisitor visit) {
+    const auto& settings = AfxGetAppSettings();
+    visit(folder, settings.strDVDPath, settings.strDVDPath.GetLength());
+    if (auto types = CanopyOpenMedia::image_types()) visit(masks, types, wcslen(types));
+    return !settings.bHideCDROMsSubMenu;
+}
+
+// Worker thread. Only Win32 drive metadata and MPC's stateless format checks
+// run here. The active graph, settings and playlist stay on the player STA.
+extern "C" int mpc_optical_drives(void* context, void (*visit)(void*, WCHAR, LPCWSTR, size_t)) {
+    try {
+        const DWORD letters = GetLogicalDrives();
+        if (!letters) return 0;
+        for (WCHAR drive = L'C'; drive <= L'Z'; ++drive) {
+            if (!(letters & (1u << (drive - L'A')))) continue;
+            std::list<CString> files;
+            LPCWSTR type;
+            switch (GetCDROMType(drive, files)) {
+                case CDROM_Audio: type = L"Audio CD"; break;
+                case CDROM_VideoCD: type = L"(S)VCD"; break;
+                case CDROM_DVDVideo: type = L"DVD-Video"; break;
+                case CDROM_BDVideo: type = L"Blu-ray Disc"; break;
+                case CDROM_DVDAudio: type = L"DVD-Audio"; break;
+                default: continue;
+            }
+            CString label = GetDriveLabel(drive);
+            if (!label.IsEmpty()) label += L" - ";
+            label.AppendFormat(L"%s (%c:)", type, drive);
+            visit(context, drive, label, label.GetLength());
+        }
+        return 1;
+    } catch (CException* e) { e->Delete(); }
+    catch (...) {}
+    return 0;
+}
+
+extern "C" int mpc_open_disc(LPCWSTR source, int image, WCHAR drive) {
+    try { return CanopyOpenMedia::disc(source, image != 0, drive); }
+    catch (CException* e) { e->Delete(); }
+    catch (...) {}
+    return 0;
+}
+
 extern "C" void mpc_last_folder(void* context, TextVisitor visit) {
     const auto& path = AfxGetAppSettings().strLastOpenDir;
     visit(context, path, path.GetLength());
@@ -167,7 +251,7 @@ extern "C" int mpc_picker_options(int field, void* context, TextVisitor visit) {
 
 // Run the shell dialog in its own STA with copies of the folder and filters.
 // No player or GPUI state is touched from this worker.
-extern "C" int mpc_pick_paths(HWND owner, LPCWSTR title, LPCWSTR initial, int history,
+extern "C" int mpc_pick_paths(HWND owner, LPCWSTR title, LPCWSTR initial, int history, int multiple,
         const COMDLG_FILTERSPEC* types, UINT count, void* context, TextVisitor visit) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return -1;
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
@@ -178,7 +262,8 @@ extern "C" int mpc_pick_paths(HWND owner, LPCWSTR title, LPCWSTR initial, int hi
     options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
     if (!history) options |= FOS_DONTADDTORECENT;
     if (count) {
-        options |= FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST;
+        options |= FOS_FILEMUSTEXIST;
+        if (multiple) options |= FOS_ALLOWMULTISELECT;
         if (FAILED(dialog->SetFileTypes(count, types)) || FAILED(dialog->SetFileTypeIndex(1))) return -1;
     } else {
         options |= FOS_PICKFOLDERS;

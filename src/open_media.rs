@@ -44,11 +44,18 @@ unsafe extern "C" {
     ) -> i32;
     fn mpc_last_folder(context: *mut c_void, visit: TextVisitor);
     fn mpc_picker_options(field: i32, context: *mut c_void, visit: TextVisitor) -> i32;
+    fn mpc_disc_options(folder: *mut c_void, masks: *mut c_void, visit: TextVisitor) -> i32;
+    fn mpc_optical_drives(
+        context: *mut c_void,
+        visit: extern "C" fn(*mut c_void, u16, *const u16, usize),
+    ) -> i32;
+    fn mpc_open_disc(source: *const u16, image: i32, drive: u16) -> i32;
     fn mpc_pick_paths(
         owner: isize,
         title: *const u16,
         initial: *const u16,
         history: i32,
+        multiple: i32,
         types: *const FileType,
         count: u32,
         context: *mut c_void,
@@ -457,23 +464,114 @@ fn file_types(field: usize, native: &str) -> Vec<(String, String)> {
     types
 }
 
-pub(super) fn pick_audio(
-    source: &str,
-    w: &Window,
-) -> Result<std::thread::JoinHandle<(i32, Vec<PathBuf>)>, &'static str> {
+#[derive(Default)]
+pub(super) struct DiscSources {
+    pub images: bool,
+    pub optical: bool,
+    pub scanning: bool,
+    pub drives: Vec<(u16, String)>,
+}
+
+fn disc_options() -> (String, String, bool) {
+    let (mut folder, mut masks) = (String::new(), String::new());
+    // SAFETY: The native owner thread copies settings into the two local strings.
+    let optical = unsafe {
+        mpc_disc_options(
+            std::ptr::from_mut(&mut folder).cast(),
+            std::ptr::from_mut(&mut masks).cast(),
+            copy_text,
+        )
+    };
+    (folder, masks, optical != 0)
+}
+
+impl DiscSources {
+    pub fn current() -> Self {
+        let (_, masks, optical) = disc_options();
+        Self {
+            images: !masks.is_empty(),
+            optical,
+            ..Self::default()
+        }
+    }
+
+    pub fn scan() -> Result<Vec<(u16, String)>, &'static str> {
+        extern "C" fn drive(ctx: *mut c_void, letter: u16, name: *const u16, len: usize) {
+            // SAFETY: The worker supplies a temporary UTF-16 string and calls us synchronously.
+            let drives = unsafe { &mut *ctx.cast::<Vec<(u16, String)>>() };
+            let name = unsafe { std::slice::from_raw_parts(name, len) };
+            drives.push((letter, String::from_utf16_lossy(name)));
+        }
+        let mut drives = Vec::new();
+        // SAFETY: The worker reads drive metadata only. No MFC frame or COM graph is used.
+        let ok = unsafe { mpc_optical_drives(std::ptr::from_mut(&mut drives).cast(), drive) };
+        (ok != 0)
+            .then_some(drives)
+            .ok_or("Could not scan optical drives.")
+    }
+}
+
+fn disc_result(result: i32) -> Result<(), &'static str> {
+    match result {
+        1 => Ok(()),
+        -1 => Err("Wait until the player finishes opening or closing media."),
+        -2 => Err("Choose a DVD or Blu-ray folder containing VIDEO_TS.IFO or index.bdmv."),
+        -3 => Err("Select an image supported by the active disc image driver."),
+        -4 => Err("The selected drive no longer contains a playable disc."),
+        _ => Err("Could not open the disc."),
+    }
+}
+
+pub(super) fn open_drive(letter: u16) -> Result<(), &'static str> {
+    if !(u16::from(b'C')..=u16::from(b'Z')).contains(&letter) {
+        return disc_result(-4);
+    }
+    disc_result(unsafe { mpc_open_disc(std::ptr::null(), 0, letter) })
+}
+
+pub(super) fn open_disc(source: &Path, image: bool) -> Result<(), &'static str> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<_> = source.as_os_str().encode_wide().chain([0]).collect();
+    disc_result(unsafe { mpc_open_disc(path.as_ptr(), image.into(), 0) })
+}
+
+type Picker = Result<std::thread::JoinHandle<(i32, Vec<PathBuf>)>, &'static str>;
+
+fn image_filter(masks: &str) -> Result<Vec<(String, String)>, &'static str> {
+    if masks.is_empty() {
+        return Err("No supported disc image driver is available.");
+    }
+    Ok(vec![(format!("Disc images ({masks})"), masks.to_owned())])
+}
+
+pub(super) fn pick_disc(w: &Window, image: bool) -> Picker {
+    let (folder, masks, _) = disc_options();
+    if image {
+        start_picker(
+            w,
+            "Choose a disc image",
+            String::new(),
+            image_filter(&masks)?,
+            0,
+            false,
+        )
+    } else {
+        start_picker(
+            w,
+            "Choose a DVD or Blu-ray folder",
+            folder,
+            Vec::new(),
+            0,
+            false,
+        )
+    }
+}
+
+pub(super) fn pick_audio(source: &str, w: &Window) -> Picker {
     pick_paths(w, Some(AUDIO), file_directory(source).unwrap_or_default())
 }
 
-fn pick_paths(
-    w: &Window,
-    field: Option<usize>,
-    initial: String,
-) -> Result<std::thread::JoinHandle<(i32, Vec<PathBuf>)>, &'static str> {
-    let Ok(RawWindowHandle::Win32(hwnd)) = HasWindowHandle::window_handle(w).map(|h| h.as_raw())
-    else {
-        return Err("Could not open the picker.");
-    };
-    let owner = hwnd.hwnd.get();
+fn pick_paths(w: &Window, field: Option<usize>, initial: String) -> Picker {
     let mut filter = String::new();
     // Read MPC settings on the player thread before launching the shell STA.
     let history = unsafe {
@@ -487,6 +585,22 @@ fn pick_paths(
         Some(i) => (PROMPTS[i], file_types(i, &filter)),
         None => ("Choose a folder", Vec::new()),
     };
+    start_picker(w, title, initial, types, history, field.is_some())
+}
+
+fn start_picker(
+    w: &Window,
+    title: &'static str,
+    initial: String,
+    types: Vec<(String, String)>,
+    history: i32,
+    multiple: bool,
+) -> Picker {
+    let Ok(RawWindowHandle::Win32(hwnd)) = HasWindowHandle::window_handle(w).map(|h| h.as_raw())
+    else {
+        return Err("Could not open the picker.");
+    };
+    let owner = hwnd.hwnd.get();
     std::thread::Builder::new()
         .spawn(move || {
             extern "C" fn collect(ctx: *mut c_void, path: *const u16, len: usize) {
@@ -511,6 +625,7 @@ fn pick_paths(
                     wide(title).as_ptr(),
                     wide(&initial).as_ptr(),
                     history,
+                    multiple.into(),
                     specs.as_ptr(),
                     specs.len() as u32,
                     std::ptr::from_mut(&mut files).cast(),
@@ -1186,6 +1301,24 @@ impl Render for OpenMedia {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn disc_image_filter_is_limited_to_the_active_driver() {
+        assert!(image_filter("").is_err());
+        let masks = "*.iso;*.ccd";
+        assert_eq!(
+            image_filter(masks).unwrap(),
+            [("Disc images (*.iso;*.ccd)".into(), masks.into())]
+        );
+    }
+
+    #[test]
+    fn stale_disc_and_bad_folder_have_distinct_errors() {
+        assert!(disc_result(1).is_ok());
+        assert!(disc_result(-4).unwrap_err().contains("drive"));
+        assert!(disc_result(-2).unwrap_err().contains("VIDEO_TS.IFO"));
+        assert!(disc_result(0).is_err());
+    }
 
     #[test]
     fn browse_uses_the_first_local_path_and_skips_links() {

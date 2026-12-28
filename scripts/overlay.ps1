@@ -337,6 +337,8 @@ $routes = @{
     OnBossKey = 'ID_BOSS'
     OnViewNavigation = 'ID_VIEW_NAVIGATION'
     OnFileOpenDirectory = 'ID_FILE_OPENDIRECTORY'
+    OnFileOpenDVD = 'ID_FILE_OPENDVD'
+    OnFileOpenIso = 'ID_FILE_OPENISO'
     OnFileSaveImage = 'ID_FILE_SAVE_IMAGE'
     OnFileSaveThumbnails = 'ID_FILE_SAVE_THUMBNAILS'
     OnMenuAfterPlayback = 'ID_MENU_AFTERPLAYBACK'
@@ -368,6 +370,9 @@ foreach ($route in $routes.GetEnumerator()) {
     if ($main -notmatch $pattern) { throw "Missing command handler $signature" }
     $main = $main -replace $pattern, "$signature { extern BOOL canopy_queue(UINT); canopy_queue($($route.Value)); }"
 }
+# Preserve indexed disc commands for remote clients without exposing the native owner.
+$main = $main -replace '(?s)(void CMainFrame::OnFileOpenCD\(UINT nID\).*?ID_FILE_CLOSEMEDIA\);)\s*SetForegroundWindow\(\);\s*ShowWindow\(SW_SHOW\);', '$1'
+$main = $main -replace '(?s)(void CMainFrame::OnFileOpenCD\(UINT nID\).*?m_wndPlaylistBar.Open\(sl, true\);)\s*OpenCurPlaylistItem\(\);', '$1 if (OpenCurPlaylistItem()) canopy_queue(0x10003);'
 # The native filter menu contains both filters and individual pins.
 # Resolve a pin to its owning filter before translating to a snapshot index.
 $main = $main -replace '(?s)void CMainFrame::OnPlayFilters\(UINT nID\)\s*\{.*?\r?\n\}', @'
