@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 import json
 import re
+import subprocess
 import tomllib
 
 TARGET = Path(__file__).resolve().parents[1] / "target"
@@ -66,6 +67,11 @@ def package():
         (staging / "SHA256SUMS.txt").write_text(checksums, encoding="ascii", newline="\n")
         (staging / "release.md").write_text(
             f"{description}\n\n## SHA-256\n\n```text\n{checksums}```\n", encoding="utf-8", newline="\n")
+        subprocess.run([
+            "pwsh", "-NoProfile", "-File", str(TARGET.parent / "scripts/check-release.ps1"),
+            "-ReleaseDir", str(staging), "-Version", version,
+            "-Manifest", str(TARGET / "setup/release-manifest.json"),
+        ], check=True)
         output.mkdir(exist_ok=True)
         for file in staging.iterdir():
             file.replace(output / file.name)
