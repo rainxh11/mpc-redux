@@ -114,7 +114,11 @@ def buttons(hwnd):
                 name = $row.Name
                 x = ($r.X+$r.Width/2-$bounds.X)/$bounds.Width
                 y = ($r.Y+$r.Height/2-$bounds.Y)/$bounds.Height
-                selected = $item.GetCurrentPropertyValue([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty)
+                selected = if ($row.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox) {
+                    $item.GetCurrentPropertyValue([System.Windows.Automation.TogglePattern]::ToggleStateProperty) -eq [System.Windows.Automation.ToggleState]::On
+                } else {
+                    $item.GetCurrentPropertyValue([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty)
+                }
             }
         }
     }

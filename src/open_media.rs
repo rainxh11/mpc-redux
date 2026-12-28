@@ -457,6 +457,71 @@ fn file_types(field: usize, native: &str) -> Vec<(String, String)> {
     types
 }
 
+pub(super) fn pick_audio(
+    source: &str,
+    w: &Window,
+) -> Result<std::thread::JoinHandle<(i32, Vec<PathBuf>)>, &'static str> {
+    pick_paths(w, Some(AUDIO), file_directory(source).unwrap_or_default())
+}
+
+fn pick_paths(
+    w: &Window,
+    field: Option<usize>,
+    initial: String,
+) -> Result<std::thread::JoinHandle<(i32, Vec<PathBuf>)>, &'static str> {
+    let Ok(RawWindowHandle::Win32(hwnd)) = HasWindowHandle::window_handle(w).map(|h| h.as_raw())
+    else {
+        return Err("Could not open the picker.");
+    };
+    let owner = hwnd.hwnd.get();
+    let mut filter = String::new();
+    // Read MPC settings on the player thread before launching the shell STA.
+    let history = unsafe {
+        mpc_picker_options(
+            field.map_or(-1, |i| i as i32),
+            std::ptr::from_mut(&mut filter).cast(),
+            copy_text,
+        )
+    };
+    let (title, types) = match field {
+        Some(i) => (PROMPTS[i], file_types(i, &filter)),
+        None => ("Choose a folder", Vec::new()),
+    };
+    std::thread::Builder::new()
+        .spawn(move || {
+            extern "C" fn collect(ctx: *mut c_void, path: *const u16, len: usize) {
+                // SAFETY: Each path is borrowed for one synchronous callback.
+                let files = unsafe { &mut *ctx.cast::<Vec<PathBuf>>() };
+                let path = unsafe { std::slice::from_raw_parts(path, len) };
+                files.push(String::from_utf16_lossy(path).into());
+            }
+            let strings: Vec<_> = types.iter().map(|(l, p)| (wide(l), wide(p))).collect();
+            let specs: Vec<_> = strings
+                .iter()
+                .map(|(label, pattern)| FileType {
+                    label: label.as_ptr(),
+                    pattern: pattern.as_ptr(),
+                })
+                .collect();
+            let mut files = Vec::<PathBuf>::new();
+            // SAFETY: The shell consumes the pointers before this thread returns.
+            let result = unsafe {
+                mpc_pick_paths(
+                    owner,
+                    wide(title).as_ptr(),
+                    wide(&initial).as_ptr(),
+                    history,
+                    specs.as_ptr(),
+                    specs.len() as u32,
+                    std::ptr::from_mut(&mut files).cast(),
+                    collect,
+                )
+            };
+            (result, files)
+        })
+        .map_err(|_| "Could not start the picker.")
+}
+
 impl Folder {
     fn new() -> Self {
         let mut initial = String::new();
@@ -610,71 +675,23 @@ impl OpenMedia {
         if self.picking {
             return;
         }
-        let Ok(RawWindowHandle::Win32(hwnd)) =
-            HasWindowHandle::window_handle(w).map(|h| h.as_raw())
-        else {
-            self.error = "Could not open the picker.";
-            cx.notify();
-            return;
-        };
-        let owner = hwnd.hwnd.get();
         let source = &self.fields[SOURCE].read(cx).content;
-        let mut filter = String::new();
-        // Read MPC settings on the player thread before launching the shell STA.
-        let history = unsafe {
-            mpc_picker_options(
-                if self.folder.is_some() {
-                    -1
-                } else {
-                    field as i32
-                },
-                std::ptr::from_mut(&mut filter).cast(),
-                copy_text,
-            )
-        };
-        let (title, initial, types) = if let Some(folder) = &self.folder {
+        let dialog = if let Some(folder) = &self.folder {
             let initial = folder_path(source).unwrap_or_else(|_| folder.initial.clone());
-            ("Choose a folder", initial, Vec::new())
+            pick_paths(w, None, initial)
         } else {
             let initial = file_directory(&self.fields[field].read(cx).content)
                 .or_else(|| file_directory(source))
                 .unwrap_or_default();
-            (PROMPTS[field], initial, file_types(field, &filter))
+            pick_paths(w, Some(field), initial)
         };
-        let Ok(dialog) = std::thread::Builder::new().spawn(move || {
-            extern "C" fn collect(ctx: *mut c_void, path: *const u16, len: usize) {
-                // SAFETY: Each path is borrowed for one synchronous callback.
-                let files = unsafe { &mut *ctx.cast::<Vec<PathBuf>>() };
-                let path = unsafe { std::slice::from_raw_parts(path, len) };
-                files.push(String::from_utf16_lossy(path).into());
+        let dialog = match dialog {
+            Ok(dialog) => dialog,
+            Err(message) => {
+                self.error = message;
+                cx.notify();
+                return;
             }
-            let strings: Vec<_> = types.iter().map(|(l, p)| (wide(l), wide(p))).collect();
-            let specs: Vec<_> = strings
-                .iter()
-                .map(|(label, pattern)| FileType {
-                    label: label.as_ptr(),
-                    pattern: pattern.as_ptr(),
-                })
-                .collect();
-            let mut files = Vec::<PathBuf>::new();
-            // SAFETY: The shell consumes the pointers before this thread returns.
-            let result = unsafe {
-                mpc_pick_paths(
-                    owner,
-                    wide(title).as_ptr(),
-                    wide(&initial).as_ptr(),
-                    history,
-                    specs.as_ptr(),
-                    specs.len() as u32,
-                    std::ptr::from_mut(&mut files).cast(),
-                    collect,
-                )
-            };
-            (result, files)
-        }) else {
-            self.error = "Could not start the picker.";
-            cx.notify();
-            return;
         };
         self.picking = true;
         self.error = "";

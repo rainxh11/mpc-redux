@@ -365,6 +365,12 @@ The Window submenu exposes the four topmost modes, five control bar switches, ca
 
 The combined x64 build includes the new menu labels and nine SVG paths. The workspace passed 120 tests, the native-feature suite passed 63 with overlapping coverage and all eight evaluation areas passed. The live check in scripts/check-video-frame.py also covers topmost state, 200% physical client dimensions and saved Compact layout. The test modules loaded successfully, but Windows still enumerated only the primary monitor.
 
+### Playback track adjustments and external audio
+
+The original subtitle menu exposed controls that the GPUI chooser lacked. The new controls query the same command handlers for style, reload, forced-only and enabled state, including DVD and DirectVobSub. Timing commands retain the configured native step. The audio panel reads the live switcher delay and offers automatic volume, manual gain and center level. The Windows multiselect picker uses the profile’s audio formats and attaches new tracks through IGraphBuilderAudio. Picker results are discarded if the playlist advances to a different video. The overlay routes Load Audio and the configured shortcut through the same picker.
+
+The x64 build, 120 workspace tests, 69 overlapping native-feature tests and eight evaluation areas passed. All 28 track command IDs were compared with resource.h. The test fixture passed FFprobe checks for video, embedded captions and embedded and external stereo audio. The UI Automation helper reads checkbox toggle state and radio selection separately. With only one monitor connected, the interactive picker, delays, renderer output and persisted settings in scripts/check-track-controls.py still require secondary-display verification. The fixture-only check does not exercise those operations.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

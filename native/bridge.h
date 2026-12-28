@@ -66,6 +66,15 @@ typedef struct mpc_video_framing {
     int32_t keep_aspect, compensate, can_transform, can_flip, flipped, rotation;
 } mpc_video_framing;
 int32_t mpc_get_video_framing(mpc_video_framing* framing);
+typedef struct mpc_track_controls {
+    int32_t can_load_audio, can_audio, audio_delay, audio_shift, auto_volume;
+    int32_t subtitle_delay, subtitle_step, can_delay, can_reload, can_style;
+    int32_t enabled, default_style, forced_only, stereo, can_position, can_resize;
+    double gain, center;
+} mpc_track_controls;
+int32_t mpc_get_track_controls(mpc_track_controls* controls);
+/* Returns how many files were already present or successfully rendered. */
+size_t mpc_load_audio(uint32_t playlist_id, const wchar_t* const* paths, size_t count);
 /* Enumerate enabled commands and the current source's video streams/angles.
    Plain commands have a null label. The return value is the playback rate. */
 typedef void (*mpc_playback_visitor)(void*, uint32_t, const wchar_t*, int32_t);

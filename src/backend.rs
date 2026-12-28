@@ -85,6 +85,44 @@ impl VideoFraming {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct TrackControls {
+    pub can_load_audio: i32,
+    pub can_audio: i32,
+    pub audio_delay: i32,
+    pub audio_shift: i32,
+    pub auto_volume: i32,
+    pub subtitle_delay: i32,
+    pub subtitle_step: i32,
+    pub can_delay: i32,
+    pub can_reload: i32,
+    pub can_style: i32,
+    pub enabled: i32,
+    pub default_style: i32,
+    pub forced_only: i32,
+    pub stereo: i32,
+    pub can_position: i32,
+    pub can_resize: i32,
+    pub gain: f64,
+    pub center: f64,
+}
+
+impl TrackControls {
+    pub fn allows(self, id: u32) -> bool {
+        match id {
+            905 | 906 | 994 | 995 | 1150 | 1151 => self.can_audio != 0,
+            970..=973 => self.can_audio != 0 && self.auto_volume == 0,
+            1100..=1104 => self.can_position != 0,
+            1107 | 1108 => self.can_resize != 0,
+            1171 | 1175..=1179 => true,
+            1173 => self.can_reload != 0,
+            24000 | 24001 => self.can_delay != 0,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PlaybackMenu {
     pub rate: f64,
@@ -131,7 +169,26 @@ impl PlaybackMenu {
 
 #[cfg(test)]
 mod playback_bridge_tests {
-    use super::{PlaybackMenu, VideoFraming, ptr};
+    use super::{PlaybackMenu, TrackControls, VideoFraming, ptr};
+
+    #[test]
+    fn track_adjustments_follow_the_graph_and_automatic_volume_setting() {
+        let mut controls = TrackControls::default();
+        assert_eq!(std::mem::size_of::<TrackControls>(), 80);
+        for id in [905, 906, 994, 995, 970, 1150, 1173, 1100, 1107, 24000] {
+            assert!(!controls.allows(id));
+        }
+        controls.can_audio = 1;
+        controls.can_delay = 1;
+        controls.can_position = 1;
+        assert!((970..=973).all(|id| controls.allows(id)));
+        assert!(controls.allows(24001) && controls.allows(1104));
+        assert!(!controls.allows(1108));
+        controls.auto_volume = 1;
+        assert!((970..=973).all(|id| !controls.allows(id)));
+        assert!(controls.allows(994) && controls.allows(1151));
+        assert!(!controls.allows(1035) && !controls.allows(1172));
+    }
 
     #[test]
     fn framing_respects_renderer_capabilities_and_the_six_native_ratio_entries() {
@@ -216,6 +273,8 @@ unsafe extern "C" {
     fn mpc_toggle_playback() -> i32;
     fn mpc_command(id: u32) -> i32;
     fn mpc_get_video_framing(framing: *mut VideoFraming) -> i32;
+    fn mpc_get_track_controls(controls: *mut TrackControls) -> i32;
+    fn mpc_load_audio(playlist_id: u32, paths: *const *const u16, count: usize) -> usize;
     fn mpc_playback_menu(
         context: *mut c_void,
         visitor: unsafe extern "C" fn(*mut c_void, u32, *const u16, i32),
@@ -505,6 +564,20 @@ impl Backend {
     pub fn video_framing(&self) -> Option<VideoFraming> {
         let mut frame = VideoFraming::default();
         (unsafe { mpc_get_video_framing(&mut frame) } != 0).then_some(frame)
+    }
+    pub fn track_controls(&self) -> Option<TrackControls> {
+        let mut controls = TrackControls::default();
+        (unsafe { mpc_get_track_controls(&mut controls) } != 0).then_some(controls)
+    }
+    pub fn load_audio(&self, playlist_id: u32, paths: &[std::path::PathBuf]) -> usize {
+        use std::os::windows::ffi::OsStrExt;
+        let names: Vec<Vec<u16>> = paths
+            .iter()
+            .map(|p| p.as_os_str().encode_wide().chain([0]).collect())
+            .collect();
+        let pointers: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
+        // SAFETY: callbacks finish and the playlist copies the filenames before return.
+        unsafe { mpc_load_audio(playlist_id, pointers.as_ptr(), pointers.len()) }
     }
     pub fn playback_menu(&self) -> PlaybackMenu {
         let mut menu = PlaybackMenu::default();

@@ -29,6 +29,8 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Ctrl+7 opens the playlist. Select several local videos in the file picker, drop them together, or pass them on the command line. Use **Add files** to extend the current playlist. For archives and torrents this shortcut opens the video chooser.
 - Ctrl+8 opens **Capture**. Opening a device and recording are separate actions. Ctrl+9 opens the **Shader editor**. Choose a DX9 or DX11 source, use Ctrl+Enter to compile and preview, and Ctrl+S to save. Closing the editor restores the configured shader chain.
 - Right-click for the player menu. Alt+S opens the subtitle chooser, Alt+A opens audio tracks, and Ctrl+L opens the Windows subtitle file picker. The chooser lists files beside the video and in the active torrent, including timed LRC captions. Selecting a file again reuses its track. When opening multiple local videos together, explicitly selected subtitles apply to the first video.
+- Open **Alt+S → Controls** to enable subtitles, force the default style, show only forced subtitles, choose a stereo layout or adjust timing. The menu uses the delay step from Settings. Position, text size, track styles and reload appear when supported by the active renderer and track.
+- Open **Alt+A → Load audio file…** to attach one or more external audio files to the playing video. The last newly added track becomes active. **Audio controls** adjusts delay in 10 ms steps and switches the saved delay on or off. It also shows the gain and center level in dB. Automatic volume control hides the manual gain commands.
 - For a DVD-Video folder, open `VIDEO_TS\VIDEO_TS.IFO`. During title playback, Alt+S lists the disc’s subtitle languages and Alt+A lists its audio streams. Choosing a subtitle enables it. **Off** disables DVD subtitles without changing your file playback preference. A disc can restrict changes during menus or specific scenes.
 - Hover over a DVD menu button to highlight it and click to activate it. Right-click and choose **DVD navigation** to open disc menus, move the selection or resume a title. The available actions depend on the disc. Alt+R opens the root menu, Alt+T opens the title menu and Alt+arrow keys move between buttons. Enter still toggles fullscreen.
 - O opens **Settings**. Press Ctrl+F or click **Search all settings** in the title bar. Type part of a name, such as `zero hour`, to find **Show zero hours** in Advanced. Edit results directly. Escape clears the global search and returns to your page.
@@ -125,6 +127,7 @@ python -B scripts/check-flybar.py
 python -B scripts/check-hotkeys.py
 python -B scripts/check-playback-menu.py
 python -B scripts/check-video-frame.py
+python -B scripts/check-track-controls.py
 python -B scripts/check-click-latency.py
 ```
 

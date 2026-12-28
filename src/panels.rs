@@ -2,6 +2,8 @@ use super::*;
 use mpc_typography::{Type, Typeset};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
 
+#[path = "track_menu.rs"]
+mod track_menu;
 #[path = "view_menu.rs"]
 mod view_menu;
 
@@ -462,6 +464,7 @@ impl Player {
     fn panel(&self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
         let mut rows: Vec<MenuRow> = vec![];
         let captions = self.panel == Panel::Captions;
+        let adjusting = self.panel.adjusting_tracks();
         let framing = self.panel.framing();
         let window_menu = matches!(self.panel, Panel::View | Panel::WindowSize | Panel::OnTop);
         let chooser = captions
@@ -1051,13 +1054,16 @@ impl Player {
                         Command::Track(TrackKind::Audio, tr.id),
                     ));
                 }
-                rows.push((
-                    "settings",
-                    "Audio settings".into(),
-                    String::new(),
-                    Command::Page(Page::Audio),
-                ));
+                rows.extend(track_menu::audio_actions(&self.track_controls, keys));
                 "Audio"
+            }
+            Panel::AudioControls => {
+                rows = track_menu::audio_rows(&self.track_controls, keys);
+                "Audio controls"
+            }
+            Panel::SubtitleControls => {
+                rows = track_menu::subtitle_rows(&self.track_controls, keys);
+                "Subtitle controls"
             }
             Panel::Link => "Open a link",
             Panel::GoTime | Panel::GoFrame => "Go to position",
@@ -1085,6 +1091,8 @@ impl Player {
                     Panel::View => "window-controls",
                     Panel::WindowSize => "window-size",
                     Panel::OnTop => "always-on-top",
+                    Panel::AudioControls => "audio-controls",
+                    Panel::SubtitleControls => "subtitle-adjustments",
                     Panel::Export => "export",
                     _ => "choices",
                 }
@@ -1112,17 +1120,18 @@ impl Player {
         }
         let hover = rgb(t.raised);
         for (index, (img, label, info, cmd)) in rows.into_iter().enumerate() {
-            let heading = match cmd {
-                Command::Frame(835) => Some("Frame size"),
-                Command::Frame(844) => Some("Display"),
-                Command::Frame(862) => Some("Size"),
-                Command::Frame(876) => Some("Position"),
-                Command::View(817) => Some("Visible controls"),
-                Command::View(827) => Some("Layout presets"),
+            let heading: Option<SharedString> = match cmd {
+                Command::Frame(835) => Some("Frame size".into()),
+                Command::Frame(844) => Some("Display".into()),
+                Command::Frame(862) => Some("Size".into()),
+                Command::Frame(876) => Some("Position".into()),
+                Command::View(817) => Some("Visible controls".into()),
+                Command::View(827) => Some("Layout presets".into()),
+                Command::Adjust(id) => track_menu::heading(&self.track_controls, id),
                 _ => headings
                     .iter()
                     .find(|(start, _)| *start == index)
-                    .map(|(_, title)| *title),
+                    .map(|(_, title)| (*title).into()),
             };
             if let Some(heading) = heading {
                 content = content.child(
@@ -1135,8 +1144,8 @@ impl Player {
                         .text_color(rgb(t.muted))
                         .id(("choice-heading", index))
                         .when(
-                            self.panel == Panel::Playback || framing || window_menu,
-                            |label| label.role(Role::Label).aria_label(heading),
+                            self.panel == Panel::Playback || framing || window_menu || adjusting,
+                            |label| label.role(Role::Label).aria_label(heading.clone()),
                         )
                         .child(heading),
                 );
@@ -1144,6 +1153,7 @@ impl Player {
             let choice_state = match &cmd {
                 Command::Frame(id) => frame_choice(self.framing, *id),
                 Command::View(id) => view_menu::choice(&self.state, *id),
+                Command::Adjust(id) => track_menu::choice(&self.track_controls, *id),
                 _ => None,
             };
             let current = selected_row == Some(index)
@@ -1165,6 +1175,7 @@ impl Player {
             let video_choice = video_start.is_some_and(|start| index >= start);
             let submenu = framing
                 || window_menu
+                || adjusting
                 || self.panel == Panel::Repeat
                 || matches!(
                     cmd,
@@ -1500,12 +1511,12 @@ impl Player {
                     )
                     .child(content)
                     .when(captions, |panel| {
-                        let compact = w.viewport_size().width < px(450.);
+                        let width = w.viewport_size().width;
                         let actions = [
                             (
                                 "subtitle-load",
                                 "folder",
-                                "Load file…",
+                                if width < px(320.) { "" } else { "Load file…" },
                                 "Load subtitle file…",
                                 hint("809"),
                                 Command::File(true),
@@ -1513,15 +1524,23 @@ impl Player {
                             (
                                 "subtitle-timing",
                                 "resync",
-                                "Timing",
+                                if width < px(390.) { "" } else { "Timing" },
                                 "Subtitle timing",
                                 hint("823"),
                                 Command::Resync,
                             ),
                             (
+                                "subtitle-controls",
+                                "advanced",
+                                if width < px(530.) { "" } else { "Controls" },
+                                "Subtitle controls",
+                                String::new(),
+                                Command::Show(Panel::SubtitleControls),
+                            ),
+                            (
                                 "subtitle-settings",
                                 "settings",
-                                if compact { "" } else { "Settings" },
+                                if width < px(460.) { "" } else { "Settings" },
                                 "Subtitle settings",
                                 String::new(),
                                 Command::Page(Page::Subtitles),
@@ -1548,6 +1567,9 @@ impl Player {
                                                 .role(Role::Button)
                                                 .aria_label(label)
                                                 .tab_index(0)
+                                                .focus_visible(|s| {
+                                                    s.bg(rgb(t.accent).opacity(0.18))
+                                                })
                                                 .when(short.is_empty(), |s| {
                                                     s.gap(px(0.)).w(px(40.)).px(px(0.))
                                                 })

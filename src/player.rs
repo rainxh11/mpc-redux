@@ -1,7 +1,7 @@
 use crate::{
     APP_NAME,
     assets::Assets,
-    backend::{Backend, PlaybackMenu, State, VideoFraming},
+    backend::{Backend, PlaybackMenu, State, TrackControls, VideoFraming},
     file_info, media,
 };
 use gpui::{prelude::*, *};
@@ -90,9 +90,15 @@ enum Panel {
     Playlist,
     Captions,
     Audio,
+    AudioControls,
+    SubtitleControls,
     Disc,
 }
 impl Panel {
+    fn adjusting_tracks(self) -> bool {
+        matches!(self, Self::AudioControls | Self::SubtitleControls)
+    }
+
     fn framing(self) -> bool {
         matches!(self, Self::VideoFrame | Self::AspectRatio | Self::PanScan)
     }
@@ -169,6 +175,13 @@ struct SourceSession {
 }
 
 impl SourceSession {
+    // Playlist navigation can change the native item without changing the
+    // streaming session. Pickers opened before the first graph still belong
+    // to the first choice of the same session.
+    fn track_target(&self, state: &State) -> Option<u32> {
+        (self.opening == Opening::Idle && state.load == 2).then_some(state.playlist_id)
+    }
+
     // A picker belongs to the source and its first choice, even when the
     // native graph starts or finishes opening while the dialog is visible.
     fn reset(&mut self) {
@@ -225,6 +238,8 @@ enum Command {
     TorrentSub(usize),
     Sidecar(PathBuf),
     Track(TrackKind, i32),
+    LoadAudio,
+    Adjust(u32),
     Page(Page),
     About,
     Properties(Option<u32>),
@@ -287,6 +302,9 @@ struct Player {
     saved: Option<PathBuf>,
     local: Vec<PathBuf>,
     tracks: Vec<prefs::Track>,
+    track_controls: TrackControls,
+    next_track_update: Option<Instant>,
+    picking_audio: bool,
     message: String,
     error: String,
     last_input: Instant,
@@ -359,6 +377,9 @@ impl Player {
             saved: None,
             local: vec![],
             tracks: vec![],
+            track_controls: TrackControls::default(),
+            next_track_update: None,
+            picking_audio: false,
             message: String::new(),
             error: String::new(),
             last_input: Instant::now(),
@@ -784,9 +805,20 @@ impl Player {
         if !loaded || self.state.playlist_id != next.playlist_id {
             self.click_restore = None;
             // A stream ordinal belongs to one graph only.
-            if matches!(self.panel, Panel::Playback | Panel::Repeat) || self.panel.framing() {
+            if matches!(self.panel, Panel::Playback | Panel::Repeat)
+                || self.panel.framing()
+                || self.panel.adjusting_tracks()
+                || (self.state.load == 2 && matches!(self.panel, Panel::Audio | Panel::Captions))
+            {
                 self.show(Panel::None, w, cx);
             }
+        }
+        if self.panel.adjusting_tracks()
+            && self.next_track_update.is_none_or(|t| Instant::now() >= t)
+        {
+            let previous = self.track_controls;
+            self.read_track_controls();
+            dirty |= previous != self.track_controls;
         }
         // The native renderer can also change via hotkeys or the web interface.
         // Only query its transform state while these controls are visible.
@@ -975,6 +1007,10 @@ impl Player {
             .prefs
             .update(cx, |s, cx| s.replace(snapshot, cx));
     }
+    fn read_track_controls(&mut self) {
+        self.track_controls = self.services.engine.track_controls().unwrap_or_default();
+        self.next_track_update = Some(Instant::now() + Duration::from_millis(250));
+    }
     fn show(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
         let panel = if panel == Panel::Playlist && !self.entries.is_empty() {
             Panel::Files
@@ -1013,6 +1049,9 @@ impl Player {
                 self.frame_back = self.panel;
             }
         }
+        if panel.adjusting_tracks() || panel == Panel::Audio {
+            self.read_track_controls();
+        }
         self.panel = panel;
         self.services
             .engine
@@ -1049,7 +1088,76 @@ impl Player {
             };
         }
     }
+    fn pick_audio(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(playlist_id) = self.session.track_target(&self.services.engine.state()) else {
+            return;
+        };
+        if self.picking_audio
+            || !self
+                .services
+                .engine
+                .track_controls()
+                .is_some_and(|s| s.can_load_audio != 0)
+        {
+            return;
+        }
+        let source = self.services.engine.path();
+        let generation = self.session.generation;
+        let dialog = match open_media::pick_audio(&source, w) {
+            Ok(dialog) => dialog,
+            Err(message) => {
+                self.show_notice(message.into());
+                return;
+            }
+        };
+        self.picking_audio = true;
+        cx.spawn_in(w, async move |weak, cx| {
+            while !dialog.is_finished() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+            let result = dialog.join();
+            let _ = cx.update(|w, cx| {
+                weak.update(cx, |this, cx| {
+                    this.picking_audio = false;
+                    let current = this.services.engine.state();
+                    if this.session.generation != generation
+                        || this.session.track_target(&current) != Some(playlist_id)
+                        || this.services.engine.path() != source
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok((0, _)) => return,
+                        Ok((1, files)) if !files.is_empty() => {
+                            let accepted = this.services.engine.load_audio(playlist_id, &files);
+                            if accepted != 0 {
+                                this.show(Panel::Audio, w, cx);
+                                if this.services.prefs.read(cx).is_open(cx) {
+                                    this.refresh(false, cx);
+                                }
+                            }
+                            if accepted != files.len() {
+                                this.show_notice(format!(
+                                    "Could not load {} of {} audio files.",
+                                    files.len() - accepted,
+                                    files.len()
+                                ));
+                            }
+                        }
+                        _ => this.show_notice("Could not open the audio file picker.".into()),
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+    }
     fn pick(&mut self, sub: bool, append: bool, cx: &mut Context<Self>) {
+        let target = sub
+            .then(|| self.session.track_target(&self.services.engine.state()))
+            .flatten();
         if sub && self.session.opening == Opening::Choosing {
             self.panel = Panel::Files;
         }
@@ -1078,6 +1186,11 @@ impl Player {
                         return;
                     }
                     if sub {
+                        if target.is_some()
+                            && this.session.track_target(&this.services.engine.state()) != target
+                        {
+                            return;
+                        }
                         for path in paths {
                             this.load_sub(path);
                         }
@@ -1235,6 +1348,7 @@ impl Player {
             1003 => Command::Show(Panel::AfterPlayback),
             809 => Command::File(true),
             1000 => Command::Show(Panel::Audio),
+            1035 => Command::LoadAudio,
             1001 => Command::Show(Panel::Captions),
             1002 => Command::Page(Page::Chapters),
             816 => Command::Ui(Action::Close),
@@ -1293,7 +1407,7 @@ impl Player {
         if self.panel != Panel::None
             && !matches!(
                 cmd,
-                Command::Show(_) | Command::Jump | Command::Frame(861..=876)
+                Command::Show(_) | Command::Jump | Command::Frame(861..=876) | Command::Adjust(_)
             )
         {
             self.show(Panel::None, w, cx)
@@ -1426,6 +1540,21 @@ impl Player {
             }
             Command::Help => command_help::open(self.services.prefs.clone(), w, cx),
             Command::AfterPlayback(id) => self.services.engine.command(id),
+            Command::LoadAudio => self.pick_audio(w, cx),
+            Command::Adjust(id) => {
+                if self
+                    .services
+                    .engine
+                    .track_controls()
+                    .is_some_and(|s| s.allows(id))
+                {
+                    self.services.engine.command(id);
+                    self.read_track_controls();
+                    if self.services.prefs.read(cx).is_open(cx) {
+                        self.refresh(false, cx);
+                    }
+                }
+            }
             Command::View(id) => {
                 // Window zoom targets GPUI and exits fullscreen first. Keep the
                 // menu and keyboard paths together, including native topmost toggles.
@@ -1723,6 +1852,35 @@ mod opening_tests {
     use super::{
         Entry, EntryKind, Instant, Opening, PathBuf, SourceSession, State, torrent_track_names,
     };
+
+    #[test]
+    fn track_pickers_follow_the_native_playlist_even_within_one_session() {
+        let session = SourceSession::default();
+        let mut state = State {
+            load: 2,
+            playlist_id: 13,
+            ..State::default()
+        };
+        let target = session.track_target(&state);
+        assert_eq!(target, Some(13));
+        state.playlist_id = 14;
+        assert_ne!(session.track_target(&state), target);
+        state.load = 3;
+        assert_eq!(session.track_target(&state), None);
+        state.load = 2;
+        for opening in [
+            Opening::Resolving,
+            Opening::Choosing,
+            Opening::Waiting(1),
+            Opening::Native(Instant::now()),
+        ] {
+            let pending = SourceSession {
+                opening,
+                ..SourceSession::default()
+            };
+            assert_eq!(pending.track_target(&state), None);
+        }
+    }
 
     #[test]
     fn torrent_subtitles_keep_their_native_name_and_distinguish_duplicate_files() {

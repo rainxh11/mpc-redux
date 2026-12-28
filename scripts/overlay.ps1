@@ -351,6 +351,7 @@ $routes = @{
     OnFileOpenMedia = 'ID_FILE_OPENFILEURL'
     OnFileOpenQuick = 'ID_FILE_OPENFILE'
     OnFileLoadSubtitle = 'ID_FILE_LOAD_SUBTITLE'
+    OnFileLoadAudio = 'ID_FILE_LOAD_AUDIO'
     OnSelectShaders = 'ID_SHADERS_SELECT'
     OnMenuSubtitlesStyle = 'ID_SUBTITLES_STYLES'
     OnTunerScan = 'ID_NAVIGATE_TUNERSCAN'

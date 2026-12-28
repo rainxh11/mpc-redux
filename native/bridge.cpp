@@ -314,6 +314,87 @@ struct CanopyBridge {
         if (id > ID_ASPECTRATIO_185_100 && id <= ID_ASPECTRATIO_END) return 0;
         f->SendMessageW(WM_COMMAND, MAKEWPARAM(id, 0), 0); return 1;
     }
+    // Ask the command handlers which operations are available. SetCheck also
+    // reads the active DVD or DirectVobSub state where it overrides the profile.
+    struct Probe final : CCmdUI {
+        bool enabled = false, checked = false;
+        void Enable(BOOL value) override { enabled = !!value; }
+        void SetCheck(int value) override { checked = !!value; }
+    };
+    static int track_controls(mpc_track_controls* out) {
+        auto f = frame();
+        if (!out || !loaded(f)) return 0;
+        *out = {};
+        const auto& settings = AfxGetAppSettings();
+        Probe load, style, reload, enabled, useDefault, forced;
+        f->OnUpdateFileLoadAudio(&load);
+        f->OnUpdateSubtitlesStyle(&style);
+        f->OnUpdateSubtitlesReload(&reload);
+        f->OnUpdateSubtitlesEnable(&enabled);
+        f->OnUpdateSubtitlesDefStyle(&useDefault);
+        f->OnUpdateSubtitlesForcedOnly(&forced);
+        out->can_load_audio = load.enabled;
+        out->can_style = style.enabled;
+        out->can_reload = reload.enabled;
+        out->enabled = enabled.checked;
+        out->default_style = useDefault.checked;
+        out->forced_only = forced.checked;
+        out->subtitle_step = settings.nSubDelayInterval;
+        out->can_position = !!f->m_pCAP;
+        out->can_resize = f->m_pCAP && style.enabled;
+        switch (settings.m_VRSettings.Stereo3DSets.iMode) {
+            case SUBPIC_STEREO_NONE: out->stereo = ID_SUBTITLES_STEREO_DONTUSE; break;
+            case SUBPIC_STEREO_SIDEBYSIDE: out->stereo = ID_SUBTITLES_STEREO_SIDEBYSIDE; break;
+            case SUBPIC_STEREO_TOPANDBOTTOM: out->stereo = ID_SUBTITLES_STEREO_TOPBOTTOM; break;
+        }
+        if (f->m_pDVS) {
+            int delay = 0, mul = 0, div = 0;
+            out->can_delay = SUCCEEDED(f->m_pDVS->get_SubtitleTiming(&delay, &mul, &div));
+            out->subtitle_delay = delay;
+        } else if (f->m_pCAP && !f->m_pSubStreams.empty()) {
+            out->can_delay = 1;
+            out->subtitle_delay = f->m_pCAP->GetSubtitleDelay();
+        }
+        if (CComQIPtr<IAudioSwitcherFilter> audio = f->m_pSwitcherFilter.p) {
+            out->can_audio = 1;
+            out->audio_delay = static_cast<int32_t>(audio->GetAudioTimeShift() / 10000);
+            out->audio_shift = settings.bAudioTimeShift;
+            out->auto_volume = settings.bAudioAutoVolumeControl;
+            out->gain = settings.dAudioGain_dB;
+            out->center = settings.dAudioCenter_dB;
+        }
+        return 1;
+    }
+    static size_t load_audio(uint32_t playlistId, LPCWSTR const* paths, size_t count) {
+        auto f = frame();
+        if (!loaded(f) || f->m_bAudioOnly || f->GetPlaybackMode() != PM_FILE || !paths || !count) return 0;
+        auto& playlist = f->m_wndPlaylistBar;
+        auto item = playlist.GetCur();
+        if (!item || item->m_id != playlistId || !item->m_fi.Valid()) return 0;
+        CComQIPtr<IGraphBuilderAudio> graph = f->m_pGB.p;
+        if (!graph) return 0;
+        // Same graph, playlist and last-stream selection as OnFileLoadAudio.
+        size_t accepted = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const auto path = paths[i];
+            if (!path || !*path) continue;
+            if (!playlist.CheckAudioInCurrent(path)) {
+                if (FAILED(graph->RenderAudioFile(path))) continue;
+                playlist.AddAudioToCurrent(path);
+                f->AddAudioPathsAddons(path);
+                CComQIPtr<IAMStreamSelect> streams = f->FindSwitcherFilter();
+                DWORD n = 0;
+                if (streams && SUCCEEDED(streams->Count(&n)) && n) {
+                    streams->Enable(n - 1, AMSTREAMSELECTENABLE_ENABLE);
+                }
+            }
+            ++accepted;
+        }
+        f->m_pSwitcherFilter.Release();
+        f->m_pSwitcherFilter = f->FindSwitcherFilter();
+        f->SetToolBarAudioButton();
+        return accepted;
+    }
     static int video_framing(mpc_video_framing* out) {
         auto f = frame();
         if (!out || !loaded(f) || f->m_bAudioOnly) return 0;
@@ -349,11 +430,6 @@ struct CanopyBridge {
         const auto mode = f->GetPlaybackMode();
         // Query the original update handlers without creating or displaying
         // an MFC menu. Frame stepping depends on the active DirectShow graph.
-        struct Probe final : CCmdUI {
-            bool enabled = false;
-            void Enable(BOOL value) override { enabled = !!value; }
-            void SetCheck(int) override {}
-        };
         auto available = [&](UINT id, auto handler) {
             Probe probe;
             probe.m_nID = id;
@@ -865,6 +941,13 @@ int32_t mpc_set_volume(int32_t v) { return CanopyBridge::volume(v); }
 int32_t mpc_set_mute(int32_t v) { return CanopyBridge::mute(v); }
 int32_t mpc_command(uint32_t id) { return CanopyBridge::command(id); }
 int32_t mpc_get_video_framing(mpc_video_framing* out) { return CanopyBridge::video_framing(out); }
+int32_t mpc_get_track_controls(mpc_track_controls* out) { return CanopyBridge::track_controls(out); }
+size_t mpc_load_audio(uint32_t id, LPCWSTR const* paths, size_t count) {
+    try { return CanopyBridge::load_audio(id, paths, count); }
+    catch (CException* e) { e->Delete(); }
+    catch (...) {}
+    return 0;
+}
 double mpc_playback_menu(void* ctx, mpc_playback_visitor visit) {
     try { return CanopyBridge::playback_menu(ctx, visit); }
     catch (CException* e) { e->Delete(); }
