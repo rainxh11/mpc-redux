@@ -30,6 +30,9 @@ def check(exe, settings, clips=(), *, header=False, interface=False):
         "WindowModeStartup=2\nSpecifiedWindowSize=1298;729\n"
         f"{settings}\n[Video]\nVideoRenderer=5\n"
         '[Commands2]\nCommandMod0=824 3 7b "" 5 0 0 0\n', encoding="utf-16")
+    prefs = app / "MPC-REDUX" / "appearance.json"
+    prefs.parent.mkdir(exist_ok=True)
+    prefs.write_text('{"appearance":{"color_mode":"dark","use_interface_overrides":true}}', encoding="utf-8")
     env = dict(os.environ, TEMP=str(app), TMP=str(app), LOCALAPPDATA=str(app))
     proc = subprocess.Popen([exe, "/new", *clips], cwd=app, env=env)
     try:

@@ -96,6 +96,7 @@ pub async fn open_formats(
     cx.update(|cx| {
         let options = settings_options(display_id, "MPC-REDUX · Formats", cx);
         open_dialog(cx, options, move |window, cx| {
+            Store::follow_system(&store, window, cx);
             cx.new(|cx| {
                 let mut settings = Settings::new(store, Page::Player, window, cx);
                 settings.formats_only = true;
@@ -234,6 +235,7 @@ pub(super) struct Settings {
     mode: Mode,
     dialog_pending: bool,
     focus: FocusHandle,
+    color_mode: FocusHandle,
     palette: FocusHandle,
     global: Entity<Input>,
     results_scroll: ScrollHandle,
@@ -415,6 +417,7 @@ impl Settings {
             mode: Mode::Browse,
             dialog_pending: false,
             focus,
+            color_mode: cx.focus_handle().tab_stop(true),
             palette: cx.focus_handle().tab_stop(true),
             global,
             results_scroll: ScrollHandle::new(),

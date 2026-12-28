@@ -306,7 +306,14 @@ def interface_settings(player, root):
         return {"player": player_surface, "menu": menu, "dialog": dialog,
                 "icon_face": face, "icon_outline": outline, "light_title": title}
 
-    light_title = [porcelain["panel"], porcelain["text"]]
+    canopy_light = {"base": 0xE1F1E7, "panel": 0xF6FDF8, "text": 0x0B291B,
+                    "scrim": 0x0B1710, "light": True}
+    ember_light = {"base": 0xFAEADD, "panel": 0xFFFAF4, "text": 0x381E11,
+                   "scrim": 0x20130F, "light": True}
+    porcelain_dark = {"base": 0x0D1B2E, "panel": 0x142B46, "text": 0xF5FAFF,
+                      "scrim": 0x0D1B2E, "light": False}
+    light_title = [canopy_light["panel"], canopy_light["text"]]
+    porcelain_title = [porcelain["panel"], porcelain["text"]]
     bright = adjusted(canopy, 35, (255, 255, 255))
     gains = (192, 32, 64)
     tinted = adjusted(canopy, 15, gains)
@@ -319,9 +326,12 @@ def interface_settings(player, root):
          None, expected(canopy, canopy, canopy)),
         ("ember", {}, "ember", expected(ember, ember, ember)),
         ("disabled", {"UseDarkTheme": 0, "DarkTitle": 0}, "ember",
-         expected(porcelain, porcelain, porcelain, light_title)),
-        ("menu-light", {"DarkMenu": 0}, None, expected(canopy, porcelain, canopy)),
-        ("dialog-light", {"DarkDialogs": 0}, None, expected(canopy, canopy, porcelain)),
+         expected(ember_light, ember_light, ember_light, [ember_light["panel"], ember_light["text"]])),
+        ("menu-light", {"DarkMenu": 0}, None, expected(canopy, canopy_light, canopy)),
+        ("dialog-light", {"DarkDialogs": 0}, None, expected(canopy, canopy, canopy_light)),
+        ("ignore-imported-light", {"UseDarkTheme": 0, "DarkDialogs": 0}, "ember",
+         expected(ember, ember, ember)),
+        ("porcelain-dark", {}, "porcelain", expected(porcelain_dark, porcelain_dark, porcelain_dark)),
         ("title-light", {"DarkTitle": 0}, None, expected(canopy, canopy, canopy, light_title)),
         ("brightness", {"ThemeBrightness": 35}, None, expected(bright, bright, bright)),
         ("tint", {"ThemeColor": "0x4020C0"}, None, expected(tinted, tinted, tinted_dialog)),
@@ -331,12 +341,12 @@ def interface_settings(player, root):
          expected(canopy, canopy, canopy, outline=0x87A9CB)),
         ("toolbar-colors", colors, None, expected(canopy, canopy, canopy, face=0x123456, outline=0x87A9CB)),
         ("toolbar-disabled", {**colors, "UseDarkTheme": 0, "DarkTitle": 0}, None,
-         expected(porcelain, porcelain, porcelain, light_title)),
-        ("light-palette", {}, "porcelain", expected(porcelain, porcelain, porcelain)),
+         expected(canopy_light, canopy_light, canopy_light, light_title)),
+        ("light-palette", {}, "porcelain", expected(porcelain, porcelain, porcelain, porcelain_title)),
         ("light-title-on-light-palette", {"DarkTitle": 0}, "porcelain",
-         expected(porcelain, porcelain, porcelain, light_title)),
+         expected(porcelain, porcelain, porcelain, porcelain_title)),
         ("disabled-title-default", {"UseDarkTheme": 0}, None,
-         expected(porcelain, porcelain, porcelain, light_title)),
+         expected(canopy_light, canopy_light, canopy_light, light_title)),
     ]
     for name, native, palette, wanted in cases:
         folder = root / ("interface-" + name)
@@ -348,10 +358,14 @@ def interface_settings(player, root):
             shutil.copyfile(player, exe)
         theme = "[Theme]\n" + "".join(f"{key}={value}\n" for key, value in native.items()) if native else ""
         exe.with_suffix(".ini").write_text(PROFILE + theme, encoding="utf-16")
-        if palette:
+        if name != "fresh":
             path = folder / "MPC-REDUX" / "appearance.json"
             path.parent.mkdir()
-            path.write_text(json.dumps({"appearance": {"palette": palette}}), encoding="utf-8")
+            path.write_text(json.dumps({"appearance": {
+                "palette": palette or "canopy",
+                "color_mode": "light" if name.startswith("light-") else "dark",
+                "use_interface_overrides": name not in ("ignore-imported-light", "porcelain-dark"),
+            }}), encoding="utf-8")
         for run in ("initial", "restart"):
             report(exe, None, interface=True)
             path = folder / "interface.json"

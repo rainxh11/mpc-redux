@@ -14,7 +14,7 @@ mod gpuikit;
 pub mod hotkeys;
 mod interface;
 pub use gpuikit::{Input, switch_row};
-pub use interface::{InterfaceStyle, InterfaceThemes};
+pub use interface::{ColorMode, InterfaceStyle, InterfaceThemes};
 mod window;
 pub use window::{PathPicker, open, open_dialog, open_formats, open_page};
 
@@ -59,10 +59,32 @@ fn color<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u32, D::Error> {
         .ok_or_else(|| serde::de::Error::custom("expected #RRGGBB"))
 }
 
-pub static THEMES: LazyLock<Vec<Theme>> = LazyLock::new(|| {
+pub static THEMES: LazyLock<Vec<Theme>> =
+    LazyLock::new(|| read_themes(include_str!("../../../ui-design-system/tokens/themes.json")));
+static VARIANTS: LazyLock<Vec<Theme>> = LazyLock::new(|| {
+    read_themes(include_str!(
+        "../../../ui-design-system/tokens/theme-variants.json"
+    ))
+});
+
+impl Theme {
+    pub fn palette(id: &str, light: bool) -> &'static Self {
+        let index = THEMES.iter().position(|t| t.id == id).unwrap_or(0);
+        let primary = &THEMES[index];
+        if primary.light == light {
+            primary
+        } else {
+            VARIANTS
+                .iter()
+                .find(|t| t.id == primary.id)
+                .expect("missing palette variant")
+        }
+    }
+}
+
+fn read_themes(json: &str) -> Vec<Theme> {
     let tokens: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(include_str!("../../../ui-design-system/tokens/themes.json"))
-            .expect("invalid bundled theme file");
+        serde_json::from_str(json).expect("invalid bundled theme file");
     tokens
         .into_iter()
         .map(|(id, value)| {
@@ -71,7 +93,7 @@ pub static THEMES: LazyLock<Vec<Theme>> = LazyLock::new(|| {
             theme
         })
         .collect()
-});
+}
 
 /// The background behind the controls, independent of auto-hide and tooltips.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -113,6 +135,8 @@ fn overlay_preserves_old_profiles_and_respects_both_window_states() {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Appearance {
+    pub color_mode: ColorMode,
+    pub use_interface_overrides: bool,
     pub overlay: OverlayMode,
     pub palette: String,
     pub acrylic_opacity: f32,
@@ -125,6 +149,8 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            color_mode: ColorMode::System,
+            use_interface_overrides: false,
             palette: "canopy".into(),
             overlay: OverlayMode::default(),
             acrylic_opacity: 0.78,
@@ -610,6 +636,7 @@ pub struct Store {
     path: PathBuf,
     prefs: Preferences,
     themes: OnceCell<InterfaceThemes>,
+    system_light: bool,
     interface_preview: Option<InterfaceStyle>,
     snapshot: Snapshot,
     track_revision: u64,
@@ -652,6 +679,7 @@ impl Store {
         let prefs = Preferences::load_with_timeline(&path, previews, markers);
         Self {
             themes: OnceCell::new(),
+            system_light: false,
             interface_preview: None,
             prefs,
             path,
@@ -729,6 +757,32 @@ impl Store {
         self.opening || self.window.is_some_and(|handle| handle.read(cx).is_ok())
     }
 
+    /// Attach once to the root window that owns this preferences store.
+    pub fn follow_system(store: &gpui::Entity<Self>, window: &mut gpui::Window, cx: &mut App) {
+        store.update(cx, |store, cx| {
+            store.set_system_appearance(window.appearance(), cx);
+            cx.observe_window_appearance(window, |store, window, cx| {
+                store.set_system_appearance(window.appearance(), cx);
+            })
+            .detach();
+        });
+    }
+
+    fn set_system_appearance(
+        &mut self,
+        appearance: gpui::WindowAppearance,
+        cx: &mut Context<Self>,
+    ) {
+        let light = ColorMode::System.is_light(appearance);
+        if self.system_light != light {
+            self.system_light = light;
+            if self.appearance().color_mode == ColorMode::System {
+                self.themes.take();
+                cx.notify();
+            }
+        }
+    }
+
     pub fn theme(&self) -> &Theme {
         &self.themes().dialog
     }
@@ -737,7 +791,7 @@ impl Store {
         self.themes.get_or_init(|| {
             self.interface_preview
                 .unwrap_or(self.snapshot.interface)
-                .resolve(&self.prefs.appearance.palette)
+                .resolve(&self.prefs.appearance, self.system_light)
         })
     }
 

@@ -643,6 +643,12 @@ Command 1006 previously opened the same management window as 1018, and 936 used 
 
 The isolated linked check seeded six visible history entries plus a loopback stream and requested a five-item menu. It verified both states of URL title and path shortening, DVD and Blu-ray labels, ordering, positions, and the full history count. Four new headless tests cover command routing, keyboard return, confirmation, and row selection. All 177 workspace tests and 179 native-feature tests passed along with the separate live updater check, 6,144 Windows accelerator comparisons and eight evaluation areas. The secondary-display test in scripts/check-quick-library.py remains pending because Windows reported only a primary display.
 
+### Palette-specific Light, Dark and System modes
+
+The older resolver fell back to Porcelain whenever a dark palette was selected and MPC-BE's Dark dialogs switch was off. Appearance now stores a separate mode, defaults old and new profiles to System and listens for GPUI window appearance changes. Selecting a mode clears the optional MPC-BE theme overrides. The native profile is preserved. Each palette has two variants and keeps its original video accent.
+
+Headless GPUI checks inspected painted colors in the Light and Dark cards and in both halves of the System card for all ten palettes. Tests covered compact layout, key and mouse selection, persistence, contrast and simulated system changes. The linked Windows checks passed 18 appearance profiles across restarts, including a disabled imported theme, light Ember and dark Porcelain. The workspace passed 180 tests and the native-feature suite passed 179 with one unrelated live updater test excluded. Only the primary display was available. A visible Windows theme transition and visual comparison on the secondary display remain unverified.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

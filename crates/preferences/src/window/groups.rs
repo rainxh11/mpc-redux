@@ -306,7 +306,7 @@ fn symbol(name: &str) -> &'static str {
         "Formats" | "Archive playback" => "folder",
         "Timeline" | "Seek distances" | "Speed and seeking" => "timeline",
         "Control background" | "On-screen display" => "layers",
-        "Color palette" | "Subtitle colors" | "Subtitle opacity" => "appearance",
+        "Color mode" | "Color palette" | "Subtitle colors" | "Subtitle opacity" => "appearance",
         "Window and motion" | "Window position" | "Player window" | "Window size" => "window",
         "Fullscreen" | "Aspect ratio and scaling" => "fullscreen",
         "History" | "Timing" | "Audio timing" | "Playback time" => "clock",

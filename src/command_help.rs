@@ -163,6 +163,8 @@ fn show(
     let window = mpc_preferences::open_dialog(cx, options, move |w, cx| {
         if let Some(owner) = owner {
             owner.attach(w, cx);
+        } else {
+            Store::follow_system(&store, w, cx);
         }
         cx.new(|cx| Help::new(store, warning, w, cx))
     });

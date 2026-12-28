@@ -1,4 +1,31 @@
-use super::{THEMES, Theme};
+use super::{Appearance, Theme};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorMode {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
+impl ColorMode {
+    pub fn is_light(self, system: gpui::WindowAppearance) -> bool {
+        self.light(matches!(
+            system,
+            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
+        ))
+    }
+
+    fn light(self, system_light: bool) -> bool {
+        match self {
+            Self::System => system_light,
+            Self::Dark => false,
+            Self::Light => true,
+        }
+    }
+}
 
 /// Compact native snapshot, also available before the full Settings catalog
 /// has been requested. Keep this layout in sync with mpc_interface.
@@ -69,31 +96,24 @@ impl InterfaceStyle {
         t
     }
 
-    pub(super) fn resolve(self, palette: &str) -> InterfaceThemes {
-        let selected = THEMES
-            .iter()
-            .find(|t| t.id == palette)
-            .unwrap_or(&THEMES[0]);
-        let light = if selected.light {
-            selected
-        } else {
-            THEMES
-                .iter()
-                .find(|t| t.id == "porcelain")
-                .expect("bundled light palette")
-        };
-        let dark = self.dark != 0;
-        let player = self.surface(if dark { selected } else { light }, false);
-        let menu = if dark && self.menus != 0 {
-            player.clone()
-        } else {
+    pub(super) fn resolve(self, prefs: &Appearance, system_light: bool) -> InterfaceThemes {
+        // Imported MPC profiles often have DarkDialogs off. Only honor
+        // the old per-surface switches when the user explicitly opts in.
+        let overrides = prefs.use_interface_overrides;
+        let dark = !prefs.color_mode.light(system_light) && (!overrides || self.dark != 0);
+        let light = Theme::palette(&prefs.palette, true);
+        let selected = Theme::palette(&prefs.palette, !dark);
+        let player = self.surface(selected, false);
+        let menu = if overrides && self.menus == 0 {
             light.clone()
+        } else {
+            player.clone()
         };
         let dialog = self.surface(
-            if dark && self.dialogs != 0 {
-                selected
-            } else {
+            if overrides && self.dialogs == 0 {
                 light
+            } else {
+                selected
             },
             true,
         );
@@ -102,7 +122,8 @@ impl InterfaceStyle {
             player,
             menu,
             dialog,
-            light_title: (!dark || self.title == 0).then_some((light.panel, light.text)),
+            light_title: (!dark || (overrides && self.title == 0))
+                .then_some((light.panel, light.text)),
             icon_face: (dark && self.face != defaults.face).then_some(self.face),
             icon_outline: (dark && self.outline != defaults.outline).then_some(self.outline),
         }

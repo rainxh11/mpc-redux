@@ -29,7 +29,10 @@ pub struct Theme {
 }
 pub enum OverlayMode { Windowed, Always, Never }
 pub enum WinLircStatus { Off, Disconnected, Connecting, Connected }
+pub enum ColorMode { Light, Dark, System }
 pub struct Appearance {
+    pub color_mode: ColorMode, // defaults to System
+    pub use_interface_overrides: bool, // opt in to legacy per-surface switches
     pub overlay: OverlayMode, // controls background, defaults to windowed only
     pub palette: String, pub acrylic_opacity: f32, // 0.60 to 1.00
     pub chapter_markers: bool, pub seek_previews: bool,

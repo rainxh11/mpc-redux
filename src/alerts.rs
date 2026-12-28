@@ -2,7 +2,9 @@
 //! The launcher runs one alert per process so no nested GPUI loop is needed.
 use crate::{APP_NAME, assets::Assets};
 use gpui::{prelude::*, *};
-use mpc_preferences::{THEMES, Theme};
+#[cfg(test)]
+use mpc_preferences::THEMES;
+use mpc_preferences::{Appearance, Theme};
 use mpc_typography::{Type, Typeset};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Mutex};
@@ -113,7 +115,7 @@ pub unsafe extern "C" fn canopy_alert_colors(out: *mut AlertColors) -> i32 {
 }
 
 fn saved_appearance() -> Option<serde_json::Value> {
-    // Read just the persisted palette. There may be no engine or profile yet.
+    // Read the persisted palette and color mode. There may be no engine or profile yet.
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .and_then(|dir| std::fs::read(dir.join(APP_NAME).join("appearance.json")).ok())
@@ -122,21 +124,16 @@ fn saved_appearance() -> Option<serde_json::Value> {
 
 fn theme(
     parent: Option<AlertColors>,
+    system: gpui::WindowAppearance,
     saved: impl FnOnce() -> Option<serde_json::Value>,
 ) -> AlertColors {
     if let Some(colors) = parent {
         return colors;
     }
-    let prefs = saved();
-    let id = prefs
-        .as_ref()
-        .and_then(|p| p["appearance"]["palette"].as_str());
-    THEMES
-        .iter()
-        .find(|t| Some(t.id.as_str()) == id)
-        .or_else(|| THEMES.iter().find(|t| t.id == "canopy"))
-        .unwrap_or(&THEMES[0])
-        .into()
+    let prefs: Appearance = saved()
+        .and_then(|mut p| serde_json::from_value(p["appearance"].take()).ok())
+        .unwrap_or_default();
+    Theme::palette(&prefs.palette, prefs.color_mode.is_light(system)).into()
 }
 
 fn root(owner: usize) -> HWND {
@@ -442,7 +439,7 @@ fn show(
         .with_assets(Assets)
         .run(move |cx| {
             mpc_typography::fonts::register(cx);
-            let theme = theme(colors, saved_appearance);
+            let theme = theme(colors, cx.window_appearance(), saved_appearance);
             let options = options(owner, &title, &message, cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let open = mpc_preferences::open_dialog(cx, options, move |w, cx| {
@@ -541,7 +538,9 @@ mod tests {
             ..THEMES[0].clone()
         };
         let copied = AlertColors::from(&current);
-        let colors = theme(Some(copied), || panic!("unexpected profile lookup"));
+        let colors = theme(Some(copied), gpui::WindowAppearance::Dark, || {
+            panic!("unexpected profile lookup")
+        });
         assert_eq!(
             colors,
             AlertColors {
@@ -559,14 +558,17 @@ mod tests {
     #[test]
     fn startup_alerts_use_the_saved_palette_then_canopy() {
         let from_palette = |id: &str| {
-            theme(None, || {
+            theme(None, gpui::WindowAppearance::Dark, || {
                 Some(serde_json::json!({"appearance": {"palette": id}}))
             })
         };
         let bundled = |id: &str| AlertColors::from(THEMES.iter().find(|t| t.id == id).unwrap());
         assert_eq!(from_palette("ember"), bundled("ember"));
         assert_eq!(from_palette("unknown"), bundled("canopy"));
-        assert_eq!(theme(None, || None), bundled("canopy"));
+        assert_eq!(
+            theme(None, gpui::WindowAppearance::Dark, || None),
+            bundled("canopy")
+        );
     }
 
     #[test]

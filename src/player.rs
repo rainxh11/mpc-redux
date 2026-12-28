@@ -2631,6 +2631,7 @@ pub extern "C" fn canopy_run() -> i32 {
                         .with_dialog_action(Backend::is_dialog_action, Backend::open_dialog_action)
                         .with_reload(move || reload.settings(true))
                 });
+                Store::follow_system(&store, w, cx);
                 let prefs = store.clone();
                 cx.on_app_quit({
                     let prefs = prefs.clone();

@@ -29,6 +29,149 @@ fn ordered_color_tokens_are_complete() {
 }
 
 #[test]
+fn every_palette_has_two_distinct_readable_variants() {
+    fn luminance(color: u32) -> f64 {
+        let channel = |shift: u32| {
+            let v = f64::from((color >> shift) & 255) / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+    let contrast = |a, b| {
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    };
+    assert_eq!(VARIANTS.len(), THEMES.len());
+    for palette in THEMES.iter() {
+        for light in [false, true] {
+            let t = Theme::palette(&palette.id, light);
+            assert_eq!(t.light, light);
+            assert_eq!(t.name, palette.name);
+            assert_eq!(t.video_accent, palette.video_accent);
+            assert_eq!(luminance(t.panel) > 0.5, light);
+            for surface in [t.base, t.panel, t.raised] {
+                for ink in [t.text, t.muted, t.accent] {
+                    assert!(
+                        contrast(surface, ink) >= 4.5,
+                        "{} {surface:x} {ink:x}",
+                        t.name
+                    );
+                }
+            }
+            assert!(contrast(t.accent, t.on_accent) >= 4.5, "{}", t.name);
+            let prefs = Appearance {
+                palette: t.id.clone(),
+                ..Default::default()
+            };
+            let resolved = InterfaceStyle {
+                dark: 0,
+                dialogs: 0,
+                title: 0,
+                menus: 0,
+                ..Default::default()
+            }
+            .resolve(&prefs, light);
+            assert_eq!(
+                (&resolved.player, &resolved.dialog, &resolved.menu),
+                (t, t, t)
+            );
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn each_preview_paints_the_selected_palette_including_both_system_halves() {
+    let (_dir, store, mut cx) = show(Snapshot::default());
+    for palette in THEMES.iter() {
+        store.update(&mut cx, |s, cx| {
+            s.prefs.appearance.palette.clone_from(&palette.id);
+            s.changed(cx);
+        });
+        draw(&mut cx);
+        let light = Theme::palette(&palette.id, true);
+        let dark = Theme::palette(&palette.id, false);
+        let (quads, scale) = cx.update(|w, _| (w.painted_quads(), w.scale_factor()));
+        for (card, x, color) in [
+            ("Color mode Light", 0.6, light.panel),
+            ("Color mode Dark", 0.6, dark.panel),
+            ("Color mode System", 0.3, dark.panel),
+            ("Color mode System", 0.75, light.panel),
+        ] {
+            let bounds = cx.debug_bounds(card).unwrap();
+            let sample = gpui::point(
+                bounds.left() + bounds.size.width * x,
+                bounds.top() + px(55.),
+            )
+            .scale(scale);
+            let surface = quads.iter().filter(|q| {
+                q.bounds.contains(&sample)
+                    && q.content_mask.bounds.contains(&sample)
+                    && q.bounds.size.height.0 < 94. * scale
+                    && q.background.as_solid() == Some(gpui::rgb(color).into())
+            });
+            assert!(surface.count() > 0, "{} {card} {x}", palette.id);
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn color_mode_previews_follow_the_palette_and_system_without_overwriting_the_user_choice() {
+    use gpui::WindowAppearance::*;
+    let (dir, store, mut cx) = show(Snapshot::default());
+    let system = |cx: &mut VisualTestContext, appearance| {
+        store.update(cx, |s, cx| s.set_system_appearance(appearance, cx));
+        draw(cx);
+    };
+    let check = |cx: &VisualTestContext, mode, palette, light| {
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.appearance().color_mode, mode);
+            let t = Theme::palette(palette, light);
+            let all = s.themes();
+            assert_eq!((&all.player, &all.dialog, &all.menu), (t, t, t));
+        });
+    };
+    check(&cx, ColorMode::System, "canopy", false);
+    system(&mut cx, Light);
+    check(&cx, ColorMode::System, "canopy", true);
+    click(&mut cx, "Color mode Dark");
+    click(&mut cx, "Ember");
+    system(&mut cx, Dark);
+    system(&mut cx, VibrantLight);
+    check(&cx, ColorMode::Dark, "ember", false);
+    click(&mut cx, "Color mode Light");
+    system(&mut cx, VibrantDark);
+    check(&cx, ColorMode::Light, "ember", true);
+    cx.executor().advance_clock(Duration::from_millis(310));
+    cx.run_until_parked();
+    let saved = Preferences::load(&dir.path().join("settings.json"));
+    assert_eq!(saved.appearance.color_mode, ColorMode::Light);
+    assert_eq!(saved.appearance.palette, "ember");
+    cx.simulate_keystrokes("right");
+    draw(&mut cx);
+    check(&cx, ColorMode::Dark, "ember", false);
+    cx.simulate_resize(size(px(420.), px(420.)));
+    draw(&mut cx);
+    let cards = ["Color mode Light", "Color mode Dark", "Color mode System"]
+        .map(|id| cx.debug_bounds(id).unwrap());
+    for pair in cards.windows(2) {
+        assert_eq!(pair[0].top(), pair[1].top());
+        assert!(pair[0].right() < pair[1].left());
+        assert!(pair[0].size.width >= px(96.));
+    }
+    assert!(cards[2].right() < px(420.));
+    click(&mut cx, "Color mode System");
+    check(&cx, ColorMode::System, "ember", false);
+    system(&mut cx, Light);
+    check(&cx, ColorMode::System, "ember", true);
+}
+
+#[test]
 fn first_launch_and_invalid_preferences_are_safe() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
@@ -62,6 +205,12 @@ fn atomic_replacements_restore_every_palette_page_and_switch() {
             ..Default::default()
         };
         prefs.appearance = Appearance {
+            color_mode: if theme.light {
+                ColorMode::Light
+            } else {
+                ColorMode::Dark
+            },
+            use_interface_overrides: false,
             overlay: OverlayMode::Always,
             palette: theme.id.clone(),
             acrylic_opacity: 0.96,
@@ -1545,17 +1694,25 @@ fn theme_preview_rolls_back_without_writing_native_settings() {
 
 #[cfg(debug_assertions)]
 #[test]
-fn dialog_override_preserves_palette_selection_and_refreshes_live() {
+fn legacy_overrides_are_opt_in_and_keep_the_selected_palette() {
     let mut snapshot = Snapshot::default();
     snapshot.interface.dialogs = 0;
     let (_dir, store, mut cx) = show(snapshot.clone());
     click(&mut cx, "Ember");
     cx.update(|_, cx| {
         let store = store.read(cx);
-        assert_eq!(store.theme().id, "porcelain");
+        assert_eq!(store.theme().id, "ember");
+        assert!(!store.theme().light);
         assert_eq!(store.appearance().palette, "ember");
         assert_eq!(store.themes().player.id, "ember");
         assert_eq!(store.themes().menu.id, "ember");
+    });
+    store.update(&mut cx, |s, cx| {
+        s.prefs.appearance.use_interface_overrides = true;
+        s.changed(cx);
+    });
+    store.read_with(&cx, |s, _| {
+        assert_eq!(s.theme(), Theme::palette("ember", true))
     });
     snapshot.interface.dialogs = 1;
     snapshot.interface.menus = 0;
@@ -1567,7 +1724,7 @@ fn dialog_override_preserves_palette_selection_and_refreshes_live() {
         assert_eq!(store.theme().id, "ember");
         assert_eq!(store.theme().base, 0x342723);
         assert_eq!(store.themes().player.base, 0x342723);
-        assert_eq!(store.themes().menu.id, "porcelain");
+        assert_eq!(store.themes().menu, *Theme::palette("ember", true));
     });
     store.update(&mut cx, |s, cx| s.replace(Snapshot::default(), cx));
     draw(&mut cx);
@@ -1599,6 +1756,8 @@ fn rendered_palette_and_key_navigation_update_shared_state_after_idle() {
         cx.update(|_, cx| store.read(cx).theme().id.clone()),
         "ember"
     );
+    cx.simulate_keystrokes("pagedown");
+    draw(&mut cx);
     click(&mut cx, "Chapter markers");
     assert!(!cx.update(|_, cx| store.read(cx).appearance().chapter_markers));
     let path = dir.path().join("settings.json");
@@ -2073,6 +2232,8 @@ fn opacity_drag_keyboard_and_reset_preserve_one_store() {
         );
     }
     click(&mut cx, "Mist");
+    cx.simulate_keystrokes("pagedown");
+    draw(&mut cx);
     click(&mut cx, "Reset appearance");
     assert_eq!(
         cx.update(|_, cx| store.read(cx).appearance().clone()),
@@ -2105,6 +2266,8 @@ fn switch_rows_have_one_hit_target_with_independent_reset_and_disabled_state() {
         log.borrow_mut().push(change);
         Ok(())
     });
+    cx.simulate_keystrokes("pagedown");
+    draw(&mut cx);
     let row = cx.debug_bounds("Chapter markers").unwrap();
     cx.simulate_click(
         point(row.left() + px(20.), row.center().y),

@@ -1,4 +1,77 @@
 use super::*;
+use crate::ColorMode;
+
+const MODES: [(ColorMode, &str); 3] = [
+    (ColorMode::Light, "Light"),
+    (ColorMode::Dark, "Dark"),
+    (ColorMode::System, "System"),
+];
+const PREVIEW_HEIGHT: f32 = 94.;
+
+fn preview_surface(t: &Theme, split: bool, right: bool) -> Div {
+    // The corner of a sample window sits on a tinted desktop. System
+    // splits that same window in half, with an Aa sample on either side.
+    div().flex_1().min_w_0().h_full().bg(rgb(t.base)).child(
+        div()
+            .size_full()
+            .pt(px(23.))
+            .when(!right, |d| d.pl(relative(if split { 0.24 } else { 0.22 })))
+            .bg(rgb(t.accent).opacity(0.17))
+            .child(
+                div()
+                    .size_full()
+                    .bg(rgb(t.panel))
+                    .border_t_1()
+                    .border_color(rgb(t.edge).opacity(0.55))
+                    .when(!right, |d| d.border_l_1().rounded_tl(px(9.)))
+                    .pt(px(6.))
+                    .when(split, |d| d.text_center())
+                    .when(!split, |d| d.pl(px(11.)))
+                    .text_color(rgb(t.text))
+                    .typeset(Type::WindowTitle)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Aa"),
+            ),
+    )
+}
+
+fn preview(mode: ColorMode, palette: &str, checked: bool, t: &Theme) -> Div {
+    let split = mode == ColorMode::System;
+    row()
+        .relative()
+        .w_full()
+        .h(px(PREVIEW_HEIGHT))
+        .flex_none()
+        .rounded(px(13.))
+        .overflow_hidden()
+        .border_2()
+        .border_color(
+            rgb(if checked { t.accent } else { t.edge }).opacity(if checked { 1. } else { 0.45 }),
+        )
+        .when(mode != ColorMode::Light, |d| {
+            d.child(preview_surface(
+                Theme::palette(palette, false),
+                split,
+                false,
+            ))
+        })
+        .when(mode != ColorMode::Dark, |d| {
+            d.child(preview_surface(Theme::palette(palette, true), split, split))
+        })
+        .when(checked, |d| {
+            d.child(
+                row()
+                    .absolute()
+                    .bottom(px(7.))
+                    .right(px(7.))
+                    .size(px(22.))
+                    .rounded_full()
+                    .justify_center()
+                    .bg(rgb(t.accent))
+                    .child(icon("check", 14., t.on_accent)),
+            )
+        })
+}
 
 #[derive(Clone, Copy)]
 enum Toggle {
@@ -6,6 +79,7 @@ enum Toggle {
     Previews,
     Motion,
     Transparency,
+    Overrides,
 }
 
 impl Settings {
@@ -67,7 +141,85 @@ impl Settings {
         self.change_appearance(|a| a.palette.clone_from(&THEMES[index].id), cx);
     }
 
-    fn palettes(&self, t: &Theme, a: &Appearance, single: bool, cx: &Context<Self>) -> Div {
+    fn choose_mode(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        w.focus(&self.color_mode, cx);
+        self.change_appearance(
+            |a| {
+                a.color_mode = MODES[index].0;
+                a.use_interface_overrides = false;
+            },
+            cx,
+        );
+    }
+
+    fn modes(&self, t: &Theme, a: &Appearance, cx: &Context<Self>) -> Div {
+        let selected = MODES
+            .iter()
+            .position(|(mode, _)| *mode == a.color_mode)
+            .unwrap();
+        column()
+            .gap(px(10.))
+            .child(group_heading("Color mode", t))
+            .child(
+                row()
+                    .id("color-modes")
+                    .role(Role::RadioGroup)
+                    .track_focus(&self.color_mode)
+                    .aria_label("Color mode")
+                    .aria_value(MODES[selected].1)
+                    .rounded(px(12.))
+                    .gap(px(12.))
+                    .focus_visible(|s| s.bg(rgb(t.accent).opacity(0.12)))
+                    .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
+                        let index = match e.keystroke.key.as_str() {
+                            "left" | "up" => (selected + MODES.len() - 1) % MODES.len(),
+                            "right" | "down" => (selected + 1) % MODES.len(),
+                            "home" => 0,
+                            "end" => MODES.len() - 1,
+                            "enter" | "space" => selected,
+                            _ => return,
+                        };
+                        this.choose_mode(index, w, cx);
+                        this.active_scroll(cx).set_offset(point(px(0.), px(0.)));
+                        cx.stop_propagation();
+                    }))
+                    .children(MODES.into_iter().enumerate().map(|(index, (mode, label))| {
+                        let checked = selected == index;
+                        column()
+                            .id(("color-mode", index))
+                            .debug_selector(move || format!("Color mode {label}"))
+                            .role(Role::RadioButton)
+                            .aria_label(label)
+                            .aria_selected(checked)
+                            .aria_toggled(checked.into())
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(6.))
+                            .cursor_pointer()
+                            .text_color(rgb(if checked { t.accent } else { t.text }))
+                            .hover(|s| s.text_color(rgb(t.accent)))
+                            .child(preview(mode, &a.palette, checked, t))
+                            .child(
+                                div()
+                                    .typeset(Type::PaletteName)
+                                    .when(checked, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                    .child(label),
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.choose_mode(index, w, cx)),
+                            )
+                    })),
+            )
+    }
+
+    fn palettes(
+        &self,
+        t: &Theme,
+        a: &Appearance,
+        single: bool,
+        show_modes: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let selected = THEMES.iter().position(|p| p.id == a.palette).unwrap_or(0);
         let columns = if single { 1 } else { 2 };
         let grid = column()
@@ -95,7 +247,12 @@ impl Settings {
                 // The whole grid is one tab stop. Keep the active tile visible
                 // even when the window is shorter than the five rows.
                 let heading = if this.searching(cx) { 62. } else { 30. };
-                let start = px(heading + 62. * (index / columns) as f32);
+                let modes_height = if show_modes {
+                    30. + PREVIEW_HEIGHT + 26. + 24.
+                } else {
+                    0.
+                };
+                let start = px(heading + modes_height + 62. * (index / columns) as f32);
                 let scroll = this.active_scroll(cx);
                 let top = -scroll.offset().y;
                 let height = scroll.bounds().size.height;
@@ -110,6 +267,7 @@ impl Settings {
                     .children(palettes.iter().enumerate().map(|(c, p)| {
                         let index = r * columns + c;
                         let checked = selected == index;
+                        let p = Theme::palette(&p.id, t.light);
                         row()
                             .id(("palette", index))
                             .debug_selector(|| p.name.clone())
@@ -165,14 +323,6 @@ impl Settings {
         column()
             .gap(px(10.))
             .child(group_heading("Color palette", t))
-            .when(t.id != a.palette, |view| {
-                let disabled = self.store.read(cx).snapshot().interface.dark == 0;
-                view.child(super::editor::support(if disabled {
-                    "Turn on Use dark theme in Player → Interface to display the selected dark palette."
-                } else {
-                    "Settings uses a light palette. Turn on Dark dialogs in Player → Interface to match the player."
-                }, t))
-            })
             .child(grid)
     }
 
@@ -185,11 +335,19 @@ impl Settings {
     ) -> Option<Div> {
         let a = self.store.read(cx).appearance();
         let mut groups = Vec::new();
+        let show_modes =
+            filter.matches(&["Color mode", "Theme", "Light", "Dark", "System", "Windows"]);
+        if show_modes {
+            groups.push(self.modes(t, a, cx).into_any_element());
+        }
         if THEMES
             .iter()
             .any(|p| filter.matches(&["Color palette", "Theme", &p.name]))
         {
-            groups.push(self.palettes(t, a, single, cx).into_any_element());
+            groups.push(
+                self.palettes(t, a, single, show_modes, cx)
+                    .into_any_element(),
+            );
         }
         let toggle = |group, key, label: &'static str, hint, on| {
             filter
@@ -213,6 +371,7 @@ impl Settings {
                                     Toggle::Previews => &mut a.seek_previews,
                                     Toggle::Motion => &mut a.reduce_motion,
                                     Toggle::Transparency => &mut a.reduce_transparency,
+                                    Toggle::Overrides => &mut a.use_interface_overrides,
                                 };
                                 *target = !*target;
                             },
@@ -317,7 +476,14 @@ impl Settings {
             "Use solid surfaces instead of translucent panels.",
             a.reduce_transparency,
         );
-        if acrylic || motion.is_some() || transparency.is_some() {
+        let overrides = toggle(
+            window,
+            Toggle::Overrides,
+            "Use MPC-BE theme overrides",
+            "Allow the switches in Player → Interface to make individual surfaces light in dark mode. Choosing a color mode resets this option.",
+            a.use_interface_overrides,
+        );
+        if acrylic || motion.is_some() || transparency.is_some() || overrides.is_some() {
             groups.push(
                 group_panel(window, t)
                     .when(acrylic, |d| {
@@ -345,6 +511,7 @@ impl Settings {
                     })
                     .children(motion)
                     .children(transparency)
+                    .children(overrides)
                     .into_any_element(),
             );
         }
