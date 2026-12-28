@@ -132,7 +132,8 @@ struct CanopyBridge {
             int external_count = external_languages(count, internal_count);
             for (int i = 0; i < external_count; ++i) {
                 WCHAR* name = nullptr;
-                if (SUCCEEDED(f->m_pDVS->get_LanguageName(i, &name))) tracks.push_back({name ? name : L"", true});
+                f->m_pDVS->get_LanguageName(i, &name);
+                tracks.push_back({name ? name : L"", true});
                 CoTaskMemFree(name);
             }
             CComQIPtr<IAMStreamSelect> ss = f->m_pMainSourceFilter.p; DWORD n = 0;
@@ -167,7 +168,9 @@ struct CanopyBridge {
             const bool external = f->canopySubtitlePaths.count(stream) != 0;
             for (int i = 0; i < stream->GetStreamCount(); ++i) {
                 WCHAR* name = nullptr;
-                if (SUCCEEDED(stream->GetStreamInfo(i, &name, nullptr))) tracks.push_back({name ? name : L"", external});
+                // Selection uses the stream's ordinal even when its name is unavailable.
+                stream->GetStreamInfo(i, &name, nullptr);
+                tracks.push_back({name ? name : L"", external});
                 CoTaskMemFree(name);
             }
         }
@@ -519,6 +522,9 @@ struct CanopyBridge {
                 if (found != f->canopySubtitlePaths.end() && !found->second.CompareNoCase(path)) {
                     stream = it->p;
                     AfxGetAppSettings().fEnableSubtitles = true;
+                    // LoadSubtitle(..., false) normally records explicit files on
+                    // the playlist item, so retain that behavior when reusing one.
+                    f->m_wndPlaylistBar.AddSubtitleToCurrent(path);
                     break;
                 }
             }

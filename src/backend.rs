@@ -467,7 +467,11 @@ impl Backend {
                 tracks.push(Track {
                     kind: TrackKind::Subtitle,
                     id: i,
-                    label: format!("{source}  ·  {name}"),
+                    label: if name.is_empty() {
+                        format!("{source}  ·  Subtitle {}", i + 1)
+                    } else {
+                        format!("{source}  ·  {name}")
+                    },
                     selected: on != 0,
                 })
             }

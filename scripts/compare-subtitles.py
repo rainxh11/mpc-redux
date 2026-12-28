@@ -306,6 +306,7 @@ def check_selection(root, reference, player, media, renderer):
     # A duplicate would add a third stop when cycling with S.
     cycle = [("active", 0, 0), ("embedded", 954, ord("S")), ("sidecar", 954, ord("S")),
              ("embedded-again", 954, ord("S")), ("sidecar-again", 954, ord("S")),
+             ("reloaded", 1173, 0),
              ("off", 956, ord("W")), ("restored", 956, ord("W"))]
     def cycle_file(name, ext):
         caption = media.with_suffix(ext)
@@ -314,6 +315,7 @@ def check_selection(root, reference, player, media, renderer):
         assert pixels(source / "active.png") != pixels(source / "embedded.png")
         assert pixels(source / "embedded.png") == pixels(source / "embedded-again.png")
         assert pixels(source / "active.png") == pixels(source / "sidecar-again.png")
+        assert pixels(source / "sidecar-again.png") == pixels(source / "reloaded.png")
         caption.unlink()
 
     bitmap_fixture(media)
