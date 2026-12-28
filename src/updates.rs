@@ -1,4 +1,4 @@
-//! Read-only release checks. Only a validated stable version can become a link.
+//! Background release checks and post-exit update scheduling.
 use anyhow::{Result, ensure};
 use gpui::Context;
 use semver::Version;
@@ -18,6 +18,9 @@ pub(super) enum Status {
     Checking,
     Current,
     Available(String),
+    Scheduling,
+    Scheduled,
+    InstallFailed,
     Failed,
 }
 
@@ -29,7 +32,10 @@ pub(super) struct Updates {
 
 impl Updates {
     pub fn check(&mut self, automatic: bool, cx: &mut Context<Self>) {
-        if self.status == Status::Checking {
+        if matches!(
+            self.status,
+            Status::Checking | Status::Scheduling | Status::Scheduled
+        ) {
             return;
         }
         self.automatic = automatic;
@@ -51,6 +57,111 @@ impl Updates {
         })
         .detach();
     }
+
+    pub fn schedule(&mut self, cx: &mut Context<Self>) {
+        let Status::Available(version) = &self.status else {
+            return;
+        };
+        let version = version.clone();
+        self.status = Status::Scheduling;
+        cx.notify();
+        let job = cx
+            .background_executor()
+            .spawn(async move { launch_helper(&version) });
+        cx.spawn(async move |weak, cx| {
+            let result = job.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.status = if result.is_ok() {
+                    Status::Scheduled
+                } else {
+                    Status::InstallFailed
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(windows)]
+fn launch_helper(version: &str) -> Result<()> {
+    use std::{io::Write, os::windows::process::CommandExt, process::Command};
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn GetProcessTimes(
+            process: isize,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+    let mut creation = FileTime { low: 0, high: 0 };
+    let mut exit = FileTime { low: 0, high: 0 };
+    let mut kernel = FileTime { low: 0, high: 0 };
+    let mut user = FileTime { low: 0, high: 0 };
+    // SAFETY: All output pointers are valid for FILETIME values.
+    ensure!(
+        unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        } != 0,
+        "Cannot identify player process"
+    );
+    let started = ((creation.high as u64) << 32) | creation.low as u64;
+    let executable = std::env::current_exe()?;
+    let powershell = std::path::PathBuf::from(
+        std::env::var_os("SystemRoot").ok_or_else(|| anyhow::anyhow!("Missing SystemRoot"))?,
+    )
+    .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let mut script = tempfile::Builder::new()
+        .prefix("mpc-redux-update-")
+        .suffix(".ps1")
+        .tempfile()?;
+    script.write_all(include_bytes!("update-helper.ps1"))?;
+    let (file, path) = script.keep()?;
+    drop(file);
+    let result = Command::new(powershell)
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&path)
+        .arg("-Version")
+        .arg(version)
+        .arg("-Executable")
+        .arg(executable)
+        .arg("-PlayerId")
+        .arg(std::process::id().to_string())
+        .arg("-Started")
+        .arg(started.to_string())
+        .creation_flags(0x08000000)
+        .spawn();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(path);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn launch_helper(_: &str) -> Result<()> {
+    anyhow::bail!("Updates are supported on Windows only")
 }
 
 pub(super) fn release_url(version: &str) -> String {

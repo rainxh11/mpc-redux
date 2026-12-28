@@ -17,7 +17,9 @@ The installer uses its own Cargo workspace and lockfile. It uses the player’s 
 
 Use the default `%LOCALAPPDATA%\Programs\MPC-REDUX`, type a full destination or browse for a parent folder. Setup creates missing directories and requires a new or empty destination. Both the desktop shortcut and launch options default to on. An existing shortcut is preserved and setup shows a warning if it cannot create the new link.
 
-Setup verifies the embedded archive, extracts to a private staging folder on the destination volume, checks each file’s size and SHA-256 digest, then renames the completed folder into place. Cancel or close during extraction to discard staging. There is no automatic upgrade, system registration, file association change or uninstaller. To remove a copy, close the player and remove its installation folder and shortcut. Keep any personal files you have put there.
+Setup verifies the embedded archive, extracts to a private staging folder on the destination volume, checks each file’s size and SHA-256 digest, then renames the completed folder into place. Cancel or close during extraction to discard staging. Setup does not upgrade existing folders or register the application, change file associations, or add an uninstaller. To remove a copy, close the player and remove its installation folder and shortcut. Keep any personal files you have put there.
+
+The player can also update after it exits. From About, check for updates and choose **Update on exit** when a release is available. Scoop installations run `scoop update` and then `scoop update mpc-redux`; other installations download the release's portable ZIP and verify its SHA-256 sidecar before replacing the packaged files. The helper preserves other files and attempts to restore the original files if replacement fails. The checksum and ZIP come from the same GitHub release, so this checks integrity but is not an independent publisher signature. The player does not restart automatically. If an update fails, see `%TEMP%\MPC-REDUX-update-error.log`; it identifies the recovery folder when one exists.
 
 ## Package and checks
 

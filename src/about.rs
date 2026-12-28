@@ -230,6 +230,9 @@ impl About {
             Status::Checking => Some("Checking for updates…".to_owned()),
             Status::Current => Some("MPC-REDUX is up to date.".to_owned()),
             Status::Available(version) => Some(format!("MPC-REDUX {version} is available.")),
+            Status::Scheduling => Some("Preparing the update…".to_owned()),
+            Status::Scheduled => Some("The update will run after the player exits.".to_owned()),
+            Status::InstallFailed => Some("Couldn’t prepare the update. Check again to retry.".to_owned()),
             Status::Failed => Some("Couldn’t check for updates. Try again.".to_owned()),
         };
         let controls = div()
@@ -250,7 +253,7 @@ impl About {
                         .child(message),
                 )
             });
-        if matches!(status, Status::Checking) {
+        if matches!(status, Status::Checking | Status::Scheduling | Status::Scheduled) {
             return controls;
         }
         let mut actions = div().flex().items_center().gap(px(8.)).child(
@@ -265,6 +268,17 @@ impl About {
         );
         if let Status::Available(version) = status {
             let url = release_url(version);
+            actions = actions.child(
+                button("install-update", "Update on exit", t)
+                    .accessibility_id("install-update")
+                    .px(px(12.))
+                    .bg(rgb(t.accent).opacity(0.16))
+                    .text_color(rgb(t.accent))
+                    .child("Update on exit")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.updates.update(cx, |u, cx| u.schedule(cx));
+                    })),
+            );
             actions = actions.child(
                 button("view-release", "View release on GitHub", t)
                     .role(Role::Link)
