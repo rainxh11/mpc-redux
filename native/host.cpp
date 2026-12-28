@@ -3,6 +3,7 @@
 #include "MainFrm.h"
 #include "bridge.h"
 #include "Misc.h"
+#include "player_keys.h"
 #include <deque>
 #include <ctime>
 #include <atomic>
@@ -128,9 +129,9 @@ extern "C" int mpc_key(int index, int* active, int* original, wchar_t* name, siz
     const auto& commands = AfxGetAppSettings().wmcmds;
     if (index < 0 || size_t(index) >= commands.size()) return 0;
     auto c = commands[index];
-    *active = c.key | ((c.fVirt & (FALT | FSHIFT | FCONTROL)) << 16);
+    *active = player_keys::packed(c);
     c.Restore();
-    *original = c.key | ((c.fVirt & (FALT | FSHIFT | FCONTROL)) << 16);
+    *original = player_keys::packed(c);
     wcsncpy_s(name, size, c.GetName().GetString(), _TRUNCATE);
     return c.cmd;
 }
@@ -140,19 +141,11 @@ extern "C" int mpc_key(int index, int* active, int* original, wchar_t* name, siz
 extern "C" int mpc_key_command(int key, int mods) {
     if (key == VK_RETURN && !mods) return ID_VIEW_FULLSCREEN_2;
     if (key == VK_RETURN && mods == FALT) return 0;
-    const auto& commands = AfxGetAppSettings().wmcmds;
-    const auto matches = [mods](const auto& c) {
-        return (c.fVirt & (FALT | FSHIFT | FCONTROL)) == mods;
-    };
-    for (const auto& c : commands) {
-        if (c.key && c.key == key && matches(c)) return c.cmd;
-    }
-    if (key == VK_PROCESSKEY) {
-        auto space = std::find_if(commands.begin(), commands.end(),
-            [](const auto& c) { return c.key == VK_SPACE; });
-        if (space != commands.end() && matches(*space)) return space->cmd;
-    }
-    return 0;
+    return player_keys::resolve(AfxGetAppSettings().wmcmds, key, mods, false);
+}
+
+extern "C" int mpc_character_command(int unit, int mods) {
+    return player_keys::resolve(AfxGetAppSettings().wmcmds, unit, mods, true);
 }
 
 // Commit confirmed conflicts and the replacement as a single table.
@@ -702,22 +695,42 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
             return frame->SendMessageW(msg, w, l);
         }
     }
-    if (!editing && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)) {
+    static player_keys::Presses presses;
+    if (msg == WM_KILLFOCUS || msg == WM_NCDESTROY) presses.reset();
+    if ((msg == WM_KEYUP || msg == WM_SYSKEYUP) && presses.release(l)) return 0;
+    if (msg == WM_CHAR || msg == WM_SYSCHAR) {
+        if (presses.handled(l)) return 0;
+        if (!editing) {
+            const int mods = GetKeyState(VK_MENU) < 0 ? FALT : 0;
+            if (const int command = mpc_character_command(static_cast<int>(w), mods)) {
+                presses.down(l, true);
+                canopy_queue(command);
+                return 0;
+            }
+        }
+    }
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+        presses.down(l, false);
+        if (editing) return DefSubclassProc(hwnd, msg, w, l);
         // CMainFrame::PreTranslateMessage gives channel navigation priority
         // over seeking while an analog TV tuner is attached.
         if (msg == WM_KEYDOWN && (w == VK_LEFT || w == VK_RIGHT) && mpc_has_tv_tuner()) {
+            presses.down(l, true);
             pending.push_back(w == VK_LEFT ? ID_NAVIGATE_SKIPBACK : ID_NAVIGATE_SKIPFORWARD);
             return 0;
         }
         const auto mods = ((GetKeyState(VK_CONTROL) < 0) ? FCONTROL : 0)
             | ((GetKeyState(VK_SHIFT) < 0) ? FSHIFT : 0)
             | ((GetKeyState(VK_MENU) < 0 || (msg == WM_SYSKEYDOWN && (l & (1LL<<29)))) ? FALT : 0);
-        if (w == VK_RETURN && mods == FALT) return 0;
+        if (w == VK_RETURN && (mods == FALT || (!mods && (l & (1LL << 30))))) {
+            presses.down(l, true);
+            return 0;
+        }
         if (msg == WM_KEYDOWN && playlist_key(w, mods)) {
             return DefSubclassProc(hwnd, msg, w, l);
         }
-        if (w == VK_RETURN && !mods && (l & (1LL<<30))) return 0;
         if (const int command = mpc_key_command(static_cast<int>(w), mods)) {
+            presses.down(l, true);
             canopy_queue(command);
             return 0;
         }

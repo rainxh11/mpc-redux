@@ -294,6 +294,24 @@ fn frame_rows(
 }
 
 fn native_shortcut(stroke: &Keystroke, shortcuts: &[prefs::Shortcut]) -> bool {
+    // GPUI sees key-down before Windows translates it. Leave character-bound
+    // fallback keys such as H to the player's WM_CHAR handler.
+    let character = match stroke.key.as_str() {
+        "escape" => Some(27),
+        "tab" => Some(9),
+        "h" if stroke.modifiers.control => Some(8),
+        _ => stroke
+            .key_char
+            .as_deref()
+            .and_then(|s| s.encode_utf16().next()),
+    };
+    if let Some(unit) = character {
+        let alt = if stroke.modifiers.alt { "alt-" } else { "" };
+        let key = format!("{alt}char-{unit:04x}");
+        if shortcuts.iter().any(|s| s.key == key) {
+            return true;
+        }
+    }
     if stroke.key == "escape" {
         // MPC-BE's AssignedKeyToCmd checks the virtual key regardless of modifiers.
         return shortcuts
@@ -2403,6 +2421,32 @@ impl Render for Player {
                 }
             },
         )))
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::{Keystroke, native_shortcut, prefs};
+
+    #[test]
+    fn imported_character_precedes_player_fallback_without_aliasing_virtual_keys() {
+        let mut key = Keystroke::parse("h").unwrap();
+        key.key_char = Some("h".into());
+        let bound = |name: &str| {
+            [prefs::Shortcut {
+                id: "800".into(),
+                label: "Open".into(),
+                key: name.into(),
+                default: String::new(),
+            }]
+        };
+        assert!(native_shortcut(&key, &bound("char-0068")));
+        assert!(!native_shortcut(&key, &bound("char-0048")));
+        assert!(!native_shortcut(&key, &bound("numpad8")));
+        assert!(native_shortcut(
+            &Keystroke::parse("escape").unwrap(),
+            &bound("char-001b")
+        ));
     }
 }
 

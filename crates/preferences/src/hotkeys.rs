@@ -34,7 +34,26 @@ const KEYS: &[(i32, &str)] = &[
     (221, "]"),
     (222, "'"),
 ];
-const MODS: [(&str, i32); 3] = [("ctrl-", 8), ("alt-", 16), ("shift-", 4)];
+const CHAR_ACCEL: i32 = 0x2000_0000;
+const FALT: i32 = 16;
+const MODS: [(&str, i32); 3] = [("ctrl-", 8), ("alt-", FALT), ("shift-", 4)];
+
+fn character_label(unit: u16) -> String {
+    match char::from_u32(unit.into()) {
+        Some(' ') => "Char Space".into(),
+        Some('\t') => "Char Tab".into(),
+        Some('\r') => "Char CR".into(),
+        Some('\n') => "Char LF".into(),
+        Some(c)
+            if c.is_ascii_graphic() || (!c.is_whitespace() && c.escape_debug().count() == 1) =>
+        {
+            format!("Char {c:?}")
+        }
+        // Keep invisible characters and lone UTF-16 surrogates distinct without
+        // injecting controls, bidi formatting or replacement glyphs into menus.
+        _ => format!("Char U+{unit:04X}"),
+    }
+}
 
 // Keep serialized chords layout-independent. These are labels only, shared
 // by the settings search, command menus and playback control tooltips.
@@ -51,6 +70,12 @@ pub fn display(input: &str) -> String {
             _ => break,
         });
         key = rest;
+    }
+    if let Some(hex) = key.strip_prefix("char-")
+        && hex.len() == 4
+        && let Ok(unit) = u16::from_str_radix(hex, 16)
+    {
+        return hint + &character_label(unit);
     }
     let label = match key {
         "backspace" => "Backspace",
@@ -166,6 +191,12 @@ pub fn display(input: &str) -> String {
 
 pub fn describe(code: i32) -> String {
     let k = code & 0xffff;
+    if code & CHAR_ACCEL != 0 {
+        // Imported non-FVIRTKEY bindings compare UTF-16 units, with only Alt
+        // as a modifier. Hex keeps 'A' and 'a' distinct in case-folded lookups.
+        let prefix = if code & (FALT << 16) != 0 { "alt-" } else { "" };
+        return format!("{prefix}char-{k:04x}");
+    }
     let key = match k {
         0 => return String::new(),
         48..=57 | 65..=90 => (k as u8 as char).to_ascii_lowercase().to_string(),
@@ -200,7 +231,7 @@ pub fn encode(input: &str) -> Result<i32, String> {
     let code = (1..=254)
         .find(|k| describe(*k) == key)
         .ok_or_else(|| "Unsupported Windows shortcut".to_string())?;
-    if code == 13 && (mods == 0 || mods == 16) {
+    if code == 13 && (mods == 0 || mods == FALT) {
         return Err("Enter is reserved for fullscreen. Alt+Enter is disabled.".into());
     }
     Ok(code | (mods << 16))
@@ -244,6 +275,80 @@ pub fn remote_name(input: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_characters_preserve_case_and_alt_without_aliasing_virtual_keys() {
+        for (unit, label) in [
+            ('A', "Char 'A'"),
+            ('a', "Char 'a'"),
+            ('p', "Char 'p'"),
+            ('-', "Char '-'"),
+            ('+', "Char '+'"),
+            ('é', "Char 'é'"),
+            ('字', "Char '字'"),
+        ] {
+            let packed = CHAR_ACCEL | unit as i32;
+            let key = describe(packed);
+            assert_eq!(display(&key), label);
+            assert_eq!(
+                display(&describe(packed | (FALT << 16))),
+                format!("Alt+{label}")
+            );
+            assert_ne!(display(&describe(unit as i32)), label);
+            assert!(encode(&key).is_err());
+        }
+        assert_eq!(display(&describe(0x61)), "Numpad 1");
+        assert_eq!(display(&describe(0x70)), "F1");
+        assert_eq!(encode("a").unwrap(), 0x41);
+    }
+
+    #[test]
+    fn imported_character_labels_never_emit_invisible_or_invalid_units() {
+        for (unit, label) in [
+            (0, "Char U+0000"),
+            (9, "Char Tab"),
+            (10, "Char LF"),
+            (13, "Char CR"),
+            (32, "Char Space"),
+            (0x7f, "Char U+007F"),
+            (0xa0, "Char U+00A0"),
+            (0x202e, "Char U+202E"),
+            (0xd800, "Char U+D800"),
+            (0xdfff, "Char U+DFFF"),
+        ] {
+            let key = describe(CHAR_ACCEL | unit);
+            assert_eq!(key, format!("char-{unit:04x}"));
+            assert_eq!(display(&key), label);
+        }
+        assert_eq!(describe(0), "");
+    }
+
+    #[test]
+    fn character_conflicts_match_only_the_same_unit_and_alt_state() {
+        use crate::{Shortcut, Snapshot};
+        let lower = CHAR_ACCEL | 0x61;
+        let data = Snapshot {
+            shortcuts: [
+                ("upper", CHAR_ACCEL | 0x41),
+                ("alt", lower | (FALT << 16)),
+                ("virtual", 0x41),
+                ("keypad", 0x61),
+                ("lower", lower),
+            ]
+            .map(|(id, code)| Shortcut {
+                id: id.into(),
+                label: id.into(),
+                key: describe(code),
+                default: String::new(),
+            })
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(data.conflicts("other", &describe(lower)), ["lower"]);
+        assert_eq!(data.conflicts("other", "a"), ["virtual"]);
+        assert_eq!(data.shortcut_conflict("lower", &describe(lower)), None);
+    }
+
     #[test]
     fn labels_keep_the_keypad_and_media_keys_distinct_with_modifiers() {
         for (key, label) in [

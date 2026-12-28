@@ -170,9 +170,9 @@ def subtitle_search(exe):
 def shortcut_edits(exe):
     # Query the resolver used by the player's key-down handler, including the
     # first Space command's alias for keyboards using an input method editor.
-    original = [889, 889, 831, 0, 830, 0, 0, 0, 0]
+    original = [889, 889, 831, 0, 830, 0, 0, 0, 0, 863, 0, 0, 0, 0]
     reassigned = [800, 800, *original[2:]]
-    special = [*original[:5], 800, 969, 810, 1002]
+    special = [*original[:5], 800, 969, 810, 1002, *original[9:]]
     path = exe.parent / "shortcuts.json"
     _, bindings = report(exe, shortcuts="edit")
     rows = json.loads(path.read_text(encoding="utf-8"))
@@ -183,6 +183,23 @@ def shortcut_edits(exe):
     assert json.loads(path.read_text(encoding="utf-8")) == [special]
     assert saved == bindings.read_bytes(), "Edited shortcuts changed after profile reload"
     print("Verified shortcut reassignment, reset precedence, IME, special keys and restart")
+
+    # The first three bindings share numeric key values with Windows virtual
+    # keys. Their exact characters must survive a save and restart.
+    profile = ('[Commands2]\n'
+               'CommandMod0=800 0 61 "" 5 0 0 0\n'
+               'CommandMod1=969 4 41 "" 5 0 0 0\n'
+               'CommandMod2=810 10 61 "" 5 0 0 0\n'
+               'CommandMod3=1002 2 3bb "" 5 0 0 0\n')
+    for custom in (profile, None):
+        _, bindings = report(exe, custom, shortcuts="read")
+        result, = json.loads(path.read_text(encoding="utf-8"))
+        assert result[9:] == [original[9], 800, 969, 810, 1002], result
+        packed = {int(row[0]): int(row[1]) for row in
+                  (line.split() for line in bindings.read_text().splitlines())}
+        for cmd, code in [(800, 97), (969, 65), (810, 97 | (16 << 16)), (1002, 0x03bb)]:
+            assert packed[cmd] == 0x20000000 | code, (cmd, packed[cmd])
+    print("Verified imported character accelerators and independent Numpad 1 across restart")
 
 
 def seek_settings(player, root):

@@ -699,6 +699,7 @@ unsafe extern "C" {
     fn mpc_next_command() -> i32;
     fn mpc_key(i: i32, key: *mut i32, original: *mut i32, name: *mut u16, n: usize) -> i32;
     fn mpc_key_command(key: i32, mods: i32) -> i32;
+    fn mpc_character_command(unit: i32, mods: i32) -> i32;
     fn mpc_bind(id: i32, key: i32, clear: *const i32, count: usize) -> i32;
     fn mpc_media_key(i: i32, value: *mut i32, label: *mut *const u16) -> i32;
     fn mpc_remote(
@@ -989,7 +990,7 @@ impl Backend {
         let resolve = || {
             // SAFETY: report_only runs on the native app thread with a live frame.
             unsafe {
-                [
+                let mut commands = [
                     (32, 0),
                     (229, 0),
                     (13, 0),
@@ -1000,7 +1001,17 @@ impl Backend {
                     (8, 0),
                     (107, 12),
                 ]
+                .into_iter()
                 .map(|(key, mods)| mpc_key_command(key, mods))
+                .collect::<Vec<_>>();
+                commands.extend([
+                    mpc_key_command(97, 0),
+                    mpc_character_command(97, 0),
+                    mpc_character_command(65, 4),
+                    mpc_character_command(97, 16),
+                    mpc_character_command(0x03bb, 0),
+                ]);
+                commands
             }
         };
         let mut rows = vec![resolve()];

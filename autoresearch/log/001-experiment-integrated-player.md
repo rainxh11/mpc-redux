@@ -527,6 +527,12 @@ Saving a VobSub after rendering reproduced heap corruption in the native test. C
 
 `./scripts/check-vobsub.ps1` passed. The sparse cue kept its original offset. Rendered pixels matched before and after export, in the reopened export and after reloading the source. The SRT test hid an ordinary cue, retained a forced cue and restored the original pixels on disabling forced-only, all without the playback timer. Packed and plain VobSub matched for both local and private torrent files. The styled and ordinary text comparisons passed as well. These checks exercise native subtitle providers and do not simulate a physical display.
 
+### Imported character accelerators and native key messages
+
+An imported character accelerator for lowercase a and the virtual key for Numpad 1 both use 0x61. The old resolver treated both as key-down commands. The player now distinguishes virtual keys from character accelerators in native dispatch, menu labels and shortcut conflict checks. It uses Windows-translated text, honors Alt and consumes a handled key's generated character and release by scan code. Explicit virtual-key assignments still take priority over the IME Space alias.
+
+`./scripts/check-player-keys.ps1` verified 6,144 combinations against TranslateAcceleratorW on a message-only window and checked independent extended keys, repeats, key release and focus loss. The linked player retained separate lowercase, uppercase, Alt, Unicode and keypad commands across a profile restart. All 192 default keyboard and media assignments, 1,270 settings rows, 148 workspace tests, 146 overlapping native tests, live updater check and eight evaluation areas passed. Physical layout switching and interactive focus behavior still require a secondary monitor.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

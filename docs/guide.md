@@ -77,6 +77,8 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 
 Open **Settings → Hotkeys → Keyboard**, select a command and press a key combination. The number row and numeric keypad have separate bindings. Enter stays assigned to fullscreen and Alt+Enter stays disabled.
 
+An imported character shortcut such as **Char 'a'** follows the typed character, including case and keyboard layout. **Numpad 1** remains a separate shortcut. Recording a replacement assigns the physical Windows key combination.
+
 During capture, Escape cancels and Delete or Backspace clears the binding. To use one of those keys on its own, click **Assign Escape**, **Assign Delete** or **Assign Backspace**. Switching away from Settings cancels capture.
 
 **Reassign shortcut** removes the key from the other commands listed in the warning. **Reset bindings** restores the selected commands' defaults, including mouse, media and remote assignments. A reset can leave two commands with the same key. The first matching command in MPC-BE's table wins. Select the command you want, enter the shared shortcut again and confirm reassignment to resolve the conflict.
