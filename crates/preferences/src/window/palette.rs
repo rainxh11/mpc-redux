@@ -7,32 +7,43 @@ const MODES: [(ColorMode, &str); 3] = [
     (ColorMode::System, "System"),
 ];
 const PREVIEW_HEIGHT: f32 = 94.;
+const PREVIEW_RADIUS: f32 = 13.;
+const PREVIEW_BORDER: f32 = 2.;
 
 fn preview_surface(t: &Theme, split: bool, right: bool) -> Div {
-    // The corner of a sample window sits on a tinted desktop. System
-    // splits that same window in half, with an Aa sample on either side.
-    div().flex_1().min_w_0().h_full().bg(rgb(t.base)).child(
-        div()
-            .size_full()
-            .pt(px(23.))
-            .when(!right, |d| d.pl(relative(if split { 0.24 } else { 0.22 })))
-            .bg(rgb(t.accent).opacity(0.17))
-            .child(
-                div()
-                    .size_full()
-                    .bg(rgb(t.panel))
-                    .border_t_1()
-                    .border_color(rgb(t.edge).opacity(0.55))
-                    .when(!right, |d| d.border_l_1().rounded_tl(px(9.)))
-                    .pt(px(6.))
-                    .when(split, |d| d.text_center())
-                    .when(!split, |d| d.pl(px(11.)))
-                    .text_color(rgb(t.text))
-                    .typeset(Type::WindowTitle)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Aa"),
-            ),
-    )
+    // GPUI clips children to rectangular bounds. Round each painted layer
+    // against the inside of the border, leaving the System seam square.
+    let radius = px(PREVIEW_RADIUS - PREVIEW_BORDER);
+    let right_edge = !split || right;
+    div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .when(!right, |d| d.rounded_l(radius))
+        .when(right_edge, |d| d.rounded_r(radius))
+        .bg(rgb(t.base).blend(rgb(t.accent).opacity(0.17)))
+        .child(
+            div()
+                .size_full()
+                .pt(px(23.))
+                .when(!right, |d| d.pl(relative(if split { 0.24 } else { 0.22 })))
+                .child(
+                    div()
+                        .size_full()
+                        .bg(rgb(t.panel))
+                        .border_t_1()
+                        .border_color(rgb(t.edge).opacity(0.55))
+                        .when(!right, |d| d.border_l_1().rounded_tl(px(9.)))
+                        .when(right_edge, |d| d.rounded_br(radius))
+                        .pt(px(6.))
+                        .when(split, |d| d.text_center())
+                        .when(!split, |d| d.pl(px(11.)))
+                        .text_color(rgb(t.text))
+                        .typeset(Type::WindowTitle)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Aa"),
+                ),
+        )
 }
 
 fn preview(mode: ColorMode, palette: &str, checked: bool, t: &Theme) -> Div {
@@ -42,9 +53,9 @@ fn preview(mode: ColorMode, palette: &str, checked: bool, t: &Theme) -> Div {
         .w_full()
         .h(px(PREVIEW_HEIGHT))
         .flex_none()
-        .rounded(px(13.))
+        .rounded(px(PREVIEW_RADIUS))
         .overflow_hidden()
-        .border_2()
+        .border(px(PREVIEW_BORDER))
         .border_color(
             rgb(if checked { t.accent } else { t.edge }).opacity(if checked { 1. } else { 0.45 }),
         )
