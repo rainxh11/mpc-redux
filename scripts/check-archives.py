@@ -1,6 +1,8 @@
 """Check ZIP and optional old split RAR playback without extracting media.
 
 Requires Windows, ffmpeg and the already-built target/player/MPC-REDUX.exe.
+Set MPC_TEST_SECONDARY=1 with a second display for interactive checks.
+Use --fixture-only to check the ZIP without launching a player.
 Use --rar with a first .rar volume or its containing directory. The archive is
 only read in place; the test uses an isolated profile and temporary directory.
 Playback position is read from the player's localhost-only status page, so no
@@ -22,12 +24,14 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from smoke import ROOT, USER, dimensions, wait_for, windows
+from smoke import (ROOT, USER, buttons, check_display, dimensions, display_settings,
+                   secondary_display, wait_for, windows)
 
 
 def make_zip(root):
     archive = root / "fixture.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
+        output.writestr("broken/movie.mkv", bytes(8192), compress_type=zipfile.ZIP_STORED)
         for index in range(2):
             video = root / f"generated-{index}.mkv"
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -36,6 +40,18 @@ def make_zip(root):
             assert video.stat().st_size > 4 * 1024 * 1024, "Fixture must exceed the 1 MiB buffer"
             output.write(video, f"{'first' if index == 0 else 'second'}/movie.mkv")
             video.unlink()
+    # Flip one stored byte, leaving the index, CRC and healthy movies intact.
+    with archive.open("r+b") as file:
+        file.seek(30 + len("broken/movie.mkv"))
+        assert file.read(1) == bytes(1)
+        file.seek(-1, os.SEEK_CUR)
+        file.write(bytes([1]))
+    with zipfile.ZipFile(archive) as check:
+        assert check.testzip() == "broken/movie.mkv"
+        for name in ["first/movie.mkv", "second/movie.mkv"]:
+            with check.open(name) as movie:
+                while movie.read(65536):
+                    pass
     return archive
 
 
@@ -107,7 +123,7 @@ def check(root, archive, selected, label, defaults=False):
         port = probe.getsockname()[1]
     (app / "MPC-REDUX.ini").write_text(
         "; MPC-BE\n[Audio]\nMute=1\n[Settings]\nKeepHistory=0\nShowOSD=0\n"
-        f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
+        f"{display_settings()}[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
         "[Video]\nVideoRenderer=5\n", encoding="utf-16")
     env = dict(os.environ, TEMP=str(app), TMP=str(app), LOCALAPPDATA=str(app))
     unexpected = []
@@ -146,15 +162,25 @@ def check(root, archive, selected, label, defaults=False):
                 return 0, 0, 0, 0
 
         ui = wait_for(lambda: find("Zed::Window"), 30)
+        check_display(ui)
         if selected:
-            time.sleep(2)  # Wait for the two-row archive chooser.
-            width, height = dimensions(ui)
-            scale = USER.GetDpiForWindow(ui) / 96
-            point = int(width / 2) | (int(height / 2 + 40 * scale) << 16)
-            for msg in (0x200, 0x201, 0x202):
-                USER.PostMessageW(ui, msg, int(msg == 0x201), point)
-                time.sleep(.1)
+            def click(label):
+                row = wait_for(lambda: next((r for r in buttons(ui)
+                    if r["name"].split(" · ")[0] == label), None), 20)
+                check_display(ui)
+                width, height = dimensions(ui)
+                point = round(width * row["x"]) | (round(height * row["y"]) << 16)
+                for msg in (0x200, 0x201, 0x202):
+                    USER.PostMessageW(ui, msg, int(msg == 0x201), point)
+                    time.sleep(.1)
+
+            click("broken/movie.mkv")
+            wait_for(lambda: any("Could not read the video from the archive" in r["name"]
+                                 for r in buttons(ui)), 20)
+            click("Archive videos")
+            click(selected)
             wait_for(lambda: find("Zed::Window", selected), 120)
+            check_display(ui)
         frame = wait_for(lambda: find("MPC-BE"), 120)
         duration = wait_for(lambda: status()[1], 180)
         assert duration > 20000, f"Unexpected duration: {duration} ms"
@@ -208,12 +234,20 @@ def check(root, archive, selected, label, defaults=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rar", type=Path, help="first .rar volume or its containing directory")
+    parser.add_argument("--fixture-only", action="store_true")
     args = parser.parse_args()
+    if not args.fixture_only:
+        if os.environ.get("MPC_TEST_SECONDARY") != "1":
+            parser.error("MPC_TEST_SECONDARY=1 and a second monitor are required")
+        secondary_display()
     rar = first_rar(args.rar) if args.rar else None
     before = volume_metadata(rar) if rar else None
     with tempfile.TemporaryDirectory(prefix="redux-archives-") as temp:
         root = Path(temp)
         archive = make_zip(root)
+        if args.fixture_only:
+            print("Verified damaged member and two intact ZIP videos without launching the player")
+            return
         check(root, archive, "second/movie.mkv", "zip")
         if rar:
             check(root, rar, None, "rar")

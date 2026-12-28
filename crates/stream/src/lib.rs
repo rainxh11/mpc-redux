@@ -39,6 +39,8 @@ pub enum Request {
         seconds: usize,
         cap_mib: usize,
     },
+    /// The native graph rejected a member. Keep the file list for another choice.
+    ReleaseArchiveVideo,
     ArchiveDuration {
         id: usize,
         ms: u64,
@@ -247,7 +249,10 @@ impl StreamService {
             } else {
                 self.subtitle_revision.load(Ordering::Acquire)
             };
-            let playback = if matches!(request, Request::SelectVideo { .. }) {
+            let playback = if matches!(
+                request,
+                Request::SelectVideo { .. } | Request::ReleaseArchiveVideo
+            ) {
                 self.playback_revision.fetch_add(1, Ordering::AcqRel) + 1
             } else {
                 self.playback_revision.load(Ordering::Acquire)
@@ -733,10 +738,10 @@ async fn run(mut requests: async_mpsc::UnboundedReceiver<Queued>, mut events: Ev
                             }
                         }));
                     }
-                    request @ (Request::SelectVideo{..}|Request::ArchiveDuration{..}) if archive.is_some() => {
+                    request @ (Request::SelectVideo{..}|Request::ArchiveDuration{..}|Request::ReleaseArchiveVideo) if archive.is_some() => {
                         if let Some(tx) = &archive { let _ = tx.send((request, playback)); }
                     }
-                    Request::ArchiveDuration {..} => {}
+                    Request::ArchiveDuration {..} | Request::ReleaseArchiveVideo => {}
                     Request::Http{source,folder,connections}=>{
                         let events=events.clone();
                         download=Some(tokio::spawn(async move{

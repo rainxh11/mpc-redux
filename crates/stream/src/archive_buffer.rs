@@ -94,6 +94,20 @@ struct Shared {
     bytes: u64,
 }
 
+// Only a cache miss needs to direct the sequential decoder. Keep this
+// lease through all wakeups, including when the HTTP body is abandoned.
+// Drop clears the old demand before unlocking the next waiting miss.
+struct Demand<'a> {
+    shared: &'a Shared,
+    _guard: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl Drop for Demand<'_> {
+    fn drop(&mut self) {
+        self.shared.state.lock().unwrap().demand = None;
+    }
+}
+
 pub(crate) struct ArchiveBuffer {
     shared: Arc<Shared>,
 }
@@ -156,7 +170,7 @@ impl ArchiveBuffer {
             return Ok(Vec::new());
         }
         anyhow::ensure!(max > 0, "archive read size must be positive");
-        let _guard = self.shared.reads.lock().await;
+        let mut demand = None;
         loop {
             let notified = self.shared.notify.notified();
             {
@@ -170,26 +184,58 @@ impl ArchiveBuffer {
                         .min(s.data.len - index)
                         .min((self.shared.bytes - offset) as usize);
                     let result = s.data.copy(index, n);
-                    let discard = (index + n).saturating_sub(s.capacity / 4);
-                    s.data.discard(discard);
-                    s.start += discard as u64;
-                    s.demand = None;
-                    self.shared.changed.notify_all();
+                    // A second request can read cached bytes immediately,
+                    // but must not evict the waiting reader's target.
+                    if demand.is_some() || s.demand.is_none() {
+                        let discard = (index + n).saturating_sub(s.capacity / 4);
+                        s.data.discard(discard);
+                        s.start += discard as u64;
+                        s.demand = None;
+                        self.shared.changed.notify_all();
+                    }
                     return Ok(result);
                 }
                 if let Some(error) = &s.error {
                     anyhow::bail!("archive decompression failed: {error}");
                 }
-                if offset < s.start || (s.finished && offset < end) {
-                    s.restart = true;
-                    s.finished = false;
-                    s.data.clear();
-                    s.start = 0;
-                } else if s.finished {
-                    anyhow::bail!("archive decompression ended before declared size");
+                if demand.is_some() {
+                    if offset < s.start {
+                        s.restart = true;
+                        s.finished = false;
+                        s.data.clear();
+                        s.start = 0;
+                    } else if s.finished {
+                        anyhow::bail!("archive decompression ended before declared size");
+                    }
+                    s.demand = Some(offset);
+                    self.shared.changed.notify_all();
                 }
-                s.demand = Some(offset);
-                self.shared.changed.notify_all();
+            }
+            if demand.is_none() {
+                demand = Some(Demand {
+                    shared: &self.shared,
+                    _guard: self.shared.reads.lock().await,
+                });
+                // Recheck the cache after waiting for another reader.
+                continue;
+            }
+            notified.await;
+        }
+    }
+
+    // The URL is private until this completes, so no HTTP reader competes
+    // for notifications yet. Let small headers reach the decoder's CRC check.
+    pub(crate) async fn wait_for_header(&self) {
+        loop {
+            let notified = self.shared.notify.notified();
+            {
+                let s = self.shared.state.lock().unwrap();
+                if s.cancelled
+                    || s.finished
+                    || (self.shared.bytes > CHUNK as u64 && s.data.len >= CHUNK.min(s.capacity))
+                {
+                    return;
+                }
             }
             notified.await;
         }
@@ -404,6 +450,72 @@ mod tests {
 mod cancellation_tests {
     use super::*;
     use std::time::Duration;
+
+    // Stop the worker between chunks so an outstanding seek cannot be
+    // satisfied by scheduling luck. Dropping release always unblocks it.
+    fn paused_decoder() -> (ArchiveBuffer, std::sync::mpsc::Sender<()>) {
+        use std::sync::mpsc;
+        let (ready, started) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let resume = Mutex::new(resume);
+        let decoder: Arc<Decoder> = Arc::new(move |_, _, consume| {
+            if consume(&[1; 16]) {
+                let _ = ready.send(());
+                if resume.lock().unwrap().recv().is_ok() {
+                    consume(&[2; 112]);
+                }
+            }
+            Ok(())
+        });
+        let buffer = ArchiveBuffer::with_decoder(PathBuf::new(), 0, 128, 32, 32, decoder).unwrap();
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        (buffer, release)
+    }
+
+    #[tokio::test]
+    async fn cached_read_can_finish_while_a_seek_waits_for_decompression() {
+        let (buffer, release) = paused_decoder();
+        let mut seek = std::pin::pin!(buffer.read(112, 8));
+        assert!(futures_util::poll!(&mut seek).is_pending());
+        let mut cached = std::pin::pin!(buffer.read(8, 8));
+        let std::task::Poll::Ready(Ok(bytes)) = futures_util::poll!(&mut cached) else {
+            panic!("a read inside the RAM window waited for an unrelated seek")
+        };
+        assert_eq!(bytes, [1; 8]);
+        assert_eq!(buffer.shared.state.lock().unwrap().demand, Some(112));
+        release.send(()).unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), seek)
+                .await
+                .unwrap()
+                .unwrap(),
+            [2; 8]
+        );
+    }
+
+    #[tokio::test]
+    async fn dropped_seek_does_not_evict_buffered_playback() {
+        let (buffer, release) = paused_decoder();
+        {
+            let mut seek = std::pin::pin!(buffer.read(112, 8));
+            assert!(futures_util::poll!(&mut seek).is_pending());
+        }
+        let demand = buffer.shared.state.lock().unwrap().demand;
+        assert_eq!(
+            demand, None,
+            "decoder is still trying to reach the abandoned offset"
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while buffer.span().end < 32 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(buffer.span(), crate::Span { start: 0, end: 32 });
+        assert_eq!(buffer.read(0, 8).await.unwrap(), [1; 8]);
+    }
 
     #[tokio::test]
     async fn abandoned_tail_request_does_not_block_rewind() {

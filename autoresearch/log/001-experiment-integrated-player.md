@@ -607,6 +607,12 @@ The old overlay already handled disable and re-enable. It failed nine of eleven 
 
 The 162 workspace tests, 169 native-feature tests, live updater check, 6,144 accelerator comparisons and all eight evaluation areas passed. The UI tests used GPUI's simulated clock and window. The socket test used the actual native client and queue but did not execute playback actions. Only the primary monitor was present.
 
+### Concurrent archive reads and damaged member recovery
+
+A paused decoder fixture reproduced two problems. A cached range waited for an unrelated seek, and cancelling a seek left its target active. Only cache misses now take the decoder lock. A dropped request withdraws its demand before another takes ownership. The archive index worker checks cancellation between entries, and shutting down the player no longer waits on its blocking filesystem call.
+
+Both damaged ZIP tests originally timed out trying to play the next member. Playback now waits for the initial decoded header, and a failed member releases its buffer and endpoint without losing the listing. Multi-video errors offer Archive videos. A separate request retires a member rejected by the native graph. The 15 archive tests and nine opening tests passed. A sequential read of the supplied 817,079,368-byte split RAR matched four HTTP ranges including the first volume boundary at 49,999,891, the tail and a backward seek with a 1 MiB cache. No member was extracted. The desktop ZIP fixture verified a broken CRC and two intact videos without launching the player. The UI Automation check needs a secondary monitor. One full workspace run also exposed an intermittent torrent subtitle handoff timeout, tracked separately.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

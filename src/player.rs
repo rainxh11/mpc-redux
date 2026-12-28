@@ -297,6 +297,28 @@ impl SourceSession {
         };
     }
 
+    fn fail(&mut self, source: &str, entries: &[Entry]) -> bool {
+        let archive = media::is_archive(source);
+        // A worker can report the same failure after the native graph has
+        // already failed. Don't cover the chooser or reset it a second time.
+        if archive && self.opening == Opening::Choosing {
+            return false;
+        }
+        self.reset();
+        // Keep the archive listing alive, but retire the failed graph and its
+        // pending tracks. A late load transition must not replace the archive.
+        if archive
+            && entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::Video)
+                .nth(1)
+                .is_some()
+        {
+            self.opening = Opening::Choosing;
+        }
+        true
+    }
+
     fn select(&mut self, id: usize) -> bool {
         if self.opening == Opening::Waiting(id) {
             return false;
@@ -655,17 +677,32 @@ impl Player {
         self.session.reset();
         self.message.clear();
     }
-    fn replace_source(&mut self, source: String) {
-        if self.selected.is_some() {
+    fn clear_selection(&mut self) {
+        if self.selected.take().is_some() {
             self.services.engine.command(804)
         }
-        self.services.stream.send(Request::Cancel);
-        self.entries.clear();
-        self.selected = None;
         self.availability.clear();
         self.transfer.clear();
         self.notice = None;
         self.saved = None;
+    }
+    fn fail_opening(&mut self, message: String) {
+        if !self.session.fail(&self.source, &self.entries) {
+            return;
+        }
+        self.message.clear();
+        self.error = message;
+        if media::is_archive(&self.source) {
+            self.services.stream.send(Request::ReleaseArchiveVideo);
+            self.clear_selection();
+            self.set_panel(Panel::None);
+            self.wake();
+        }
+    }
+    fn replace_source(&mut self, source: String) {
+        self.clear_selection();
+        self.services.stream.send(Request::Cancel);
+        self.entries.clear();
         self.reset_opening();
         self.set_panel(Panel::None);
         self.error.clear();
@@ -789,8 +826,7 @@ impl Player {
         if started {
             self.session.opening = Opening::Native(Instant::now())
         } else {
-            self.reset_opening();
-            self.error = "MPC-REDUX could not open this source.".into();
+            self.fail_opening("MPC-REDUX could not open this source.".into());
         }
     }
     fn stream_event(&mut self, event: Event) {
@@ -885,10 +921,7 @@ impl Player {
                 self.stop_subtitle_job();
                 self.track_notice(format!("Could not download subtitles. {message}"));
             }
-            Event::Error { message } => {
-                self.reset_opening();
-                self.error = message;
-            }
+            Event::Error { message } => self.fail_opening(message),
             _ => {}
         }
     }
@@ -896,6 +929,7 @@ impl Player {
         if !self.session.select(id) {
             return;
         }
+        self.error.clear();
         self.message = if media::is_archive(&self.source) {
             "Buffering video from archive…"
         } else {
@@ -1213,11 +1247,11 @@ impl Player {
             dirty = true;
         } else if let Opening::Native(since) = self.session.opening {
             if next.load == 0 && since.elapsed() > Duration::from_millis(800) {
-                self.reset_opening();
-                self.error = self.services.engine.status();
-                if self.error.is_empty() {
-                    self.error = "Playback could not start.".into()
+                let mut message = self.services.engine.status();
+                if message.is_empty() {
+                    message = "Playback could not start.".into()
                 }
+                self.fail_opening(message);
                 dirty = true;
             } else if self.message.is_empty() && since.elapsed() > Duration::from_millis(300) {
                 self.message = "Opening media…".into();
@@ -1303,6 +1337,9 @@ impl Player {
     // Source changes can replace a panel outside show(), including when a
     // torrent finishes resolving. A previous row must never be actionable.
     fn set_panel(&mut self, panel: Panel) {
+        if panel == Panel::Files && self.session.opening == Opening::Choosing {
+            self.error.clear();
+        }
         if self.panel == Panel::JumpTo {
             self.destinations.clear();
         }
@@ -2769,6 +2806,58 @@ mod opening_tests {
             torrent.files(true).collect::<Vec<_>>(),
             [("caption.srt".into(), Some(42))]
         );
+    }
+
+    #[test]
+    fn archive_failure_before_or_after_playback_ready_allows_another_choice() {
+        let entries = [4, 12].map(|id| Entry {
+            id,
+            kind: EntryKind::Video,
+            bytes: 16,
+            name: format!("{id}.mkv"),
+        });
+        for opening in [
+            Opening::Waiting(4),
+            Opening::Native(Instant::now()),
+            Opening::Idle,
+        ] {
+            let mut session = SourceSession {
+                opening,
+                pending_subtitles: vec![CaptionBatch::Local(vec!["failed.srt".into()])],
+                ..SourceSession::default()
+            };
+            assert!(session.fail("videos.zip", &entries));
+            assert_eq!(session.opening, Opening::Choosing);
+            assert!(session.pending_subtitles.is_empty());
+            let loaded = State {
+                load: 2,
+                ..State::default()
+            };
+            assert!(!session.opening.opened(&State::default(), &loaded));
+            let generation = session.generation;
+            assert!(!session.fail("videos.zip", &entries));
+            assert!(session.select(12));
+            assert_eq!(session.opening, Opening::Waiting(12));
+            assert_eq!(session.generation, generation);
+        }
+    }
+
+    #[test]
+    fn only_listed_archives_with_multiple_videos_offer_recovery() {
+        let mut entries = [1, 2].map(|id| Entry {
+            id,
+            kind: EntryKind::Video,
+            bytes: 16,
+            name: format!("{id}.mkv"),
+        });
+        let mut session = SourceSession::default();
+        assert!(session.fail("videos.torrent", &entries));
+        assert_eq!(session.opening, Opening::Idle);
+        entries[1].kind = EntryKind::Subtitle;
+        for entries in [&entries[..], &entries[..1], &[]] {
+            assert!(session.fail("videos.rar", entries));
+            assert_eq!(session.opening, Opening::Idle);
+        }
     }
 
     #[test]

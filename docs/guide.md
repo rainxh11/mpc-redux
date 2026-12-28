@@ -122,6 +122,8 @@ For implementation and coverage details see the [dialog inventory](dialog-audit.
 
 Open a local ZIP or RAR to play from memory. For a split RAR, keep all volumes together and open the first file, usually `movie.rar` or `movie.part01.rar`. You can also open a continuation such as `movie.r00`. One video starts automatically. If there are several, select one by folder, filename and size. Embedded tracks, external files beside the archive and the subtitle picker remain available.
 
+If an archive contains several videos and one fails to open, choose **Archive videos** to try another member. **Retry** reopens the entire archive. Closing a failed member releases its RAM buffer.
+
 **Settings → Playback → Archive playback** controls the buffer duration and RAM limit for the next archive. The defaults are 60 seconds and 512 MiB. The player starts with at most 4 MiB while reading the media headers. Once the duration is known, the target is the member’s uncompressed byte length multiplied by the requested seconds and divided by the duration in seconds. This includes every muxed stream. The target is bounded by the member size and the configured cap. The cap covers cached video data. The archive decoder, playback graph and network stack also use memory.
 
 The seekbar shows the current RAM window. Position on the timeline is approximate for variable-bitrate video. A forward seek beyond the window decompresses through the missing bytes. Seeking before it restarts decompression from the beginning. Reading metadata at the end of a large member can delay startup. Video data goes through a private loopback endpoint without extracting a media file. ZIP supports stored and Deflate entries. Encrypted archives are unsupported.

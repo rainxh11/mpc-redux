@@ -11,6 +11,7 @@ struct Selection {
     capacity: usize,
     buffer: Arc<ArchiveBuffer>,
     server: JoinHandle<()>,
+    pending_url: Option<String>,
     last: Option<(Span, usize)>,
     events: Events,
 }
@@ -46,8 +47,7 @@ pub(super) async fn run(
         "Invalid archive buffer settings"
     );
     let cap = cap_mib * 1024 * 1024;
-    let input = path.clone();
-    let members = tokio::task::spawn_blocking(move || archive_reader::list(&input)).await??;
+    let members = archive_reader::scan(path.clone()).await?;
     let entries: Vec<Entry> = members
         .into_iter()
         .filter_map(|member| {
@@ -76,11 +76,23 @@ pub(super) async fn run(
     loop {
         let request = tokio::select! {
             request = rx.recv() => request,
-            _ = clock.tick(), if selected.is_some() => {
+            _ = async {
+                let s = selected.as_ref().unwrap();
+                if s.pending_url.is_some() {
+                    s.buffer.wait_for_header().await;
+                } else {
+                    clock.tick().await;
+                }
+            }, if selected.is_some() => {
                 if let Some(s) = &mut selected {
                     if let Some(message) = s.buffer.failure() {
                         s.events.selection_error(format!("Could not read the video from the archive. {message}"));
-                        return Ok(());
+                        // A failed member must not close the chooser's command channel.
+                        selected = None;
+                        continue;
+                    }
+                    if let Some(url) = s.pending_url.take() {
+                        s.events.send(Event::PlaybackReady { id: s.id, url, bytes: s.bytes });
                     }
                     let span = s.buffer.span();
                     let state = (span.clone(), s.capacity);
@@ -94,6 +106,7 @@ pub(super) async fn run(
         };
         match request {
             None => break,
+            Some((Request::ReleaseArchiveVideo, _)) => selected = None,
             Some((Request::SelectVideo { id }, revision)) => {
                 let mut selection_events = events.clone();
                 selection_events.playback_revision = revision;
@@ -119,8 +132,8 @@ pub(super) async fn run(
                             continue;
                         }
                     };
-                selection_events.send(Event::PlaybackReady { id, url, bytes });
                 selected = Some(Selection {
+                    pending_url: Some(url),
                     id,
                     bytes,
                     capacity,
@@ -130,8 +143,13 @@ pub(super) async fn run(
                     events: selection_events,
                 });
             }
-            Some((Request::ArchiveDuration { id, ms }, _)) => {
-                if let Some(s) = selected.as_mut().filter(|s| s.id == id && ms > 0) {
+            Some((Request::ArchiveDuration { id, ms }, revision)) => {
+                if let Some(s) = selected.as_mut().filter(|s| {
+                    s.id == id
+                        && s.events.playback_revision == revision
+                        && s.pending_url.is_none()
+                        && ms > 0
+                }) {
                     let size = target(s.bytes, ms, seconds, cap);
                     if size != s.capacity {
                         s.buffer.resize(size);
@@ -148,6 +166,92 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    async fn next_event(service: &super::super::StreamService) -> anyhow::Result<Event> {
+        Ok(tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                if let Some(event) = service.poll() {
+                    break event;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?)
+    }
+
+    async fn recover_after_crc_failure(bad_size: usize) -> anyhow::Result<()> {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("partial.zip");
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        out.start_file("bad.mkv", options)?;
+        out.write_all(&vec![42; bad_size])?;
+        out.start_file("good.mkv", options)?;
+        out.write_all(b"surviving member")?;
+        let mut contents = out.finish()?.into_inner();
+        let offset = zip::ZipArchive::new(std::io::Cursor::new(&contents))?
+            .by_index_raw(0)?
+            .data_start();
+        contents[offset as usize] ^= 1;
+        std::fs::write(&path, contents)?;
+
+        let service = super::super::StreamService::new();
+        service.send(Request::Archive {
+            path,
+            seconds: 60,
+            cap_mib: 1,
+        });
+        let Event::Opened { entries } = next_event(&service).await? else {
+            anyhow::bail!("expected two archive members");
+        };
+        assert_eq!(entries.len(), 2);
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()?;
+        service.send(Request::SelectVideo { id: entries[0].id });
+        let mut started = false;
+        loop {
+            match next_event(&service).await? {
+                Event::PlaybackReady { url, .. } => {
+                    started = true;
+                    // Consume beyond the RAM limit so verification reaches EOF.
+                    if let Ok(response) = client.get(url).send().await {
+                        let _ = response.bytes().await;
+                    }
+                }
+                Event::Error { message } => {
+                    assert!(message.contains("archive"), "{message}");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        service.send(Request::SelectVideo { id: entries[1].id });
+        let Event::PlaybackReady { url, id, .. } = next_event(&service).await? else {
+            anyhow::bail!("could not select the intact member after a CRC failure");
+        };
+        assert_eq!(id, entries[1].id);
+        assert_eq!(
+            client.get(url).send().await?.bytes().await?.as_ref(),
+            b"surviving member"
+        );
+        assert_eq!(started, bad_size > 1024 * 1024);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recover_after_corrupt_header() -> anyhow::Result<()> {
+        recover_after_crc_failure(8192).await
+    }
+
+    #[tokio::test]
+    async fn recover_after_corrupt_stream() -> anyhow::Result<()> {
+        recover_after_crc_failure(2 * 1024 * 1024).await
+    }
+
     #[test]
     fn bitrate_window_includes_all_tracks_and_respects_both_limits() {
         let mib = 1024 * 1024;
@@ -222,7 +326,30 @@ mod tests {
             }
         };
         assert_ne!(url, new_url);
-        let url = new_url;
+        // A graph can reject an otherwise valid member. Its old URL must
+        // retire even if the user leaves the archive chooser open.
+        service.send(Request::ReleaseArchiveVideo);
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()?;
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while client
+                .get(&new_url)
+                .header("Range", "bytes=0-15")
+                .send()
+                .await
+                .is_ok()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        assert!(service.poll().is_none());
+        service.send(Request::SelectVideo { id });
+        let Event::PlaybackReady { url, .. } = next(&service).await else {
+            anyhow::bail!("Expected playback after graph rejection");
+        };
         service.send(Request::ArchiveDuration { id, ms: 12000 });
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -249,6 +376,161 @@ mod tests {
         service.send(Request::Cancel);
         assert!(matches!(next(&service).await, Event::Cancelled));
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+    // Opt in with MPC_TEST_RAR pointing at the first volume of a stored RAR4 set.
+    // The reference pass retains only the requested slices, never the whole movie.
+    #[tokio::test]
+    async fn supplied_split_rar_loopback_ranges() -> anyhow::Result<()> {
+        use super::super::StreamService;
+        use std::io::Read;
+        let Some(path) = std::env::var_os("MPC_TEST_RAR") else {
+            eprintln!("MPC_TEST_RAR not set; skipping split RAR test");
+            return Ok(());
+        };
+        let path = PathBuf::from(path);
+        let mut file = std::fs::File::open(&path)?;
+        let mut sig = [0; 7];
+        file.read_exact(&mut sig)?;
+        anyhow::ensure!(&sig == b"Rar!\x1a\x07\x00", "test requires RAR4");
+        // The first split member must be stored, so packed size is also its
+        // precise uncompressed offset at the first volume boundary.
+        let boundary = loop {
+            let mut header = [0u8; 7];
+            file.read_exact(&mut header)?;
+            let flags = u16::from_le_bytes([header[3], header[4]]);
+            let len = u16::from_le_bytes([header[5], header[6]]) as usize;
+            anyhow::ensure!(len >= 7 && len <= 65535, "invalid RAR header");
+            let mut rest = vec![0; len - 7];
+            file.read_exact(&mut rest)?;
+            if header[2] == 0x74 {
+                anyhow::ensure!(
+                    rest.len() >= 25 && flags & 2 != 0 && rest[18] == 0x30,
+                    "test requires the first member to be stored and split"
+                );
+                let low = u32::from_le_bytes(rest[0..4].try_into()?) as u64;
+                let high = if flags & 0x100 != 0 {
+                    anyhow::ensure!(rest.len() >= 29, "short large-file header");
+                    u32::from_le_bytes(rest[25..29].try_into()?) as u64
+                } else {
+                    0
+                };
+                break low | (high << 32);
+            }
+            anyhow::ensure!(
+                flags & 0x8000 == 0,
+                "unexpected RAR data before first member"
+            );
+        };
+        let members = archive_reader::list(&path)?;
+        let member = members
+            .iter()
+            .find(|m| {
+                m.name
+                    .rsplit_once('.')
+                    .and_then(|(_, ext)| media_kind(&ext.to_ascii_lowercase()))
+                    == Some(EntryKind::Video)
+            })
+            .ok_or_else(|| anyhow::anyhow!("no video member"))?;
+        anyhow::ensure!(
+            member.id == 0 && boundary > 131072 && member.bytes > boundary + 131072,
+            "unexpected member layout"
+        );
+        let id = member.id;
+        let bytes = member.bytes;
+        let size = 131072u64;
+        let starts = [0, boundary - size / 2, bytes - size, 8 * 1024 * 1024];
+        anyhow::ensure!(
+            starts.iter().all(|s| *s + size <= bytes),
+            "member too small"
+        );
+        let mut expected = vec![Vec::new(); starts.len()];
+        let mut offset = 0u64;
+        archive_reader::decompress(&path, id, |data| {
+            let end = offset + data.len() as u64;
+            for (i, start) in starts.iter().copied().enumerate() {
+                let a = offset.max(start);
+                let b = end.min(start + size);
+                if a < b {
+                    expected[i]
+                        .extend_from_slice(&data[(a - offset) as usize..(b - offset) as usize]);
+                }
+            }
+            offset = end;
+            true
+        })?;
+        assert_eq!(offset, bytes);
+        assert!(expected.iter().all(|data| data.len() == size as usize));
+        eprintln!(
+            "reference member={:?}, bytes={bytes}, first volume boundary={boundary}",
+            member.name
+        );
+        let service = StreamService::new();
+        service.send(Request::Archive {
+            path,
+            seconds: 1,
+            cap_mib: 1,
+        });
+        async fn next(service: &StreamService) -> anyhow::Result<Event> {
+            tokio::time::timeout(Duration::from_secs(120), async {
+                loop {
+                    if let Some(event) = service.poll() {
+                        if let Event::Error { message } = &event {
+                            anyhow::bail!("{message}");
+                        }
+                        return Ok(event);
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await?
+        }
+        let Event::Opened { entries } = next(&service).await? else {
+            anyhow::bail!("expected Opened")
+        };
+        assert!(entries.iter().any(|entry| entry.id == id));
+        service.send(Request::SelectVideo { id });
+        let url = loop {
+            if let Event::PlaybackReady {
+                id: ready,
+                url,
+                bytes: ready_bytes,
+            } = next(&service).await?
+            {
+                assert_eq!((ready, ready_bytes), (id, bytes));
+                break url;
+            }
+        };
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(120))
+            .build()?;
+        for (i, start) in starts.into_iter().enumerate() {
+            let end = start + size - 1;
+            let response = client
+                .get(&url)
+                .header("Range", format!("bytes={start}-{end}"))
+                .send()
+                .await?;
+            assert_eq!(response.status(), 206);
+            assert_eq!(response.bytes().await?.as_ref(), expected[i]);
+            loop {
+                if let Event::Buffered { span, capacity, .. } = next(&service).await? {
+                    eprintln!(
+                        "request={start}-{end}, RAM={}..{}, capacity={capacity}, cap={}",
+                        span.start,
+                        span.end,
+                        1024 * 1024
+                    );
+                    assert!(span.end - span.start <= capacity as u64 && capacity <= 1024 * 1024);
+                    if span.start <= start && span.end > end {
+                        break;
+                    }
+                }
+            }
+        }
+        service.send(Request::Cancel);
+        assert!(matches!(next(&service).await?, Event::Cancelled));
         Ok(())
     }
 }

@@ -408,6 +408,7 @@ fn button(
     theme: &Theme,
     primary: bool,
 ) -> Stateful<Div> {
+    let name = name.into();
     let (bg, fg) = if primary {
         (theme.accent, theme.on_accent)
     } else {
@@ -415,6 +416,9 @@ fn button(
     };
     div()
         .id(id.into())
+        .role(Role::Button)
+        .aria_label(name.clone())
+        .tab_index(0)
         .flex()
         .items_center()
         .justify_center()
@@ -429,7 +433,7 @@ fn button(
         .text_color(rgb(fg))
         .hover(move |s| s.bg(rgb(bg).blend(rgba(0xffffff16))))
         .child(icon(image, fg, 18.))
-        .child(name.into())
+        .child(name)
         .on_click(cx.listener(move |this, _, w, cx| {
             cx.stop_propagation();
             this.dispatch(cmd.clone(), w, cx)
@@ -2377,6 +2381,8 @@ impl Render for Player {
         if !self.error.is_empty() || !self.message.is_empty() {
             let t = self.services.prefs.read(cx).theme().clone();
             let failed = !self.error.is_empty();
+            let archive_choices = failed && archive && self.session.opening == Opening::Choosing;
+            let compact = archive_choices && w.viewport_size().height < px(260.);
             let message = if failed {
                 self.error.clone()
             } else {
@@ -2395,9 +2401,9 @@ impl Render for Player {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(14.))
+                            .gap(px(if compact { 8. } else { 14. }))
                             .items_center()
-                            .p(px(20.))
+                            .p(px(if compact { 8. } else { 20. }))
                             .rounded(px(14.))
                             .bg(rgb(t.panel))
                             .text_color(rgb(t.text))
@@ -2407,10 +2413,21 @@ impl Render for Player {
                                 t.accent,
                                 24.,
                             ))
-                            .child(div().max_h(px(70.)).overflow_hidden().child(message))
+                            .child(
+                                div()
+                                    .id("playback-status")
+                                    .role(Role::Status)
+                                    .aria_label(message.clone())
+                                    .max_h(px(70.))
+                                    .overflow_hidden()
+                                    .child(message),
+                            )
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
+                                    .max_w_full()
+                                    .justify_center()
                                     .gap(px(8.))
                                     .when(failed, |r| {
                                         r.child(button(
@@ -2421,6 +2438,17 @@ impl Render for Player {
                                             Command::Retry,
                                             &t,
                                             true,
+                                        ))
+                                    })
+                                    .when(archive_choices, |r| {
+                                        r.child(button(
+                                            cx,
+                                            "archive-videos",
+                                            "folder",
+                                            "Archive videos",
+                                            Command::Show(Panel::Files),
+                                            &t,
+                                            false,
                                         ))
                                     })
                                     .child(button(

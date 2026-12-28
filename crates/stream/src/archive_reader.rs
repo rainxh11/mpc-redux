@@ -60,18 +60,45 @@ fn first_volume(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+// A blocking filesystem call (for example on a disconnected share) cannot
+// be interrupted by dropping a Tokio future. Never make player shutdown wait
+// for it. The result channel also cancels enumeration between members.
+pub(crate) async fn scan(path: PathBuf) -> Result<Vec<Member>> {
+    scan_on_worker(move |cancelled| list_members(&first_volume(&path), cancelled)).await
+}
+
+async fn scan_on_worker(
+    scan: impl FnOnce(&dyn Fn() -> bool) -> Result<Vec<Member>> + Send + 'static,
+) -> Result<Vec<Member>> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("archive-index".into())
+        .spawn(move || {
+            let result = scan(&|| send.is_closed());
+            let _ = send.send(result);
+        })?;
+    receive.await.context("Archive index worker stopped")?
+}
+
+#[cfg(test)]
 pub(crate) fn list(path: &Path) -> Result<Vec<Member>> {
     list_exact(&first_volume(path))
 }
 
 // VobSub uses the exact basename of the index, even when it ends in ".part2".
 pub(crate) fn list_exact(path: &Path) -> Result<Vec<Member>> {
+    list_members(path, &|| false)
+}
+
+fn list_members(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<Vec<Member>> {
+    ensure!(!cancelled(), "Archive scan cancelled");
     if is_zip(path) {
         let mut zip = zip::ZipArchive::new(
             File::open(path).with_context(|| format!("open {}", path.display()))?,
         )?;
         let mut members = Vec::new();
         for id in 0..zip.len() {
+            ensure!(!cancelled(), "Archive scan cancelled");
             let entry = zip.by_index_raw(id)?;
             ensure!(!entry.encrypted(), "encrypted ZIP member is not supported");
             if entry.is_file() {
@@ -87,6 +114,7 @@ pub(crate) fn list_exact(path: &Path) -> Result<Vec<Member>> {
     let archive = Rar::open(path, rar::RAR_OM_LIST)?;
     let mut members = Vec::new();
     loop {
+        ensure!(!cancelled(), "Archive scan cancelled");
         let Some(h) = archive.header()? else { break };
         ensure!(
             h.flags & rar::RHDF_ENCRYPTED == 0,
@@ -287,6 +315,35 @@ impl Drop for Rar {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn closing_player_does_not_wait_for_archive_io() {
+        use std::{sync::mpsc, time::Duration};
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (resume, paused) = mpsc::channel();
+        let (done, outcome) = mpsc::channel();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let task = tokio::spawn(scan_on_worker(move |cancelled| {
+                let _ = ready.send(());
+                // Stand in for a blocking OS read. Timeout guards against test hangs.
+                let resumed = paused.recv_timeout(Duration::from_secs(5)).is_ok();
+                let _ = done.send((resumed, cancelled()));
+                Ok(Vec::new())
+            }));
+            started.await.unwrap();
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        });
+        drop(runtime);
+        resume.send(()).unwrap();
+        assert_eq!(
+            outcome.recv_timeout(Duration::from_secs(2)).unwrap(),
+            (true, true)
+        );
+    }
 
     #[test]
     fn zip_lists_streams_and_cancels() {
