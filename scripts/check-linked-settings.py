@@ -15,7 +15,7 @@ PROFILE = ("; MPC-BE\n[Settings]\nKeepHistory=0\nTrayIcon=0\nUseGlobalMedia=0\n"
            "UpdaterAutoCheck=0\n[WebServer]\nEnableWebServer=0\n")
 
 
-def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None, video=None):
+def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None, video=None, audio=None):
     folder = exe.parent
     settings, bindings = folder / "settings.tsv", folder / "bindings.tsv"
     for path in (settings, bindings):
@@ -42,6 +42,14 @@ def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts
         path.unlink(missing_ok=True)
         env["MPC_REDUX_SUBTITLE_SEARCH_REPORT"] = str(path)
         env["MPC_REDUX_SUBTITLE_VIDEO"] = str(video)
+    if audio:
+        path = folder / "audio.json"
+        path.unlink(missing_ok=True)
+        env["MPC_REDUX_AUDIO_REPORT"] = str(path)
+        if audio == "edit":
+            env["MPC_REDUX_EDIT_AUDIO"] = "1"
+        else:
+            env.pop("MPC_REDUX_EDIT_AUDIO", None)
     if shortcuts:
         path = folder / "shortcuts.json"
         path.unlink(missing_ok=True)
@@ -373,6 +381,39 @@ def clock_settings(exe):
     print("Verified linked playback clock settings and temporary subtitle resync precision across four profiles and restarts")
 
 
+def audio_settings(exe):
+    def read():
+        return json.loads((exe.parent / "audio.json").read_text(encoding="utf-8"))
+
+    def outputs(state, primary, secondary):
+        first, second = (state["catalog.av.audio_renderer" + suffix] for suffix in ("", "2"))
+        assert first["choices"][first["value"]] == primary, first
+        assert second["choices"][second["value"]] == secondary, second
+        assert second["choices"] == [x for x in first["choices"] if x != primary], second
+
+    mpc, direct = "MPC Audio Renderer", "DirectSound: system default"
+    profile = f"[Audio]\nDualAudioOtput=1\nAudioRenderer={mpc}\nAudioRenderer2={mpc}\n"
+    report(exe, profile, audio="edit")
+    initial, changed, stereo, reset, enabled, selected, edited, final = read()
+    outputs(initial, mpc, direct)
+    outputs(changed, direct, mpc)
+    name, args = "catalog.av.filter_name", "catalog.av.filter"
+    assert initial[name]["choices"] == ["None", "compand"]
+    assert stereo[name]["value"] == 1 and stereo["catalog.av.filters"]["value"]
+    assert stereo[args]["value"] == "0|0:1|1:-90/-900|-70/-70|-30/-9|0/-3:6:0:0:0"
+    assert reset[name]["value"] == 0 and reset[args]["value"] == ""
+    assert enabled[args]["disabled"] and not selected[args]["disabled"]
+    assert edited[args]["value"] == "attacks=0.3:decays=0.8"
+    assert final["catalog.av.gain"]["value"] == 2.5
+    report(exe, None, audio="read")
+    assert [final] == read(), (final, read())
+    report(exe, profile.replace(f"AudioRenderer2={mpc}", "AudioRenderer2=missing-device"),
+           audio="read")
+    missing = read()[0]["catalog.av.audio_renderer2"]
+    assert missing["choices"][missing["value"]] == "Unavailable: missing-device"
+    print("Verified distinct audio outputs, unavailable devices, processing presets, compand and gain on restart")
+
+
 def volume_settings(exe):
     for step, muted in [(1, 0), (4, 1), (5, 0), (7, 1), (10, 0)]:
         profile = PROFILE.replace("[WebServer]", f"ShowOSD=0\nVolumeStep={step}\n[WebServer]")
@@ -401,6 +442,7 @@ def main():
         display_settings(exe)
         clock_settings(exe)
         volume_settings(exe)
+        audio_settings(exe)
         shortcut_edits(exe)
         subtitle_search(exe)
         settings, bindings = report(exe)

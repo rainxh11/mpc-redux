@@ -901,6 +901,11 @@ impl Backend {
         {
             return 1;
         }
+        if let Some(path) = std::env::var_os("MPC_REDUX_AUDIO_REPORT")
+            && backend.audio_report(std::path::Path::new(&path)).is_err()
+        {
+            return 1;
+        }
         let snapshot = backend.settings(true);
         let invalid = snapshot.shortcuts.is_empty()
             || snapshot
@@ -984,6 +989,74 @@ impl Backend {
         i32::from(invalid)
     }
 
+    fn isolated_profile(path: &std::path::Path) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        if !exe.with_extension("ini").is_file()
+            || exe.parent() != path.parent()
+            || exe.parent()
+                != std::env::var_os("LOCALAPPDATA")
+                    .as_deref()
+                    .map(std::path::Path::new)
+        {
+            return Err("Expected an isolated settings profile".into());
+        }
+        Ok(())
+    }
+
+    fn audio_report(&self, path: &std::path::Path) -> Result<(), String> {
+        Self::isolated_profile(path)?;
+        let capture = || {
+            let mut rows = serde_json::Map::new();
+            for setting in self.settings(true).options {
+                if matches!(
+                    setting.id.as_str(),
+                    "catalog.av.audio_renderer"
+                        | "catalog.av.audio_renderer2"
+                        | "catalog.av.filter_name"
+                        | "catalog.av.filter"
+                        | "catalog.av.gain"
+                        | "catalog.av.filters"
+                ) {
+                    let value = match setting.value {
+                        Value::Choice(i) => serde_json::json!(i),
+                        Value::Text(s) => serde_json::json!(s),
+                        Value::Float(x) => serde_json::json!(x),
+                        Value::Bool(b) => serde_json::json!(b),
+                        _ => continue,
+                    };
+                    rows.insert(
+                        setting.id,
+                        serde_json::json!({
+                            "value": value, "choices": setting.choices,
+                            "disabled": setting.unavailable.is_some()
+                        }),
+                    );
+                }
+            }
+            rows
+        };
+        let mut states = vec![capture()];
+        if std::env::var_os("MPC_REDUX_EDIT_AUDIO").is_some() {
+            let action = Value::Action { confirm: false };
+            for (key, value) in [
+                ("audio_renderer", Value::Choice(1)),
+                ("stereo_preset", action.clone()),
+                ("processing_default", action),
+                ("filters", Value::Bool(true)),
+                ("filter_name", Value::Choice(1)),
+                ("filter", Value::Text("attacks=0.3:decays=0.8".into())),
+                ("gain", Value::Float(2.5)),
+            ] {
+                self.change(Change::Set {
+                    id: format!("catalog.av.{key}"),
+                    value,
+                })?;
+                states.push(capture());
+            }
+        }
+        std::fs::write(path, serde_json::json!(states).to_string()).map_err(|e| e.to_string())
+    }
+
     // Probe the same table the player resolves on key-down. Edits are
     // restricted to a disposable copy with its own adjacent INI profile.
     fn shortcut_report(&self, path: &std::path::Path) -> Result<(), String> {
@@ -1016,16 +1089,7 @@ impl Backend {
         };
         let mut rows = vec![resolve()];
         if std::env::var_os("MPC_REDUX_EDIT_SHORTCUTS").is_some() {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            if !exe.with_extension("ini").is_file()
-                || exe.parent() != path.parent()
-                || exe.parent()
-                    != std::env::var_os("LOCALAPPDATA")
-                        .as_deref()
-                        .map(std::path::Path::new)
-            {
-                return Err("Expected an isolated settings profile".into());
-            }
+            Self::isolated_profile(path)?;
             let bind = |id: &str, key: &str, clear: &[&str]| {
                 self.change(Change::Bind {
                     id: id.into(),

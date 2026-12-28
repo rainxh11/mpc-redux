@@ -13,6 +13,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Enter toggles fullscreen. Alt+Enter is disabled. Ctrl+Enter retains the original fullscreen command. Space toggles playback. Playback shortcuts and media buttons go straight to MPC-BE unless an earlier queued command must run first. Escape dismisses the active panel or cancels a seek first. In fullscreen, an unassigned Escape returns to the window and pauses playback. An existing Escape binding, even with a modifier, disables that fallback. Subtitle positions stay fixed when the controls appear. If the controls cover a caption, press H to hide them and move the pointer to restore them. An existing H binding takes priority.
 - Press the left mouse button on the video or the play button to pause or resume immediately. The hand pointer marks the video and active controls. If the press becomes a window drag or a fullscreen double-click, the player restores the previous playback state. To use two rapid clicks in the same spot as independent presses, set **Mouse → Double click** to **None**.
 - In **Settings → Mouse**, assign the middle, back and forward buttons and each wheel direction separately. These three buttons run their commands on release. For example, bind **Shift + Wheel up** to the previous subtitle track while keeping ordinary scrolling for volume. Holding the right button while scrolling suppresses the context menu.
+- In **Settings → Audio**, choose **Dual audio output** for two distinct renderers. Reopen the media after changing outputs. To use compression, enable **Audio filters**, choose **compand** and enter the arguments, or use **Compand filter preset**. Gain and processing changes apply during playback.
 - Use **Player → Volume** to change the level or mute audio. Scrolling over the speaker or volume slider uses **Settings → Audio → Volume step**. Each tick moves to the next multiple of the step. With a step of 7, scrolling up from 37% goes to 42%. Drag the slider to set an exact level.
 - Click the playback time to switch between elapsed and remaining time. Right-click it to show milliseconds. You can also find both switches under **Settings → Advanced → Playback time**. The clock always shows milliseconds while **Subtitle resync** is open and returns to your preference when you close it. Ctrl+I controls the separate on-screen timer.
 - Middle-click the seekbar to hide or restore preview images for the current video. This leaves your middle-button shortcut over the video unchanged. For a lasting choice, use **Settings → Appearance → Timeline**. If you enable **Seek previews** during playback, reopen the video to load its preview graph. **Chapter markers** is independent. Each option uses the saved MPC-BE profile value until you save a choice in MPC-REDUX.
@@ -159,6 +160,7 @@ python -B scripts/check-linked-settings.py
 python scripts/verify-icons.py
 python scripts/check-taskbar.py --renderer evr-cp
 python scripts/check-taskbar.py --renderer mpcvr
+./scripts/check-audio-processing.ps1
 ./scripts/check-folder-actions.ps1
 ./scripts/check-subtitle-tracks.ps1
 ./scripts/check-subtitle-resync.ps1

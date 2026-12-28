@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cwctype>
 void canopy_apply_audio();
+void canopy_distinct_audio_outputs(CAppSettings&);
 void canopy_apply_option(const wchar_t* id);
 HRESULT canopy_renderer(int);
 void canopy_watch_subtitles(bool enabled);
@@ -301,6 +302,7 @@ extern "C" int32_t mpc_option_set(int32_t index, int32_t value) {
     const bool global = !wcscmp(option->id, L"bGlobalMedia");
     if (global) AfxGetMyApp()->UnregisterHotkeys();
     option->write(settings, value);
+    if (!wcscmp(option->id, L"fDualAudioOutput") && value) canopy_distinct_audio_outputs(settings);
     if (!wcscmp(option->id, L"fMiniDump")) apply_minidumps(settings.fMiniDump);
     canopy_apply_option(option->id);
     if (global) AfxGetMyApp()->RegisterHotkeys();

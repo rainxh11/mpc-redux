@@ -80,6 +80,7 @@ pub(super) fn section_for(s: &Setting) -> &str {
         (
             "Processing",
             "Automatic volume control"
+            | "Gain (dB)"
             | "Boost quiet audio"
             | "Normalization level"
             | "Release time",
@@ -87,8 +88,15 @@ pub(super) fn section_for(s: &Setting) -> &str {
         ("Processing", "Enable audio time shift" | "Audio time shift (ms)") => "Audio timing",
         (
             "Processing",
-            "Audio filters" | "Audio filter and arguments" | "Do not apply filters to stereo",
+            "Audio filters"
+            | "Audio filter"
+            | "Filter arguments"
+            | "Do not apply filters to stereo"
+            | "Compand filter preset",
         ) => "Audio filters",
+        ("Processing", "Stereo speakers preset" | "Reset processing defaults") => {
+            "Processing presets"
+        }
         (
             "Processing",
             "16-bit integer" | "24-bit integer" | "32-bit integer" | "Floating point",
@@ -304,7 +312,7 @@ fn symbol(name: &str) -> &'static str {
         "Opening files" | "External audio" | "Subtitle files" => "folder",
         "Video output" | "Online video" | "Stream preferences" => "video",
         "Audio output" | "Volume normalization" => "volume",
-        "Channel mixing" => "waveform",
+        "Channel mixing" | "Processing presets" => "waveform",
         "Subtitle display" | "Subtitle buffering" => "subtitles",
         "Subtitle font" | "Spacing and scale" | "Subtitle outline" => "type",
         "Placement override" | "Subtitle position" => "position",

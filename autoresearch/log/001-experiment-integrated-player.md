@@ -533,6 +533,12 @@ An imported character accelerator for lowercase a and the virtual key for Numpad
 
 `./scripts/check-player-keys.ps1` verified 6,144 combinations against TranslateAcceleratorW on a message-only window and checked independent extended keys, repeats, key release and focus loss. The linked player retained separate lowercase, uppercase, Alt, Unicode and keypad commands across a profile restart. All 192 default keyboard and media assignments, 1,270 settings rows, 148 workspace tests, 146 overlapping native tests, live updater check and eight evaluation areas passed. Physical layout switching and interactive focus behavior still require a secondary monitor.
 
+### Live audio processing and distinct renderer selection
+
+Compared the GPUI settings bridge against MPC-BE’s Sound Processing apply handler. Gain, levels, output formats, filters and decoder downmix were missing from the live update. The bridge now sends the original sequence to the active decoder and switcher. The second renderer excludes the first, and the filter selector separates compand from its arguments.
+
+The MSVC comparison in `scripts/check-audio-processing.ps1` passed against calls extracted from the original handler. The linked player retained custom arguments, gain, unavailable devices and distinct outputs across profile loads. Its catalog exposed 1,271 rows and all 192 default bindings. The GPUI dependency and search tests passed. The call comparison uses recording test doubles and does not measure speaker output.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

@@ -112,7 +112,7 @@ foreach ($name in 'PlayerCaptureDialog.cpp','PlayerYtDlp.cpp','FGManager.cpp') {
 $catalog = @(Get-ChildItem "$root/native/catalog*.cpp" -File | ForEach-Object { $_.Name })
 $adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp','track_styles.cpp','pan_scan.cpp','tuner.cpp','graph_reports.cpp','active_filters.cpp','alerts.cpp','save_copy.cpp','open_media.cpp','navigation.cpp')
 Write-OverlayFile 'active_filters.h' ([IO.File]::ReadAllText("$root/native/active_filters.h"))
-foreach ($name in @('host.cpp','player_keys.h','alerts.h','bridge.h','bridge.cpp','jump_targets.inc','interface_style.inc','options.h','options.cpp','catalog.h','folder_actions.h') + $catalog + $adapters) {
+foreach ($name in @('host.cpp','player_keys.h','audio_processing.h','alerts.h','bridge.h','bridge.cpp','jump_targets.inc','interface_style.inc','options.h','options.cpp','catalog.h','folder_actions.h') + $catalog + $adapters) {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
 }
 # Use the exact labels and enum indices compiled by the upstream filter page.
@@ -248,6 +248,8 @@ $cpp = [IO.File]::ReadAllText("$original/AppSettings.cpp")
 $cpp = $cpp.Replace('bDarkDialogs = false;', 'bDarkDialogs = true;')
 $cpp = $cpp -replace '(addcmd\(ID_VIEW_FULLSCREEN_2,\s+IDS_AG_FULLSCREEN_2,\s+VK_RETURN, )FALT', '$1 0'
 $cpp = $cpp.Replace('std::vector<ACCEL> Accel(wmcmds.size());', $reserve.Replace('COMMANDS','wmcmds') + "`n    std::vector<ACCEL> Accel(wmcmds.size());")
+$dualAudio = 'profile.ReadBool(IDS_R_AUDIO, IDS_RS_DUALAUDIOOUTPUT, fDualAudioOutput);'
+$cpp = $cpp.Replace($dualAudio, $dualAudio + ' if (fDualAudioOutput) { extern void canopy_distinct_audio_outputs(CAppSettings&); canopy_distinct_audio_outputs(*this); }')
 Write-OverlayFile 'AppSettings.cpp' $cpp
 # The GPUI surface owns fullscreen transitions, including launch preferences.
 $main = [IO.File]::ReadAllText("$original/MainFrm.cpp")

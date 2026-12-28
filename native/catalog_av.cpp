@@ -11,6 +11,15 @@
 void canopy_apply_audio();
 HWND canopy_player_window();
 
+static constexpr char compand_preset[] = "compand=0|0:1|1:-90/-900|-70/-70|-30/-9|0/-3:6:0:0:0";
+
+void canopy_distinct_audio_outputs(CAppSettings& s) {
+    if (s.strAudioRendererDisplayName2 == s.strAudioRendererDisplayName) {
+        // Match the first remaining entry in CPPageAudio's second output list.
+        s.strAudioRendererDisplayName2 = s.strAudioRendererDisplayName == AUDRNDT_MPC ? L"" : AUDRNDT_MPC;
+    }
+}
+
 void catalog_av(Catalog& c) {
     auto& s = c.s; auto& d = c.defaults; auto* frame = c.frame;
 #define AV_BOOL(id,label,field) c.toggle(L"av." L##id,L##label,!!s.field,!!d.field,[&s,frame](bool v){s.field=v; if(frame) frame->ApplyExraRendererSettings(); return CString();})
@@ -183,14 +192,33 @@ void catalog_av(Catalog& c) {
         } EndEnumSysDev;
         labels.emplace_back(L"Null audio renderer (any)"); values.emplace_back(AUDRNDT_NULL_COMP);
         labels.emplace_back(L"Null audio renderer (uncompressed)"); values.emplace_back(AUDRNDT_NULL_UNCOMP);
-        auto add=[&](const wchar_t* id,const wchar_t* title,CString CAppSettings::*member) {
-            auto ls=labels; auto vs=values;
-            auto idx=[&](const CString& value) {auto it=std::find(vs.begin(),vs.end(),value);if(it!=vs.end())return int(it-vs.begin());ls.push_back(L"Unavailable: "+value);vs.push_back(value);return int(vs.size()-1);};
-            int current=idx(s.*member), factory=idx(d.*member);
-            c.choice(id,title,current,factory,ls,[&s,member,vs](int v){s.*member=vs[v];return CString();}).help=L"Takes effect when playback is reopened.";
+        auto add = [&](const wchar_t* id, const wchar_t* title, CString CAppSettings::*member, bool secondary) {
+            Catalog::Labels ls;
+            std::vector<CString> vs;
+            for (size_t i = 0; i < values.size(); ++i) {
+                if (secondary && values[i] == s.strAudioRendererDisplayName) continue;
+                ls.push_back(labels[i]);
+                vs.push_back(values[i]);
+            }
+            auto idx = [&](const CString& value) {
+                if (secondary && value == s.strAudioRendererDisplayName) return 0;
+                auto it = std::find(vs.begin(), vs.end(), value);
+                if (it != vs.end()) return int(it - vs.begin());
+                ls.push_back(L"Unavailable: " + value);
+                vs.push_back(value);
+                return int(vs.size() - 1);
+            };
+            int current = idx(s.*member), factory = idx(d.*member);
+            c.choice(id, title, current, factory, ls, [&s, member, secondary, vs](int v) {
+                if (secondary && vs[v] == s.strAudioRendererDisplayName)
+                    return CString(L"Choose a different renderer for the second output.");
+                s.*member = vs[v];
+                if (s.fDualAudioOutput) canopy_distinct_audio_outputs(s);
+                return CString();
+            }).help = L"Takes effect when playback is reopened.";
         };
-        add(L"av.audio_renderer",L"Audio renderer",&CAppSettings::strAudioRendererDisplayName);
-        add(L"av.audio_renderer2",L"Second audio renderer",&CAppSettings::strAudioRendererDisplayName2);
+        add(L"av.audio_renderer", L"Audio renderer", &CAppSettings::strAudioRendererDisplayName, false);
+        add(L"av.audio_renderer2", L"Second audio renderer", &CAppSettings::strAudioRendererDisplayName2, true);
         c.number(L"av.volume",L"Volume",s.nVolume,d.nVolume,0,100,[&s,frame](int v){s.nVolume=v;if(frame)frame->m_wndToolBar.Volume=v;return CString();});
     }
 
@@ -274,14 +302,36 @@ void catalog_av(Catalog& c) {
     AUDIO_DEC("gain","Gain (dB)",dAudioGain_dB,APP_AUDIOGAIN_MIN,APP_AUDIOGAIN_MAX);
 #undef AUDIO_DEC
     c.toggle(L"av.filters",L"Audio filters",s.bAudioFilters,d.bAudioFilters,[&s](bool v){s.bAudioFilters=v;canopy_apply_audio();return CString();});
-    c.text(L"av.filter",L"Audio filter and arguments",CString(s.strAudioFilter1),CString(d.strAudioFilter1),[&s](CString v){s.strAudioFilter1=CStringA(v);canopy_apply_audio();return CString();}).help=L"FFmpeg filter name and arguments, for example compand=...";
+    {
+        const CString filter(s.strAudioFilter1);
+        const int split = filter.Find(L'=');
+        const CString name = split < 0 ? filter : filter.Left(split);
+        const CString args = split < 0 ? CString() : filter.Mid(split + 1);
+        const bool compand = !name.CompareNoCase(L"compand");
+        Catalog::Labels filters{L"None", L"compand"};
+        if (!compand && !name.IsEmpty()) filters.push_back(L"Unavailable: " + name);
+        c.choice(L"av.filter_name", L"Audio filter", name.IsEmpty() ? 0 : compand ? 1 : 2, 0, filters,
+            [&s, compand](int v) {
+                if (v == 0) s.strAudioFilter1.Empty();
+                if (v == 1 && !compand) s.strAudioFilter1 = "compand=";
+                canopy_apply_audio();
+                return CString();
+            });
+        auto& arguments = c.text(L"av.filter", L"Filter arguments", args, L"", [&s](CString v) {
+            s.strAudioFilter1 = CStringA("compand=") + CStringA(v);
+            canopy_apply_audio();
+            return CString();
+        });
+        arguments.help = L"Enter compand arguments or use the compand preset.";
+        if (!compand) arguments.disabled = L"Select compand as the audio filter first.";
+    }
     c.toggle(L"av.filters_nonstereo",L"Do not apply filters to stereo",s.bAudioFiltersNotForStereo,d.bAudioFiltersNotForStereo,[&s](bool v){s.bAudioFiltersNotForStereo=v;canopy_apply_audio();return CString();});
     for (const auto& item : std::vector<std::pair<int,CString>>{{SFMT_INT16,L"16-bit integer"},{SFMT_INT24,L"24-bit integer"},{SFMT_INT32,L"32-bit integer"},{SFMT_FLOAT,L"Floating point"}}) {
         int bit=item.first; CString id;id.Format(L"av.sample_%d",bit);
         c.toggle(id,item.second,(s.iAudioSampleFormats&bit)!=0,(d.iAudioSampleFormats&bit)!=0,[&s,bit](bool v){int next=v?s.iAudioSampleFormats|bit:s.iAudioSampleFormats&~bit;if(!next)return CString(L"At least one sample format is required.");s.iAudioSampleFormats=next;canopy_apply_audio();return CString();});
     }
-    c.action(L"av.compand_preset",L"Compand filter preset",false,[&s](){s.strAudioFilter1="compand=0|0:1|1:-90/-900|-70/-70|-30/-9|0/-3:6:0:0:0";canopy_apply_audio();return CString();});
-    c.action(L"av.stereo_preset",L"Stereo speakers preset",false,[&s](){s.bAudioMixer=true;s.nAudioMixerLayout=SPK_STEREO;s.bAudioStereoFromDecoder=false;s.bAudioBassRedirect=false;s.dAudioCenter_dB=0;s.dAudioSurround_dB=0;s.dAudioGain_dB=0;s.bAudioAutoVolumeControl=false;s.bAudioFilters=true;s.strAudioFilter1="compand=0|0:1|1:-90/-900|-70/-70|-30/-9|0/-3:6:0:0:0";s.bAudioFiltersNotForStereo=true;canopy_apply_audio();return CString();});
+    c.action(L"av.compand_preset",L"Compand filter preset",false,[&s](){s.strAudioFilter1=compand_preset;canopy_apply_audio();return CString();});
+    c.action(L"av.stereo_preset",L"Stereo speakers preset",false,[&s](){s.bAudioMixer=true;s.nAudioMixerLayout=SPK_STEREO;s.bAudioStereoFromDecoder=false;s.bAudioBassRedirect=false;s.dAudioCenter_dB=0;s.dAudioSurround_dB=0;s.dAudioGain_dB=0;s.bAudioAutoVolumeControl=false;s.bAudioFilters=true;s.strAudioFilter1=compand_preset;s.bAudioFiltersNotForStereo=true;canopy_apply_audio();return CString();});
     c.action(L"av.processing_default",L"Reset processing defaults",false,[&s](){s.bAudioMixer=false;s.nAudioMixerLayout=SPK_STEREO;s.bAudioStereoFromDecoder=false;s.bAudioBassRedirect=false;s.dAudioCenter_dB=0;s.dAudioSurround_dB=0;s.dAudioGain_dB=0;s.bAudioAutoVolumeControl=false;s.bAudioNormBoost=true;s.iAudioNormLevel=75;s.iAudioNormRealeaseTime=8;s.bAudioFilters=false;s.strAudioFilter1.Empty();s.bAudioFiltersNotForStereo=false;s.iAudioSampleFormats=SFMT_MASK;s.bAudioTimeShift=false;canopy_apply_audio();return CString();});
 
 #undef AV_BOOL

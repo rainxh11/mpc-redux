@@ -268,8 +268,8 @@ impl Setting {
 }
 
 impl Snapshot {
-    // These options are in the fixed native table. Resolve their dependencies
-    // against the full snapshot even when only one search result is visible.
+    // Resolve dependencies across the fixed native table and catalog, even
+    // when only one search result is visible.
     fn disabled_reason(&self, row: &Setting) -> Option<&'static str> {
         let parent = |label: &str| {
             self.options
@@ -288,6 +288,36 @@ impl Snapshot {
                 if parent("Check for updates automatically") == Some(&Value::Bool(false)) =>
             {
                 Some("Turn on automatic update checks to set the interval.")
+            }
+            ("Audio", "Second audio renderer")
+                if parent("Dual audio output") != Some(&Value::Bool(true)) =>
+            {
+                Some("Turn on Dual audio output to choose a second renderer.")
+            }
+            ("Processing", "Channel layout" | "Decode to stereo")
+                if parent("Channel mixer") != Some(&Value::Bool(true)) =>
+            {
+                Some("Turn on Channel mixer to use this option.")
+            }
+            ("Processing", "Decode to stereo")
+                if parent("Channel layout") != Some(&Value::Choice(1)) =>
+            {
+                Some("Choose Stereo for Channel layout to decode to stereo.")
+            }
+            ("Processing", "Gain (dB)")
+                if parent("Automatic volume control") == Some(&Value::Bool(true)) =>
+            {
+                Some("Turn off Automatic volume control to adjust gain manually.")
+            }
+            ("Processing", "Boost quiet audio" | "Normalization level" | "Release time")
+                if parent("Automatic volume control") != Some(&Value::Bool(true)) =>
+            {
+                Some("Turn on Automatic volume control to use this option.")
+            }
+            ("Processing", "Audio time shift (ms)")
+                if parent("Enable audio time shift") != Some(&Value::Bool(true)) =>
+            {
+                Some("Enable audio time shift to adjust the delay.")
             }
             ("Rendering", "Horizontal position (%)" | "Vertical position (%)")
                 if parent("Override placement") == Some(&Value::Bool(false)) =>

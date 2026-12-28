@@ -839,6 +839,122 @@ fn specified_window_size_enables_capture_and_refreshes_both_dimensions() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn audio_processing_dependencies_follow_the_current_output_and_mixer() {
+    let output = |name, value| option(Page::Audio, "Audio", name, value);
+    let row = |name, value| option(Page::Audio, "Processing", name, value);
+    let mut data = Snapshot {
+        options: vec![
+            output("Dual audio output", Value::Bool(false)),
+            output("Audio renderer", Value::Choice(0)),
+            output("Second audio renderer", Value::Choice(1)),
+            row("Channel mixer", Value::Bool(false)),
+            row("Channel layout", Value::Choice(1)),
+            row("Decode to stereo", Value::Bool(true)),
+            row("Redirect bass", Value::Bool(true)),
+            row("Center level (dB)", Value::Float(2.0)),
+            row("Surround level (dB)", Value::Float(-2.0)),
+            row("Automatic volume control", Value::Bool(false)),
+            row("Gain (dB)", Value::Float(1.5)),
+            row("Boost quiet audio", Value::Bool(true)),
+            row("Normalization level", Value::Int(75)),
+            row("Release time", Value::Int(8)),
+            row("Enable audio time shift", Value::Bool(false)),
+            row("Audio time shift (ms)", Value::Int(125)),
+            row("Compand filter preset", Value::Action { confirm: false }),
+        ],
+        ..Snapshot::default()
+    };
+    let disabled = |data: &Snapshot| {
+        data.options
+            .iter()
+            .filter(|s| data.disabled_reason(s).is_some())
+            .map(|s| s.label.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        disabled(&data),
+        [
+            "Second audio renderer",
+            "Channel layout",
+            "Decode to stereo",
+            "Boost quiet audio",
+            "Normalization level",
+            "Release time",
+            "Audio time shift (ms)"
+        ]
+    );
+    for id in [
+        "Dual audio output",
+        "Channel mixer",
+        "Automatic volume control",
+        "Enable audio time shift",
+    ] {
+        data.accept(Change::Set {
+            id: id.into(),
+            value: Value::Bool(true),
+        });
+    }
+    assert_eq!(disabled(&data), ["Gain (dB)"]);
+    data.accept(Change::Set {
+        id: "Channel layout".into(),
+        value: Value::Choice(4),
+    });
+    assert_eq!(disabled(&data), ["Decode to stereo", "Gain (dB)"]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn audio_processing_search_preserves_availability_and_reset() {
+    let row = |name, value| option(Page::Audio, "Processing", name, value);
+    let action = |name| row(name, Value::Action { confirm: false });
+    let data = Snapshot {
+        options: vec![
+            Setting {
+                id: "12".into(),
+                ..row("Automatic volume control", Value::Bool(true))
+            },
+            Setting {
+                id: "catalog.av.gain".into(),
+                default: Value::Float(0.0),
+                ..row("Gain (dB)", Value::Float(1.5))
+            },
+            Setting {
+                choices: vec!["None".into(), "compand".into()],
+                ..row("Audio filter", Value::Choice(0))
+            },
+            row("Filter arguments", Value::Text(String::new())),
+            action("Compand filter preset"),
+            action("Reset processing defaults"),
+            action("Stereo speakers preset"),
+        ],
+        ..Snapshot::default()
+    };
+    let (_dir, store, mut cx) = show(data);
+    search_all(&mut cx, "volume normalization");
+    click(&mut cx, "Gain (dB) · 1.5");
+    assert!(cx.debug_bounds("Save").is_none());
+    assert!(cx.debug_bounds("Reset Gain (dB)").is_none());
+    click(&mut cx, "Automatic volume control");
+    search_all(&mut cx, "gain");
+    click(&mut cx, "Reset Gain (dB)");
+    assert_eq!(
+        cx.update(|_, cx| store.read(cx).snapshot.options[1].value.clone()),
+        Value::Float(0.0)
+    );
+    click(&mut cx, "Gain (dB) · 0");
+    assert!(cx.debug_bounds("Save").is_some());
+    click(&mut cx, "Cancel");
+    search_all(&mut cx, "audio filters");
+    assert!(cx.debug_bounds("Audio filter · None").is_some());
+    assert!(cx.debug_bounds("Filter arguments · Empty").is_some());
+    assert!(cx.debug_bounds("Compand filter preset").is_some());
+    search_all(&mut cx, "processing presets");
+    assert!(cx.debug_bounds("Stereo speakers preset").is_some());
+    assert!(cx.debug_bounds("Reset processing defaults").is_some());
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn update_interval_requires_automatic_checks_even_in_search_results() {
     let data = Snapshot {
         options: vec![

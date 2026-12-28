@@ -3,6 +3,8 @@
 #include "bridge.h"
 #include "WicUtils.h"
 #include "filters/switcher/AudioSwitcher/IAudioSwitcherFilter.h"
+#include "filters/transform/MpaDecFilter/MpaDecFilter.h"
+#include "audio_processing.h"
 #include "Subtitles/RTS.h"
 #include "Subtitles/SubtitleHelpers.h"
 #include "SubPic/MemSubPic.h"
@@ -996,12 +998,18 @@ struct CanopyBridge {
         auto frame = CanopyBridge::frame();
         if (!loaded(frame)) return;
         const auto& settings = AfxGetAppSettings();
-        if (CComQIPtr<IAudioSwitcherFilter> audio = frame->m_pSwitcherFilter.p) {
-            audio->SetChannelMixer(settings.bAudioMixer, settings.nAudioMixerLayout);
-            audio->SetBassRedirect(settings.bAudioBassRedirect);
-            audio->SetAutoVolumeControl(settings.bAudioAutoVolumeControl, settings.bAudioNormBoost, settings.iAudioNormLevel, settings.iAudioNormRealeaseTime);
-            audio->SetAudioTimeShift(settings.bAudioTimeShift ? 10000LL * settings.iAudioTimeShift : 0);
+        if (IFilterGraph* graph = frame->m_pGB) {
+            BeginEnumFilters(graph, enumerator, filter) {
+                CLSID id;
+                if (SUCCEEDED(filter->GetClassID(&id)) && id == __uuidof(CMpaDecFilter)) {
+                    CComQIPtr<IExFilterConfig> decoder = filter.p;
+                    audio_processing::apply_decoder(settings, decoder.p);
+                }
+            }
+            EndEnumFilters
         }
+        CComQIPtr<IAudioSwitcherFilter> audio = frame->m_pSwitcherFilter.p;
+        audio_processing::apply_switcher(settings, audio.p);
     }
     static void* video() { auto f = frame(); return f ? f->m_wndView.GetSafeHwnd() : nullptr; }
 };
