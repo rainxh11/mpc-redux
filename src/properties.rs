@@ -35,6 +35,7 @@ impl Global for LastView {}
 
 pub(super) fn open(
     info: Info,
+    media_info: bool,
     store: Entity<Store>,
     player: &Window,
     cx: &mut App,
@@ -43,7 +44,7 @@ pub(super) fn open(
     if let Some(handle) = cx.windows().iter().find_map(|w| w.downcast::<Properties>()) {
         handle.update(cx, |this, w, cx| {
             owner.attach(w, cx);
-            this.replace(info, w, cx);
+            this.replace(info, media_info, w, cx);
             w.activate_window();
         })?;
         return Ok(());
@@ -75,7 +76,7 @@ pub(super) fn open(
     };
     mpc_preferences::open_dialog(cx, options, move |w, cx| {
         owner.attach(w, cx);
-        cx.new(|cx| Properties::new(info, store, w, cx))
+        cx.new(|cx| Properties::new(info, media_info, store, w, cx))
     })
     .detach_and_log_err(cx);
     Ok(())
@@ -181,7 +182,13 @@ struct Properties {
 }
 
 impl Properties {
-    fn new(info: Info, store: Entity<Store>, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        info: Info,
+        media_info: bool,
+        store: Entity<Store>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         cx.observe_window_bounds(w, |_, w, cx| {
             if !w.is_maximized() && !w.is_fullscreen() {
@@ -211,16 +218,20 @@ impl Properties {
             caret: 0,
             dragging: false,
         };
-        this.replace(info, w, cx);
+        this.replace(info, media_info, w, cx);
         this
     }
 
-    fn replace(&mut self, info: Info, w: &mut Window, cx: &mut Context<Self>) {
+    fn replace(&mut self, info: Info, media_info: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.info = info;
         self.file = 0;
         self.resource = 0;
         let tabs = self.tabs();
-        let preferred = cx.default_global::<LastView>().tab;
+        let preferred = if media_info {
+            Tab::MediaInfo
+        } else {
+            cx.default_global::<LastView>().tab
+        };
         self.tab = if tabs.contains(&preferred) {
             preferred
         } else {

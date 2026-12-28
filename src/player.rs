@@ -96,6 +96,8 @@ enum Panel {
     Export,
     AfterPlayback,
     Playback,
+    VideoTracks,
+    Speed,
     Volume,
     Clock,
     Renderer,
@@ -406,6 +408,9 @@ enum Command {
     Page(Page),
     About,
     Properties(Option<u32>),
+    MediaInfo,
+    OpenArchive,
+    Shuffle,
     Library(sessions::Tab),
     PlaySession(sessions::Tab, usize),
     ConfirmClearHistory,
@@ -483,6 +488,8 @@ struct Player {
     repeat_back: Panel,
     playback_back: Panel,
     playback: PlaybackMenu,
+    menu_summary: String,
+    menu_volume: prefs::Slider,
     renderer: RendererControls,
     renderer_back: Panel,
     next_renderer_update: Option<Instant>,
@@ -610,6 +617,8 @@ impl Player {
             repeat_back: Panel::More,
             playback_back: Panel::More,
             playback: PlaybackMenu::default(),
+            menu_summary: String::new(),
+            menu_volume: prefs::Slider::new(cx),
             framing: VideoFraming::default(),
             renderer: Default::default(),
             renderer_back: Panel::More,
@@ -1077,8 +1086,10 @@ impl Player {
                 break;
             }
             self.native_command(id, w, cx);
-            if self.panel == Panel::Playback
-                && matches!(id, 887..=896 | 967 | 2400..=2499 | 0x10013)
+            if matches!(
+                self.panel,
+                Panel::Playback | Panel::VideoTracks | Panel::Speed | Panel::More | Panel::Short
+            ) && matches!(id, 887..=896 | 967 | 2400..=2499 | 0x10013)
             {
                 self.playback = self.services.engine.playback_menu();
             }
@@ -1112,8 +1123,10 @@ impl Player {
         if !loaded || self.state.playlist_id != next.playlist_id {
             self.click_restore = None;
             // A stream ordinal belongs to one graph only.
-            if matches!(self.panel, Panel::Playback | Panel::Repeat | Panel::JumpTo)
-                || self.panel.framing()
+            if matches!(
+                self.panel,
+                Panel::Playback | Panel::VideoTracks | Panel::Speed | Panel::Repeat | Panel::JumpTo
+            ) || self.panel.framing()
                 || self.panel.renderer_menu()
                 || self.panel.adjusting_tracks()
                 || (self.picker.has_graph() && self.panel.track_kind().is_some())
@@ -1335,6 +1348,11 @@ impl Player {
         {
             dirty = true;
         }
+        if matches!(self.panel, Panel::More | Panel::Short)
+            && (self.state.load != next.load || self.state.playlist_id != next.playlist_id)
+        {
+            self.read_menu();
+        }
         self.state = next;
         if self.panel == Panel::JumpTo {
             dirty |= self.refresh_jump(false);
@@ -1370,7 +1388,17 @@ impl Player {
     }
     // Source changes can replace a panel outside show(), including when a
     // torrent finishes resolving. A previous row must never be actionable.
+    fn read_menu(&mut self) {
+        self.playback = self.services.engine.playback_menu();
+        self.playlist_options = self.services.engine.playlist_options();
+        self.menu_summary = file_info::menu_summary();
+    }
+
     fn set_panel(&mut self, panel: Panel) {
+        self.menu_volume.stop();
+        if matches!(panel, Panel::More | Panel::Short) {
+            self.read_menu();
+        }
         if matches!(self.panel, Panel::Online(_)) {
             self.online.cancel();
             if !matches!(panel, Panel::Online(_)) {
@@ -1452,7 +1480,7 @@ impl Player {
         if panel == Panel::Repeat && matches!(self.panel, Panel::More | Panel::Short) {
             self.repeat_back = self.panel;
         }
-        if panel == Panel::Playback {
+        if matches!(panel, Panel::Playback | Panel::VideoTracks | Panel::Speed) {
             self.playback_back = self.panel;
             self.playback = self.services.engine.playback_menu();
         }
@@ -1549,12 +1577,16 @@ impl Player {
         }));
     }
 
-    fn pick_disc(&mut self, image: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn pick_source(&mut self, disc: Option<bool>, w: &mut Window, cx: &mut Context<Self>) {
         if self.picking_media {
             return;
         }
         let generation = self.session.generation;
-        let dialog = match open_media::pick_disc(w, image) {
+        let picker = match disc {
+            Some(image) => open_media::pick_disc(w, image),
+            None => open_media::pick_archive(w),
+        };
+        let dialog = match picker {
             Ok(dialog) => dialog,
             Err(message) => {
                 self.show_notice(message.into());
@@ -1576,8 +1608,14 @@ impl Player {
                 }
                 let opened = match result {
                     Ok((0, _)) => return,
-                    Ok((1, files)) if files.len() == 1 => open_media::open_disc(&files[0], image),
-                    _ => Err("Could not read the disc selection."),
+                    Ok((1, files)) if files.len() == 1 => match disc {
+                        Some(image) => open_media::open_disc(&files[0], image),
+                        None => {
+                            this.open_paths(&files, false);
+                            Ok(())
+                        }
+                    },
+                    _ => Err("Could not read the selected media."),
                 };
                 if let Err(message) = opened {
                     this.show_notice(message.into());
@@ -2080,7 +2118,21 @@ impl Player {
             Command::Ui(Action::Fullscreen) | Command::FullscreenWithoutModeChange
         ) && self.panel == Panel::Playlist
             && (w.is_fullscreen() || !self.playlist_options.checked(17));
+        let quick_control = matches!(self.panel, Panel::More | Panel::Short)
+            && matches!(
+                cmd,
+                Command::Shuffle
+                    | Command::Playback(967)
+                    | Command::Ui(
+                        Action::TogglePlay
+                            | Action::ToggleMute
+                            | Action::Back10
+                            | Action::Forward10
+                            | Action::SetVolume(_)
+                    )
+            );
         if self.panel != Panel::None
+            && !quick_control
             && !keep_playlist
             && !(self.panel == Panel::Captions && matches!(cmd, Command::File(true)))
             && !(self.panel == Panel::Audio && matches!(cmd, Command::LoadAudio))
@@ -2186,7 +2238,12 @@ impl Player {
                 w,
                 cx,
             ),
-            Command::Properties(id) => {
+            Command::Properties(_) | Command::MediaInfo => {
+                let id = if let Command::Properties(id) = cmd {
+                    id
+                } else {
+                    None
+                };
                 let info = match id {
                     Some(id) if id != self.state.playlist_id => {
                         file_info::Info::playlist(self.services.engine.item_path(id).into())
@@ -2198,8 +2255,14 @@ impl Player {
                     ),
                 };
                 if let Err(e) = info.and_then(|info| {
-                    properties::open(info, self.services.prefs.clone(), w, cx)
-                        .map_err(|e| e.to_string())
+                    properties::open(
+                        info,
+                        matches!(cmd, Command::MediaInfo),
+                        self.services.prefs.clone(),
+                        w,
+                        cx,
+                    )
+                    .map_err(|e| e.to_string())
                 }) {
                     self.show_notice(e);
                 }
@@ -2354,6 +2417,17 @@ impl Player {
                     }
                 }
             }
+            Command::Shuffle => {
+                if let Err(message) =
+                    self.services
+                        .engine
+                        .playlist_edit(self.playlist_options, 9, None)
+                {
+                    self.show_notice(message.into());
+                }
+                self.playlist_options = self.services.engine.playlist_options();
+                self.refresh(false, cx);
+            }
             Command::Playback(id) => {
                 if self.playback.allows(id) {
                     if id == 889 {
@@ -2361,6 +2435,7 @@ impl Player {
                     } else {
                         self.services.engine.command(id);
                         if id == 967 {
+                            self.playback = self.services.engine.playback_menu();
                             self.refresh(false, cx);
                         }
                     }
@@ -2404,8 +2479,9 @@ impl Player {
             }
             Command::RefreshDiscs => self.scan_discs(cx),
             Command::RefreshSubtitles => self.rescan_subtitles(cx),
-            Command::DiscFolder => self.pick_disc(false, w, cx),
-            Command::DiscImage => self.pick_disc(true, w, cx),
+            Command::DiscFolder => self.pick_source(Some(false), w, cx),
+            Command::DiscImage => self.pick_source(Some(true), w, cx),
+            Command::OpenArchive => self.pick_source(None, w, cx),
             Command::Optical(letter) => {
                 if self
                     .disc_sources

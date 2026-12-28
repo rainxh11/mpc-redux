@@ -20,15 +20,15 @@ os.environ["MPC_TEST_SECONDARY"] = "1"
 from smoke import ROOT, USER, buttons, check_display, dimensions, display_settings, secondary_display, snapshot, wait_for, windows
 
 def fixture(folder):
-    clip = folder / "streams.mkv"
+    # MPC-BE's internal Matroska splitter deliberately ignores extra video
+    # tracks. Its MPEG splitter exposes both PIDs through IAMStreamSelect.
+    clip = folder / "streams.ts"
     subprocess.run([
         "ffmpeg", "-v", "error", "-y",
         "-f", "lavfi", "-i", "color=c=red:s=640x360:r=24:d=180",
         "-f", "lavfi", "-i", "color=c=blue:s=640x360:r=24:d=180",
         "-map", "0:v:0", "-map", "1:v:0", "-an", "-c:v", "libx264",
-        "-preset", "ultrafast", "-metadata:s:v:0", "title=Red stream",
-        "-metadata:s:v:1", "title=Blue stream", "-disposition:v:0", "default",
-        "-disposition:v:1", "0", str(clip),
+        "-preset", "ultrafast", "-g", "24", "-f", "mpegts", str(clip),
     ], check=True)
     return clip
 
@@ -41,7 +41,7 @@ def run(folder, clip):
         port = sock.getsockname()[1]
     exe.with_suffix(".ini").write_text(
         f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}"
-        "KeepHistory=0\nShowOSD=0\nWindowModeStartup=2\nSpecifiedWindowSize=1152;864\n"
+        "KeepHistory=0\nShowOSD=0\nWindowModeStartup=2\nSpecifiedWindowSize=1920;1512\n"
         f"SnapShotPath={folder}\\\nSnapShotExt=.png\nSnapShotSubtitles=1\nLoop=0\n"
         f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
         "[Video]\nVideoRenderer=5\n", encoding="utf-16")
@@ -71,11 +71,12 @@ def run(folder, clip):
             assert USER.PostMessageW(ui, 0x100, vk, 1 | scan)
             assert USER.PostMessageW(ui, 0x101, vk, 0xc0000001 | scan)
 
-        def row(name, contains=False):
+        def row(name):
             check_display(ui, frame)
             entries = buttons(ui)
-            matches = [b for b in entries if (name in b["name"] if contains else
-                       b["name"] == name or b["name"].startswith(name + " · "))]
+            matches = [b for b in entries if b["name"] == name or b["name"].startswith(name + " · ")]
+            if len(matches) > 1:
+                matches = [b for b in matches if b["name"].startswith(name + " · ")]
             assert len(matches) == 1, (name, [b["name"] for b in entries])
             width, height = dimensions(ui)
             x, y = int(matches[0]["x"] * width), int(matches[0]["y"] * height)
@@ -96,21 +97,28 @@ def run(folder, clip):
                 return "blue"
             return None
 
-        def menu():
-            key(0x5d)  # Apps key, the long GPUI player menu.
+        def menu(section="Playback"):
+            key(0x5d)  # Apps key opens the player menu.
             wait_for(lambda: any(b["name"] == "Playback" for b in buttons(ui)))
-            row("Playback")
+            row(section)
             time.sleep(.3)
+
+        def switch_video():
+            menu("Video tracks")
+            streams = [b for b in buttons(ui) if b["kind"] == "ControlType.RadioButton"]
+            assert len(streams) == 2 and sum(bool(b["selected"]) for b in streams) == 1, streams
+            row(next(b["name"] for b in streams if not b["selected"]))
+            # Let the splitter reconnect and present frames before requesting
+            # a snapshot. F5 during reconnection can be discarded.
+            time.sleep(.6)
 
         wait_for(lambda: (s if (s := status()) and s[0] == 2 and s[2] > 50000 and s[3] == 1 else None), 20)
         wait_for(lambda: captured_color() == "red", 15)
-        menu()
-        row("Blue stream", contains=True)
+        switch_video()
         wait_for(lambda: captured_color() == "blue", 15)
-        menu()
-        row("Red stream", contains=True)
+        switch_video()
         wait_for(lambda: captured_color() == "red", 15)
-        print("Playback menu switched red to blue and back in captured video")
+        print("Video tracks switched red to blue and back in captured video")
 
         menu()
         row("Pause")
@@ -132,7 +140,7 @@ def run(folder, clip):
 
         def action(name, count=1):
             for _ in range(count):
-                menu()
+                menu("Speed" if name in ("Slower", "Faster", "Normal speed") else "Playback")
                 row(name)
                 time.sleep(.2)
 
@@ -160,8 +168,14 @@ def run(folder, clip):
         assert re.search(r"(?m)^Loop=1$", settings), "Repeat forever did not persist"
     finally:
         if proc.poll() is None:
-            proc.terminate()
-            proc.wait()
+            for hwnd, cls, _ in windows(proc.pid):
+                if cls == "Zed::Window":
+                    USER.PostMessageW(hwnd, 16, 0, 0)
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait()
 
 
 def main():

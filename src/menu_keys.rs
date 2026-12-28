@@ -24,6 +24,7 @@ pub(super) struct MenuKeys {
     rows: Vec<Row>,
     count: usize,
     focused: Option<usize>,
+    reveal: bool,
     back: Option<Panel>,
     origin: Option<Panel>,
 }
@@ -110,6 +111,13 @@ impl MenuKeys {
 
     pub(super) fn clear_focus(&mut self) {
         self.focused = None;
+        self.reveal = false;
+    }
+
+    // Dashboard controls are nested inside grids. Reveal the focused control
+    // once on navigation, without trapping later wheel scrolling on that row.
+    pub(super) fn take_reveal(&mut self) -> bool {
+        std::mem::take(&mut self.reveal)
     }
 
     fn page_size(&self) -> usize {
@@ -157,6 +165,7 @@ impl MenuKeys {
             _ => return None,
         };
         self.focused = Some(index);
+        self.reveal = true;
         if let Some(child) = self.rows[index].child {
             self.scroll.scroll_to_item(child);
         }

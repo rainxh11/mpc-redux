@@ -549,6 +549,17 @@ fn image_filter(masks: &str) -> Result<Vec<(String, String)>, &'static str> {
     Ok(vec![(format!("Disc images ({masks})"), masks.to_owned())])
 }
 
+pub(super) fn pick_archive(w: &Window) -> Picker {
+    start_picker(
+        w,
+        "Open archive",
+        String::new(),
+        vec![("Video archives (*.zip, *.rar)".into(), "*.zip;*.rar".into())],
+        0,
+        false,
+    )
+}
+
 pub(super) fn pick_disc(w: &Window, image: bool) -> Picker {
     let (folder, masks, _) = disc_options();
     if image {

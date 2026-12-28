@@ -32,6 +32,7 @@ static bool local_file(const wchar_t* path)
 }
 
 struct CanopyFileInfo {
+    static void summary(void* ctx, void (*visit)(void*, const wchar_t*));
     static bool loopback(const CStringW& value) {
         CStringW lower(value);
         lower.MakeLower();
@@ -121,6 +122,81 @@ extern "C" int mpc_file_info(void* ctx, FileInfoField field, FileInfoResource re
 {
     try { return CanopyFileInfo::collect(ctx, field, resource); }
     catch (...) { return 0; }
+}
+
+// Read only connected pin types already held by the playback graph.
+void CanopyFileInfo::summary(void* ctx, void (*visit)(void*, const wchar_t*))
+{
+    if (!visit) return;
+    try {
+        CWnd* wnd = AfxGetMainWnd();
+        auto* frame = wnd ? DYNAMIC_DOWNCAST(CMainFrame, wnd) : nullptr;
+        if (!frame || frame->m_eMediaLoadState != MLS_LOADED || !frame->m_pGB) return;
+        CStringW video, audio;
+        unsigned channels = 0;
+        CComPtr<IEnumFilters> filters;
+        if (SUCCEEDED(frame->m_pGB->EnumFilters(&filters))) {
+            CComPtr<IBaseFilter> filter;
+            while (filters->Next(1, &filter, nullptr) == S_OK) {
+                CComPtr<IEnumPins> pins;
+                if (SUCCEEDED(filter->EnumPins(&pins))) {
+                    CComPtr<IPin> pin;
+                    while (pins->Next(1, &pin, nullptr) == S_OK) {
+                        PIN_DIRECTION direction;
+                        CMediaType mt;
+                        if (SUCCEEDED(pin->QueryDirection(&direction)) && direction == PINDIR_OUTPUT
+                            && SUCCEEDED(pin->ConnectionMediaType(&mt))) {
+                            if (mt.majortype == MEDIATYPE_Video && video.IsEmpty()) {
+                                // FOURCC media subtypes use the standard DirectShow GUID suffix.
+                                static const GUID fourccBase = {0, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+                                GUID subtype = mt.subtype;
+                                subtype.Data1 = 0;
+                                if (subtype == fourccBase) {
+                                    DWORD code = mt.subtype.Data1;
+                                    if (code == mmioFOURCC('H','2','6','4') || code == mmioFOURCC('h','2','6','4') || code == mmioFOURCC('a','v','c','1') || code == mmioFOURCC('A','V','C','1')) video = L"H.264";
+                                    else if (code == mmioFOURCC('H','E','V','C') || code == mmioFOURCC('h','e','v','1') || code == mmioFOURCC('h','v','c','1')) video = L"HEVC";
+                                    else if (code == mmioFOURCC('V','P','9','0') || code == mmioFOURCC('v','p','0','9')) video = L"VP9";
+                                    else if (code == mmioFOURCC('A','V','0','1') || code == mmioFOURCC('a','v','0','1')) video = L"AV1";
+                                }
+                            }
+                            if (mt.majortype == MEDIATYPE_Audio && mt.formattype == FORMAT_WaveFormatEx
+                                && mt.pbFormat && mt.cbFormat >= sizeof(WAVEFORMATEX)) {
+                                const auto* wave = reinterpret_cast<const WAVEFORMATEX*>(mt.pbFormat);
+                                if (!channels && wave->nChannels) channels = wave->nChannels;
+                                if (audio.IsEmpty()) {
+                                    switch (wave->wFormatTag) {
+                                    case 0x0055: audio = L"MP3"; break;
+                                    case 0x00ff: audio = L"AAC"; break;
+                                    case 0x2000: audio = L"AC-3"; break;
+                                    case 0x2001: audio = L"DTS"; break;
+                                    case 0xf1ac: audio = L"FLAC"; break;
+                                    }
+                                    if (!audio.IsEmpty() && wave->nChannels) channels = wave->nChannels;
+                                }
+                            }
+                        }
+                        pin.Release();
+                    }
+                }
+                filter.Release();
+            }
+        }
+        CStringW result;
+        const CSize size = frame->m_bAudioOnly ? CSize(0, 0) : frame->GetVideoSize();
+        if (size.cx > 0 && size.cy > 0) result.Format(L"%d × %d", size.cx, size.cy);
+        auto append = [&result](const CStringW& part) {
+            if (!part.IsEmpty()) { if (!result.IsEmpty()) result += L"  ·  "; result += part; }
+        };
+        append(video);
+        if (channels) { CStringW count; count.Format(L"%u ch", channels); if (!audio.IsEmpty()) audio += L" "; audio += count; }
+        append(audio);
+        if (!result.IsEmpty()) visit(ctx, result);
+    } catch (CException* error) { error->Delete(); } catch (...) {}
+}
+
+extern "C" void mpc_menu_summary(void* ctx, void (*visit)(void*, const wchar_t*))
+{
+    CanopyFileInfo::summary(ctx, visit);
 }
 
 extern "C" int mpc_media_info(const wchar_t* path, void* ctx, void (*visit)(void*, const wchar_t*))

@@ -13,7 +13,7 @@ use std::{
 mod gpuikit;
 pub mod hotkeys;
 mod interface;
-pub use gpuikit::{Input, switch_row};
+pub use gpuikit::{Input, Slider, switch_row};
 pub use interface::{ColorMode, InterfaceStyle, InterfaceThemes};
 mod window;
 pub use window::{PathPicker, open, open_dialog, open_formats, open_page};

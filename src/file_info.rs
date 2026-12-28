@@ -108,7 +108,7 @@ pub fn save_report(path: &Path, text: &str) -> Result<(), String> {
 }
 
 #[cfg(feature = "native")]
-pub use native::{current, media_info};
+pub use native::{current, media_info, menu_summary};
 
 #[cfg(feature = "native")]
 mod native {
@@ -117,6 +117,7 @@ mod native {
     use std::{ffi::c_void, os::windows::ffi::OsStrExt, ptr};
 
     unsafe extern "C" {
+        fn mpc_menu_summary(ctx: *mut c_void, visit: unsafe extern "C" fn(*mut c_void, *const u16));
         fn mpc_file_info(
             ctx: *mut c_void,
             field: unsafe extern "C" fn(*mut c_void, i32, *const u16, *const u16),
@@ -134,6 +135,16 @@ mod native {
             ctx: *mut c_void,
             visit: unsafe extern "C" fn(*mut c_void, *const u16),
         ) -> i32;
+    }
+
+    pub fn menu_summary() -> String {
+        unsafe extern "C" fn visit(ctx: *mut c_void, text: *const u16) {
+            // The native string remains valid for this synchronous callback.
+            unsafe { *ctx.cast::<String>() = label(text) };
+        }
+        let mut result = String::new();
+        unsafe { mpc_menu_summary(ptr::from_mut(&mut result).cast(), visit) };
+        result
     }
 
     pub fn current(

@@ -4,6 +4,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
 
 #[path = "audio_menu.rs"]
 mod audio_menu;
+#[path = "context_menu.rs"]
+mod context_menu;
 #[path = "disc_menu.rs"]
 mod disc_menu;
 #[path = "jump_menu.rs"]
@@ -724,6 +726,9 @@ impl Player {
     }
 
     fn panel(&mut self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
+        if matches!(self.panel, Panel::More | Panel::Short) {
+            return self.context_menu(t, w, cx);
+        }
         let mut rows: Vec<MenuRow> = vec![];
         let menu_keys = self.panel.uses_menu_keys();
         let captions = self.panel == Panel::Captions;
@@ -746,6 +751,8 @@ impl Player {
                     | Panel::OpenDisc
                     | Panel::Disc
                     | Panel::Playback
+                    | Panel::VideoTracks
+                    | Panel::Speed
                     | Panel::JumpTo
             );
         let archive = media::is_archive(&self.source);
@@ -874,8 +881,32 @@ impl Player {
                 rows = volume_rows(&self.state, self.menu_keys.menu_parent(), keys);
                 "Volume"
             }
-            Panel::Playback => {
+            Panel::Speed => {
                 rows = playback_rows(&self.state, &self.playback, self.playback_back, keys);
+                rows.retain(|r| matches!(r.3, Command::Show(_) | Command::Playback(894..=896)));
+                "Playback speed"
+            }
+            Panel::Playback | Panel::VideoTracks => {
+                rows = playback_rows(&self.state, &self.playback, self.playback_back, keys);
+                let tracks = self.panel == Panel::VideoTracks;
+                if tracks {
+                    rows.retain(|r| {
+                        matches!(r.3, Command::Show(_) | Command::Playback(2400..=2499))
+                    });
+                    if self.playback.videos.is_empty() {
+                        rows.push((
+                            "check",
+                            self.playback
+                                .single_video
+                                .clone()
+                                .unwrap_or_else(|| "Current video".into()),
+                            String::new(),
+                            Command::Show(Panel::None),
+                        ));
+                        video_start = Some(1);
+                        selected_row = Some(1);
+                    }
+                }
                 if !self.playback.videos.is_empty() {
                     let start = rows.len() - self.playback.videos.len();
                     video_start = Some(start);
@@ -884,7 +915,9 @@ impl Player {
                     } else {
                         "Video streams"
                     };
-                    headings.push((start, heading));
+                    if !tracks {
+                        headings.push((start, heading));
+                    }
                     selected_row = self
                         .playback
                         .videos
@@ -892,7 +925,13 @@ impl Player {
                         .position(|row| row.2)
                         .map(|i| start + i);
                 }
-                "Playback"
+                if tracks && self.state.dvd != 0 {
+                    "DVD angles"
+                } else if tracks {
+                    "Video tracks"
+                } else {
+                    "Playback"
+                }
             }
             Panel::Repeat => {
                 rows = repeat_rows(&self.state, self.repeat_back, keys);
@@ -1054,10 +1093,7 @@ impl Player {
                 ));
                 "Playback tools"
             }
-            Panel::More | Panel::Short => {
-                rows = self.root_rows(self.panel, keys);
-                "Player"
-            }
+            Panel::More | Panel::Short => unreachable!(),
             Panel::Playlist => {
                 for (id, name, duration, folder) in &self.playlist {
                     rows.push((
@@ -1778,18 +1814,21 @@ impl Player {
                                         .child(level),
                                 )
                             })
-                            .when(self.panel == Panel::Playback, |header| {
-                                let speed = speed_label(self.playback.rate);
-                                header.child(
-                                    div()
-                                        .id("playback-speed")
-                                        .role(Role::Label)
-                                        .aria_value(speed.clone())
-                                        .typeset(Type::ChapterTime)
-                                        .text_color(rgb(t.muted))
-                                        .child(speed),
-                                )
-                            })
+                            .when(
+                                matches!(self.panel, Panel::Playback | Panel::Speed),
+                                |header| {
+                                    let speed = speed_label(self.playback.rate);
+                                    header.child(
+                                        div()
+                                            .id("playback-speed")
+                                            .role(Role::Label)
+                                            .aria_value(speed.clone())
+                                            .typeset(Type::ChapterTime)
+                                            .text_color(rgb(t.muted))
+                                            .child(speed),
+                                    )
+                                },
+                            )
                             .when(
                                 self.panel == Panel::VideoFrame && self.framing.can_transform != 0,
                                 |header| {
@@ -2452,7 +2491,9 @@ impl Render for Player {
         if flybar_available(&self.state, fullscreen) {
             root = root.child(Self::flybar_strip(cx));
         }
-        root = root.child(overlay);
+        if !matches!(self.panel, Panel::More | Panel::Short) {
+            root = root.child(overlay);
+        }
         if !fullscreen && !maximized {
             root = root.child(
                 div()

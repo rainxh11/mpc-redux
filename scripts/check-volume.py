@@ -46,7 +46,9 @@ def exercise(folder, clip):
     exe.with_suffix(".ini").write_text(
         f"; MPC-BE\n[Audio]\nMute=1\nVolume=37\n[Settings]\n{display_settings()}"
         "KeepHistory=0\nShowOSD=0\nVolumeStep=7\nWindowModeStartup=2\n"
-        "SpecifiedWindowSize=1400;900\n"
+        # Keep the rail visible at 225% scaling. Windows may dismiss a hover
+        # flyout while the real pointer stays on the primary monitor.
+        "SpecifiedWindowSize=2080;1350\n"
         f"[WebServer]\nEnableWebServer=1\nPort={port}\nLocalhostOnly=1\n"
         "[Video]\nVideoRenderer=5\n", encoding="utf-16")
     env = dict(os.environ, TEMP=str(folder), TMP=str(folder), LOCALAPPDATA=str(folder))
@@ -100,6 +102,13 @@ def exercise(folder, clip):
         def wheel(delta, count=1):
             # Locate the actual GPUI volume slider, not the video surface.
             # Narrow layouts reveal the rail when the mute control is hovered.
+            check_display(frame, ui)
+            width, height = dimensions(ui)
+            # Wake the auto-hidden transport after returning from Settings.
+            # A single move to the previous position can be coalesced.
+            for step in range(6):
+                assert USER.PostMessageW(ui, 0x200, 0, (width // 2 + 8 * step) | ((height - 60) << 16))
+                time.sleep(.05)
             volume = lookup(ui, "Volume")
             if not volume:
                 mute = wait_for(lambda: lookup(ui, "Mute") or lookup(ui, "Unmute"))
@@ -162,6 +171,7 @@ def exercise(folder, clip):
         wait_for(lambda: any(r["name"] == "Volume step · 4" for r in buttons(dialog)), 12)
         USER.PostMessageW(dialog, 0x10, 0, 0)
         wait_for(lambda: not USER.IsWindow(dialog), 12)
+        time.sleep(.6)
         wheel(120)
         expect(24, 1)  # Next multiple of the live step 4, without restart.
         wheel(-120, 3)
@@ -174,8 +184,14 @@ def exercise(folder, clip):
         assert ini.getint("Settings", "VolumeStep") == 4
     finally:
         if proc.poll() is None:
-            proc.terminate()
-            proc.wait()
+            for hwnd, cls, _ in windows(proc.pid):
+                if cls == "Zed::Window":
+                    USER.PostMessageW(hwnd, 16, 0, 0)
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait()
 
 
 def main():

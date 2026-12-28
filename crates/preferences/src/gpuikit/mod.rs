@@ -85,7 +85,7 @@ pub fn switch_row(
 }
 
 #[derive(Clone)]
-pub(crate) struct Slider {
+pub struct Slider {
     track_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     dragging: Rc<Cell<bool>>,
     pub(crate) focus: FocusHandle,
@@ -94,7 +94,7 @@ pub(crate) struct Slider {
 impl Slider {
     const THUMB: f32 = 16.;
 
-    pub(crate) fn new(cx: &mut App) -> Self {
+    pub fn new(cx: &mut App) -> Self {
         Self {
             track_bounds: Default::default(),
             dragging: Default::default(),
@@ -114,7 +114,7 @@ impl Slider {
         Some(min + (percentage * (max - min) as f32).round() as i32)
     }
 
-    pub(crate) fn stop(&self) {
+    pub fn stop(&self) {
         self.dragging.set(false);
     }
 
@@ -126,14 +126,37 @@ impl Slider {
         theme: &Theme,
         cx: &Context<Settings>,
     ) -> Stateful<Div> {
+        let entity = cx.entity();
+        self.control(
+            "range-slider",
+            label,
+            value,
+            (min, max),
+            theme,
+            move |v, _, cx| {
+                entity.update(cx, |this, cx| this.set_slider(v, cx));
+            },
+        )
+    }
+
+    pub fn control(
+        &self,
+        id: &'static str,
+        label: &str,
+        value: i32,
+        (min, max): (i32, i32),
+        theme: &Theme,
+        change: impl Fn(i32, &mut Window, &mut App) + Clone + 'static,
+    ) -> Stateful<Div> {
         let value = value.clamp(min, max);
         let percentage = (value - min) as f32 / (max - min) as f32;
         let radius = px(Self::THUMB / 2.);
         let slider = self.clone();
         let start = self.clone();
-        let entity = cx.entity();
+        let keyboard = change.clone();
+        let press = change.clone();
         div()
-            .id("range-slider")
+            .id(id)
             .debug_selector(|| {
                 if label == "Acrylic opacity" {
                     "opacity".into()
@@ -163,7 +186,7 @@ impl Slider {
             .border_color(transparent_black())
             .rounded(px(6.))
             .focus_visible(|style| style.border_color(rgb(theme.accent)))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(move |event: &KeyDownEvent, w, cx| {
                 let v = match event.keystroke.key.as_str() {
                     "left" | "down" => value - 1,
                     "right" | "up" => value + 1,
@@ -173,18 +196,15 @@ impl Slider {
                     "end" => max,
                     _ => return,
                 };
-                this.set_slider(v.clamp(min, max), cx);
+                keyboard(v.clamp(min, max), w, cx);
                 cx.stop_propagation();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    start.dragging.set(true);
-                    if let Some(v) = start.value_from_position(e.position, min, max) {
-                        this.set_slider(v, cx);
-                    }
-                }),
-            )
+            })
+            .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, w, cx| {
+                start.dragging.set(true);
+                if let Some(v) = start.value_from_position(e.position, min, max) {
+                    press(v, w, cx);
+                }
+            })
             .child(
                 div()
                     .absolute()
@@ -218,7 +238,7 @@ impl Slider {
                     move |bounds, _, window, _| {
                         slider.track_bounds.set(Some(bounds));
                         let drag = slider.clone();
-                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                             if phase != DispatchPhase::Bubble || !drag.dragging.get() {
                                 return;
                             }
@@ -227,7 +247,7 @@ impl Slider {
                                 return;
                             }
                             if let Some(value) = drag.value_from_position(e.position, min, max) {
-                                entity.update(cx, |this, cx| this.set_slider(value, cx));
+                                change(value, w, cx);
                             }
                         });
                         window.on_mouse_event(move |e: &MouseUpEvent, phase, _, _| {

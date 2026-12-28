@@ -383,6 +383,7 @@ pub struct PlaybackMenu {
     pub repeat_forever: bool,
     pub commands: Vec<u32>,
     pub videos: Vec<(u32, String, bool)>,
+    pub single_video: Option<String>,
 }
 
 impl PlaybackMenu {
@@ -414,8 +415,8 @@ impl PlaybackMenu {
 
     fn finish(mut self, rate: f64) -> Self {
         self.rate = rate;
-        if self.videos.len() < 2 {
-            self.videos.clear();
+        if self.videos.len() == 1 {
+            self.single_video = self.videos.pop().map(|row| row.1);
         }
         self
     }
