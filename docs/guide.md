@@ -45,6 +45,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - **Player** includes always-on-top modes, mouse assignments, window sizing, history, OSD styling and file associations. **Playback** includes HTTP connection count and destination. **Subtitles → Subtitle style** includes typeface, size, weight, character set, colors, opacity, placement, outlines and shadows. Set default text encoding in the Subtitles group.
 - **Filters** includes built-in readers, splitters and decoders, external filter ordering and media type preferences. Third-party COM filters and renderers can provide their own property windows. The application options pages are rendered in GPUI.
 - Ctrl+F1 or **About MPC-REDUX** in the player menu opens version information and a searchable offline license collection. See the [catalog notes](../licenses/README.md) before redistribution.
+- **About → Check for updates** compares the installed version with the latest stable MPC-REDUX release on GitHub. **View release on GitHub** opens the release page in your browser when an update is available. The player never installs a download automatically. For optional background checks, search Settings for **Check for updates automatically**. The default interval is seven days. Automatic checks run on an idle start with no media arguments and fullscreen startup disabled. Failed checks leave the previous check date unchanged.
 - The native hotkey table drives command dispatch. GPUI appearance and download options are stored under `%LOCALAPPDATA%\MPC-REDUX`. MPC-BE settings still use its profile and portable INI support.
 
 See [settings storage and TOML migration](config-toml.md) for the application-directory profile options and migration considerations.
@@ -135,6 +136,8 @@ python -B scripts/check-click-latency.py
 ```
 
 The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes every built-in extension under a temporary registry key, leaving Windows file associations unchanged. Set `$env:MPC_TEST_SECONDARY='1'` before running `smoke.py` to launch and verify the test windows on the secondary monitor.
+
+Run `python -B scripts/check-updates.py --binary-only` to verify the linked release endpoint. Run `cargo test --locked -p canopy --features native --lib player::updates:: -- --include-ignored` to include the live GitHub API check. With a secondary display and `$env:MPC_TEST_SECONDARY = "1"`, `python -B scripts/check-updates.py` tests the About button, native check command and automatic schedule with isolated profiles.
 
 Run `python -B scripts/check-dvd.py --reference .cache/baseline.exe` with an unmodified MPC-BE 1.9.3 build, a secondary display, Windows FFmpeg and WSL Ubuntu with the `dvdauthor` package. The check authors a temporary PAL DVD with two silent AC3 streams and two distinct subtitle bitmaps. It compares fullscreen frames with MPC-BE, then checks the selected audio streams using Windows UI Automation. No optical drive is needed.
 

@@ -1,4 +1,8 @@
-use super::{APP_NAME, Input, Store, Theme, panels::icon};
+use super::{
+    APP_NAME, Input, Store, Theme,
+    panels::icon,
+    updates::{Status, Updates, release_url},
+};
 use gpui::{prelude::*, *};
 use mpc_typography::{Type, Typeset};
 use std::sync::OnceLock;
@@ -37,12 +41,21 @@ impl Entry {
     }
 }
 
-pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) {
+pub(super) fn open(
+    store: Entity<Store>,
+    updates: Entity<Updates>,
+    show_updates: bool,
+    player: &Window,
+    cx: &mut App,
+) {
     let owner = Store::dialog_owner(player).capture(cx);
     if let Some(handle) = cx.windows().iter().find_map(|w| w.downcast::<About>())
         && handle
-            .update(cx, |_, window, cx| {
+            .update(cx, |this, window, cx| {
                 owner.attach(window, cx);
+                if show_updates && this.licenses {
+                    this.tab(false, window, cx);
+                }
                 window.activate_window();
             })
             .is_ok()
@@ -79,13 +92,14 @@ pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) {
     };
     mpc_preferences::open_dialog(cx, options, move |w, cx| {
         owner.attach(w, cx);
-        cx.new(|cx| About::new(store, w, cx))
+        cx.new(|cx| About::new(store, updates, w, cx))
     })
     .detach_and_log_err(cx);
 }
 
 struct About {
     store: Entity<Store>,
+    updates: Entity<Updates>,
     focus: FocusHandle,
     licenses: bool,
     search: Entity<Input>,
@@ -98,7 +112,12 @@ struct About {
 }
 
 impl About {
-    fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        store: Entity<Store>,
+        updates: Entity<Updates>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let search = cx.new(Input::new);
@@ -114,6 +133,7 @@ impl About {
             cx.notify();
         })
         .detach();
+        cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         cx.observe(&search, |this, search, cx| {
             let query = search.read(cx).content.trim().to_lowercase();
             if this.filter == query {
@@ -135,6 +155,7 @@ impl About {
         .detach();
         Self {
             store,
+            updates,
             focus,
             search,
             licenses: false,
@@ -202,20 +223,77 @@ impl About {
         cx.stop_propagation();
     }
 
-    fn overview(&self, t: &Theme) -> Div {
+    fn update_controls(&self, t: &Theme, cx: &Context<Self>) -> Div {
+        let status = &self.updates.read(cx).status;
+        let message = match status {
+            Status::Idle => None,
+            Status::Checking => Some("Checking for updates…".to_owned()),
+            Status::Current => Some("MPC-REDUX is up to date.".to_owned()),
+            Status::Available(version) => Some(format!("MPC-REDUX {version} is available.")),
+            Status::Failed => Some("Couldn’t check for updates. Try again.".to_owned()),
+        };
+        let controls = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .min_h(px(36.))
+            .gap(px(6.))
+            .when_some(message, |controls, message| {
+                controls.child(
+                    div()
+                        .id("update-status")
+                        .role(Role::Status)
+                        .accessibility_id("update-status")
+                        .aria_label(message.clone())
+                        .typeset(Type::Help)
+                        .child(message),
+                )
+            });
+        if matches!(status, Status::Checking) {
+            return controls;
+        }
+        let mut actions = div().flex().items_center().gap(px(8.)).child(
+            button("check-updates", "Check for updates", t)
+                .accessibility_id("check-updates")
+                .px(px(12.))
+                .bg(rgb(t.raised))
+                .child("Check for updates")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.updates.update(cx, |u, cx| u.check(false, cx));
+                })),
+        );
+        if let Status::Available(version) = status {
+            let url = release_url(version);
+            actions = actions.child(
+                button("view-release", "View release on GitHub", t)
+                    .role(Role::Link)
+                    .accessibility_id("view-release")
+                    .px(px(12.))
+                    .gap(px(8.))
+                    .bg(rgb(t.accent).opacity(0.16))
+                    .text_color(rgb(t.accent))
+                    .child(icon("link", t.accent, 17.))
+                    .child("View release on GitHub")
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
+        controls.child(actions)
+    }
+
+    fn overview(&self, t: &Theme, window: &Window, cx: &Context<Self>) -> Div {
+        let compact = window.viewport_size().height < px(460.);
         div()
             .flex()
             .flex_col()
             .flex_1()
             .items_center()
             .justify_center()
-            .gap(px(8.))
+            .gap(px(if compact { 5. } else { 8. }))
             .child(
-                div().mb(px(8.)).child(
-                    img("logo.png")
-                        .size(px(116.))
-                        .object_fit(ObjectFit::Contain),
-                ),
+                img("logo.png")
+                    .size(px(if compact { 76. } else { 116. }))
+                    .object_fit(ObjectFit::Contain),
             )
             .child(div().typeset(Type::PageHeading).child(APP_NAME))
             .child(
@@ -229,8 +307,11 @@ impl About {
                     .child("Based on MPC-BE 1.9.3"),
             )
             .child(
+                self.update_controls(t, cx)
+                    .mt(px(if compact { 4. } else { 12. })),
+            )
+            .child(
                 button("repository", REPOSITORY, t)
-                    .mt(px(12.))
                     .gap(px(8.))
                     .px(px(12.))
                     .text_color(rgb(t.accent))
@@ -446,7 +527,7 @@ impl Render for About {
             .child(if self.licenses {
                 self.licenses(t, window, cx)
             } else {
-                self.overview(t)
+                self.overview(t, window, cx)
             })
     }
 }

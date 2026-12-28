@@ -58,12 +58,15 @@ mod thumbnails;
 mod track_styles;
 #[path = "tuner.rs"]
 mod tuner;
+#[path = "updates.rs"]
+mod updates;
 
 #[builder]
 struct Services {
     engine: Rc<Backend>,
     stream: Rc<StreamService>,
     prefs: Entity<Store>,
+    updates: Entity<updates::Updates>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -357,6 +360,18 @@ impl Player {
             i.set_theme(&theme, cx);
             i.set_placeholder("Paste a magnet link or media URL", cx)
         });
+        cx.observe(&services.updates, |this, updates, cx| {
+            let updates = updates.read(cx);
+            if updates.automatic
+                && let updates::Status::Available(version) = &updates.status
+            {
+                this.show_notice(format!(
+                    "MPC-REDUX {version} is available. Open About to view the release."
+                ));
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe(&services.prefs, |this, store, cx| {
             this.services
                 .engine
@@ -1449,6 +1464,21 @@ impl Player {
             }),
             815 => Command::Ui(Action::Settings),
             0xe140 => Command::About,
+            939 => {
+                cx.open_url("https://github.com/rainxh11/mpc-redux");
+                return;
+            }
+            1032 | 0x10016 => {
+                let automatic = id == 0x10016;
+                self.services
+                    .updates
+                    .update(cx, |updates, cx| updates.check(automatic, cx));
+                if !automatic {
+                    self.show(Panel::None, w, cx);
+                    self.show_about(true, w, cx);
+                }
+                return;
+            }
             1160 => Command::Page(Page::Audio),
             1170 => Command::Page(Page::Subtitles),
             0x10000 => Command::Page(Page::Player),
@@ -1827,7 +1857,7 @@ impl Player {
                     self.show_notice(e.to_string())
                 }
             }
-            Command::About => about::open(self.services.prefs.clone(), w, cx),
+            Command::About => self.show_about(false, w, cx),
             Command::GoTo => self.services.engine.command(893),
             Command::Jump => {
                 let frames = self.panel == Panel::GoFrame;
@@ -1891,6 +1921,15 @@ impl Player {
             }
         }
         cx.notify();
+    }
+    fn show_about(&self, show_updates: bool, w: &Window, cx: &mut Context<Self>) {
+        about::open(
+            self.services.prefs.clone(),
+            self.services.updates.clone(),
+            show_updates,
+            w,
+            cx,
+        );
     }
     fn retire_file(&mut self, w: &mut Window) {
         self.selected = None;
@@ -1992,6 +2031,7 @@ pub extern "C" fn canopy_run() -> i32 {
                     .engine(engine)
                     .stream(stream)
                     .prefs(prefs)
+                    .updates(cx.new(|_| updates::Updates::default()))
                     .build()
                     .expect("player dependencies");
                 cx.new(|cx| Player::new(services, w, cx))

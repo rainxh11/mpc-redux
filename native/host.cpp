@@ -4,6 +4,7 @@
 #include "bridge.h"
 #include "Misc.h"
 #include <deque>
+#include <ctime>
 #include <atomic>
 #include <shellapi.h>
 #include <string>
@@ -15,6 +16,10 @@ static CRect startup, lastNormal;
 
 extern "C" int canopy_run();
 extern "C" void canopy_release_catalog();
+
+extern "C" void mpc_update_checked() {
+    AfxGetAppSettings().tUpdaterLastCheck = std::time(nullptr);
+}
 
 int CMPlayerCApp::Run() {
     // GPUI owns the STA message pump. Graph events, MFC timers and window

@@ -383,6 +383,12 @@ The player queries the active presenter for display statistics, tearing and sync
 
 The Windows x64 link succeeded. All 120 workspace tests, 78 overlapping native-feature tests and eight evaluation areas passed. The binary contains the new menu labels. The silent 640 × 360 fixture passed FFprobe inspection. Only the primary display was available. The live presenter, persisted stereo choices, control scrolling and comparison with native commands in scripts/check-renderer-menu.py remain unverified.
 
+### MPC-REDUX update checks
+
+The inherited checker still compared the upstream player version with the latest MPC-BE release. The new GPUI About controls use an injected update service that checks stable MPC-REDUX versions in the background. Only an explicit click follows the release link. The automatic path preserves the profile opt-in, startup conditions and interval. It advances the timestamp after successful automatic checks only.
+
+The x64 build, 120 workspace tests, 80 overlapping native-feature tests and the eight evaluation areas passed. The separately enabled network test reached GitHub and returned Current for 0.1.5. The linked executable passed scripts/check-updates.py --binary-only and the 740-entry license catalog check. The build overlay removes UpdateChecker.cpp and the binary no longer contains the upstream update endpoint. Live interaction and profile timestamps in the interactive test are pending a connected secondary display.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

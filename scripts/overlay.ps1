@@ -6,7 +6,7 @@ $app = Join-Path $Source 'src/apps/mplayerc'
 if ((Resolve-Path $app).Path -eq (Resolve-Path $original).Path) { throw 'Build in a copy of the upstream archive.' }
 function Write-OverlayFile($name, $value) {
     if ($name -in @('mplayerc.cpp','MainFrm.cpp','PlayerPlaylistBar.cpp','PlayerCaptureDialog.cpp',
-                     'PlayerSubresyncBar.cpp','PlayerYtDlp.cpp','UpdateChecker.cpp','FGManager.cpp','FGManagerBDA.cpp')) {
+                     'PlayerSubresyncBar.cpp','PlayerYtDlp.cpp','FGManager.cpp','FGManagerBDA.cpp')) {
         $value = $value -replace '(?i)(#include "stdafx\.h")', ('$1' + "`n#include ""alerts.h""")
         $value = $value -replace '\bAfxMessageBox\(', 'canopy_notice(' -replace '\bMessageBoxW\(', 'canopy_message('
     }
@@ -104,7 +104,7 @@ const LONGLONG resumeLead =
         [IO.File]::WriteAllText("$Source/$file", $body, [Text.UTF8Encoding]::new($true))
     }
 }
-foreach ($name in 'PlayerCaptureDialog.cpp','PlayerYtDlp.cpp','UpdateChecker.cpp','FGManager.cpp') {
+foreach ($name in 'PlayerCaptureDialog.cpp','PlayerYtDlp.cpp','FGManager.cpp') {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$original/$name"))
 }
 & "$PSScriptRoot/identity.ps1" -Root $root -App $app -Original $original
@@ -198,6 +198,14 @@ if (m_s.nCLSwitches & CLSW_ADMINOPTION) {
 '@
 if ($cpp.Contains('CPPageSheet options(')) { throw 'Unexpected legacy options entry point' }
 $cpp = $cpp -replace '(?s)void CMPlayerCApp::OnAppAbout\(\).*?\r?\n\}', "void CMPlayerCApp::OnAppAbout() { extern BOOL canopy_queue(UINT); canopy_queue(ID_APP_ABOUT); }"
+# Keep the original opt-in, idle startup and interval checks. GPUI owns
+# the network task, notification and manual release link.
+$cpp = $cpp.Replace('#include "UpdateChecker.h"', '#include <ctime>')
+$cpp = $cpp.Replace('UpdateChecker::IsTimeToAutoUpdate(m_s.nUpdaterDelay, m_s.tUpdaterLastCheck)', 'm_s.tUpdaterLastCheck <= std::time(nullptr) - m_s.nUpdaterDelay * 86400')
+$cpp = $cpp.Replace('UpdateChecker::CheckForUpdate(true);', 'extern BOOL canopy_queue(UINT); canopy_queue(0x10016);')
+if ($cpp.Contains('UpdateChecker::') -or !$cpp.Contains('canopy_queue(0x10016);')) {
+    throw 'Unexpected MPC-BE automatic update route'
+}
 $cpp = & "$PSScriptRoot/overlay-help.ps1" -Cpp $cpp -Original $original -App $app -Root $root
 $cpp = $cpp -replace '(BOOL CMPlayerCApp::InitInstance\(\)\s*\{)', '$1 canopy_check_alert(m_lpCmdLine);'
 Write-OverlayFile 'mplayerc.cpp' $cpp
@@ -334,6 +342,8 @@ foreach ($name in 'save-copy','thumbnails','save-subtitle') {
     $main = & "$PSScriptRoot/overlay-$name.ps1" -Main $main -Original $original -App $app -Root $root
 }
 $routes = @{
+    OnHelpHomepage = 'ID_HELP_HOMEPAGE'
+    OnHelpCheckForUpdate = 'ID_HELP_CHECKFORUPDATE'
     OnBossKey = 'ID_BOSS'
     OnViewNavigation = 'ID_VIEW_NAVIGATION'
     OnFileOpenDirectory = 'ID_FILE_OPENDIRECTORY'
@@ -462,7 +472,7 @@ Write-OverlayFile 'OSD.cpp' $osd
 $project = [IO.File]::ReadAllText("$original/mpc-be.vcxproj")
 $project = $project.Replace('<ClCompile Include="WindowsUserChoice.cpp" />','')
 $project = $project.Replace('<ClCompile Include="AboutDlg.cpp" />','<ClCompile Include="host.cpp" /><ClCompile Include="bridge.cpp" /><ClCompile Include="options.cpp" /><ClCompile Include="AboutDlg.cpp" />')
-foreach ($dialog in 'PlaylistNameDlg','ShaderNewDlg','AboutDlg','GoToDlg','FavoriteOrganizeDlg','PPageSheet','PPageFileMediaInfo','MediaTypesDlg','TunerScanDlg','ShaderCombineDlg','PnSPresetsDlg','FavoriteAddDlg','HistoryDlg','PPageFileInfoSheet','CmdLineHelpDlg','SaveTaskDlg','SaveFFmpegDialog','ThumbsTaskDlg','SaveImageDialog','SaveTextFileDialog','OpenDlg') {
+foreach ($dialog in 'UpdateChecker','PlaylistNameDlg','ShaderNewDlg','AboutDlg','GoToDlg','FavoriteOrganizeDlg','PPageSheet','PPageFileMediaInfo','MediaTypesDlg','TunerScanDlg','ShaderCombineDlg','PnSPresetsDlg','FavoriteAddDlg','HistoryDlg','PPageFileInfoSheet','CmdLineHelpDlg','SaveTaskDlg','SaveFFmpegDialog','ThumbsTaskDlg','SaveImageDialog','SaveTextFileDialog','OpenDlg') {
     $project = $project.Replace('<ClCompile Include="' + $dialog + '.cpp" />','')
 }
 $entries = ($catalog + $adapters | ForEach-Object { '<ClCompile Include="' + $_ + '" />' }) -join ''
