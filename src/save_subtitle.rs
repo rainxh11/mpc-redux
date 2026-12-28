@@ -1,6 +1,8 @@
 //! Choose the export settings in GPUI. Only the destination picker belongs to
 //! Windows. The native writer validates the selected stream again after it closes.
 use super::{Store, Theme, panels::icon};
+#[path = "subtitle_files.rs"]
+mod files;
 use gpui::{prelude::*, *};
 use mpc_preferences::switch_row;
 use mpc_typography::{Type, Typeset};
@@ -47,8 +49,8 @@ unsafe extern "C" {
         format: i32,
         encoding: u32,
         style: i32,
-        overwrite: i32,
     ) -> i32;
+    fn mpc_subtitle_export_saved(style: i32);
 }
 
 struct Source {
@@ -67,14 +69,17 @@ impl Drop for Source {
 }
 
 impl Source {
-    fn current() -> Option<Self> {
+    fn current(stream_name: Option<&str>) -> Option<Self> {
         let (mut bitmap, mut code, mut style, mut name) = (0, 0, 0, std::ptr::null());
         let handle = NonNull::new(unsafe {
             mpc_subtitle_export_open(&mut bitmap, &mut code, &mut style, &mut name)
         })?;
         Some(Self {
             handle,
-            media: PathBuf::from(unsafe { crate::backend::label(name) }),
+            media: match stream_name {
+                Some(s) => super::properties::suggested_name(s, "subtitle").into(),
+                None => PathBuf::from(unsafe { crate::backend::label(name) }),
+            },
             bitmap: bitmap != 0,
             format: 0,
             encoding: ENCODINGS
@@ -159,14 +164,19 @@ fn pick(owner: isize, media: &Path, (label, ext): (&str, &str)) -> Result<Option
 struct Opening(bool);
 impl Global for Opening {}
 
-pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) -> anyhow::Result<()> {
+pub(super) fn open(
+    store: Entity<Store>,
+    stream_name: Option<&str>,
+    player: &Window,
+    cx: &mut App,
+) -> anyhow::Result<()> {
     let owner = Store::dialog_owner(player).capture(cx);
     if let Some(handle) = cx.windows().iter().find_map(|w| w.downcast::<Export>())
         && handle
             .update(cx, |this, w, cx| {
                 if !this.busy {
                     owner.attach(w, cx);
-                    this.reload(cx);
+                    this.reload(stream_name, cx);
                     w.activate_window();
                 }
             })
@@ -177,7 +187,7 @@ pub(super) fn open(store: Entity<Store>, player: &Window, cx: &mut App) -> anyho
     if std::mem::replace(&mut cx.default_global::<Opening>().0, true) {
         return Ok(());
     }
-    let source = Source::current();
+    let source = Source::current(stream_name);
     let height = if source.as_ref().is_some_and(|s| !s.bitmap) {
         510.
     } else {
@@ -233,8 +243,8 @@ struct Export {
 }
 
 impl Export {
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        self.source = Source::current();
+    fn reload(&mut self, stream_name: Option<&str>, cx: &mut Context<Self>) {
+        self.source = Source::current(stream_name);
         self.pending = None;
         self.error = None;
         cx.notify();
@@ -249,7 +259,7 @@ impl Export {
             return;
         }
         let Some(source) = self.source.as_ref() else {
-            self.reload(cx);
+            self.reload(None, cx);
             return;
         };
         let Some(RawWindowHandle::Win32(owner)) =
@@ -301,19 +311,36 @@ impl Export {
         let Some(s) = self.source.as_ref() else {
             return;
         };
-        let name = wide(path.as_os_str());
-        match unsafe {
+        self.error = None;
+        let staging = match files::Staging::new(&path, s.bitmap) {
+            Ok(staging) => staging,
+            Err(e) => {
+                self.error = Some(format!("Could not prepare the destination folder. {e}"));
+                cx.notify();
+                return;
+            }
+        };
+        let name = wide(staging.file.as_os_str());
+        let written = unsafe {
             mpc_subtitle_export_save(
                 s.handle.as_ptr(),
                 name.as_ptr(),
                 s.format as i32,
                 ENCODINGS[s.encoding].1,
                 s.style.into(),
-                overwrite.into(),
             )
-        } {
-            1 => w.remove_window(),
-            2 => self.pending = Some(path),
+        };
+        match written {
+            1 | 2 => match staging.publish(written == 2, overwrite) {
+                Ok(true) => {
+                    if !s.bitmap {
+                        unsafe { mpc_subtitle_export_saved(s.style.into()) };
+                    }
+                    w.remove_window();
+                }
+                Ok(false) => self.pending = Some(path),
+                Err(e) => self.error = Some(format!("Could not save subtitles. {e}")),
+            },
             -1 => {
                 self.source = None;
                 self.error = Some(
@@ -331,15 +358,7 @@ impl Export {
     fn options(&self, source: &Source, t: &Theme, cx: &Context<Self>) -> Div {
         let mut body = column().gap(px(10.)).flex_none();
         if let Some(path) = &self.pending {
-            let mut companion = path.clone();
-            if source.bitmap {
-                let sub = path
-                    .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(OsStr::new("sub")));
-                companion.set_extension(if sub { "idx" } else { "sub" });
-            } else {
-                companion.as_mut_os_string().push(".style");
-            }
+            let companion = files::companion(path, source.bitmap);
             return body.child(heading("Replace the companion file?"))
                 .child(help("This file already exists. Replacing it will also save the selected subtitle file.", t))
                 .child(div().p(px(12.)).rounded(px(8.)).bg(rgb(t.base)).child(companion.display().to_string()));

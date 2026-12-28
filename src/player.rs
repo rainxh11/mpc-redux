@@ -2018,7 +2018,9 @@ impl Player {
                 }
             }
             Command::SaveSubtitle => {
-                if let Err(e) = save_subtitle::open(self.services.prefs.clone(), w, cx) {
+                let stream_name = self.selected.map(|_| self.title.as_str());
+                if let Err(e) = save_subtitle::open(self.services.prefs.clone(), stream_name, w, cx)
+                {
                     self.show_notice(e.to_string())
                 }
             }

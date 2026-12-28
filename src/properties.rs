@@ -83,7 +83,7 @@ pub(super) fn open(
 
 // Never pass an embedded attachment's path, drive or alternate data stream
 // through to the OS file picker. Only its suggested leaf name is metadata.
-fn suggested_name(raw: &str, fallback: &str) -> String {
+pub(super) fn suggested_name(raw: &str, fallback: &str) -> String {
     let leaf = raw.rsplit(['/', '\\']).next().unwrap_or_default().trim();
     let name: String = leaf
         .chars()

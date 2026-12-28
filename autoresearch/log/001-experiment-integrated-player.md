@@ -473,6 +473,12 @@ The original resync bar offered every style in the track, actor and effect names
 
 The two MSVC fixtures exercised the actual style bridge and resync collectors with an in-memory provider. They verified unused styles, stale selections, reset, color-only edits, preservation of ASS transforms, adding a style during a preview and reverting an encoding change after applying a color. The 135 workspace tests, 132 overlapping native tests, live updater and eight evaluation areas passed. FFmpeg decoded the SRT and ASS fixtures with three timed cues each and preserved the three named styles and assignments. Only the primary display was connected. Interactive style navigation, preview and reset in the linked windows still need secondary-display verification.
 
+### Subtitle export and recovery
+
+MPC-BE serializes a subtitle and its style or bitmap companion in sequence. A failed second write could leave the first file replaced. GPUI now stages the native output in the destination folder, checks for both expected files, requests confirmation before replacing a companion and restores the previous companion if publishing the primary fails. Downloads and archive entries supply the suggested video name, stripped of path components.
+
+The MSVC test in `scripts/check-subtitle-export.ps1` links the existing MPC-BE subtitle library. Saving and reopening ASS, SSA and SRT with a 250 ms delay preserved both cues, their text, font, weight and color, with actor and effect in the script formats and layer in ASS. SRT reloaded its external style. Rust file tests use real Windows locks and cover both VobSub extensions, an absent or locked companion, a locked primary, Unicode names and overwrite confirmation. These checks do not exercise the visible picker or decode VobSub images.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.
