@@ -42,7 +42,7 @@ All resumed visible checks used non-primary DISPLAY1 at `(-3840, -156, 0, 2004)`
 
 ## Remaining acceptance across the full goal
 
-The focused archive failure suite added in `b592e87` passed four new assertions for a damaged member checksum, truncated ZIP metadata, unsupported ZIP compression and a missing first RAR volume. The synthetic RAR control was readable before its missing-volume assertion. The suite reported eight tests, including the existing reader tests; the supplied-RAR case returned early with its environment variable unset. Loss of a later supplied multipart volume is being checked separately and is not claimed here.
+The focused archive failure suite added in `b592e87` passed four new assertions for a damaged member checksum, truncated ZIP metadata, unsupported ZIP compression and a missing first RAR volume. The synthetic RAR control was readable before its missing-volume assertion. The suite reported eight tests, including the existing reader tests; the supplied-RAR case returned early with its environment variable unset. A separate opt-in test (`be72e4f`) then passed against the supplied multipart RAR: a private copy of only its first volume produced exactly 49,999,891 member bytes before UnRAR error 15 when the continuation was absent. It verifies reaching the actual first-volume boundary; original volumes were unchanged. Its 60-second timeout covers decompression, not listing or copying.
 
 Original requirement IDs remain below. Focused passes close their tested cases; unchecked cases must not be described as full parity.
 

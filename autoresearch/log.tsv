@@ -29,5 +29,5 @@ NNN	timestamp	type	actor	metric	delta	status	description	linked_files
 027	2026-12-28T17:00:00Z	test	terra-6.1-high	-	-	done	Active audio sessions switched and restored with muted silent fixture	log/001-experiment-integrated-player.md
 028	2026-12-28T17:00:00Z	test	terra-6.1-high	-	-	done	Foreground scan-code injector corrected; eight cases and S ShiftS Off passed	log/001-experiment-integrated-player.md
 029	2026-12-28T17:00:00Z	analysis	terra-6.1-high	-	-	done	Seven parallel tracks for remaining acceptance and prerequisite audits	log/001-experiment-integrated-player.md
-030	2026-12-28T17:08:00Z	test	terra-6.1-high	-	-	running	Guarded actual Explorer drag and drop acceptance on secondary display	log/001-experiment-integrated-player.md
-031	2026-12-28T17:08:00Z	test	terra-6.1-high	-	-	running	Missing later multipart RAR volume using private copy	log/001-experiment-integrated-player.md
+030	2026-12-28T17:06:00Z	test	terra-6.1-high	-	-	running	Guarded actual Explorer drag and drop acceptance on secondary display	log/001-experiment-integrated-player.md
+031	2026-12-28T17:06:00Z	test	terra-6.1-high	-	-	done	Missing later multipart RAR volume using private copy	log/001-experiment-integrated-player.md
