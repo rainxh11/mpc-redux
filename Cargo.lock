@@ -820,12 +820,14 @@ dependencies = [
  "mpc-transport",
  "mpc-typography",
  "raw-window-handle",
+ "resvg",
  "roxmltree",
  "rust-embed",
  "serde",
  "serde_json",
  "service-builder",
  "tempfile",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
 

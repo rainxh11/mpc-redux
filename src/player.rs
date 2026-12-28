@@ -739,6 +739,7 @@ impl Player {
         self.services
             .engine
             .sync(loaded, self.panel.editing(), w, cx);
+        self.services.engine.update_taskbar(&next);
         let opened = self.session.opening.opened(&self.state, &next);
         if loaded
             && next.duration > 0

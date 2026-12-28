@@ -349,6 +349,14 @@ struct CanopyBridge {
         s->on_top = settings.iOnTop;
         s->audio_only = f->m_bAudioOnly;
         s->dvd = loaded(f) && f->GetPlaybackMode() == PM_DVD;
+        s->taskbar_enabled = settings.fUseWin7TaskBar;
+        if (s->taskbar_enabled) {
+            const int count = f->m_wndPlaylistBar.m_pls.empty() ? 0 : f->m_wndPlaylistBar.GetCount();
+            s->has_playlist = count > 0;
+            s->can_skip = loaded(f) && (!settings.fDontUseSearchInFolder || count > 1 ||
+                                       !f->m_pCB || f->m_pCB->ChapGetCount() > 1);
+            s->dvd_menu = s->dvd && f->m_iDVDDomain != DVD_DOMAIN_Title;
+        }
         s->exit_end = settings.fExitFullScreenAtTheEnd;
         s->show_bars = settings.fShowBarsWhenFullScreen;
         s->volume = f->GetVolume(); s->muted = AfxGetAppSettings().fMute;

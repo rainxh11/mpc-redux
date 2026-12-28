@@ -26,7 +26,11 @@ typedef struct mpc_snapshot {
     uint32_t logo_revision;
     int32_t flybar_enabled, flybar_pinned;
     int32_t on_top, audio_only, dvd;
+    int32_t taskbar_enabled, has_playlist, can_skip, dvd_menu;
 } mpc_snapshot;
+uint32_t mpc_taskbar_epoch(void);
+int mpc_taskbar_light(void);
+void mpc_taskbar_buttons(uint32_t enabled);
 void mpc_toggle_flybar_pin(void);
 /* A null path reads the effective player logo. A path previews a file without applying it. */
 int32_t mpc_logo(const wchar_t* path, uint8_t* bgra, size_t capacity, uint32_t* width, uint32_t* height);

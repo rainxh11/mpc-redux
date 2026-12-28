@@ -529,7 +529,39 @@ extern "C" int mpc_mouse(int action, int flags) {
     return AssignedMouseToCmd(action, flags);
 }
 
+// Explorer posts thumbnail commands to the window with WS_EX_APPWINDOW.
+// Only accept the buttons that the Rust toolbar successfully published.
+static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarButtonCreated");
+static uint32_t taskbarEpoch = 0, taskbarButtons = 0;
+extern "C" uint32_t mpc_taskbar_epoch() { return taskbarEpoch; }
+extern "C" void mpc_taskbar_buttons(uint32_t enabled) { taskbarButtons = enabled; }
+extern "C" int mpc_taskbar_light() {
+    DWORD light = 0, size = sizeof(light);
+    return RegGetValueW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size) == ERROR_SUCCESS && light;
+}
+
 static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if ((taskbarCreated && msg == taskbarCreated) || msg == WM_SETTINGCHANGE || msg == WM_DPICHANGED) {
+        ++taskbarEpoch;
+        taskbarButtons = 0;
+    }
+    if (msg == WM_COMMAND && HIWORD(w) == THBN_CLICKED && !l) {
+        const UINT button = LOWORD(w);
+        if (!AfxGetAppSettings().fUseWin7TaskBar || button < IDTB_BUTTON1 || button > IDTB_BUTTON5 ||
+            !(taskbarButtons & (1u << (button - IDTB_BUTTON1)))) return 0;
+        switch (button) {
+            case IDTB_BUTTON1: return canopy_queue(ID_PLAY_STOP);
+            case IDTB_BUTTON2: return canopy_queue(ID_PLAY_PLAYPAUSE);
+            case IDTB_BUTTON3: return canopy_queue(ID_NAVIGATE_SKIPBACK);
+            case IDTB_BUTTON4: return canopy_queue(ID_NAVIGATE_SKIPFORWARD);
+            case IDTB_BUTTON5:
+                if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+                return canopy_queue(ID_VIEW_FULLSCREEN);
+        }
+    }
     if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL || msg == WM_MBUTTONUP || msg == WM_XBUTTONUP) {
         const auto previous = mouseInput;
         mouseInput = {msg, w};
@@ -575,6 +607,7 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
     }
     if ((msg == WM_MOVING || msg == WM_SIZING) && adjust_drag(hwnd,msg,w,l)) return TRUE;
     if (msg == WM_NCDESTROY) {
+        taskbarButtons = 0;
         activationDeadline = 0;
         RemoveWindowSubclass(hwnd, input_proc, id);
         chrome = nullptr;

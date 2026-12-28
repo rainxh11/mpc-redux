@@ -145,6 +145,7 @@ def check(folder, binary, clip, redux, case):
     exe.with_suffix(".ini").write_text(
         f"; MPC-BE\n[Audio]\nMute=1\n[Settings]\n{display_settings()}KeepHistory=0\nShowOSD=0\n"
         "WindowModeStartup=2\nSpecifiedWindowSize=900;560\n"
+        f"UseWin7TaskBar={int(case != 'taskbar-off')}\n"
         f"PauseMinimizedVideo={int(case in ('minimize', 'tray'))}\nTrayIcon={int(case == 'tray')}\n"
         f"PreventMinimize={int(case == 'minimize')}\n"
         f"ExitFullscreenAtTheEnd={int(case not in ('stay', 'close-key-stay'))}\nRewind={int(case == 'rewind')}\n"
@@ -350,7 +351,78 @@ def check(folder, binary, clip, redux, case):
                 assert dimensions(ui)[0] > normal[0], "Held Enter toggled fullscreen twice"
             key(27)
             time.sleep(.6)
-        if case == "mouse":
+        if case in ("taskbar", "taskbar-off"):
+            def thumbnail(button):
+                # Send Explorer's THBN_CLICKED to the window that actually
+                # owns the taskbar entry. Never move the desktop pointer.
+                USER.SendMessageW(ui, 0x111, (0x1800 << 16) | (10370 + button), 0)
+
+            thumbnail(2)
+            if case == "taskbar-off":
+                thumbnail(1)
+                thumbnail(5)
+                time.sleep(.45)
+                assert state() == (2, 1) and dimensions(ui) == normal
+                print(exe.name, "disabled taskbar ignores stale thumbnail clicks")
+                key(ord("O"))
+                dialog = wait_for(lambda: next((h for h, c, title in windows(proc.pid)
+                                               if c == "Zed::Window" and title == "Settings"), None))
+                check_display(ui, dialog)
+                time.sleep(.6)
+
+                def press(x, y):
+                    xy = int(x) | (int(y) << 16)
+                    for msg in (0x200, 0x201, 0x202):
+                        USER.PostMessageW(dialog, msg, int(msg == 0x201), xy)
+
+                scale = USER.GetDpiForWindow(dialog) / 96
+                press(475 * scale, 24 * scale)
+                time.sleep(.2)
+                label = "Taskbar thumbnail controls"
+                for char in label:
+                    USER.PostMessageW(dialog, 0x102, ord(char), 1)
+                time.sleep(.6)
+                for expected in (1, 1, 2):
+                    entries = buttons(dialog)
+                    row, = [b for b in entries if b["name"] == label]
+                    width, height = dimensions(dialog)
+                    press(width * row["x"], height * row["y"])
+                    time.sleep(.6)
+                    thumbnail(2)
+                    time.sleep(.25)
+                    assert state() == (expected, 1), ("changing toolbar visibility", state(), expected)
+                USER.PostMessageW(dialog, 16, 0, 0)
+                wait_for(lambda: not USER.IsWindow(dialog))
+                # Simulate Explorer announcing a recreated button to this
+                # HWND only. Do not restart the user's Explorer process.
+                message = USER.RegisterWindowMessageW("TaskbarButtonCreated")
+                assert message
+                USER.SendMessageW(ui, message, 0, 0)
+                time.sleep(.55)
+                thumbnail(2)
+                wait_for(lambda: state() == (1, 1), 4)
+                print(exe.name, "live Settings toggle and taskbar re-registration passed")
+            else:
+                time.sleep(.25)
+                assert state() == (1, 1), ("taskbar pause", state())
+                thumbnail(4)
+                wait_for(lambda: 24000 <= state(b"position")[0] < 30000, 4)
+                thumbnail(3)
+                wait_for(lambda: state(b"position")[0] < 5000, 4)
+                thumbnail(5)
+                wait_for(lambda: dimensions(ui)[0] > normal[0], 4)
+                time.sleep(.45)
+                check_display(ui, frame)
+                thumbnail(5)
+                wait_for(lambda: dimensions(ui) == normal, 4)
+                time.sleep(.45)
+                check_display(ui, frame)
+                thumbnail(1)
+                wait_for(lambda: state() == (0, 1), 4)
+                thumbnail(2)
+                wait_for(lambda: state() == (2, 1), 4)
+                print(exe.name, "taskbar pause, next, previous, fullscreen, stop and resume passed")
+        elif case == "mouse":
             check_mouse(ui, state)
         elif case == "custom":
             assert dimensions(ui)[0] > normal[0] and state() == (2, 1), "Ctrl+Escape lost its reservation"
@@ -443,7 +515,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, help="Also run against a stock MPC-BE 1.9.3 executable")
     parser.add_argument("--player", type=Path, default=ROOT / "target/player/MPC-REDUX.exe")
-    cases = ["default", "idle", "custom", "mouse", "startup", "startup-fullscreen", "minimize", "continue", "tray",
+    cases = ["default", "idle", "custom", "mouse", "taskbar", "taskbar-off",
+             "startup", "startup-fullscreen", "minimize", "continue", "tray",
              *FINISH, *MANUAL, *FOCUS]
     parser.add_argument("--case", choices=cases, action="append")
     args = parser.parse_args()
@@ -456,6 +529,13 @@ def main():
         short = root / "short.mkv"
         subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip), "-t", "5",
                         "-c", "copy", str(short)], check=True)
+        chapters = root / "chapters.mkv"
+        if not args.case or "taskbar" in args.case:
+            metadata = root / "chapters.txt"
+            metadata.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=25000\ntitle=One\n"
+                                "[CHAPTER]\nTIMEBASE=1/1000\nSTART=25000\nEND=90000\ntitle=Two\n", encoding="ascii")
+            subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip), "-i", str(metadata),
+                            "-map_chapters", "1", "-c", "copy", str(chapters)], check=True)
         for player, redux in [(args.reference, False), (args.player, True)]:
             if player:
                 for index, case in enumerate(args.case or cases):
@@ -465,9 +545,10 @@ def main():
                         continue
                     # Stock looks up the actual desktop foreground window.
                     # Only Redux accepts the incoming activation thread ID.
-                    if not redux and case.startswith("switch"):
+                    if not redux and (case.startswith("switch") or case == "taskbar-off"):
                         continue
-                    check(root / f"test-{redux}-{index}-{case}", player, short if case in FINISH else clip, redux, case)
+                    media = chapters if case == "taskbar" else short if case in FINISH else clip
+                    check(root / f"test-{redux}-{index}-{case}", player, media, redux, case)
 
 
 if __name__ == "__main__":

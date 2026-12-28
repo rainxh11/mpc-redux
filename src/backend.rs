@@ -3,6 +3,8 @@
 mod catalog;
 #[path = "cues.rs"]
 mod cues;
+#[path = "taskbar.rs"]
+mod taskbar;
 use crate::hotkeys;
 pub use cues::{Cue, CueSession};
 use gpui::{App, Window};
@@ -50,6 +52,10 @@ pub struct State {
     pub on_top: i32,
     pub audio_only: i32,
     pub dvd: i32,
+    pub taskbar_enabled: i32,
+    pub has_playlist: i32,
+    pub can_skip: i32,
+    pub dvd_menu: i32,
 }
 #[derive(Default)]
 #[repr(C)]
@@ -150,6 +156,7 @@ pub struct Backend(
     *mut c_void,
     std::cell::RefCell<crate::settings::Downloads>,
     std::path::PathBuf,
+    std::cell::RefCell<taskbar::Taskbar>,
 );
 
 fn text(f: impl FnOnce(*mut u16, usize) -> i32) -> String {
@@ -266,6 +273,7 @@ impl Backend {
             hwnd,
             crate::settings::Downloads::load(&path).into(),
             path,
+            Default::default(),
         ))
     }
     pub fn downloads(&self) -> crate::settings::Downloads {
@@ -432,6 +440,9 @@ impl Backend {
     }
     pub fn status(&self) -> String {
         text(|b, n| unsafe { mpc_get_error(b, n) })
+    }
+    pub fn update_taskbar(&self, snapshot: &State) {
+        self.3.borrow_mut().sync(self.0, snapshot);
     }
     pub fn state(&self) -> State {
         let mut s = State::default();

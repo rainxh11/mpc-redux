@@ -281,6 +281,10 @@ void CMainFrame::OnPlayerSize(UINT nType)
 # popup or its polling timer, even when a saved profile pins the bar.
 $main = $main -replace '(?s)void CMainFrame::CreateFlyBar\(\)\s*\{.*?\r?\n\}', 'void CMainFrame::CreateFlyBar() {}'
 if ($main.Contains('m_wndFlyBar.Create(') -or !$main.Contains('void CMainFrame::CreateFlyBar() {}')) { throw 'Unexpected native flybar creation path' }
+# Only the GPUI surface owns a taskbar entry. Avoid registering the original
+# toolbar or sending progress updates for the clipped video owner.
+$main = $main -replace '(?s)HRESULT CMainFrame::CreateThumbnailToolbar\(\)\s*\{.*?\r?\n\}', 'HRESULT CMainFrame::CreateThumbnailToolbar() { return S_FALSE; }'
+if ($main.Contains('ThumbBarAddButtons(') -or !$main.Contains('CreateThumbnailToolbar() { return S_FALSE; }')) { throw 'Unexpected native thumbnail toolbar' }
 $main = $main.Replace('if (s.fUseSybresync) {', 'if (s.fUseSybresync || m_wndSubresyncBar.canopyEditors) {')
 $main = $main.Replace('if (AfxGetAppSettings().fUseSybresync) {', 'if (AfxGetAppSettings().fUseSybresync || m_wndSubresyncBar.canopyEditors) {')
 $main = $main -replace '(?m)if \(s\.fLaunchfullscreen && !([^\r\n]+)\) \{\s*ToggleFullscreen\(true, true\);\s*\}', ''
