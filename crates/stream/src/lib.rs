@@ -2,6 +2,8 @@ mod archive;
 mod archive_buffer;
 mod archive_reader;
 mod http;
+mod torrent_subtitles;
+mod vobsub_rar;
 use axum::{
     Router,
     body::Body,
@@ -13,7 +15,7 @@ use futures_util::StreamExt;
 pub use http::{DEFAULT_CONNECTIONS, MAX_CONNECTIONS};
 use librqbit::{AddTorrent, AddTorrentOptions, Api, ManagedTorrent, Session};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     net::SocketAddr,
     path::PathBuf,
     sync::{
@@ -291,7 +293,7 @@ struct Active {
     dir: tempfile::TempDir,
     entries: Vec<Entry>,
     subtitle_task: Option<JoinHandle<()>>,
-    subtitle_pairs: HashMap<usize, usize>,
+    subtitle_companions: torrent_subtitles::Companions,
     selected_video: Option<usize>,
     playback_tasks: Vec<JoinHandle<()>>,
 }
@@ -436,27 +438,14 @@ async fn open(source: String) -> anyhow::Result<Active> {
         .into_handle()
         .ok_or_else(|| anyhow::anyhow!("torrent was not added"))?;
     torrent.wait_until_initialized().await?;
-    let (entries, subtitle_pairs) = torrent.with_metadata(|m| {
-        let files: Vec<_> = m
-            .file_infos
-            .iter()
-            .enumerate()
-            .filter_map(|(id, f)| {
-                let name = f.relative_filename.to_string_lossy().replace('\\', "/");
-                let ext = name.rsplit('.').next()?.to_ascii_lowercase();
-                let kind = media_kind(&ext)?;
-                (f.len > 0).then_some((
-                    Entry {
-                        id,
-                        name,
-                        bytes: f.len,
-                        kind,
-                    },
-                    ext,
-                ))
-            })
-            .collect();
-        group_subtitles(files)
+    let (entries, subtitle_companions) = torrent.with_metadata(|m| {
+        torrent_subtitles::index(m.file_infos.iter().enumerate().map(|(id, f)| {
+            (
+                id,
+                f.relative_filename.to_string_lossy().into_owned(),
+                f.len,
+            )
+        }))
     })?;
     Ok(Active {
         session,
@@ -464,43 +453,11 @@ async fn open(source: String) -> anyhow::Result<Active> {
         dir,
         entries,
         subtitle_task: None,
-        subtitle_pairs,
+        subtitle_companions,
         selected_video: None,
         playback_tasks: Vec::new(),
     })
 }
-// A VobSub pair has the same directory and stem. Keep the .idx as the
-// chooser entry and preserve a standalone .sub when there is no matching index.
-fn group_subtitles(files: Vec<(Entry, String)>) -> (Vec<Entry>, HashMap<usize, usize>) {
-    let mut pairs = HashMap::new();
-    let mut hidden = std::collections::HashSet::new();
-    for (idx, ext) in &files {
-        if ext != "idx" {
-            continue;
-        }
-        let stem = idx.name.rsplit_once('.').unwrap().0;
-        if let Some((sub, _)) = files.iter().find(|(entry, ext)| {
-            ext == "sub"
-                && entry
-                    .name
-                    .rsplit_once('.')
-                    .is_some_and(|(s, _)| s.eq_ignore_ascii_case(stem))
-        }) {
-            pairs.insert(idx.id, sub.id);
-            hidden.insert(sub.id);
-        } else {
-            hidden.insert(idx.id);
-        }
-    }
-    (
-        files
-            .into_iter()
-            .filter_map(|(entry, _)| (!hidden.contains(&entry.id)).then_some(entry))
-            .collect(),
-        pairs,
-    )
-}
-
 // MPC-BE probes the first KiB to choose its source filter, then reads in
 // 64 KiB blocks. If the first peer is slower than its HTTP receive timeout,
 // the probe can select a sequential source for the entire playback session.
@@ -610,15 +567,17 @@ impl Active {
             .find(|e| e.id == id && e.kind == EntryKind::Subtitle)
             .ok_or_else(|| anyhow::anyhow!("Invalid subtitle selection"))?;
         let extension = entry.name.rsplit('.').next().unwrap().to_ascii_lowercase();
-        let companion = self.subtitle_pairs.get(&id).copied();
+        let companions = self
+            .subtitle_companions
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
         let mut selected = Vec::new();
         if let Some(video) = self.selected_video {
             selected.push(video);
         }
         selected.push(id);
-        if let Some(sub) = companion {
-            selected.push(sub);
-        }
+        selected.extend(companions.iter().map(|file| file.id()));
         self.session
             .update_only_files(&self.torrent, &selected.into_iter().collect())
             .await?;
@@ -636,13 +595,15 @@ impl Active {
         self.subtitle_task = Some(tokio::spawn(async move {
             let result = async {
                 let mut files = vec![(id, staging.path().join(format!("subtitle.{extension}")))];
-                if let Some(sub) = companion {
-                    files.push((sub, staging.path().join("subtitle.sub")));
+                for file in companions {
+                    files.push((file.id(), staging.path().join(file.cache_name(&extension))));
                 }
                 for (file_id, destination) in files {
                     let mut src = torrent.clone().stream(file_id).await?;
                     let mut dst = tokio::fs::File::create(destination).await?;
-                    tokio::io::copy(&mut src, &mut dst).await?;
+                    let expected = torrent.with_metadata(|m| m.file_infos[file_id].len)?;
+                    let written = tokio::io::copy(&mut src, &mut dst).await?;
+                    anyhow::ensure!(written == expected, "Incomplete subtitle download");
                     dst.sync_all().await?;
                 }
                 std::fs::rename(staging.path(), &folder)?;
@@ -1102,33 +1063,6 @@ mod torrent {
         CreateTorrentOptions, SessionOptions, create_torrent, spawn_utils::BlockingSpawner,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    #[test]
-    fn subtitle_groups_are_folder_scoped_and_keep_relative_names() {
-        let make = |id, name: &str| {
-            (
-                Entry {
-                    id,
-                    name: name.into(),
-                    bytes: 1,
-                    kind: EntryKind::Subtitle,
-                },
-                name.rsplit('.').next().unwrap().to_ascii_lowercase(),
-            )
-        };
-        let (entries, pairs) = group_subtitles(vec![
-            make(0, "one/English.IDX"),
-            make(1, "one/english.SUB"),
-            make(2, "two/english.sub"),
-            make(3, "two/missing.idx"),
-            make(4, "two/english.srt"),
-        ]);
-        assert_eq!(pairs.get(&0), Some(&1));
-        assert_eq!(
-            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
-            ["one/English.IDX", "two/english.sub", "two/english.srt"]
-        );
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn private_multifile_subtitles_download_during_playback() -> anyhow::Result<()> {
         use anyhow::Context;
@@ -1150,11 +1084,53 @@ mod torrent {
             tokio::fs::write(root.join(name), contents).await?;
         }
         let movie = vec![42u8; 500_000];
-        let idx = b"# VobSub index file\n";
-        let sub = vec![73u8; 100_000];
+        // The Windows integration check supplies a real pre-v6 index, IFO
+        // and packed SPU, and opens the delivered paths with Subtitles.lib.
+        let probe = std::env::var_os("MPC_TEST_VOBSUB").map(PathBuf::from);
+        let (idx, palette, sub, suffix) = if let Some(dir) = &probe {
+            (
+                std::fs::read(dir.join("legacy.idx"))?,
+                std::fs::read(dir.join("legacy.ifo"))?,
+                std::fs::read(dir.join("packed.part2.rar"))?,
+                "rar",
+            )
+        } else {
+            (
+                b"# VobSub index file, v5\n".to_vec(),
+                vec![61u8; 32768],
+                vec![73u8; 100_000],
+                "sub",
+            )
+        };
+        let style = b"ScriptType: v4.00+\n[V4+ Styles]\nStyle: Default,Tahoma,32,&H000000FF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n";
+        // The seeder holds its files open for writing. Give the native
+        // reader an independent local reference outside the shared tree.
+        let local = seed_dir.path().join("local");
+        if probe.is_some() {
+            for (name, contents) in translations {
+                let file = local.join(name);
+                std::fs::create_dir_all(file.parent().unwrap())?;
+                std::fs::write(file, contents)?;
+            }
+            std::fs::write(local.join("captions/movie.en.srt.style"), style)?;
+        }
+        let check_native =
+            |path: &std::path::Path, mode: &str, reference: Option<&str>| -> anyhow::Result<()> {
+                if let Some(dir) = &probe {
+                    let status = std::process::Command::new(dir.join("vobsub.exe"))
+                        .arg(path)
+                        .arg(mode)
+                        .args(reference.map(|name| local.join(name)))
+                        .status()?;
+                    anyhow::ensure!(status.success(), "Native subtitle check failed for {mode}");
+                }
+                Ok(())
+            };
+        tokio::fs::write(root.join("captions/movie.en.srt.STYLE"), style).await?;
+        tokio::fs::write(root.join("captions/English.IFO"), &palette).await?;
         tokio::fs::write(root.join("movie.mkv"), &movie).await?;
-        tokio::fs::write(root.join("captions/English.IDX"), idx).await?;
-        tokio::fs::write(root.join("captions/english.SUB"), &sub).await?;
+        tokio::fs::write(root.join("captions/English.IDX"), &idx).await?;
+        tokio::fs::write(root.join(format!("captions/english.{suffix}")), &sub).await?;
         let mut meta = create_torrent(
             &root,
             CreateTorrentOptions {
@@ -1225,26 +1201,14 @@ mod torrent {
             .into_handle()
             .unwrap();
         torrent.wait_until_initialized().await?;
-        let (entries, subtitle_pairs) = torrent.with_metadata(|m| {
-            group_subtitles(
-                m.file_infos
-                    .iter()
-                    .enumerate()
-                    .map(|(id, f)| {
-                        let name = f.relative_filename.to_string_lossy().replace('\\', "/");
-                        let ext = name.rsplit('.').next().unwrap().to_ascii_lowercase();
-                        (
-                            Entry {
-                                id,
-                                name,
-                                bytes: f.len,
-                                kind: media_kind(&ext).unwrap(),
-                            },
-                            ext,
-                        )
-                    })
-                    .collect(),
-            )
+        let (entries, subtitle_companions) = torrent.with_metadata(|m| {
+            torrent_subtitles::index(m.file_infos.iter().enumerate().map(|(id, f)| {
+                (
+                    id,
+                    f.relative_filename.to_string_lossy().into_owned(),
+                    f.len,
+                )
+            }))
         })?;
         let video = entries
             .iter()
@@ -1256,7 +1220,8 @@ mod torrent {
             .find(|e| e.name.ends_with("English.IDX"))
             .unwrap()
             .id;
-        assert_eq!(subtitle_pairs.len(), 1);
+        assert_eq!(subtitle_companions.len(), 2);
+        assert_eq!(entries.len(), 4);
         let (tx, rx) = mpsc::channel();
         let events = Events {
             generation: 0,
@@ -1269,7 +1234,7 @@ mod torrent {
             torrent: torrent.clone(),
             dir,
             entries,
-            subtitle_pairs,
+            subtitle_companions,
             selected_video: None,
             subtitle_task: None,
             playback_tasks: Vec::new(),
@@ -1301,7 +1266,12 @@ mod torrent {
         .await
         .context("waiting for both files in the VobSub pair")??;
         assert_eq!(tokio::fs::read(&response).await?, idx);
-        assert_eq!(tokio::fs::read(response.with_extension("sub")).await?, sub);
+        assert_eq!(tokio::fs::read(response.with_extension(suffix)).await?, sub);
+        assert_eq!(
+            tokio::fs::read(response.with_extension("ifo")).await?,
+            palette
+        );
+        check_native(&response, "torrent-v5", None)?;
         let again = Events {
             subtitle_revision: 1,
             ..events.clone()
@@ -1353,6 +1323,14 @@ mod torrent {
             .await
             .with_context(|| format!("waiting for {name} at revision {revision}"))?;
             assert_eq!(tokio::fs::read_to_string(&path).await?, expected);
+            let sidecar = path.with_extension("srt.style");
+            if name.starts_with("captions/") {
+                assert_eq!(tokio::fs::read(sidecar).await?, style);
+                check_native(&path, "styled", Some(name))?;
+            } else {
+                assert!(!sidecar.try_exists()?);
+                check_native(&path, "plain", Some(name))?;
+            }
             paths.push(path);
         }
         assert_ne!(paths[0], paths[1]);
@@ -1453,7 +1431,7 @@ mod torrent {
                 kind: EntryKind::Video,
                 bytes: 100_000,
             }],
-            subtitle_pairs: HashMap::new(),
+            subtitle_companions: Default::default(),
             selected_video: None,
             playback_tasks: Vec::new(),
             subtitle_task: None,

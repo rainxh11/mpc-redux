@@ -61,6 +61,11 @@ fn first_volume(path: &Path) -> PathBuf {
 }
 
 pub(crate) fn list(path: &Path) -> Result<Vec<Member>> {
+    list_exact(&first_volume(path))
+}
+
+// VobSub uses the exact basename of the index, even when it ends in ".part2".
+pub(crate) fn list_exact(path: &Path) -> Result<Vec<Member>> {
     if is_zip(path) {
         let mut zip = zip::ZipArchive::new(
             File::open(path).with_context(|| format!("open {}", path.display()))?,
@@ -79,7 +84,7 @@ pub(crate) fn list(path: &Path) -> Result<Vec<Member>> {
         }
         return Ok(members);
     }
-    let archive = Rar::open(&first_volume(path), rar::RAR_OM_LIST)?;
+    let archive = Rar::open(path, rar::RAR_OM_LIST)?;
     let mut members = Vec::new();
     loop {
         let Some(h) = archive.header()? else { break };
@@ -114,6 +119,14 @@ pub(crate) fn list(path: &Path) -> Result<Vec<Member>> {
 pub(crate) fn decompress<F: FnMut(&[u8]) -> bool>(
     path: &Path,
     id: usize,
+    consume: F,
+) -> Result<()> {
+    decompress_exact(&first_volume(path), id, consume)
+}
+
+pub(crate) fn decompress_exact<F: FnMut(&[u8]) -> bool>(
+    path: &Path,
+    id: usize,
     mut consume: F,
 ) -> Result<()> {
     if is_zip(path) {
@@ -128,7 +141,7 @@ pub(crate) fn decompress<F: FnMut(&[u8]) -> bool>(
             }
         }
     }
-    let archive = Rar::open(&first_volume(path), rar::RAR_OM_EXTRACT)?;
+    let archive = Rar::open(path, rar::RAR_OM_EXTRACT)?;
     let mut current = 0;
     loop {
         let Some(h) = archive.header()? else {

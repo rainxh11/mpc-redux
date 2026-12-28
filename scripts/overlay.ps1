@@ -4,6 +4,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $original = Join-Path $root 'MPC-BE-1.9.3/src/apps/mplayerc'
 $app = Join-Path $Source 'src/apps/mplayerc'
 if ((Resolve-Path $app).Path -eq (Resolve-Path $original).Path) { throw 'Build in a copy of the upstream archive.' }
+& "$PSScriptRoot/overlay-vobsub.ps1" -Source $Source -Root $root
 function Write-OverlayFile($name, $value) {
     if ($name -in @('mplayerc.cpp','MainFrm.cpp','PlayerPlaylistBar.cpp','PlayerCaptureDialog.cpp',
                      'PlayerSubresyncBar.cpp','PlayerYtDlp.cpp','FGManager.cpp','FGManagerBDA.cpp')) {

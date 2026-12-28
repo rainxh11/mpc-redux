@@ -150,21 +150,31 @@ def fixture(root):
         videos.append(path.read_bytes())
     piece_length = 16384
     padding = bytes((-sum(map(len, videos))) % piece_length)
-    subtitle = b"[00:00.00]Torrent subtitle caption\n[00:58.00]End\n"
-    other = b"[00:00.00]Alternate translation\n[00:58.00]End\n"
+    subtitle = b"1\n00:00:00,000 --> 00:00:58,000\nTorrent subtitle caption\n"
+    # Match MPC-BE's external style export format. PrimaryColour is opaque red
+    # in ASS's AABBGGRR order, allowing the native rendered pixels to prove use.
+    style = (b"ScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n\n"
+             b"[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+             b"OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, "
+             b"Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+             b"Style: Default,Arial,32,&H000000ff,&H0000ffff,&H00000000,&H80000000,"
+             b"-1,0,0,0,100.00,100.00,0.00,0.00,1,2.00,3.00,2,20,20,20,1\n")
+    lyrics = b"[00:00.00]Torrent lyric caption\n[00:58.00]End\n"
     data = b"".join(videos) + padding
     sub_piece = len(data) // piece_length
-    data += subtitle + other
+    data += subtitle + style + subtitle + lyrics
     files = [(videos[0], ["first", "movie.mkv"]), (videos[1], ["second", "movie.mkv"])]
     if padding:
         files.append((padding, ["padding.dat"]))
-    files.append((subtitle, ["subtitles", "movie.en.hi.LRC"]))
-    files.append((other, ["alternate", "movie.en.hi.LRC"]))
+    files.append((subtitle, ["subtitles", "movie.en.hi.srt"]))
+    files.append((style, ["subtitles", "movie.en.hi.srt.style"]))
+    files.append((subtitle, ["alternate", "movie.en.hi.srt"]))
+    files.append((lyrics, ["subtitles", "movie.en.hi.LRC"]))
     info = {b"name": b"fixture", b"private": 1, b"piece length": piece_length,
             b"pieces": b"".join(hashlib.sha1(data[i:i + piece_length]).digest()
                                  for i in range(0, len(data), piece_length)),
             b"files": [{b"length": len(content), b"path": path} for content, path in files]}
-    return (*serve(root, data, info), sub_piece)
+    return (*serve(root, data, info), sub_piece, style)
 
 
 def serve(root, data, info):
@@ -505,7 +515,7 @@ def check_delayed_seek(player, drop=drop_files):
 def main():
     with tempfile.TemporaryDirectory(prefix="redux-torrent-") as temp:
         root = Path(temp)
-        torrent, seed, tracker, sub_piece = fixture(root)
+        torrent, seed, tracker, sub_piece, style = fixture(root)
         app = root / "app"
         app.mkdir()
         exe = app / "MPC-REDUX.exe"
@@ -539,19 +549,22 @@ def main():
                 USER.PostMessageW(ui, 0x100, code, 1)
                 USER.PostMessageW(ui, 0x101, code, 0xc0000001)
 
-            def caption_rows(loaded=False, selected=None):
+            def caption_rows(loaded=False, selected=None, alternate=False, lyrics=False):
                 key(0x7b)
                 time.sleep(.7)
                 rows = buttons(ui)
                 names = [b["name"] for b in rows]
-                source = "subtitles/movie.en.hi.LRC"
-                alternate = "alternate/movie.en.hi.LRC"
-                assert len([name for name in names if name.startswith(alternate + " · ")]) == 1, names
+                directory = "alternate" if alternate else "subtitles"
+                leaf = "movie.en.hi.LRC" if lyrics else "movie.en.hi.srt"
+                source = f"{directory}/{leaf}"
+                assert not any(".srt.style" in name for name in names), names
                 assert all("mpc-stream-" not in name and "caption-" not in name for name in names), names
                 if loaded:
                     matches = [b for b in rows if b["name"].endswith(" · " + source)]
                     assert len(matches) == 1, ("Loaded torrent subtitle name", names)
-                    title = "movie.en.hi.LRC [English] [hearing impaired]  ·  subtitles"
+                    title = f"{leaf} [English] [hearing impaired]"
+                    if not lyrics:
+                        title += f"  ·  {directory}"
                     assert matches[0]["name"] == f"{title} · {source}", names
                     assert not any(name.startswith(source + " · ") for name in names), names
                     if selected is not None:
@@ -561,8 +574,8 @@ def main():
                     assert len(matches) == 1, names
                 return matches[0]
 
-            def choose_caption(loaded=False, selected=None):
-                row = caption_rows(loaded, selected)
+            def choose_caption(loaded=False, selected=None, alternate=False, lyrics=False):
+                row = caption_rows(loaded, selected, alternate, lyrics)
                 width, height = dimensions(ui)
                 scale = USER.GetDpiForWindow(ui) / 96
                 click((row["x"] - .5) * width / scale, (row["y"] - .5) * height / scale)
@@ -586,16 +599,47 @@ def main():
             key(0x7a)
             time.sleep(.5)
             assert snapshot(app, ui, "off") == before, "Disabling subtitles did not restore the original frame"
-            cached = list(root.glob("mpc-stream-*/caption-*/subtitle.lrc"))
+            cached = list(root.glob("mpc-stream-*/caption-*/subtitle.srt"))
             assert len(cached) == 1, cached
+            companion = Path(str(cached[0]) + ".style")
+            assert companion.read_bytes() == style, "Cached companion does not match torrent bytes"
+            # Compare to the same paused frame, and count saturated red pixels
+            # absent from that frame. This verifies renderer output, not just IO.
+            def red_pixels(frame):
+                return sum(r > 180 and g < 80 and b < 80
+                           for r, g, b in zip(frame[0::3], frame[1::3], frame[2::3]))
+
+            assert red_pixels(loaded) > red_pixels(before) + 50, (
+                "Styled caption did not produce red renderer pixels", red_pixels(before), red_pixels(loaded))
             choose_caption(loaded=True, selected=False)
             time.sleep(.8)
             assert snapshot(app, ui, "reselected") == loaded, "Reselecting the torrent caption changed its pixels"
-            assert list(root.glob("mpc-stream-*/caption-*/subtitle.lrc")) == cached
+            assert list(root.glob("mpc-stream-*/caption-*/subtitle.srt")) == cached
             caption_rows(loaded=True, selected=True)
             key(0x1b)
             assert tracker.announces and seed.requests
-            print("Local torrent: downloaded the LRC on demand and reused the same file and pixels")
+            # Select the same leaf name in another torrent directory. Its
+            # identical text must not inherit the first caption's companion.
+            choose_caption(alternate=True)
+            time.sleep(.8)
+            alternate_frame = snapshot(app, ui, "alternate")
+            assert alternate_frame != before, "Unstyled caption was not rendered"
+            assert red_pixels(alternate_frame) <= red_pixels(before) + 10, (
+                "Unstyled caption inherited red style", red_pixels(before), red_pixels(alternate_frame))
+            cached_all = list(root.glob("mpc-stream-*/caption-*/subtitle.srt"))
+            assert len(cached_all) == 2 and cached[0] in cached_all, cached_all
+            unstyled = next(path for path in cached_all if path != cached[0])
+            assert not Path(str(unstyled) + ".style").exists(), "Unexpected alternate companion"
+            caption_rows(loaded=True, selected=True, alternate=True)
+            key(0x1b)
+            print("Local torrent: styled SRT produced red pixels; same-leaf unstyled SRT did not")
+            choose_caption(lyrics=True)
+            time.sleep(.8)
+            lyric_frame = snapshot(app, ui, "lyrics")
+            assert lyric_frame not in (before, loaded, alternate_frame), "LRC track did not render"
+            assert len(list(root.glob("mpc-stream-*/caption-*/subtitle.lrc"))) == 1
+            caption_rows(loaded=True, selected=True, lyrics=True)
+            key(0x1b)
 
             # While a new torrent awaits a choice, the current local graph can
             # still be open. A dropped caption must belong to the next video.
