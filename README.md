@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">MPC-REDUX</h1>
 <p align="center">
-  A Windows x64 media player with a new Rust and GPUI interface built around MPC-BE 1.9.3.
+  A Windows x64 media player with a new Rust and <a href="https://gpui.rs/">GPUI</a> interface built around MPC-BE 1.9.3.
 </p>
 <p align="center">
   <a href="https://github.com/rainxh11/mpc-redux/releases">Releases</a> ·
