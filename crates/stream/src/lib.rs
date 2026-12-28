@@ -9,6 +9,7 @@ use axum::{
     http::{HeaderMap, Method, Response, StatusCode, header},
     routing::any,
 };
+use futures_util::StreamExt;
 pub use http::{DEFAULT_CONNECTIONS, MAX_CONNECTIONS};
 use librqbit::{AddTorrent, AddTorrentOptions, Api, ManagedTorrent, Session};
 use std::{
@@ -737,6 +738,7 @@ struct HttpState {
     id: usize,
     len: u64,
     token: String,
+    stopped: tokio::sync::watch::Receiver<()>,
 }
 async fn start_server(
     torrent: Arc<ManagedTorrent>,
@@ -755,16 +757,20 @@ async fn start_source(
     let token: String = (0..32)
         .map(|_| format!("{:02x}", rand::random::<u8>()))
         .collect();
+    let (stop, stopped) = tokio::sync::watch::channel(());
     let state = HttpState {
         source,
         id,
         len,
         token: token.clone(),
+        stopped,
     };
     let app = Router::new()
         .route("/{token}", any(serve_file))
         .with_state(state);
     let task = tokio::spawn(async move {
+        // Dropping this sender also terminates responses on established sockets.
+        let _stop = stop;
         let _ = axum::serve(listener, app).await;
     });
     Ok((format!("http://{addr}/{token}"), task))
@@ -844,6 +850,7 @@ async fn serve_file(
     if method == Method::HEAD || count == 0 {
         return b.body(Body::empty()).unwrap();
     }
+    let mut stopped = s.stopped;
     let torrent = match s.source {
         HttpSource::Torrent(torrent) => torrent,
         HttpSource::Archive(buffer) => {
@@ -865,14 +872,22 @@ async fn serve_file(
                     Ok(Some((bytes, (buffer, next))))
                 },
             );
-            return b.body(Body::from_stream(stream)).unwrap();
+            return b
+                .body(Body::from_stream(stream.take_until(async move {
+                    let _ = stopped.changed().await;
+                })))
+                .unwrap();
         }
     };
     match torrent.stream(s.id).await {
         Ok(mut file) => {
             if file.seek(std::io::SeekFrom::Start(start)).await.is_ok() {
-                b.body(Body::from_stream(ReaderStream::new(file.take(count))))
-                    .unwrap()
+                b.body(Body::from_stream(
+                    ReaderStream::new(file.take(count)).take_until(async move {
+                        let _ = stopped.changed().await;
+                    }),
+                ))
+                .unwrap()
             } else {
                 Response::builder().status(500).body(Body::empty()).unwrap()
             }
@@ -1242,6 +1257,17 @@ mod torrent {
             .into_handle()
             .unwrap();
         torrent.wait_until_initialized().await?;
+        let (url, server) = start_server(torrent.clone(), 0, 100_000).await?;
+        let response = tokio::time::timeout(Duration::from_secs(3), reqwest::get(url)).await??;
+        assert_eq!(response.status(), StatusCode::OK);
+        server.abort();
+        let _ = server.await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), response.bytes())
+                .await?
+                .is_err(),
+            "an established response must end when its server is stopped"
+        );
         let mut active = Active {
             session,
             torrent,
