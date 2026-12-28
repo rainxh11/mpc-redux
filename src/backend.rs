@@ -694,6 +694,8 @@ unsafe extern "C" {
     fn mpc_audio_height(client_dip: i32) -> i32;
     fn mpc_align(hwnd: *mut c_void, visible: i32, fullscreen: i32);
     fn mpc_minimize_window(hwnd: *mut c_void);
+    fn mpc_restore_player(hwnd: *mut c_void);
+    fn mpc_present_tray(hwnd: *mut c_void, rows: i32) -> i32;
     fn mpc_bar(style: i32, out: *mut u16, size: usize) -> i32;
     fn mpc_editing(active: i32, playlist: i32, explorer: i32, multiple: i32);
     fn mpc_take_drop(ctx: *mut c_void, visit: unsafe extern "C" fn(*mut c_void, *const u16, usize));
@@ -1129,6 +1131,20 @@ impl Backend {
     pub fn zoom(&self, id: i32, window: &mut Window, cx: &mut App) {
         unsafe { mpc_zoom_window(self.0, id) }
         Self::sync_viewport(window, cx);
+    }
+    pub fn restore_player(&self) {
+        // SAFETY: the player owns this HWND on the STA. Restoring via GPUI's
+        // activate_window would synthesize system-wide Alt key events.
+        unsafe { mpc_restore_player(self.0) }
+    }
+    pub fn present_tray(window: &Window, rows: usize) -> bool {
+        let Ok(RawWindowHandle::Win32(handle)) =
+            HasWindowHandle::window_handle(window).map(|h| h.as_raw())
+        else {
+            return false;
+        };
+        // SAFETY: the popup is live on the same thread as the tray callback.
+        unsafe { mpc_present_tray(handle.hwnd.get() as _, rows.min(32) as i32) != 0 }
     }
     pub fn minimize(&self) {
         unsafe { mpc_minimize_window(self.0) }

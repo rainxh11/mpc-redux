@@ -503,6 +503,64 @@ struct PlayerClip {
 };
 static PlayerClip uiClip, videoClip;
 
+// Capture the notification area click before the next GPUI tick. Do not
+// make the player an owner of this popup: minimizing an owner hides its tools.
+static POINT trayAnchor;
+void canopy_tray_menu() {
+    if (GetCursorPos(&trayAnchor)) canopy_queue(0x10019);
+}
+
+extern "C" void mpc_restore_player(HWND ui) {
+    if (!IsWindow(ui)) return;
+    if (IsIconic(ui)) ShowWindow(ui, SW_RESTORE);
+    else if (!IsWindowVisible(ui)) ShowWindow(ui, SW_SHOW);
+    SetForegroundWindow(ui);
+}
+
+static CRect tray_bounds(const CRect& work, POINT anchor, int rows, int dpi) {
+    const auto dip = [dpi](int value) { return MulDiv(value, dpi, 96); };
+    const int margin = std::min({dip(8), work.Width() / 4, work.Height() / 4});
+    CRect area(work);
+    area.DeflateRect(margin, margin);
+    const int width = std::min(area.Width(), dip(336));
+    const int height = std::min({area.Height(), dip(620), dip(14 + 34 * std::clamp(rows, 1, 32))});
+    const int x = std::clamp<int>(anchor.x - width / 2, area.left, area.right - width);
+    const int y = anchor.y - height >= area.top ? anchor.y - height : anchor.y;
+    const int top = std::clamp<int>(y, area.top, area.bottom - height);
+    return CRect(x, top, x + width, top + height);
+}
+
+extern "C" int mpc_present_tray(HWND popup, int rows) {
+    if (!IsWindow(popup) || !chrome || popup == chrome) return 0;
+    POINT anchor = trayAnchor;
+    wchar_t test[2]{};
+    const bool secondary = GetEnvironmentVariableW(L"MPC_TEST_SECONDARY", test, 2) == 1 && test[0] == L'1';
+    const auto monitor = secondary ? MonitorFromWindow(chrome, MONITOR_DEFAULTTONEAREST)
+                                   : MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info = {sizeof(info)};
+    if (!GetMonitorInfoW(monitor, &info) || IsRectEmpty(&info.rcWork)) return 0;
+    if (secondary) {
+        if (info.dwFlags & MONITORINFOF_PRIMARY) return 0;
+        anchor = {info.rcWork.right, info.rcWork.bottom};
+    }
+    // Move while hidden first. WM_DPICHANGED can adjust the initial bounds
+    // when the notification area and player are on different displays.
+    const CRect work(info.rcWork);
+    if (MonitorFromWindow(popup, MONITOR_DEFAULTTONEAREST) != monitor &&
+        !SetWindowPos(popup, nullptr, work.left, work.top, 160, 160,
+                      SWP_NOZORDER | SWP_NOACTIVATE)) return 0;
+    const int dpi = GetDpiForWindow(popup);
+    if (!dpi) return 0;
+    const auto rect = tray_bounds(work, anchor, rows, dpi);
+    if (!SetWindowPos(popup, HWND_TOPMOST, rect.left, rect.top, rect.Width(), rect.Height(),
+                      SWP_NOACTIVATE | SWP_NOOWNERZORDER)) return 0;
+    PlayerClip clip;
+    clip.apply(popup, CRect(0, 0, rect.Width(), rect.Height()), MulDiv(10, dpi, 96), false);
+    ShowWindow(popup, SW_SHOW);
+    SetForegroundWindow(popup);
+    return GetForegroundWindow() == popup;
+}
+
 static void align_surfaces(HWND ui, bool visible, bool fullscreen) {
     HWND frame = static_cast<HWND>(mpc_frame_hwnd());
     HWND video = static_cast<HWND>(mpc_video_hwnd());
@@ -681,8 +739,7 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
             case IDTB_BUTTON3: return canopy_queue(ID_NAVIGATE_SKIPBACK);
             case IDTB_BUTTON4: return canopy_queue(ID_NAVIGATE_SKIPFORWARD);
             case IDTB_BUTTON5:
-                if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
-                SetForegroundWindow(hwnd);
+                mpc_restore_player(hwnd);
                 return canopy_queue(ID_VIEW_FULLSCREEN);
         }
     }

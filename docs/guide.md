@@ -23,7 +23,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - The filled **GPU** indicator beside **CC** appears when MPC-BE reports hardware video decoding. Software decoding leaves it hidden even with GPU rendering enabled. In compact windows below 640 logical pixels the player replaces that control group with **More**.
 - The playback header shows the filename first and the media title beneath it when the two differ. Search Settings for **Playback header** to show only the filename, show the full path or hide both lines. **Title bar text** controls the Windows taskbar title separately.
 - Hover over the player in the Windows taskbar to use Previous, Stop, Play or Pause, Next and Fullscreen. Search Settings for **Taskbar thumbnail controls** to hide the buttons, playback status icon and progress indicator. The change takes effect during playback.
-- **Pause minimized video** pauses playback when you minimize the player and resumes it when you restore the window. If you paused it yourself, it stays paused. Enable **Show tray icon** to minimize to the notification area. Click the tray icon to restore the player.
+- **Pause minimized video** pauses playback when you minimize the player and resumes it when you restore the window. If you paused it yourself, it stays paused. Enable **Show tray icon** to minimize to the notification area. Click the tray icon to restore the player. Right-click it to open the player menu without restoring the window. You can play, pause, stop, mute or skip tracks from the menu. Escape closes the menu without changing playback.
 - Open **Window** in the player menu to toggle individual controls, choose a layout preset or set when the player stays on top. During video playback, **Window size** resizes the player to 50%, 100%, 200% or Auto fit. These actions use the same shortcuts and settings as MPC-BE.
 - Choose **Video frame** to change the current picture size, override the aspect ratio or rotate and flip the picture on supported renderers. **Pan and scan** stays open while you move or resize the picture. **Reset pan and scan** also restores the original rotation and clears flipping. Use **Settings → Video** for the default frame size of newly opened files.
 - **Video renderer** shows the controls supported by the active presenter. Ctrl+J cycles through three statistics levels and off on EVR Custom Presenter and Sync, or toggles statistics on MPC Video Renderer. Ctrl+T toggles the tearing test on EVR Custom Presenter and Sync. **Stereo 3D** selects the video output mode and can swap left and right views. **Reset renderer settings** also resets synchronization and subtitle rendering options. Review the confirmation before restoring defaults.
@@ -163,6 +163,7 @@ python scripts/check-taskbar.py --renderer evr-cp
 python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-audio-processing.ps1
 ./scripts/check-compact-audio.ps1
+./scripts/check-tray.ps1
 ./scripts/check-folder-actions.ps1
 ./scripts/check-subtitle-tracks.ps1
 ./scripts/check-subtitle-resync.ps1
@@ -189,6 +190,8 @@ python -B scripts/check-track-controls.py
 python -B scripts/check-resync.py
 python -B scripts/check-click-latency.py
 ```
+
+Use `./scripts/check-tray.ps1` for simulated notification area clicks and placement. With a secondary monitor connected and `$env:MPC_TEST_SECONDARY = "1"`, run `python -B scripts/check-hotkeys.py --case tray` to verify that opening and dismissing the tray menu leaves a minimized video paused before left-click restores it.
 
 Run `./scripts/check-display-modes.ps1` with MSVC to test fullscreen transitions, frame rate selection, playback delay and per-monitor restoration. It compiles the overlaid native functions with simulated Windows display calls and leaves the desktop unchanged.
 

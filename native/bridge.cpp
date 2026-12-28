@@ -514,6 +514,8 @@ struct CanopyBridge {
             (f->*handler)(&probe);
             if (probe.enabled) visit(ctx, id, nullptr, 0);
         };
+        available(ID_PLAY_PLAY, &CMainFrame::OnUpdatePlayPauseStop);
+        available(ID_PLAY_PAUSE, &CMainFrame::OnUpdatePlayPauseStop);
         available(ID_PLAY_PLAYPAUSE, &CMainFrame::OnUpdatePlayPauseStop);
         available(ID_PLAY_STOP, &CMainFrame::OnUpdatePlayPauseStop);
         if (f->m_pMS) {

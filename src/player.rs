@@ -68,6 +68,8 @@ mod thumbnails;
 mod track_picker;
 #[path = "track_styles.rs"]
 mod track_styles;
+#[path = "tray_menu.rs"]
+mod tray_menu;
 #[path = "tuner.rs"]
 mod tuner;
 #[path = "updates.rs"]
@@ -352,6 +354,27 @@ enum Command {
     Retry,
     CloseFile,
 }
+fn present_tray(w: &mut Window, rows: usize) -> bool {
+    Backend::present_tray(w, rows)
+}
+
+fn tray_needs_player(command: Option<&Command>) -> bool {
+    !matches!(
+        command,
+        Some(
+            Command::Playback(887..=890)
+                | Command::CloseFile
+                | Command::Ui(
+                    Action::TogglePlay
+                        | Action::ToggleMute
+                        | Action::Next
+                        | Action::Previous
+                        | Action::Close
+                )
+        )
+    )
+}
+
 struct Player {
     services: Services,
     overlay: Overlay,
@@ -360,6 +383,7 @@ struct Player {
     jump: crate::jump::Jump,
     panel: Panel,
     menu_keys: menu_keys::MenuKeys,
+    opening_tray: Option<Task<()>>,
     destinations: jump_targets::Destinations,
     jump_back: Panel,
     repeat_back: Panel,
@@ -483,6 +507,7 @@ impl Player {
             jump: Default::default(),
             panel: Panel::None,
             menu_keys: Default::default(),
+            opening_tray: None,
             destinations: Default::default(),
             jump_back: Panel::More,
             repeat_back: Panel::More,
@@ -1538,6 +1563,49 @@ impl Player {
             cx.notify();
         }
     }
+    fn dismiss_tray(&mut self, cx: &mut Context<Self>) {
+        // A second click can arrive while GPUI is still creating the popup.
+        // Cancel the pending task and also retire any already-created view.
+        self.opening_tray = None;
+        if let Some(handle) = cx
+            .windows()
+            .iter()
+            .find_map(|h| h.downcast::<tray_menu::TrayMenu>())
+        {
+            let _ = handle.update(cx, |menu, w, cx| menu.close(w, cx));
+        }
+    }
+
+    fn open_tray(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_tray(cx);
+        let open = tray_menu::open(self, w, cx);
+        self.opening_tray = Some(cx.spawn(async move |weak, cx| {
+            if let Err(err) = open.await {
+                let _ = weak.update(cx, |this, cx| {
+                    this.show_notice(format!("Could not open the tray menu: {err}"));
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    fn tray_action(&mut self, command: Option<Command>, w: &mut Window, cx: &mut Context<Self>) {
+        if tray_needs_player(command.as_ref()) {
+            self.services.engine.restore_player();
+            self.wake();
+        }
+        match command {
+            None => cx.notify(),
+            Some(Command::Playback(id)) => {
+                // The active graph can change while the menu is visible.
+                if self.services.engine.playback_menu().allows(id) {
+                    self.services.engine.command(id);
+                }
+            }
+            Some(command) => self.dispatch(command, w, cx),
+        }
+    }
+
     fn native_command(&mut self, id: i32, w: &mut Window, cx: &mut Context<Self>) {
         let cmd = match id {
             0x10017 if self.panel == Panel::Playlist => Command::PastePlaylist,
@@ -1705,8 +1773,12 @@ impl Player {
             805 => Command::SaveCopy,
             0x10007 => Command::SavePlaylist,
             0x10008 => {
-                w.activate_window();
-                self.wake();
+                self.dismiss_tray(cx);
+                self.tray_action(None, w, cx);
+                return;
+            }
+            0x10019 => {
+                self.open_tray(w, cx);
                 return;
             }
             806 | 808 => Command::SaveImage(id == 808),
@@ -2368,6 +2440,45 @@ pub extern "C" fn canopy_run() -> i32 {
         status.get()
     })
     .unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use super::{Action, Command, Panel, tray_needs_player};
+
+    #[test]
+    fn controls_and_exit_leave_minimized_video_alone() {
+        for id in 887..=890 {
+            assert!(!tray_needs_player(Some(&Command::Playback(id))));
+        }
+        for action in [
+            Action::TogglePlay,
+            Action::ToggleMute,
+            Action::Previous,
+            Action::Next,
+            Action::Close,
+        ] {
+            assert!(!tray_needs_player(Some(&Command::Ui(action))));
+        }
+        assert!(!tray_needs_player(Some(&Command::CloseFile)));
+    }
+
+    #[test]
+    fn explicit_restore_and_commands_requiring_the_visible_player_restore_it() {
+        assert!(tray_needs_player(None));
+        for command in [
+            Command::Show(Panel::Captions),
+            Command::Show(Panel::Link),
+            Command::Show(Panel::Audio),
+            Command::Show(Panel::Playback),
+            Command::Ui(Action::Fullscreen),
+            Command::Ui(Action::Settings),
+            Command::About,
+            Command::File(false),
+        ] {
+            assert!(tray_needs_player(Some(&command)));
+        }
+    }
 }
 
 #[cfg(test)]

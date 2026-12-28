@@ -426,8 +426,8 @@ void CMainFrame::OnPlayFilters(UINT nID)
     canopy_queue(ID_MENU_FILTERS);
 }
 '@
-# Tray activation must raise the GPUI window, including its menu, without
-# bringing the untrimmed backend frame to the foreground.
+# The tray menu has its own GPUI window. Only an explicit restore should
+# resume a video that was paused when the player was minimized.
 $main = $main.Replace('std::size(tnid.szTip), L"MPC-BE"', 'std::size(tnid.szTip), L"MPC-REDUX"')
 $main = $main -replace 'Shell_NotifyIconW\(NIM_ADD, &tnid\);\s*m_bTrayIcon = true;', 'm_bTrayIcon = !!Shell_NotifyIconW(NIM_ADD, &tnid);'
 # File closure belongs to the graph. Retire the corresponding GPUI stream,
@@ -435,8 +435,9 @@ $main = $main -replace 'Shell_NotifyIconW\(NIM_ADD, &tnid\);\s*m_bTrayIcon = tru
 $main = $main -replace '(else if \(s\.bCloseFileAfterPlayback\) \{\s*ExitFullScreen\(\);\s*SendMessageW\(WM_COMMAND, ID_FILE_CLOSEMEDIA\);)', '$1 canopy_queue(0x10011);'
 $main = $main -replace '(else if \(s\.bCloseFileAfterPlaybackAndMinimize\) \{\s*ExitFullScreen\(\);\s*SendMessageW\(WM_COMMAND, ID_FILE_CLOSEMEDIA\);)\s*ShowWindow\(SW_MINIMIZE\);', '$1 canopy_queue(0x10010);'
 if (!$main.Contains('canopy_queue(0x10010)') -or !$main.Contains('canopy_queue(0x10011)')) { throw 'Missing close after playback routes' }
-$main = $main -replace '(?s)(LRESULT CMainFrame::OnNotifyIcon\(.*?case WM_RBUTTONDOWN: \{).*?break;\s*\}', '$1 extern BOOL canopy_queue(UINT); canopy_queue(0x10008); canopy_queue(ID_MENU_PLAYER_LONG); break; }'
+$main = $main -replace '(?s)(LRESULT CMainFrame::OnNotifyIcon\(.*?case WM_RBUTTONDOWN: \{).*?break;\s*\}', '$1 extern void canopy_tray_menu(); canopy_tray_menu(); break; }'
 $main = $main -replace '(?s)(LRESULT CMainFrame::OnRestore\(WPARAM wParam, LPARAM lParam\))\s*\{.*?\r?\n\}', '$1 { extern BOOL canopy_queue(UINT); canopy_queue(0x10008); return 0; }'
+if (!$main.Contains('extern void canopy_tray_menu(); canopy_tray_menu();')) { throw 'Missing native tray menu route' }
 # Persisted floating docks must not appear when the hidden frame is restored.
 $main = $main.Replace('pBar->LoadState(this);','pBar->ShowWindow(SW_HIDE);')
 $main = $main.Replace('pBar->SaveState();','/* GPUI tool windows do not change the legacy dock profile. */')

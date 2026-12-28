@@ -292,7 +292,29 @@ def check(folder, binary, clip, redux, case):
             assert observed == (minimized_state, 1), (case, "minimized", observed)
             if tray:
                 notify = USER.RegisterWindowMessageW("MYWM_NOTIFYICON")
-                assert notify and USER.PostMessageW(frame, notify, 128, 0x201)
+                assert notify
+                if redux and os.environ.get("MPC_TEST_SECONDARY") == "1":
+                    # The isolated tray popup is placed on the player's test
+                    # display. Send messages to its windows, not the desktop
+                    # pointer or the user's actual notification area.
+                    check_display(ui, frame)
+                    assert USER.PostMessageW(frame, notify, 128, 0x204)  # WM_RBUTTONDOWN
+                    menu = wait_for(lambda: next((h for h, _, title in windows(proc.pid)
+                                      if title == "MPC-REDUX tray menu"), None), 5)
+                    check_display(menu)
+                    time.sleep(.4)
+                    assert not USER.IsWindowVisible(ui), "Tray menu restored the player"
+                    assert state() == (minimized_state, 1), ("tray menu changed playback", state())
+                    scan = USER.MapVirtualKeyW(27, 0) << 16
+                    assert USER.PostMessageW(menu, 0x100, 27, 1 | scan)
+                    assert USER.PostMessageW(menu, 0x101, 27, 0xc0000001 | scan)
+                    wait_for(lambda: not USER.IsWindow(menu) or not USER.IsWindowVisible(menu), 5)
+                    time.sleep(.4)
+                    assert not USER.IsWindowVisible(ui), "Dismissing tray menu restored the player"
+                    assert state() == (minimized_state, 1), ("tray menu dismissal changed playback", state())
+                elif redux:
+                    print("Tray menu check skipped: set MPC_TEST_SECONDARY=1", flush=True)
+                assert USER.PostMessageW(frame, notify, 128, 0x201)
             else:
                 USER.PostMessageW(ui, 0x112, 0xf120, 0)  # SC_RESTORE
             wait_for(lambda: USER.IsWindowVisible(ui) and not USER.IsIconic(ui), 5)

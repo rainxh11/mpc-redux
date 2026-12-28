@@ -545,6 +545,12 @@ The original hide-video setting only resized the backend window. The visible GPU
 
 The hidden HWND test in `scripts/check-compact-audio.ps1` verified 216 and 420 DIP heights, width changes, work-area clamping, restoration and startup size using simulated 96 and 144 DPI. The 150 workspace tests, 148 native-feature tests, live updater check, eight evaluation areas, icons and licenses passed. Only the primary display was connected, so interactive second-monitor verification remains open.
 
+### Notification area menu and playback state
+
+MPC-BE handles a tray right-click separately from restoring the main window. The previous overlay restored the minimized player before displaying its menu, potentially resuming the video. The GPUI popup now shares the player menu, checks native Play, Pause and Stop availability, and only restores the player for commands that require it. Left-click uses Windows activation without injecting Alt.
+
+A headless GPUI test exercised scrolling, Escape, Enter and pointer selection, and checked that the popup closes before dispatch. `scripts/check-tray.ps1` exercised the production positioning helpers with simulated Win32 calls, including DPI, negative coordinates, foreground denial and a disconnected secondary display. Workspace and native-feature tests passed, along with the linked settings, shortcut, icon, license and update checks. The live tray test needs a second monitor.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

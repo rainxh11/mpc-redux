@@ -38,6 +38,7 @@ rust-embed = "8"
 tempfile = '3'
 
 [dev-dependencies]
+gpui = { version = "=0.3.0", default-features = false, features = ["test-support", "windows-manifest"] }
 roxmltree = "0.21"
 windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_StationsAndDesktops", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
 

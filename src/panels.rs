@@ -17,14 +17,14 @@ mod track_menu;
 #[path = "view_menu.rs"]
 mod view_menu;
 
-fn shortcut_hint(keys: &[prefs::Shortcut], id: &str) -> String {
+pub(super) fn shortcut_hint(keys: &[prefs::Shortcut], id: &str) -> String {
     let Some(binding) = keys.iter().find(|s| s.id == id) else {
         return String::new();
     };
     crate::hotkeys::display(&binding.key)
 }
 
-type MenuRow = (&'static str, String, String, Command);
+pub(super) type MenuRow = (&'static str, String, String, Command);
 
 fn volume_rows(state: &State, back: Panel, keys: &[prefs::Shortcut]) -> Vec<MenuRow> {
     let mut rows = vec![(
@@ -514,6 +514,203 @@ impl Player {
                     )),
             )
     }
+    pub(super) fn root_rows(&self, panel: Panel, keys: &[prefs::Shortcut]) -> Vec<MenuRow> {
+        let mut rows = Vec::new();
+        let hint = |id: &str| shortcut_hint(keys, id);
+        let archive = media::is_archive(&self.source);
+        rows.push((
+            "folder",
+            "Open file".into(),
+            hint("969"),
+            Command::File(false),
+        ));
+        rows.push((
+            "magnet",
+            "Magnet or URL".into(),
+            String::new(),
+            Command::Show(Panel::Link),
+        ));
+        if panel == Panel::More {
+            rows.push((
+                "disc",
+                "Open media…".into(),
+                hint("800"),
+                Command::OpenMedia,
+            ));
+            rows.push((
+                "folder",
+                "Open folder…".into(),
+                hint("1016"),
+                Command::OpenFolder,
+            ));
+            if self.state.load == 2 {
+                rows.push((
+                    "download",
+                    "Save media".into(),
+                    String::new(),
+                    Command::Show(Panel::Export),
+                ));
+            }
+        }
+        rows.push((
+            "disc",
+            "Open disc".into(),
+            String::new(),
+            Command::Show(Panel::OpenDisc),
+        ));
+        rows.extend(playback_entry(&self.state));
+        rows.push((
+            if self.state.muted != 0 {
+                "mute"
+            } else {
+                "volume"
+            },
+            "Volume".into(),
+            format!("{}%", self.state.volume.clamp(0, 100)),
+            Command::Show(Panel::Volume),
+        ));
+        rows.extend(repeat_entry(&self.state));
+        rows.extend(frame_entry(&self.state));
+        rows.push((
+            "window",
+            "Window".into(),
+            String::new(),
+            Command::Show(Panel::View),
+        ));
+        rows.extend(renderer_menu::entry(&self.state));
+        let (image, label, target) = if archive && !self.entries.is_empty() {
+            ("folder", "Archive videos", Panel::Files)
+        } else {
+            ("playlist", "Playlist", Panel::Playlist)
+        };
+        rows.push((image, label.into(), hint("824"), Command::Show(target)));
+        if !archive && !self.entries.is_empty() {
+            rows.push((
+                "download",
+                "Torrent files".into(),
+                String::new(),
+                Command::Show(Panel::Files),
+            ))
+        }
+        if self.state.load == 2 {
+            if self.state.dvd != 0 && !self.services.engine.dvd_commands().is_empty() {
+                rows.push((
+                    "disc",
+                    "DVD navigation".into(),
+                    String::new(),
+                    Command::Show(Panel::Disc),
+                ));
+            }
+            rows.extend([
+                (
+                    "subtitles",
+                    "Subtitles".into(),
+                    hint("1001"),
+                    Command::Show(Panel::Captions),
+                ),
+                (
+                    "volume",
+                    "Audio tracks".into(),
+                    hint("1000"),
+                    Command::Show(Panel::Audio),
+                ),
+                (
+                    "chapters",
+                    "Jump to".into(),
+                    hint("1002"),
+                    Command::Show(Panel::JumpTo),
+                ),
+                (
+                    "previous",
+                    "Previous".into(),
+                    hint("921"),
+                    Command::Ui(Action::Previous),
+                ),
+                (
+                    "next",
+                    "Next".into(),
+                    hint("922"),
+                    Command::Ui(Action::Next),
+                ),
+                (
+                    "fullscreen",
+                    "Fullscreen".into(),
+                    "Enter".into(),
+                    Command::Ui(Action::Fullscreen),
+                ),
+                (
+                    "close",
+                    "Close media".into(),
+                    hint("804"),
+                    Command::CloseFile,
+                ),
+            ]);
+        }
+        if panel == Panel::More {
+            if self.state.load == 2 {
+                rows.push((
+                    "properties",
+                    "File properties".into(),
+                    hint("814"),
+                    Command::Properties(None),
+                ));
+                if self.selected.is_none() {
+                    rows.push((
+                        "favorite",
+                        "Add favorite".into(),
+                        hint("938"),
+                        Command::Library(sessions::Tab::Add),
+                    ));
+                }
+            }
+            rows.push((
+                "history",
+                "History".into(),
+                hint("1018"),
+                Command::Library(sessions::Tab::History),
+            ));
+            rows.push((
+                "favorite",
+                "Favorites".into(),
+                hint("936"),
+                Command::Library(sessions::Tab::Files),
+            ));
+            if self.state.can_go_to() {
+                rows.push(("goto", "Go to position".into(), hint("893"), Command::GoTo));
+            }
+            rows.push((
+                "layers",
+                "Playback tools".into(),
+                String::new(),
+                Command::Show(Panel::Tools),
+            ));
+        }
+        rows.push((
+            "settings",
+            "Settings".into(),
+            hint("815"),
+            Command::Ui(Action::Settings),
+        ));
+        rows.push((
+            "about",
+            "About MPC-REDUX".into(),
+            "Ctrl+F1".into(),
+            Command::About,
+        ));
+        if panel == Panel::Short {
+            rows.retain(|(_, _, _, cmd)| {
+                !matches!(
+                    cmd,
+                    Command::About
+                        | Command::Page(_)
+                        | Command::Show(Panel::Link)
+                        | Command::Ui(Action::Previous | Action::Next)
+                )
+            });
+        }
+        rows
+    }
+
     fn panel(&mut self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
         let mut rows: Vec<MenuRow> = vec![];
         let menu_keys = self.panel.uses_menu_keys();
@@ -843,196 +1040,7 @@ impl Player {
                 "Playback tools"
             }
             Panel::More | Panel::Short => {
-                rows.push((
-                    "folder",
-                    "Open file".into(),
-                    hint("969"),
-                    Command::File(false),
-                ));
-                rows.push((
-                    "magnet",
-                    "Magnet or URL".into(),
-                    String::new(),
-                    Command::Show(Panel::Link),
-                ));
-                if self.panel == Panel::More {
-                    rows.push((
-                        "disc",
-                        "Open media…".into(),
-                        hint("800"),
-                        Command::OpenMedia,
-                    ));
-                    rows.push((
-                        "folder",
-                        "Open folder…".into(),
-                        hint("1016"),
-                        Command::OpenFolder,
-                    ));
-                    if self.state.load == 2 {
-                        rows.push((
-                            "download",
-                            "Save media".into(),
-                            String::new(),
-                            Command::Show(Panel::Export),
-                        ));
-                    }
-                }
-                rows.push((
-                    "disc",
-                    "Open disc".into(),
-                    String::new(),
-                    Command::Show(Panel::OpenDisc),
-                ));
-                rows.extend(playback_entry(&self.state));
-                rows.push((
-                    if self.state.muted != 0 {
-                        "mute"
-                    } else {
-                        "volume"
-                    },
-                    "Volume".into(),
-                    format!("{}%", self.state.volume.clamp(0, 100)),
-                    Command::Show(Panel::Volume),
-                ));
-                rows.extend(repeat_entry(&self.state));
-                rows.extend(frame_entry(&self.state));
-                rows.push((
-                    "window",
-                    "Window".into(),
-                    String::new(),
-                    Command::Show(Panel::View),
-                ));
-                rows.extend(renderer_menu::entry(&self.state));
-                let (image, label, target) = if archive && !self.entries.is_empty() {
-                    ("folder", "Archive videos", Panel::Files)
-                } else {
-                    ("playlist", "Playlist", Panel::Playlist)
-                };
-                rows.push((image, label.into(), hint("824"), Command::Show(target)));
-                if !archive && !self.entries.is_empty() {
-                    rows.push((
-                        "download",
-                        "Torrent files".into(),
-                        String::new(),
-                        Command::Show(Panel::Files),
-                    ))
-                }
-                if self.state.load == 2 {
-                    if self.state.dvd != 0 && !self.services.engine.dvd_commands().is_empty() {
-                        rows.push((
-                            "disc",
-                            "DVD navigation".into(),
-                            String::new(),
-                            Command::Show(Panel::Disc),
-                        ));
-                    }
-                    rows.extend([
-                        (
-                            "subtitles",
-                            "Subtitles".into(),
-                            hint("1001"),
-                            Command::Show(Panel::Captions),
-                        ),
-                        (
-                            "volume",
-                            "Audio tracks".into(),
-                            hint("1000"),
-                            Command::Show(Panel::Audio),
-                        ),
-                        (
-                            "chapters",
-                            "Jump to".into(),
-                            hint("1002"),
-                            Command::Show(Panel::JumpTo),
-                        ),
-                        (
-                            "previous",
-                            "Previous".into(),
-                            hint("921"),
-                            Command::Ui(Action::Previous),
-                        ),
-                        (
-                            "next",
-                            "Next".into(),
-                            hint("922"),
-                            Command::Ui(Action::Next),
-                        ),
-                        (
-                            "fullscreen",
-                            "Fullscreen".into(),
-                            "Enter".into(),
-                            Command::Ui(Action::Fullscreen),
-                        ),
-                        (
-                            "close",
-                            "Close media".into(),
-                            hint("804"),
-                            Command::CloseFile,
-                        ),
-                    ]);
-                }
-                if self.panel == Panel::More {
-                    if self.state.load == 2 {
-                        rows.push((
-                            "properties",
-                            "File properties".into(),
-                            hint("814"),
-                            Command::Properties(None),
-                        ));
-                        if self.selected.is_none() {
-                            rows.push((
-                                "favorite",
-                                "Add favorite".into(),
-                                hint("938"),
-                                Command::Library(sessions::Tab::Add),
-                            ));
-                        }
-                    }
-                    rows.push((
-                        "history",
-                        "History".into(),
-                        hint("1018"),
-                        Command::Library(sessions::Tab::History),
-                    ));
-                    rows.push((
-                        "favorite",
-                        "Favorites".into(),
-                        hint("936"),
-                        Command::Library(sessions::Tab::Files),
-                    ));
-                    if self.state.can_go_to() {
-                        rows.push(("goto", "Go to position".into(), hint("893"), Command::GoTo));
-                    }
-                    rows.push((
-                        "layers",
-                        "Playback tools".into(),
-                        String::new(),
-                        Command::Show(Panel::Tools),
-                    ));
-                }
-                rows.push((
-                    "settings",
-                    "Settings".into(),
-                    hint("815"),
-                    Command::Ui(Action::Settings),
-                ));
-                rows.push((
-                    "about",
-                    "About MPC-REDUX".into(),
-                    "Ctrl+F1".into(),
-                    Command::About,
-                ));
-                if self.panel == Panel::Short {
-                    rows.retain(|(_, _, _, cmd)| {
-                        !matches!(
-                            cmd,
-                            Command::About
-                                | Command::Page(_)
-                                | Command::Show(Panel::Link)
-                                | Command::Ui(Action::Previous | Action::Next)
-                        )
-                    });
-                }
+                rows = self.root_rows(self.panel, keys);
                 "Player"
             }
             Panel::Playlist => {
