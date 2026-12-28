@@ -135,6 +135,7 @@ $bar = $bar.Replace('DECLARE_DYNAMIC(CPlayerSubresyncBar)', 'DECLARE_DYNAMIC(CPl
     friend struct CanopyTrackStyles;
 public:
     unsigned canopyEditors = 0;
+    int canopyStream = -1;
     unsigned long long canopyRevision = 1;')
 Write-OverlayFile 'PlayerSubresyncBar.h' $bar
 # Share the WIC image chosen by MPC-BE, including its program-directory fallback.
@@ -153,10 +154,7 @@ $view = $view -replace '(void CChildView::LoadLogo\(\)\s*\{[^}]+?CAutoLock cAuto
 if (!$view.Contains('++canopyLogoRevision') -or !$view.Contains('canopyBlankLogo = (')) { throw 'Missing native logo selection' }
 Write-OverlayFile 'PlayerChildView.cpp' $view
 $bar = [IO.File]::ReadAllText("$original/PlayerSubresyncBar.cpp")
-$bar = $bar -replace '(void CPlayerSubresyncBar::(?:ResetSubtitle|UpdatePreview)\(\)\s*\{)', '$1 ++canopyRevision;'
-$bar = $bar.Replace('m_sts.Empty();','m_sts.Empty(); m_subtimes.clear();')
-$bar = $bar -replace '(bool CPlayerSubresyncBar::ShiftSubtitle\([^\r\n]*\)\s*\{)', '$1 if (nItem < 0 || size_t(nItem) >= m_sts.GetCount()) return false;'
-$bar = $bar -replace '(?s)(else if \(id == STYLEEDIT\) \{).*?(\} else if \(id == LAYERDEC)', '$1 extern BOOL canopy_queue(UINT); canopy_queue(ID_SUBTITLES_STYLES); $2'
+$bar = & "$PSScriptRoot/overlay-resync.ps1" -Bar $bar
 Write-OverlayFile 'PlayerSubresyncBar.cpp' $bar
 # Reuse the graph metadata collectors without creating the MFC property sheet.
 foreach ($page in 'PPageFileInfoDetails','PPageFileInfoClip','PPageFileInfoRes') {

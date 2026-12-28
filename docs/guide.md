@@ -31,7 +31,9 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Ctrl+C closes the current file. **Exit fullscreen at end** also applies when you close a file manually. With **Exit fullscreen on focus loss** enabled, switching to another app on the same monitor leaves fullscreen unless the current **Always on top** mode keeps the player pinned. Opening Settings or working on a different monitor keeps the video fullscreen.
 - Ctrl+G opens **Go to position**. Enter a time such as `01:23.500` or choose **Frame** and enter a frame number. A comma followed by a rate such as `240, 24` overrides the detected frame rate. Enter submits the field and Escape cancels.
 - Alt+G opens **Jump to**. Depending on the source, choose a chapter, Blu-ray playlist, online video format, DVD title or digital channel. Chapter times show where each chapter starts. Blu-ray times show playlist lengths. The check mark follows the active chapter. A DVD may temporarily prevent title or chapter changes.
-- Ctrl+6 opens **Subtitle resync**. Pick a cue to seek, adjust timing or edit text and style metadata. F1 and F2 release start and end anchors, F3 and F4 pin the original times, and F5 and F6 pin the current playback time. The editor applies timing to the live track. Choose **Save a copy** to write a file. This uses MPC-BE’s text and VobSub timing support.
+- Ctrl+6 opens **Subtitle resync**. Double-click a cue to seek. Ctrl+click toggles individual cues and Shift+click selects a range. Search with Ctrl+F, press Enter to focus the results, then press Ctrl+A to select all matching cues. You can also extend a selection with Shift+Arrow or move with Ctrl+Arrow and toggle a cue with Ctrl+Space.
+- F1 and F2 release start and end anchors, F3 and F4 pin each selected cue’s original times, and F5 and F6 pin the current playback time. F6 advances only when one cue is selected. **Reset all timings** affects the entire track, including cues hidden by search.
+- For text subtitles, you can change the style, layer, actor or effect of several cues together. Duplicating cues selects the copies. Text and exact time fields are edited individually. VobSub supports timing shortcuts, separators and deletion. Changes apply to the live track. Choose **Save a copy** to write a file.
 - Ctrl+7 opens the playlist. Select several local videos in the file picker, drop them together, or pass them on the command line. Use **Add files** to extend the current playlist. For archives and torrents this shortcut opens the video chooser.
 - In the playlist, press F3 to focus search if that key is unassigned. Typing highlights the first match. Enter or F3 moves to the next match and wraps at the end. Escape clears search and returns focus to the selected item. Press Enter in the list to play it.
 - Use the arrow keys, Home, End, Page Up or Page Down to navigate. Ctrl+click toggles individual entries and Shift extends a selection. Ctrl+A selects all and Ctrl+I inverts the selection. Ctrl+C copies the selected paths in playlist order. Ctrl+V appends files from the clipboard. F2 changes a playlist label and Delete removes selected entries from the list. Neither changes files on disk.
@@ -137,11 +139,13 @@ python scripts/check-taskbar.py --renderer evr-cp
 python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-folder-actions.ps1
 ./scripts/check-subtitle-tracks.ps1
+./scripts/check-subtitle-resync.ps1
 ./scripts/check-jump-targets.ps1
 python -B scripts/check-jump-targets.py --fixture-only
 python -B scripts/check-track-controls.py --fixture-only
 python -B scripts/check-volume.py --fixture-only
 python -B scripts/check-clock.py --fixture-only
+python -B scripts/check-resync.py --fixture-only
 python scripts/smoke.py
 python -B scripts/check-dialogs.py
 python -B scripts/check-paths.py
@@ -155,6 +159,7 @@ python -B scripts/check-video-frame.py
 python -B scripts/check-renderer-menu.py
 python -B scripts/check-playlist-edit.py
 python -B scripts/check-track-controls.py
+python -B scripts/check-resync.py
 python -B scripts/check-click-latency.py
 ```
 
@@ -163,6 +168,8 @@ The linked settings check runs a temporary copy of the built player with an isol
 The linked check also exercises rapid volume changes, mute and the volume limits with five step sizes. With a secondary display connected, set `$env:MPC_TEST_SECONDARY='1'` and run `python -B scripts/check-volume.py` to check the slider, menu and live settings changes during silent playback.
 
 The clock check opens temporary native subtitle timing sessions with each combination of the two clock settings. With the secondary display enabled as above, run `python -B scripts/check-clock.py` to compare the displayed clock with the paused playback position, toggle both switches and check that they survive a restart.
+
+The resync PowerShell check compiles the bridge against MPC-BE’s timing and interpolation methods with an in-memory cue list. The interactive Python check selects three cues, pins and releases their ends with F6 and F2, verifies single-cue advance and compares the original subtitle file byte for byte.
 
 The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes every built-in extension under a temporary registry key, leaving Windows file associations unchanged. Set `$env:MPC_TEST_SECONDARY='1'` before running `smoke.py` to launch and verify the test windows on the secondary monitor.
 

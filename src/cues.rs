@@ -38,7 +38,13 @@ unsafe extern "C" {
         ctx: *mut c_void,
         visit: Option<unsafe extern "C" fn(*mut c_void, *const NativeCue)>,
     ) -> u64;
-    fn mpc_cue_edit(revision: u64, index: usize, action: i32, value: *const u16) -> i32;
+    fn mpc_cue_edit(
+        revision: u64,
+        indices: *const usize,
+        count: usize,
+        action: i32,
+        value: *const u16,
+    ) -> i32;
 }
 
 pub struct CueSession(PhantomData<Rc<()>>);
@@ -86,8 +92,20 @@ impl Backend {
         (revision, rows)
     }
 
-    pub fn cue_edit(&self, revision: u64, index: usize, action: i32, value: &str) -> bool {
-        !value.contains('\0')
-            && unsafe { mpc_cue_edit(revision, index, action, wide(value).as_ptr()) != 0 }
+    pub fn cue_edit(&self, revision: u64, indices: &[usize], action: i32, value: &str) -> bool {
+        if indices.is_empty() || value.contains('\0') {
+            return false;
+        }
+        // SAFETY: the synchronous STA call borrows both buffers for its duration
+        // and validates all indices against the same revision before editing.
+        unsafe {
+            mpc_cue_edit(
+                revision,
+                indices.as_ptr(),
+                indices.len(),
+                action,
+                wide(value).as_ptr(),
+            ) != 0
+        }
     }
 }

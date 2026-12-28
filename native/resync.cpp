@@ -2,6 +2,7 @@
 #include "MainFrm.h"
 #include "bridge.h"
 #include <cerrno>
+#include <climits>
 
 // The native bar is kept hidden. Its CSimpleTextSubtitle, timing anchors and
 // interpolation are also used by MPC-BE's previous/next cue commands.
@@ -28,6 +29,7 @@ struct CanopyCues {
     static bool ready(CMainFrame* f, Bar& b) {
         return f->m_eMediaLoadState == MLS_LOADED && f->m_pCAP && b.canopyEditors &&
             b.m_pSubStream && b.m_pSubStream.p == f->m_pCurrentSubStream.p &&
+            b.canopyStream == b.m_pSubStream->GetStream() &&
             b.m_mode != Bar::NONE && b.m_sts.GetCount() == b.m_subtimes.size();
     }
     static uint64_t list(void* ctx, void (*visit)(void*, const mpc_cue*)) {
@@ -59,62 +61,86 @@ struct CanopyCues {
         out = int(value);
         return true;
     }
-    static bool edit(uint64_t revision, size_t index, int action, const wchar_t* value) {
+    // Values cross the ABI as src/resync.rs Action. F1 through F6 are 1..6.
+    enum Action {
+        ResetStart = 1, ResetEnd, AnchorStart, AnchorEnd, StartNow, EndNow,
+        Separate, Start, End, Text, Style, Layer, Actor, Effect, ResetAll,
+        Duplicate, DeleteCue, LowerLayer, RaiseLayer
+    };
+    static bool edit(uint64_t revision, const size_t* indices, size_t count, int action, const wchar_t* value) {
         auto f = frame();
-        if (!f || !value) return false;
+        if (!f || !value || !indices || !count || action < ResetStart || action > RaiseLayer) return false;
+        if (count != 1 && ((action >= Start && action <= Text) || action == ResetAll)) return false;
+        int n = 0;
+        if (action == Start || action == End || action == Layer) {
+            if (!number(value, n) || (action != Layer && (n < -359999999 || n > 359999999))) return false;
+        }
+        CString style(value);
+        if (action == Style) {
+            style.Trim();
+            if (style.IsEmpty()) return false;
+        }
         auto& b = f->m_wndSubresyncBar;
-        auto now = (action == 5 || action == 6) ? f->GetPos() / 10000 : 0;
+        // Sample the graph outside the subtitle lock, once for the entire selection.
+        const auto now = (action == StartNow || action == EndNow) ? f->GetPos() / 10000 : 0;
         {
             CAutoLock lock(&f->m_csSubLock);
-            if (!ready(f,b) || b.canopyRevision != revision || index >= b.m_subtimes.size()) return false;
-            int i = int(index), n = 0;
-            const auto t = b.m_subtimes[i];
-            auto& e = b.m_sts[i];
-            if (b.m_mode == Bar::VOBSUB && action >= 9 && action <= 14) return false;
-            switch (action) {
-                case 1: case 3: b.ModStart(i, t.orgstart, action == 1); break;
-                case 2: case 4: b.ModEnd(i, t.orgend, action == 2); break;
-                case 5: b.ModStart(i, int(now)); break;
-                case 6: b.ModEnd(i, int(now)); break;
-                case 7: b.m_list.SetItemData(i, b.m_list.GetItemData(i) ^ Bar::TSEP); break;
-                case 8: case 9:
-                    if (!number(value,n) || n < -359999999 || n > 359999999) return false;
-                    if (action == 8) b.ModStart(i,n);
-                    else b.ModEnd(i,n);
-                    break;
-                case 10: b.m_sts.SetStr(i, CStringW(value)); break;
-                case 11: {
-                    CString style(value);
-                    style.Trim();
-                    if (style.IsEmpty()) return false;
-                    if (!b.m_sts.m_styles.Lookup(style)) b.m_sts.AddStyle(style, DNew STSStyle());
-                    e.style = style;
-                    break;
-                }
-                case 12:
-                    if (!number(value,n)) return false;
-                    e.layer = n;
-                    break;
-                case 13: e.actor = value; break;
-                case 14: e.effect = value; break;
-                case 15: b.ResetSubtitle(); break;
-                case 16: {
-                    STSEntry copy = e;
-                    b.m_sts.InsertAt(i + 1, copy);
-                    b.m_subtimes.insert(b.m_subtimes.begin() + i + 1, t);
-                    b.m_list.InsertItem(i + 1, b.m_list.GetItemText(i, 0));
-                    b.m_list.SetItemData(i + 1, b.m_list.GetItemData(i));
-                    break;
-                }
-                case 17:
-                    b.m_sts.RemoveAt(i);
-                    b.m_subtimes.erase(b.m_subtimes.begin() + i);
-                    b.m_list.DeleteItem(i);
-                    break;
-                default: return false;
+            if (!ready(f, b) || b.canopyRevision != revision || count > b.m_subtimes.size() ||
+                size_t(b.m_list.GetItemCount()) != b.m_subtimes.size()) return false;
+            if (b.m_mode == Bar::VOBSUB && ((action >= End && action <= Effect) ||
+                action == Duplicate || action == LowerLayer || action == RaiseLayer)) return false;
+            if (action == Duplicate && count > size_t(INT_MAX) - b.m_subtimes.size()) return false;
+
+            // Fail before touching the first row if any later row is stale or invalid.
+            for (size_t k = 0; k < count; ++k) {
+                const size_t i = indices[k];
+                if (i >= b.m_subtimes.size() || (k && indices[k - 1] >= i)) return false;
+                if ((action == LowerLayer && b.m_sts[i].layer == INT_MIN) ||
+                    (action == RaiseLayer && b.m_sts[i].layer == INT_MAX)) return false;
             }
-            if (action >= 10 && action != 15) b.UpdateStrings();
-            if (action == 16 || action == 17) f->m_nCurSubtitle = -1;
+            if (action == Style && !b.m_sts.m_styles.Lookup(style)) {
+                b.m_sts.AddStyle(style, DNew STSStyle());
+            }
+            // MPC-BE visits structural edits in reverse so pending indices stay valid.
+            const bool structural = action == Duplicate || action == DeleteCue;
+            for (size_t k = 0; k < count; ++k) {
+                const int i = int(indices[structural ? count - 1 - k : k]);
+                const auto t = b.m_subtimes[i];
+                auto& e = b.m_sts[i];
+                switch (action) {
+                    case ResetStart: case AnchorStart: b.ModStart(i, t.orgstart, action == ResetStart); break;
+                    case ResetEnd: case AnchorEnd: b.ModEnd(i, t.orgend, action == ResetEnd); break;
+                    case StartNow: b.ModStart(i, int(now)); break;
+                    case EndNow: b.ModEnd(i, int(now)); break;
+                    case Separate: b.m_list.SetItemData(i, b.m_list.GetItemData(i) ^ Bar::TSEP); break;
+                    case Start: b.ModStart(i, n); break;
+                    case End: b.ModEnd(i, n); break;
+                    case Text: b.m_sts.SetStr(i, CStringW(value)); break;
+                    case Style: e.style = style; break;
+                    case Layer: e.layer = n; break;
+                    case Actor: e.actor = value; break;
+                    case Effect: e.effect = value; break;
+                    case ResetAll: b.ResetSubtitle(); break;
+                    case Duplicate: {
+                        STSEntry copy = e;
+                        b.m_sts.InsertAt(i + 1, copy);
+                        b.m_subtimes.insert(b.m_subtimes.begin() + i + 1, t);
+                        b.m_list.InsertItem(i + 1, b.m_list.GetItemText(i, 0));
+                        b.m_list.SetItemText(i + 1, Bar::COL_END, b.m_list.GetItemText(i, Bar::COL_END));
+                        b.m_list.SetItemData(i + 1, b.m_list.GetItemData(i));
+                        break;
+                    }
+                    case DeleteCue:
+                        b.m_sts.RemoveAt(i);
+                        b.m_subtimes.erase(b.m_subtimes.begin() + i);
+                        b.m_list.DeleteItem(i);
+                        break;
+                    case LowerLayer: --e.layer; break;
+                    case RaiseLayer: ++e.layer; break;
+                }
+            }
+            if (action >= Text && action != ResetAll) b.UpdateStrings();
+            if (structural) f->m_nCurSubtitle = -1;
             b.UpdatePreview();
             if (!b.IsWindowVisible()) b.SaveSubtitle();
         }
@@ -127,6 +153,6 @@ extern "C" void mpc_cue_session(int32_t begin) { CanopyCues::session(begin != 0)
 extern "C" uint64_t mpc_cues(void* context, void (*visitor)(void*, const mpc_cue*)) {
     return CanopyCues::list(context, visitor);
 }
-extern "C" int32_t mpc_cue_edit(uint64_t revision, size_t index, int32_t action, const wchar_t* value) {
-    return CanopyCues::edit(revision, index, action, value);
+extern "C" int32_t mpc_cue_edit(uint64_t revision, const size_t* indices, size_t count, int32_t action, const wchar_t* value) {
+    return CanopyCues::edit(revision, indices, count, action, value);
 }
