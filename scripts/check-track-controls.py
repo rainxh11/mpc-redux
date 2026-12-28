@@ -9,6 +9,7 @@ import argparse
 import configparser
 import ctypes
 import ctypes.wintypes as win
+import hashlib
 import json
 import math
 import os
@@ -27,6 +28,16 @@ from smoke import (ROOT, USER, buttons, check_display, dimensions, display_setti
 USER.GetDlgCtrlID.argtypes = [win.HWND]
 USER.GetDlgCtrlID.restype = ctypes.c_int
 USER.SendMessageW.argtypes = [win.HWND, win.UINT, win.WPARAM, win.LPARAM]
+
+class GuiThreadInfo(ctypes.Structure):
+    _fields_ = [("size", win.DWORD), ("flags", win.DWORD), ("active", win.HWND),
+                ("focus", win.HWND), ("capture", win.HWND), ("menu", win.HWND),
+                ("move_size", win.HWND), ("caret", win.HWND), ("caret_rect", win.RECT)]
+
+USER.GetGUIThreadInfo.argtypes = [win.DWORD, ctypes.POINTER(GuiThreadInfo)]
+USER.GetGUIThreadInfo.restype = win.BOOL
+USER.GetWindowLongPtrW.argtypes = [win.HWND, ctypes.c_int]
+USER.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 
 
 def fixture(root):
@@ -90,11 +101,13 @@ def fixture(root):
 
 
 def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi_audio,
-             keyboard_only=False, keyboard_playing=False):
+             keyboard_only=False, keyboard_playing=False, player=None):
     app = root / "app"
     app.mkdir()
     exe = app / "MPC-REDUX.exe"
-    shutil.copy2(ROOT / "target/player/MPC-REDUX.exe", exe)
+    shutil.copy2(player or ROOT / "target/player/MPC-REDUX.exe", exe)
+    with exe.open("rb") as source:
+        print("Copied player SHA256", hashlib.file_digest(source, "sha256").hexdigest(), flush=True)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -132,6 +145,44 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
         def shown(label):
             return wait_for(lambda: row(label), 15)
 
+        def diagnostics():
+            def state(hwnd):
+                owner = win.DWORD()
+                thread = USER.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+                if owner.value != proc.pid:
+                    return {"hwnd": hwnd, "owner_mismatch": owner.value}
+                outer, client = win.RECT(), win.RECT()
+                has_outer = bool(USER.GetWindowRect(hwnd, ctypes.byref(outer)))
+                has_client = bool(USER.GetClientRect(hwnd, ctypes.byref(client)))
+                rect = lambda r: [r.left, r.top, r.right, r.bottom]
+                info = GuiThreadInfo()
+                info.size = ctypes.sizeof(info)
+                has_info = bool(USER.GetGUIThreadInfo(thread, ctypes.byref(info)))
+                return {"hwnd": hwnd, "pid": owner.value, "thread": thread,
+                        "iconic": bool(USER.IsIconic(hwnd)), "visible": bool(USER.IsWindowVisible(hwnd)),
+                        "window_rect": rect(outer) if has_outer else None,
+                        "client_rect": rect(client) if has_client else None,
+                        "style": USER.GetWindowLongPtrW(hwnd, -16),
+                        "exstyle": USER.GetWindowLongPtrW(hwnd, -20),
+                        "active": (info.active or 0) if has_info else None,
+                        "focus": (info.focus or 0) if has_info else None}
+            return {"ui": state(ui), "frame": state(frame)}
+
+        def root_bounds():
+            script = r'''
+            Add-Type -AssemblyName UIAutomationClient
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([long]__HWND__))
+            $r = $root.Current.BoundingRectangle
+            $culture = [Globalization.CultureInfo]::InvariantCulture
+            @($r.X, $r.Y, $r.Width, $r.Height) | ForEach-Object { $_.ToString($culture) }
+            '''
+            output = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                script.replace("__HWND__", str(ui))], encoding="utf-8", timeout=10)
+            bounds = [float(v) for v in output.splitlines() if v.strip()]
+            if len(bounds) != 4:
+                raise RuntimeError(f"Unexpected UIA root bounds: {output!r}")
+            return bounds
+
         def click(label, max_y=.92):
             width, height = dimensions(ui)
             # The tool menus scroll. Send a wheel message to this player's own
@@ -140,6 +191,10 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
                 item = row(label)
                 if item and math.isfinite(item["y"]) and .10 <= item["y"] <= max_y:
                     break
+                if item and not (math.isfinite(item["x"]) and math.isfinite(item["y"])):
+                    bounds = root_bounds()
+                    if not all(math.isfinite(v) for v in bounds) or bounds[2] <= 0 or bounds[3] <= 0:
+                        raise AssertionError(("Invalid UIA root bounds", label, bounds, diagnostics(), rows()))
                 anchor = item or row("Audio") or row("Subtitles")
                 x = round((anchor["x"] if anchor and math.isfinite(anchor["x"]) else .5) * width)
                 point = win.POINT(x, height // 2)
@@ -150,7 +205,8 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
                                   (point.x & 0xffff) | ((point.y & 0xffff) << 16))
                 time.sleep(.15)
             else:
-                raise AssertionError(("Could not scroll into view", label, max_y, rows(), windows(proc.pid)))
+                raise AssertionError(("Could not scroll into view", label, max_y, root_bounds(),
+                                      diagnostics(), rows(), windows(proc.pid)))
             x, y = round(item["x"] * width), round(item["y"] * height)
             assert 0 <= x < width and 0 <= y < height, (label, item)
             check_display(frame, ui)
@@ -199,8 +255,13 @@ def exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi
             # modifier state from an earlier native modal picker. Set only the
             # attached test queues to neutral state. Post through GPUI's message
             # pump, where its accelerator translator delivers menu key events.
+            if any(USER.GetAsyncKeyState(vk) & 0x8000 for vk in
+                   (0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C)):
+                raise RuntimeError("Physical modifier is down; no queue state changed")
             caller = ctypes.windll.kernel32.GetCurrentThreadId()
-            target = USER.GetWindowThreadProcessId(ui, None)
+            owner = win.DWORD()
+            target = USER.GetWindowThreadProcessId(ui, ctypes.byref(owner))
+            assert target and owner.value == proc.pid and proc.poll() is None, "UI ownership changed"
             assert USER.AttachThreadInput(caller, target, True)
             try:
                 USER.SetActiveWindow(ui)
@@ -713,6 +774,7 @@ def main():
     parser.add_argument("--fixture-only", action="store_true", help="Create and verify media without opening windows")
     parser.add_argument("--keyboard-only", action="store_true", help="Stop after audio keyboard navigation")
     parser.add_argument("--keyboard-playing", action="store_true", help="Keep playing during the bounded keyboard diagnostic")
+    parser.add_argument("--player", type=Path, help="Player executable to copy into the temporary profile")
     args = parser.parse_args()
     if args.keyboard_playing and not args.keyboard_only:
         parser.error("--keyboard-playing requires --keyboard-only")
@@ -727,7 +789,7 @@ def main():
             print("Fixture has video, titled tracks, external SRTs, duplicate-name WAVs and two-stream MKA")
             return
         exercise(root, clip, external, external_sub, sibling, duplicate_audio, multi_audio,
-                 args.keyboard_only, args.keyboard_playing)
+                 args.keyboard_only, args.keyboard_playing, args.player)
 
 
 if __name__ == "__main__":

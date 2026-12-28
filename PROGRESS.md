@@ -1,6 +1,6 @@
 # MPC-REDUX progress
 
-2026-12-28. The user resumed the existing goal with parallel Terra 6.1 high agents. Current published version is [0.1.22](https://github.com/rainxh11/mpc-redux/releases/tag/v0.1.22). Start with [HANDOFF.md](HANDOFF.md) for integration order and current source work.
+2026-12-28. The user resumed the existing goal with parallel Terra 6.1 high agents. Current published version is [0.1.23](https://github.com/rainxh11/mpc-redux/releases/tag/v0.1.23), completed by the separate SubSource feature thread. Broad acceptance below used the 0.1.22 snapshot unless stated otherwise. Start with [HANDOFF.md](HANDOFF.md) for integration order and current source work.
 
 ## Executed acceptance
 
@@ -23,11 +23,13 @@ All resumed visible checks used non-primary DISPLAY1 at `(-3840, -156, 0, 2004)`
 | GPU, HDR and DVD | GPU indication followed hardware decode, software fallback and restoration with EVR CP/MPCVR, including supplied 4K HEVC Main10 BT.2020/PQ media. A generated DVD menu matched stock navigation/activation. Windows reports secondary HDR with RGB 8 bits per channel. These do not prove HDR fidelity or physical optical/capture/tuner behavior. |
 | Assets and architecture | Checks passed 773 icon frames, 740 license entries, 701 license texts, five native license inputs, English-only PE resources, embedded fonts and updater endpoint. Dependency review confirmed GPUI stable 0.3.0. Imports and payload inspection do not replace clean-machine acceptance. |
 | Release 0.1.22 | Public portable/setup and all checksum files were downloaded again and matched. Five-file payload and import checks passed, installer tests passed 14 cases, bucket tests seven, and a fresh Scoop download verified the public ZIP. The live updater passed. Separate uncommitted SubSource work is excluded. |
+| Resumed controls on 0.1.23 | The regular executable matched the portable ZIP payload by SHA-256 and passed the full audio/subtitle controls workflow on monitor two. The private 0.1.22 trace also passed it. An earlier run stopped at non-finite accessibility coordinates. Earlier intermittent selection failures remain unexplained; passing runs are not claimed as a production fix. |
+| Play/pause regression on 0.1.23 | All 64 transitions per video/button/fullscreen path and custom/rapid bindings passed. Mouse-down maximum was 3.15 ms. Implementation was unchanged; localhost timing includes observation overhead and does not establish display-frame latency. |
 
 ## Final integration and open acceptance
 
 - [x] Independent GPUI crash report committed as `13020c1`. Ten actual native IPC tests, four protocol checks and both real synthetic GPUI dialog cases passed, including monitor placement and topmost state. No player was crashed during visible acceptance.
-- [ ] Menu routing and accessible labels are implemented and native fixtures passed. The full background track driver still fails intermittently: the latest End/Down/Down sequence focused Off instead of Caption Alpha. Isolated paused/playing audio checks passed, but the cause is unestablished. Preserve failing evidence; do not claim full keyboard parity.
+- [ ] Menu routing and accessible labels are implemented and native fixtures passed. An earlier background End/Down/Down sequence focused Off instead of Caption Alpha. Full workflows subsequently passed on the private 0.1.22 trace build and regular 0.1.23 player; the new stable-attachment diagnostic also passed. The earlier cause is unestablished. Preserve failing evidence; do not claim a production fix or full keyboard parity from passing retries.
 - [x] Final regular source-export build passed. The saved native pin mode is reapplied after GPUI ownership is established; all owned-dialog/export checks passed, including startup pinning. Committed as `adf9378`. Concurrent SubSource changes remain excluded.
 - [x] Final play/pause regression passed without implementation changes. Video, play button and fullscreen each verified 64 transitions; mouse-down maxima were 7.28, 12.65 and 11.89 ms. Localhost probes include observation overhead and do not establish display-frame latency. Rapid/custom assignments passed. No further optimization is authorized.
 - [x] Feature commits and release `e1ac61f`, tagged v0.1.22. Portable/setup and all checksum files are published; five public downloads matched and passed package preflight. The live updater passed. The final Scoop manifest matches the public ZIP, seven bucket tests passed, and a fresh isolated Scoop download succeeded with the expected hash. Existing releases remain intact.
@@ -39,8 +41,8 @@ Original requirement IDs remain below. Focused passes close their tested cases; 
 1. **Subtitle shortcut integration.** Completed and committed as `04e19a2`. Finish the broader track driver above.
 2. **Subtitle fidelity.** Native sample matrix passed. Still verify actual DirectVobSub/other providers, additional renderers, physical Shift+S, export round trips and unusual failures. Controls can cover low captions until hidden.
 3. **Input parity.** Native fixture compared 6,144 accelerator cases and focused real-player checks passed. Full physical IME/keyboard/remote matrix and Explorer gestures remain. Enter is fullscreen; Alt+Enter must not become fullscreen.
-4. **Settings/profiles.** Catalog, search, picker and persistence passed. Elevated Formats, associations, Explorer selection and registry/portable merge need a disposable account. Do not alter the user's associations for acceptance.
-5. **Dialogs/tools.** Linked suite passed. Finish crash-helper acceptance. Installed COM/device pages and unavailable hardware need separate validation.
+4. **Settings/profiles.** Catalog, search, picker and persistence passed. The real-INI Formats fixture passed dirty-cache merging and flush/reopen, committed as `c3f1138`; it uses constructor/application test seams. Registry merging, elevated Formats/associations and Explorer selection still need isolated acceptance. Do not alter the user's associations for acceptance.
+5. **Dialogs/tools.** Linked suite and crash-helper acceptance passed. Installed COM/device pages and unavailable hardware need separate validation.
 6. **Visual/window acceptance.** Palette/mode, corners, controls, filename/title and pinned dialogs passed. Live Windows mode changes and complete mixed-DPI/display matrix remain unperformed.
 7. **Playback/hardware.** Only final play/pause regression is authorized. HDR passthrough/color fidelity, refresh-rate restoration, actual audio-device switching, capture/tuner and physical DVD remain separate acceptance.
 8. **Torrents/magnets.** Local seed/download/recovery and actual input callbacks passed. Public Sintel swarm and physical Explorer gestures remain distinct checks.

@@ -16,3 +16,9 @@ NNN	timestamp	type	actor	metric	delta	status	description	linked_files
 014	2026-12-28T13:15:33.071602+00:00	analysis	terra-6.1-high	-	-	done	Architecture and distribution audit	log/001-experiment-integrated-player.md
 015	2026-12-28T14:20:00Z	analysis	terra-6.1-high	-	-	done	Crash helper review and bounded IPC fixes	log/001-experiment-integrated-player.md
 016	2026-12-28T14:20:00Z	analysis	terra-6.1-high	-	-	done	Broad track-control diagnostics with unresolved keyboard failure	log/001-experiment-integrated-player.md
+017	2026-12-28T15:28:05Z	analysis	terra-6.1-high	-	-	done	Track-menu focus-loss source trace; passing captures, cause unresolved	log/001-experiment-integrated-player.md
+018	2026-12-28T15:28:05Z	test	terra-6.1-high	-	-	done	Foreground versus posted diagnostics; full v23 and stable route passed	log/001-experiment-integrated-player.md
+019	2026-12-28T16:10:00Z	test	terra-6.1-high	-	-	done	Portable INI profile merge with extracted production methods	log/001-experiment-integrated-player.md
+020	2026-12-28T16:10:00Z	analysis	terra-6.1-high	-	-	done	Diagnostic tool safety review and guard corrections	log/001-experiment-integrated-player.md
+021	2026-12-28T16:10:00Z	analysis	terra-6.1-high	-	-	done	Own-thread queue observation verified; 30 queue/capture pairs	log/001-experiment-integrated-player.md
+022	2026-12-28T16:18:41Z	test	terra-6.1-high	-	-	done	Read-only UIA overlap condition passed; no historical cause established	log/001-experiment-integrated-player.md
