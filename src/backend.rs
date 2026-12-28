@@ -560,6 +560,7 @@ unsafe extern "C" {
     fn mpc_seek(ms: i64) -> i32;
     fn mpc_set_volume(v: i32) -> i32;
     fn mpc_set_mute(v: i32) -> i32;
+    fn mpc_volume_wheel(fallback: i32);
     fn mpc_set_subtitle_delay(v: i32) -> i32;
     fn mpc_subtitle_sample(out: *mut u8, bytes: usize) -> i32;
     fn mpc_seek_defaults(previews: *mut i32, markers: *mut i32);
@@ -783,6 +784,37 @@ impl Backend {
                 .iter()
                 .any(|option| option.id == "catalog.retry");
         let store = backend.preferences(snapshot, |_, _| unreachable!());
+        if let Some(path) = std::env::var_os("MPC_REDUX_VOLUME_REPORT") {
+            // Exercise the actual toolbar on the hidden report frame. No GPUI
+            // render or profile reload occurs between consecutive wheel inputs.
+            let level = || {
+                let s = backend.state();
+                [s.volume, s.muted]
+            };
+            let initial = level();
+            let mut levels = vec![initial];
+            backend.volume_wheel(1);
+            levels.push(level());
+            for _ in 0..3 {
+                backend.volume_wheel(-1);
+            }
+            levels.push(level());
+            for id in [907, 908, 909, 909] {
+                backend.command(id);
+                levels.push(level());
+            }
+            for (value, direction) in [(99, 1), (1, -1), (37, 0)] {
+                backend.volume(value);
+                backend.volume_wheel(direction);
+                levels.push(level());
+            }
+            backend.volume(initial[0] as u8);
+            backend.mute(initial[1] != 0);
+            levels.push(level());
+            if std::fs::write(path, serde_json::json!(levels).to_string()).is_err() {
+                return 1;
+            }
+        }
         if let Some(path) = std::env::var_os("MPC_REDUX_INTERFACE_REPORT") {
             let theme = |t: &Theme| {
                 serde_json::json!({
@@ -1065,7 +1097,10 @@ impl Backend {
             mpc_set_volume(v.min(100).into());
         }
     }
-    pub fn mute(&self, on: bool) {
+    pub fn volume_wheel(&self, direction: i8) {
+        unsafe { mpc_volume_wheel(direction.into()) }
+    }
+    fn mute(&self, on: bool) {
         unsafe {
             mpc_set_mute(on.into());
         }

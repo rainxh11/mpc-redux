@@ -67,6 +67,7 @@ int32_t mpc_stop(void);
 int32_t mpc_seek(int64_t position_ms);
 int32_t mpc_set_volume(int32_t volume);
 int32_t mpc_set_mute(int32_t muted);
+void mpc_volume_wheel(int32_t fallback);
 int32_t mpc_command(uint32_t command_id);
 /* Current graph, independent of the default video size used for the next file.
    size and aspect are command IDs. Zero denotes a non-preset value. */

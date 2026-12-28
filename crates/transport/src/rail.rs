@@ -453,8 +453,7 @@ impl Rail {
                 }
             });
         if !time {
-            let send = dispatch.clone();
-            el = el.on_scroll(move |ev, window, cx| wheel(ev, self.value as u8, &send, window, cx));
+            el = el.on_scroll(wheel(dispatch));
         }
         let send = dispatch.clone();
         el = el.on_key_down(move |event, window, cx| {

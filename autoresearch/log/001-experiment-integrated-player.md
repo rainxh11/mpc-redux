@@ -443,6 +443,12 @@ The catalog exposed ten interface switches, numeric controls and color pickers w
 
 The x64 executable resolved the expected player, menu, title, dialog and toolbar colors for 16 isolated profiles on first run and restart. In headless GPUI, changing the palette with a light dialog override preserved the selection. Previewing a draft and then pressing Escape or closing Settings restored the previous theme without a write. Saving sent a single change and retained the reloaded profile. The 129 workspace tests, 114 overlapping native tests, live updater and eight evaluation areas passed. The pixel classifier in `scripts/check-appearance.py` passed a synthetic BGR fixture. Only the primary display was connected, so the actual header, icon masks and alert window still require a visual check on the secondary display.
 
+### Native volume steps and player menus
+
+The GPUI rail previously calculated each wheel input from the last rendered volume with a fixed five-point step. The rail, speaker and compact flyout now forward each input to the original toolbar. Windows supplies the physical wheel axis even when Shift changes GPUI’s interpretation. Both player menus expose Volume up, Volume down and Mute with configured key hints. The menu stays open for repeated changes.
+
+Headless GPUI input tests exercised repeated wheel events without an intervening render. The linked Windows player used the original command handlers with steps of 1, 4, 5, 7 and 10, including initially muted profiles, consecutive changes and both endpoints. At step 7, one upward input took 37% to 42% and three downward inputs reached 21%. All 130 workspace tests, 115 overlapping native tests, the live updater check and eight evaluation areas passed. The silent fixture for `scripts/check-volume.py` passed inspection. Only the primary display was connected, so physical wheel routing, menu clicks and changing the step during playback still need the secondary display check.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

@@ -50,6 +50,33 @@ fn shortcut_hint(keys: &[prefs::Shortcut], id: &str) -> String {
 
 type MenuRow = (&'static str, String, String, Command);
 
+fn volume_rows(state: &State, back: Panel, keys: &[prefs::Shortcut]) -> Vec<MenuRow> {
+    let mut rows = vec![(
+        "chevron-left",
+        "Player".into(),
+        String::new(),
+        Command::Show(back),
+    )];
+    let mute = if state.muted != 0 {
+        (909, "volume", "Unmute")
+    } else {
+        (909, "mute", "Mute")
+    };
+    for (id, icon, label) in [
+        (907, "arrow-up", "Volume up"),
+        (908, "arrow-down", "Volume down"),
+        mute,
+    ] {
+        rows.push((
+            icon,
+            label.into(),
+            shortcut_hint(keys, &id.to_string()),
+            Command::Volume(id),
+        ));
+    }
+    rows
+}
+
 fn playback_entry(state: &State) -> Option<MenuRow> {
     (state.load == 2).then(|| {
         (
@@ -551,7 +578,7 @@ impl Player {
                     "chevron-left",
                     "Player".into(),
                     String::new(),
-                    Command::Show(self.menu_keys.disc_parent()),
+                    Command::Show(self.menu_keys.menu_parent()),
                 ));
                 let allowed = self.services.engine.dvd_commands();
                 for (heading, items) in [
@@ -595,6 +622,10 @@ impl Player {
                     }
                 }
                 "DVD navigation"
+            }
+            Panel::Volume => {
+                rows = volume_rows(&self.state, self.menu_keys.menu_parent(), keys);
+                "Volume"
             }
             Panel::Playback => {
                 rows = playback_rows(&self.state, &self.playback, self.playback_back, keys);
@@ -818,6 +849,16 @@ impl Player {
                     Command::Show(Panel::OpenDisc),
                 ));
                 rows.extend(playback_entry(&self.state));
+                rows.push((
+                    if self.state.muted != 0 {
+                        "mute"
+                    } else {
+                        "volume"
+                    },
+                    "Volume".into(),
+                    format!("{}%", self.state.volume.clamp(0, 100)),
+                    Command::Show(Panel::Volume),
+                ));
                 rows.extend(repeat_entry(&self.state));
                 rows.extend(frame_entry(&self.state));
                 rows.push((
@@ -1165,6 +1206,7 @@ impl Player {
                     Panel::Presets => "presets",
                     Panel::AfterPlayback => "after",
                     Panel::Repeat => "repeat",
+                    Panel::Volume => "volume-controls",
                     Panel::VideoFrame => "video-frame",
                     Panel::AspectRatio => "aspect-ratio",
                     Panel::PanScan => "pan-scan",
@@ -1656,6 +1698,18 @@ impl Player {
                                     .aria_label(title)
                                     .child(title),
                             )
+                            .when(self.panel == Panel::Volume, |header| {
+                                let level = format!("{}%", self.state.volume.clamp(0, 100));
+                                header.child(
+                                    div()
+                                        .id("volume-level")
+                                        .role(Role::Label)
+                                        .aria_label(format!("Volume {level}"))
+                                        .typeset(Type::ChapterTime)
+                                        .text_color(rgb(t.muted))
+                                        .child(level),
+                                )
+                            })
                             .when(self.panel == Panel::Playback, |header| {
                                 let speed = speed_label(self.playback.rate);
                                 header.child(
@@ -2497,8 +2551,33 @@ mod framing_tests {
 mod playback_tests {
     use super::{
         Command, Panel, PlaybackMenu, State, playback_entry, playback_rows, prefs, repeat_entry,
-        speed_label,
+        speed_label, volume_rows,
     };
+
+    #[test]
+    fn volume_tracks_mute_state_and_configured_keys_in_both_player_menus() {
+        let keys = [prefs::Shortcut {
+            id: "907".into(),
+            key: "ctrl-up".into(),
+            label: String::new(),
+            default: String::new(),
+        }];
+        for back in [Panel::Short, Panel::More] {
+            let mut state = State::default();
+            let rows = volume_rows(&state, back, &keys);
+            assert!(matches!(rows[0].3, Command::Show(p) if p == back));
+            assert!(matches!(rows[1].3, Command::Volume(907)));
+            assert_eq!(rows[1].2, "Ctrl+UP");
+            assert!(matches!(rows[2].3, Command::Volume(908)));
+            assert!(rows[2].2.is_empty());
+            assert_eq!(rows[3].1, "Mute");
+            state.muted = 1;
+            state.load = 2;
+            let rows = volume_rows(&state, back, &keys);
+            assert!(matches!(rows[3].3, Command::Volume(909)));
+            assert_eq!(rows[3].1, "Unmute");
+        }
+    }
 
     #[test]
     fn playback_and_repeat_are_independent_player_actions() {

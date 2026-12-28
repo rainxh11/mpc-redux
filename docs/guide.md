@@ -13,6 +13,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Enter toggles fullscreen. Alt+Enter is disabled. Ctrl+Enter retains the original fullscreen command. Space toggles playback. Playback shortcuts and media buttons go straight to MPC-BE unless an earlier queued command must run first. Escape dismisses the active panel or cancels a seek first. In fullscreen, an unassigned Escape returns to the window and pauses playback. An existing Escape binding, even with a modifier, disables that fallback. Subtitle positions stay fixed when the controls appear. If the controls cover a caption, press H to hide them and move the pointer to restore them. An existing H binding takes priority.
 - Press the left mouse button on the video or the play button to pause or resume immediately. The hand pointer marks the video and active controls. If the press becomes a window drag or a fullscreen double-click, the player restores the previous playback state. To use two rapid clicks in the same spot as independent presses, set **Mouse → Double click** to **None**.
 - In **Settings → Mouse**, assign the middle, back and forward buttons and each wheel direction separately. These three buttons run their commands on release. For example, bind **Shift + Wheel up** to the previous subtitle track while keeping ordinary scrolling for volume. Holding the right button while scrolling suppresses the context menu.
+- Use **Player → Volume** to change the level or mute audio. Scrolling over the speaker or volume slider uses **Settings → Audio → Volume step**. Each tick moves to the next multiple of the step. With a step of 7, scrolling up from 37% goes to 42%. Drag the slider to set an exact level.
 - Middle-click the seekbar to hide or restore preview images for the current video. This leaves your middle-button shortcut over the video unchanged. For a lasting choice, use **Settings → Appearance → Timeline**. If you enable **Seek previews** during playback, reopen the video to load its preview graph. **Chapter markers** is independent. Each option uses the saved MPC-BE profile value until you save a choice in MPC-REDUX.
 - New profiles use **EVR Custom Presenter** for quicker visible resumes. To switch an existing profile, choose **Settings → Video → Video renderer → EVR Custom Presenter** and reopen the video. With external vsync, it can submit the first queued frame early. That frame may stay on screen longer while the next frame follows the playback clock. Other renderers control their own presentation timing.
 - The filled **GPU** indicator beside **CC** appears when MPC-BE reports hardware video decoding. Software decoding leaves it hidden even with GPU rendering enabled. In compact windows below 640 logical pixels the player replaces that control group with **More**.
@@ -137,6 +138,7 @@ python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-jump-targets.ps1
 python -B scripts/check-jump-targets.py --fixture-only
 python -B scripts/check-track-controls.py --fixture-only
+python -B scripts/check-volume.py --fixture-only
 python scripts/smoke.py
 python -B scripts/check-dialogs.py
 python -B scripts/check-paths.py
@@ -154,6 +156,8 @@ python -B scripts/check-click-latency.py
 ```
 
 The linked settings check runs a temporary copy of the built player with an isolated INI profile. It reads the native settings and shortcut tables before GPUI opens a window. It compares the default keyboard and media bindings, Advanced fields, subtitle style controls and encoding choices with MPC-BE 1.9.3. It then imports custom bindings and verifies the table again after the player saves and reopens the profile.
+
+The linked check also exercises rapid volume changes, mute and the volume limits with five step sizes. With a secondary display connected, set `$env:MPC_TEST_SECONDARY='1'` and run `python -B scripts/check-volume.py` to check the slider, menu and live settings changes during silent playback.
 
 The folder action check compiles the player's Explorer command and icon helpers after a native build. It registers and removes every built-in extension under a temporary registry key, leaving Windows file associations unchanged. Set `$env:MPC_TEST_SECONDARY='1'` before running `smoke.py` to launch and verify the test windows on the secondary monitor.
 

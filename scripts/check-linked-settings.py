@@ -15,7 +15,7 @@ PROFILE = ("; MPC-BE\n[Settings]\nKeepHistory=0\nTrayIcon=0\nUseGlobalMedia=0\n"
            "UpdaterAutoCheck=0\n[WebServer]\nEnableWebServer=0\n")
 
 
-def report(exe, custom="", interface=False):
+def report(exe, custom="", interface=False, volume=False):
     folder = exe.parent
     settings, bindings = folder / "settings.tsv", folder / "bindings.tsv"
     for path in (settings, bindings):
@@ -29,6 +29,10 @@ def report(exe, custom="", interface=False):
         path = folder / "interface.json"
         path.unlink(missing_ok=True)
         env["MPC_REDUX_INTERFACE_REPORT"] = str(path)
+    if volume:
+        path = folder / "volume.json"
+        path.unlink(missing_ok=True)
+        env["MPC_REDUX_VOLUME_REPORT"] = str(path)
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = subprocess.SW_HIDE
@@ -235,6 +239,22 @@ def interface_settings(player, root):
     print(f"Verified interface theme surfaces, profile colors and restarts across {len(cases)} profiles")
 
 
+def volume_settings(exe):
+    for step, muted in [(1, 0), (4, 1), (5, 0), (7, 1), (10, 0)]:
+        profile = PROFILE.replace("[WebServer]", f"ShowOSD=0\nVolumeStep={step}\n[WebServer]")
+        exe.with_suffix(".ini").write_text(
+            profile + f"[Audio]\nVolume=37\nMute={muted}\n", encoding="utf-16")
+        report(exe, None, volume=True)
+        actual = json.loads((exe.parent / "volume.json").read_text(encoding="utf-8"))
+        up = (37 // step + 1) * step
+        down = up - 3 * step
+        expected = [[v, muted] for v in [37, up, down, down + step, down]]
+        expected.append([down, 1 - muted])
+        expected.extend([v, muted] for v in [down, 100, 0, 37, 37])
+        assert actual == expected, (step, muted, expected, actual)
+    print("Verified linked wheel, rapid steps, menu commands, mute and limits across five volume profiles")
+
+
 def main():
     player = ROOT / "target/player/MPC-REDUX.exe"
     if b"MPC_REDUX_REPORT_ONLY" not in player.read_bytes():
@@ -244,6 +264,7 @@ def main():
         shutil.copyfile(player, exe)
         seek_settings(exe, Path(temp))
         interface_settings(exe, Path(temp))
+        volume_settings(exe)
         settings, bindings = report(exe)
         verify_bindings(bindings)
         print(f"Verified {verify_settings(settings)} linked settings rows")

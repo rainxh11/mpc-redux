@@ -543,6 +543,15 @@ struct MouseMessage {
 };
 static MouseMessage mouseInput{};
 
+extern "C" void mpc_volume_wheel(int32_t fallback) {
+    // GPUI can remap Shift+wheel to the horizontal axis. Preserve the original
+    // Windows direction and let the toolbar apply its current volume step.
+    if (mouseInput.message == WM_MOUSEHWHEEL) return;
+    const int delta = mouseInput.message == WM_MOUSEWHEEL
+        ? GET_WHEEL_DELTA_WPARAM(mouseInput.buttons) : fallback;
+    if (delta) mpc_command(delta > 0 ? ID_VOLUME_UP : ID_VOLUME_DOWN);
+}
+
 extern "C" int mpc_mouse(int action, int flags) {
     auto& s = AfxGetAppSettings();
     if (action == 0) return s.bMouseEasyMove;

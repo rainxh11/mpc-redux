@@ -83,6 +83,7 @@ pub enum Action {
     Forward10,
     Seek(u64),
     SetVolume(u8),
+    VolumeWheel(i8), // fallback direction for the host's native wheel handler
     ToggleMute,
     Subtitles,
     ToggleFlybarPin,
@@ -727,11 +728,7 @@ fn footer(
         max: 100,
     };
     if m.visible {
-        let dispatch = dispatch.clone();
-        let value = m.volume;
-        left = left
-            .occlude()
-            .on_scroll(move |event, window, cx| wheel(event, value, &dispatch, window, cx));
+        left = left.occlude().on_scroll(wheel(dispatch));
     }
     left = left.child(button(Action::ToggleMute, m, l, dispatch));
     if l.width >= 800. {
@@ -759,6 +756,7 @@ fn footer(
                         .bg(tint)
                         .shadow_md()
                         .occlude()
+                        .on_scroll(wheel(dispatch))
                         .child(volume.render(m, state, dispatch)),
                 )
                 .child(controls::flyout_exit(state.clone()));

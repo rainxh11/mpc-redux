@@ -163,6 +163,7 @@ struct Player {
     commands: Rc<RefCell<Vec<Action>>>,
     film: Rc<std::cell::Cell<usize>>,
     middle: Rc<RefCell<Vec<&'static str>>>,
+    global_scrolls: Rc<std::cell::Cell<usize>>,
 }
 
 impl Render for Player {
@@ -171,9 +172,11 @@ impl Render for Player {
         let commands = self.commands.clone();
         let down = self.middle.clone();
         let up = self.middle.clone();
+        let scrolls = self.global_scrolls.clone();
         div()
             .relative()
             .size_full()
+            .on_scroll(move |_, _, _| scrolls.set(scrolls.get() + 1))
             .on_mouse_down(MouseButton::Middle, move |_, _, _| {
                 down.borrow_mut().push("down")
             })
@@ -553,7 +556,7 @@ fn volume_rail_wheel_and_flyout_do_not_seek() {
     cx.simulate_click(pos(94., 594.), mods);
     assert_eq!(
         actions.take(),
-        [Action::SetVolume(55), Action::SetVolume(25)]
+        [Action::VolumeWheel(1), Action::SetVolume(25)]
     );
     cx.simulate_resize(size(px(640.), px(360.)));
     draw(cx);
@@ -565,6 +568,62 @@ fn volume_rail_wheel_and_flyout_do_not_seek() {
     assert_eq!(actions.take(), [Action::SetVolume(50)]);
     cx.simulate_mouse_move(pos(300., 120.), None, mods);
     assert!(!state.borrow().flyout);
+}
+
+#[test]
+fn volume_wheel_forwards_each_direction_once_without_a_model_refresh() {
+    use gpui::ScrollDelta::{Lines, Pixels};
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.volume = 53;
+    let actions = player.commands.clone();
+    let global = player.global_scrolls.clone();
+    let (_, cx) = app.add_window_view(move |_, _| player);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(1120.), px(630.)));
+    draw(cx);
+    let scroll = |cx: &mut VisualTestContext, position, delta, shift| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta,
+            modifiers: Modifiers {
+                shift,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    };
+    let mute = pos(42., 594.);
+    let rail = pos(120., 594.);
+    for target in [mute, rail] {
+        for dy in [1., 1., 3., -0.25] {
+            scroll(cx, target, Lines(point(0., dy)), false);
+        }
+        assert_eq!(actions.take(), [1, 1, 1, -1].map(Action::VolumeWheel));
+    }
+    scroll(cx, rail, Lines(point(-3., 0.)), true);
+    scroll(cx, rail, Lines(point(3., 0.)), true);
+    scroll(cx, rail, Lines(point(3., 0.)), false);
+    scroll(cx, mute, Lines(point(0., 0.)), false);
+    scroll(cx, mute, Pixels(pos(2., -0.5)), true);
+    scroll(cx, mute, Pixels(pos(1., 0.)), true);
+    assert_eq!(
+        actions.take(),
+        [-1, 1, 0, 0, -1, 0].map(Action::VolumeWheel)
+    );
+    cx.simulate_resize(size(px(640.), px(360.)));
+    draw(cx);
+    cx.simulate_mouse_move(pos(34., 324.), None, Modifiers::default());
+    draw(cx);
+    for target in [pos(34., 324.), pos(80., 287.), pos(20., 287.)] {
+        scroll(cx, target, Lines(point(0., -1.)), false);
+        assert_eq!(actions.take(), [Action::VolumeWheel(-1)]);
+    }
+    assert_eq!(global.get(), 0);
+    scroll(cx, pos(320., 160.), Lines(point(0., 1.)), false);
+    assert_eq!(global.get(), 1);
+    assert!(actions.borrow().is_empty());
 }
 
 #[test]

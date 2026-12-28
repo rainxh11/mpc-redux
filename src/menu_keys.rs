@@ -35,7 +35,7 @@ impl MenuKeys {
         let origin = match (from, to) {
             (
                 Panel::More | Panel::Short,
-                Panel::Audio | Panel::Captions | Panel::Files | Panel::Disc,
+                Panel::Audio | Panel::Captions | Panel::Files | Panel::Disc | Panel::Volume,
             ) => Some(from),
             (Panel::Audio, Panel::AudioControls)
             | (Panel::AudioControls, Panel::Audio)
@@ -49,7 +49,7 @@ impl MenuKeys {
         }
     }
 
-    pub(super) fn disc_parent(&self) -> Panel {
+    pub(super) fn menu_parent(&self) -> Panel {
         self.origin.unwrap_or(Panel::More)
     }
 

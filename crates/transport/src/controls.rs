@@ -487,22 +487,26 @@ fn icon_button(
         })
 }
 
-pub(super) fn wheel(
-    event: &ScrollEvent,
-    value: u8,
-    dispatch: &Dispatch,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let dy = event.delta.pixel_delta(px(20.)).y;
-    cx.stop_propagation();
-    if dy != px(0.) {
-        let value = if dy > px(0.) {
-            value.saturating_add(5).min(100)
-        } else {
-            value.saturating_sub(5)
+pub(super) fn wheel(dispatch: &Dispatch) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
+    let dispatch = dispatch.clone();
+    move |event, window, cx| {
+        cx.stop_propagation();
+        // GPUI for Windows maps Shift+wheel to horizontal line deltas.
+        // The host can disambiguate a physical horizontal wheel and recover
+        // the raw sign when system scroll settings scale the delta to zero.
+        let dy = match event.delta {
+            gpui::ScrollDelta::Lines(d) if event.modifiers.shift && d.y == 0. => d.x,
+            gpui::ScrollDelta::Lines(d) => d.y,
+            gpui::ScrollDelta::Pixels(d) => f32::from(d.y),
         };
-        dispatch(Action::SetVolume(value), window, cx);
+        let direction = if dy > 0. {
+            1
+        } else if dy < 0. {
+            -1
+        } else {
+            0
+        };
+        dispatch(Action::VolumeWheel(direction), window, cx);
     }
 }
 

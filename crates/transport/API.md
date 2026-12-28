@@ -83,7 +83,7 @@ pub struct Model {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     TogglePlay, Previous, Next, Back10, Forward10,
-    Seek(u64), SetVolume(u8), ToggleMute, Subtitles, ToggleFlybarPin, Properties, Settings,
+    Seek(u64), SetVolume(u8), VolumeWheel(i8), ToggleMute, Subtitles, ToggleFlybarPin, Properties, Settings,
     Fullscreen, More, Minimize, Maximize, Close,
     TogglePreview, Preview(Option<u64>),
 }
@@ -98,6 +98,8 @@ impl Overlay {
 Handle TogglePlay as replay when ended. Previous/Next select chapter or playlist depending on chapter availability. More must include Previous, Next, Subtitles, Settings and Fullscreen. Preview can be ignored without a separate thumbnail decoder. Never seek to generate previews. Supply the same generation's matching frame only. Use `..Default::default()` for optional fields.
 
 Middle-button down on the visible seekbar sends `TogglePreview` immediately. The overlay consumes the matching release, including over the video. The volume rail blocks middle clicks. Middle clicks on video retain the host binding. The host toggles the current media's preview engine when available and returns its effective state in `seek_previews`. Enabling previews requests the current pointer target without another mouse move. Disabling clears an outstanding preview with `Preview(None)`. Compact windows keep their time-only behavior.
+
+Mute, the volume slider and its compact flyout consume wheel input. Each event sends one `VolumeWheel(i8)` with fallback direction `1` for up, `-1` for down or `0` without vertical movement. GPUI on Windows reports Shift+wheel on the horizontal line axis, so the fallback uses that axis when the vertical component is zero. The host resolves native wheel direction and modifiers when available, then applies the current volume step and grid to the latest volume. Clicks and drags continue to send absolute `SetVolume(0..=100)` values.
 
 The host owns A–B repeat commands, looping and reset on media change. Either marker can appear alone. For a known positive duration the seekbar shows each endpoint in `0..=duration_ms` independently of chapter and preview preferences. An accent line connects A to B when A precedes B. Labels separate when crowded and their pointers stay at the timestamps. The markers have no separate hit targets and seeking stays continuous. The footer reserves 24 extra DIP above the rail while markers are visible.
 
