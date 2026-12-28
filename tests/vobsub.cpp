@@ -1,10 +1,13 @@
 #include "Subtitles/stdafx.h"
 #include "Subtitles/VobSubFile.h"
 #include "Subtitles/RTS.h"
+#include "SubPic/ISubPic.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <vector>
+
+#include "forced_subtitles_fixture.inc"
 
 int canopy_message(HWND, const wchar_t*, const wchar_t*, unsigned int) { std::cerr << "Unexpected native message dialog\n"; std::abort(); }
 static void check(bool ok, const char* message) { if (!ok) { std::cerr << "FAIL: " << message << '\n'; std::exit(1); } }
@@ -132,6 +135,71 @@ int wmain(int argc, wchar_t** argv) {
     check(modern.Open(idx.c_str()), "v7 opens without IFO");
     check(modern.m_orgpal[0].rgbRed == 0x12 && modern.m_orgpal[0].rgbGreen == 0x34 && modern.m_orgpal[0].rgbBlue == 0x56, "v7 uses index palette");
     check(modern.m_langs[0].subpos.size() == 1 && modern.m_langs[0].subpos[0].bValid, "v7 packet");
+    // A later cue deliberately starts after an unused valid sector. Saving must
+    // not compact offsets in the live provider or steal its decoded buffers.
+    const auto sparse_idx = out / L"sparse.idx";
+    const auto sparse_sub = out / L"sparse.sub";
+    std::vector<unsigned char> sparse_data;
+    sparse_data.insert(sparse_data.end(), sector.begin(), sector.end());
+    sparse_data.insert(sparse_data.end(), sector.begin(), sector.end());
+    sparse_data.insert(sparse_data.end(), sector.begin(), sector.end());
+    bytes(sparse_sub, sparse_data);
+    index(sparse_idx, 7);
+    {
+        std::ofstream extra(sparse_idx, std::ios::app);
+        extra << "timestamp: 00:00:05:000, filepos: 000001000\n";
+        check(bool(extra), "append sparse VobSub cue");
+    }
+    CVobSubFile sparse(nullptr);
+    check(sparse.Open(sparse_idx.c_str()), "open sparse VobSub");
+    check(sparse.m_langs[0].subpos.size() == 2 && sparse.m_langs[0].subpos[1].bValid,
+          "open both sparse cues");
+    const auto original_offset = sparse.m_langs[0].subpos[1].filepos;
+    check(original_offset == 4096, "sparse cue offset");
+    const auto before_save = render(sparse, 5500);
+    const auto exported = out / L"sparse-saved.idx";
+    check(sparse.Save(exported.c_str()), "export rendered VobSub");
+    check(sparse.m_langs[0].subpos[1].filepos == original_offset,
+          "export preserves live provider offsets");
+    check(render(sparse, 5500) == before_save, "live VobSub pixels survive export");
+    CVobSubFile exported_sub(nullptr);
+    check(exported_sub.Open(exported.c_str()), "reopen rendered VobSub export");
+    check(exported_sub.m_langs[0].subpos.size() == 2 && exported_sub.m_langs[0].subpos[1].bValid,
+          "export keeps both cues");
+    check(render(exported_sub, 5500) == before_save, "exported VobSub pixels match live provider");
+    check(sparse.Reload() == S_OK, "reload original VobSub after export");
+    check(render(sparse, 5500) == before_save, "reloaded VobSub pixels survive export");
+    const auto text_file = out / L"forced-check.srt";
+    {
+        std::ofstream text(text_file, std::ios::trunc);
+        text << "1\n00:00:00,000 --> 00:00:02,000\nVisible cue\n";
+        check(bool(text), "write forced subtitle fixture");
+    }
+    CCritSec text_lock;
+    CRenderedTextSubtitle text(&text_lock);
+    check(text.Open(text_file.c_str(), CP_UTF8, false, L"test", L""), "open forced subtitle fixture");
+    int invalidations = 0;
+    const auto set_forced = [&](bool enabled) {
+        apply_forced_subtitles(enabled, [&] { ++invalidations; });
+    };
+    const auto visible = [&] {
+        if (!text.GetStartPosition(500 * 10000LL, 24)) return std::vector<DWORD>(1280 * 720, 0xff000000);
+        return render(text);
+    };
+    set_forced(false);
+    const auto first = visible();
+    check(std::any_of(first.begin(), first.end(), [](DWORD pixel) { return (pixel & 0xffffff) != 0; }), "non-forced subtitle initially visible");
+    set_forced(true);
+    const auto hidden = visible();
+    check(std::none_of(hidden.begin(), hidden.end(), [](DWORD pixel) { return (pixel & 0xffffff) != 0; }), "forced-only hides non-forced subtitle immediately");
+    text.SetName(L"English (forced)");
+    check(visible() == first, "forced track stays visible with forced-only enabled");
+    text.SetName(L"English");
+    check(visible() == hidden, "switching back hides the ordinary track");
+    set_forced(false);
+    check(visible() == first, "non-forced subtitle immediately visible again");
+    check(invalidations == 3, "each change invalidates subtitle output");
+    std::cout << "Rendered VobSub export, sparse cue offsets, reload and forced-track switching passed\n";
     const auto saved = out / L"saved.idx";
     check(modern.Save(saved.c_str()), "save VobSub pair");
     CVobSubFile reloaded(nullptr);

@@ -521,6 +521,12 @@ A successful digital device open now routes the original navigation request to G
 
 All 145 workspace tests, 145 overlapping native tests, the live updater test and eight evaluation areas passed. Regression cases cover clipboard order and routing, zero-length time and frame entry, playback modes and delayed window requests. The private clipboard test in `scripts/check-input.ps1 -Case files` checks playlist rows and continued playback on a secondary monitor. Only the primary monitor was connected, so visible clipboard playback and physical tuner operation remain unverified.
 
+### Keep the live subtitle provider intact during bitmap export
+
+Saving a VobSub after rendering reproduced heap corruption in the native test. CVobSubFile::Copy copied the decoded image's owning pointers into the temporary export provider and compacted file offsets in the source cue list. A second fixture with an unused sector failed at the original second cue's offset of 4,096 bytes. The build overlay now copies display settings and palettes without the decoder cache and compacts only copies of the cue records. The Settings switch for forced subtitles updates the internal renderer flag and invalidates output immediately, without waiting for the position poller.
+
+`./scripts/check-vobsub.ps1` passed. The sparse cue kept its original offset. Rendered pixels matched before and after export, in the reopened export and after reloading the source. The SRT test hid an ordinary cue, retained a forced cue and restored the original pixels on disabling forced-only, all without the playback timer. Packed and plain VobSub matched for both local and private torrent files. The styled and ordinary text comparisons passed as well. These checks exercise native subtitle providers and do not simulate a physical display.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

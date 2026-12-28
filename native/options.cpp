@@ -9,6 +9,7 @@
 #include "DSUtil/FileHandle.h"
 #include "DSUtil/HTTPAsync.h"
 #include "DSUtil/text.h"
+#include "SubPic/ISubPic.h"
 #include <cmath>
 #include <cwctype>
 void canopy_apply_audio();
@@ -17,6 +18,12 @@ HRESULT canopy_renderer(int);
 void canopy_watch_subtitles(bool enabled);
 
 namespace {
+template<class Invalidate>
+static void apply_forced_subtitles(bool forced, Invalidate invalidate) {
+    g_bForcedSubtitle = forced;
+    invalidate();
+}
+
 struct Choice { int value; const wchar_t* label; };
 struct Option {
     const wchar_t* id;
@@ -313,6 +320,10 @@ extern "C" int32_t mpc_option_set(int32_t index, int32_t value) {
         frame->SetBalance(settings.nBalance);
     } else if (!wcscmp(option->group, L"Processing")) {
         canopy_apply_audio();
+    } else if (!wcscmp(option->id, L"fForcedSubtitles")) {
+        frame->ApplySubpicSettings();
+        frame->UpdateSubtitle();
+        apply_forced_subtitles(settings.fForcedSubtitles, [frame] { frame->InvalidateSubtitle(); });
     } else if (!wcscmp(option->group, L"Rendering") || !wcscmp(option->group, L"Subtitles")) {
         frame->ApplySubpicSettings();
         frame->UpdateSubtitle();
