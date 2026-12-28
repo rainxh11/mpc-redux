@@ -318,30 +318,17 @@ fn error(events: &Events, e: impl std::fmt::Display) {
         message: e.to_string(),
     });
 }
-/// Subtitle formats offered for both local selections and torrent entries.
+/// MPC-BE's chooser formats, followed by additional supported sidecar aliases.
+/// Use the same list for native file filters, folder discovery and torrents.
+pub const SUBTITLE_EXTENSIONS: &[&str] = &[
+    "srt", "ass", "ssa", "sub", "idx", "smi", "sup", "usf", "vtt", "psb", "xss", "rt", "mks",
+    "lrc", "ttml", "sami", "ssf", "s2k", "mpl",
+];
+
 pub fn is_subtitle_extension(ext: &str) -> bool {
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "srt"
-            | "ass"
-            | "ssa"
-            | "vtt"
-            | "sub"
-            | "smi"
-            | "sami"
-            | "sup"
-            | "usf"
-            | "ssf"
-            | "psb"
-            | "xss"
-            | "rt"
-            | "s2k"
-            | "mpl"
-            | "mks"
-            | "ttml"
-            | "idx"
-            | "lrc"
-    )
+    SUBTITLE_EXTENSIONS
+        .iter()
+        .any(|suffix| ext.eq_ignore_ascii_case(suffix))
 }
 
 // Keep video formats aligned with MediaFormats.cpp. Script sources, disc

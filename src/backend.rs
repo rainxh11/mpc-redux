@@ -10,6 +10,8 @@ mod profile_export;
 #[path = "subtitle_search.rs"]
 mod subtitle_search;
 pub use playlist_delete::Deletion;
+#[cfg(feature = "native")]
+pub(crate) use subtitle_search::SubtitleSearch;
 #[path = "taskbar.rs"]
 mod taskbar;
 use crate::hotkeys;
@@ -185,6 +187,8 @@ pub struct TrackControls {
     pub stereo: i32,
     pub can_position: i32,
     pub can_resize: i32,
+    pub can_load_subtitle: i32,
+    pub direct_vobsub: i32,
     pub gain: f64,
     pub center: f64,
 }
@@ -536,7 +540,7 @@ mod playback_bridge_tests {
     #[test]
     fn track_adjustments_follow_the_graph_and_automatic_volume_setting() {
         let mut controls = TrackControls::default();
-        assert_eq!(std::mem::size_of::<TrackControls>(), 80);
+        assert_eq!(std::mem::size_of::<TrackControls>(), 88);
         for id in [905, 906, 994, 995, 970, 1150, 1173, 1100, 1107, 24000] {
             assert!(!controls.allows(id));
         }

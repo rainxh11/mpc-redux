@@ -424,8 +424,6 @@ fn file_directory(value: &str) -> Option<String> {
     first.parent()?.to_str().map(str::to_owned)
 }
 
-const CAPTIONS: &str = "*.srt;*.ass;*.ssa;*.vtt;*.sub;*.smi;*.sami;*.sup;*.usf;*.ssf;*.psb;*.xss;*.rt;*.s2k;*.mpl;*.mks;*.ttml;*.idx;*.lrc";
-
 fn file_types(field: usize, native: &str) -> Vec<(String, String)> {
     // MPC uses alternating label|pattern| pairs. Preserve custom format
     // extensions and ignore empty categories in the user's profile.
@@ -441,6 +439,13 @@ fn file_types(field: usize, native: &str) -> Vec<(String, String)> {
             types.push((label.trim().to_owned(), pattern));
         }
     }
+    let captions = || {
+        mpc_stream::SUBTITLE_EXTENSIONS
+            .iter()
+            .map(|ext| format!("*.{ext}"))
+            .collect::<Vec<_>>()
+            .join(";")
+    };
     if field == SOURCE {
         // The first native group is All media. Include files that the
         // frontend resolves or splits into companion subtitles itself.
@@ -450,7 +455,7 @@ fn file_types(field: usize, native: &str) -> Vec<(String, String)> {
             use std::fmt::Write;
             write!(downloads, ";*.r{part:02}").unwrap();
         }
-        let mut all = format!("{downloads};{CAPTIONS}");
+        let mut all = format!("{downloads};{}", captions());
         if let Some((_, pattern)) = types.first() {
             all = format!("{pattern};{all}");
         }
@@ -458,7 +463,7 @@ fn file_types(field: usize, native: &str) -> Vec<(String, String)> {
         types.insert(1, ("Torrents and archives".into(), downloads));
     }
     if field == SOURCE || field == SUBS {
-        types.push(("Subtitle files".into(), CAPTIONS.into()));
+        types.push(("Subtitle files".into(), captions()));
     }
     types.push(("All files".into(), "*.*".into()));
     types
@@ -567,11 +572,17 @@ pub(super) fn pick_disc(w: &Window, image: bool) -> Picker {
     }
 }
 
-pub(super) fn pick_audio(source: &str, w: &Window) -> Picker {
-    pick_paths(w, Some(AUDIO), file_directory(source).unwrap_or_default())
+pub(super) fn pick_tracks(kind: super::TrackKind, source: &str, w: &Window) -> Picker {
+    let initial = file_directory(source).unwrap_or_default();
+    // MPC-BE always excludes companion files from Windows Recent Items.
+    let (title, types) = match kind {
+        super::TrackKind::Subtitle => ("Load subtitles", file_types(SUBS, "")),
+        super::TrackKind::Audio => (PROMPTS[AUDIO], picker_options(Some(AUDIO)).0),
+    };
+    start_picker(w, title, initial, types, 0, true)
 }
 
-fn pick_paths(w: &Window, field: Option<usize>, initial: String) -> Picker {
+fn picker_options(field: Option<usize>) -> (Vec<(String, String)>, i32) {
     let mut filter = String::new();
     // Read MPC settings on the player thread before launching the shell STA.
     let history = unsafe {
@@ -581,10 +592,15 @@ fn pick_paths(w: &Window, field: Option<usize>, initial: String) -> Picker {
             copy_text,
         )
     };
-    let (title, types) = match field {
-        Some(i) => (PROMPTS[i], file_types(i, &filter)),
-        None => ("Choose a folder", Vec::new()),
-    };
+    (
+        field.map_or_else(Vec::new, |i| file_types(i, &filter)),
+        history,
+    )
+}
+
+fn pick_paths(w: &Window, field: Option<usize>, initial: String) -> Picker {
+    let (types, history) = picker_options(field);
+    let title = field.map_or("Choose a folder", |i| PROMPTS[i]);
     start_picker(w, title, initial, types, history, field.is_some())
 }
 
@@ -1338,6 +1354,34 @@ mod tests {
         ] {
             assert_eq!(file_directory(text), None);
         }
+    }
+
+    #[test]
+    fn subtitle_filter_covers_every_native_extension_in_native_order() {
+        let header = include_str!("../MPC-BE-1.9.3/src/Subtitles/SubtitleHelpers.h");
+        let extensions = header
+            .split_once("s_SubFileExts[] = {")
+            .unwrap()
+            .1
+            .split_once("};")
+            .unwrap()
+            .0
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(|ext| format!("*.{ext}"))
+            .collect::<Vec<_>>();
+        let filters = file_types(SUBS, "");
+        assert_eq!(extensions.len(), 15);
+        assert!(
+            filters[0]
+                .1
+                .split(';')
+                .take(extensions.len())
+                .eq(extensions.iter())
+        );
+        assert_eq!(filters[0].0, "Subtitle files");
+        assert_eq!(filters[1].1, "*.*");
     }
 
     #[test]

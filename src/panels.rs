@@ -1341,9 +1341,13 @@ impl Player {
             content = content.child(
                 div()
                     .id(match &cmd {
-                        Command::Optical(letter) => ("optical-drive", usize::from(*letter)),
-                        Command::PlayItem(id) if playlist => ("playlist-row", *id as usize),
-                        _ => ("choice", index),
+                        Command::Optical(letter) => ("optical-drive", usize::from(*letter)).into(),
+                        Command::PlayItem(id) if playlist => ("playlist-row", *id as usize).into(),
+                        // Inserting a neighbor must not transfer tab focus to another file.
+                        Command::Sidecar(path) => {
+                            ElementId::from(std::sync::Arc::<Path>::from(path.as_path()))
+                        }
+                        _ => ("choice", index).into(),
                     })
                     .when(interactive, |row| {
                         let full = match &cmd {
@@ -1726,6 +1730,26 @@ impl Player {
                             .when(playlist && !stack_playlist, |header| {
                                 header.child(playlist_menu::header_actions(self, t, w, cx))
                             })
+                            .when(captions && self.picker.can_refresh(), |header| {
+                                let label = "Refresh subtitle files";
+                                let command = Command::RefreshSubtitles;
+                                let focused = self.menu_keys.row(&command, label, None, false);
+                                let refresh =
+                                    button(cx, "subtitle-refresh", "replay", "", command, t, false)
+                                        .size(px(32.))
+                                        .px(px(0.))
+                                        .gap(px(0.))
+                                        .role(Role::Button)
+                                        .aria_label(label)
+                                        .tab_index(0)
+                                        .when(focused, |s| {
+                                            s.aria_active_descendant()
+                                                .border_2()
+                                                .border_color(rgb(t.accent))
+                                        })
+                                        .focus_visible(|s| s.bg(rgb(t.accent).opacity(0.18)));
+                                header.child(choice_hint(refresh, label.to_owned(), t.scrim))
+                            })
                             .child(
                                 div()
                                     .id("dismiss")
@@ -1766,6 +1790,9 @@ impl Player {
                     .child(content)
                     .when(captions, |panel| {
                         let width = w.viewport_size().width;
+                        let can_load = self
+                            .session
+                            .can_load_subtitle(&self.state, &self.track_controls);
                         let actions = [
                             (
                                 "subtitle-load",
@@ -1799,7 +1826,11 @@ impl Player {
                                 String::new(),
                                 Command::Page(Page::Subtitles),
                             ),
-                        ];
+                        ]
+                        .into_iter()
+                        .filter(|(.., command)| {
+                            can_load || !matches!(command, Command::File(true))
+                        });
                         panel.child(
                             div()
                                 .flex()
@@ -1809,7 +1840,7 @@ impl Player {
                                 .border_t_1()
                                 .border_color(rgb(t.edge))
                                 .pt(px(10.))
-                                .children(actions.into_iter().map(
+                                .children(actions.map(
                                     |(id, image, short, label, key, command)| {
                                         let focused =
                                             self.menu_keys.row(&command, label, None, false);

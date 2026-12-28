@@ -12,7 +12,8 @@ import subprocess
 import tempfile
 import time
 
-from smoke import ROOT, USER, buttons as choices, dimensions, check_display, display_settings, wait_for, windows
+from smoke import (ROOT, USER, buttons as choices, dimensions, check_display,
+                   display_settings, secondary_display, wait_for, windows)
 
 USER.GetDlgCtrlID.argtypes = [win.HWND]
 USER.GetDlgCtrlID.restype = ctypes.c_int
@@ -35,6 +36,9 @@ def children(parent):
 
 
 def main():
+    if os.environ.get("MPC_TEST_SECONDARY") != "1":
+        raise SystemExit("MPC_TEST_SECONDARY=1 and a secondary display are required")
+    secondary_display()  # Fail before creating the player or opening a dialog.
     with tempfile.TemporaryDirectory(prefix="redux-picker-") as temp:
         root = Path(temp)
         app, media_dir, subs = (root / n for n in ("app", "media", "external"))
@@ -45,6 +49,11 @@ def main():
         media = media_dir / "blank.mkv"
         sub = subs / "custom subtitle.srt"
         sub.write_text("1\n00:00:00,000 --> 00:00:58,000\nCustom picker caption\n", encoding="utf-8-sig")
+        second_sub = subs / "other subtitle.srt"
+        second_sub.write_text("1\n00:00:00,000 --> 00:00:58,000\nSecond picker caption\n", encoding="utf-8-sig")
+        # These names are unrelated to the video, preventing native autoload.
+        (subs / "supported-lrc.lrc").write_text("[00:00.00]LRC\n", encoding="utf-8")
+        (subs / "unsupported-file.txt").write_text("not a subtitle\n", encoding="utf-8")
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
                         "color=c=0x203040:size=640x360:rate=24:duration=60", "-an",
                         "-c:v", "libx264", "-preset", "ultrafast", str(media)], check=True)
@@ -86,26 +95,72 @@ def main():
 
             def picker():
                 key(0x7b)
-                return wait_for(lambda: next((h for h, c, t in windows(proc.pid)
-                                              if c == "#32770" and h != frame), None))
+                dialog = wait_for(lambda: next((h for h, c, t in windows(proc.pid)
+                                                if c == "#32770" and t == "Load subtitles"), None))
+                check_display(dialog)
+                USER.GetWindow.restype = win.HWND
+                assert USER.GetWindow(dialog, 4) == ui, "Subtitle picker is not owned by the player"
+                return dialog
+
+            def picker_controls(dialog):
+                def ready():
+                    controls = children(dialog)
+                    edits = [h for h, cls, _, ident in controls if cls == "Edit" and ident in (1001, 1148)
+                             and USER.IsWindowVisible(h)]
+                    opens = [h for h, cls, _, ident in controls if cls == "Button" and ident == 1
+                             and USER.IsWindowVisible(h)]
+                    return (edits[0], opens[0]) if len(edits) == len(opens) == 1 else None
+                return wait_for(ready)
+
+            def enter_picker_text(edit, text):
+                USER.SendMessageW(edit, 0x00B1, 0, -1)  # EM_SETSEL
+                for char in text:
+                    USER.PostMessageW(edit, 0x102, ord(char), 1)
+
+            def track_row(path):
+                rows = [r for r in choices(ui) if path.name in r["name"] and isinstance(r["selected"], bool)]
+                return rows[0] if len(rows) == 1 else None
+
+            def select_track(path):
+                row = wait_for(lambda: track_row(path))
+                width, height = dimensions(ui)
+                point = int(width * row["x"]) | (int(height * row["y"]) << 16)
+                for msg in (0x200, 0x201, 0x202):
+                    USER.PostMessageW(ui, msg, int(msg == 0x201), point)
+                    time.sleep(.1)
 
             time.sleep(1.5)
             USER.PostMessageW(frame, 0x111, 888, 0)  # Pause for identical frames.
             time.sleep(.5)
             before = snapshot("before")
             dialog = picker()
-            check_display(dialog)
-            all_children = children(dialog)
-            edits = [h for h, cls, _, ident in all_children if cls == "Edit" and ident == 1148]
-            assert len(edits) == 1, all_children
-            for char in str(sub):
-                USER.PostMessageW(edits[0], 0x102, ord(char), 1)  # WM_CHAR
-            buttons = [h for h, cls, _, ident in all_children if cls == "Button" and ident == 1]
-            assert len(buttons) == 1, all_children
-            USER.PostMessageW(buttons[0], 0x00F5, 0, 0)  # BM_CLICK
+            edit, confirm = picker_controls(dialog)
+            # Navigate to the fixture directory before inspecting the actual
+            # shell file list and submitting two quoted filenames together.
+            enter_picker_text(edit, str(subs))
+            USER.PostMessageW(confirm, 0x00F5, 0, 0)
+            def filtered():
+                names = [r["name"] for r in choices(dialog)]
+                return names if all(any(marker in n for n in names)
+                                    for marker in ("custom subtitle", "other subtitle", "supported-lrc")) else None
+            names = wait_for(filtered, 10)
+            assert not any("unsupported-file" in n for n in names), names
+            assert any("Subtitle files" in text for _, cls, text, _ in children(dialog) if cls == "ComboBox"), children(dialog)
+            edit, confirm = picker_controls(dialog)
+            enter_picker_text(edit, f'"{sub.name}" "{second_sub.name}"')
+            USER.PostMessageW(confirm, 0x00F5, 0, 0)  # BM_CLICK
             wait_for(lambda: not USER.IsWindow(dialog))
             time.sleep(1)
+            second_pixels = snapshot("loaded-second")
+            assert second_pixels != before, "Second selected subtitle produced no changed pixels"
+            key(0x79)
+            first_track = wait_for(lambda: track_row(sub))
+            second_track = wait_for(lambda: track_row(second_sub))
+            assert second_track["selected"] and not first_track["selected"], (first_track, second_track)
+            select_track(sub)
+            time.sleep(.6)
             loaded = snapshot("loaded")
+            assert loaded != second_pixels, "The two selected subtitle files rendered identical frames"
             assert loaded != before, "Selected subtitle produced no changed pixels"
             dialog = picker()
             USER.PostMessageW(dialog, 0x111, 2, 0)  # IDCANCEL
@@ -177,7 +232,7 @@ def main():
             USER.PostMessageW(ui, 0x10, 0, 0)
             assert proc.wait(15) == 0
             print("The first playlist item rendered the LRC text identically to the SRT")
-            print("Native subtitle picker loaded an external SRT; cancel and visibility toggle preserved pixels")
+            print("Native subtitle picker filtered files, loaded two SRTs in selection order, and preserved pixels on cancel")
         finally:
             if proc.poll() is None:
                 proc.terminate()

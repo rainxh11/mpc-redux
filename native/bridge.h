@@ -91,6 +91,7 @@ typedef struct mpc_track_controls {
     int32_t can_load_audio, can_audio, audio_delay, audio_shift, auto_volume;
     int32_t subtitle_delay, subtitle_step, can_delay, can_reload, can_style;
     int32_t enabled, default_style, forced_only, stereo, can_position, can_resize;
+    int32_t can_load_subtitle, direct_vobsub;
     double gain, center;
 } mpc_track_controls;
 int32_t mpc_get_track_controls(mpc_track_controls* controls);

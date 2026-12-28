@@ -1,13 +1,26 @@
 //! The graph owns track IDs. Folder discovery must never block the graph thread.
 use super::*;
+use crate::backend::SubtitleSearch;
+use std::time::SystemTime;
 
 #[derive(Default)]
 pub(super) struct Picker {
     graph: Option<(u64, u32)>,
     next_read: Option<Instant>,
     folder: Option<PathBuf>,
-    scan: Option<Task<()>>,
+    neighbors: Option<Task<()>>,
+    watch: Option<(Instant, SystemTime)>,
+    profile: Option<SubtitleSearch>,
+    search_task: Option<Task<()>>,
+    show_progress: bool,
     pub(super) search: Vec<PathBuf>,
+}
+
+impl SourceSession {
+    pub(super) fn can_load_subtitle(&self, state: &State, controls: &TrackControls) -> bool {
+        self.opening != Opening::Idle
+            || (self.track_target(state).is_some() && controls.can_load_subtitle != 0)
+    }
 }
 
 impl Panel {
@@ -25,7 +38,17 @@ impl Picker {
         self.graph.is_some()
     }
     pub(super) fn scanning(&self) -> bool {
-        self.scan.is_some()
+        self.show_progress
+    }
+
+    pub(super) fn can_refresh(&self) -> bool {
+        self.folder.is_some()
+    }
+
+    fn finish_scan(&mut self) -> bool {
+        self.neighbors.is_none()
+            && self.search_task.is_none()
+            && std::mem::take(&mut self.show_progress)
     }
 
     fn matches(&self, session: &SourceSession, state: &State) -> bool {
@@ -33,6 +56,53 @@ impl Picker {
             session.generation == generation && session.track_target(state) == Some(item)
         })
     }
+}
+
+fn directory(video: &Path) -> &Path {
+    video
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+// Only poll fixed drives. Resolve directory junctions on the worker before
+// checking the drive type so mapped shares and redirected folders stay manual.
+fn fixed_drive(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    let Ok(resolved) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    let Some(Component::Prefix(prefix)) = resolved.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return false;
+    };
+    let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    // SAFETY: root is a NUL-terminated UTF-16 drive root.
+    unsafe { GetDriveTypeW(root.as_ptr()) == 3 } // DRIVE_FIXED
+}
+
+fn neighbors(
+    video: &Path,
+    previous: Option<SystemTime>,
+) -> (Option<SystemTime>, Option<Vec<PathBuf>>) {
+    let parent = directory(video);
+    // Read before listing so a concurrent arrival is caught on the next check.
+    let stamp = std::fs::metadata(parent).and_then(|m| m.modified()).ok();
+    if previous.is_some() && (stamp == previous || stamp.is_none()) {
+        return (stamp, None);
+    }
+    let watch = stamp.filter(|_| previous.is_some() || fixed_drive(parent));
+    (watch, Some(media::subtitles_for(video)))
+}
+
+// The native profile can include ".". Do not resurrect deleted neighbors
+// from a cached search when only the video directory has been refreshed.
+fn exclude_neighbors(video: &Path, found: &mut Vec<PathBuf>) {
+    let parent = media::subtitle_key(directory(video));
+    found.retain(|p| !media::is_subtitle(p) || media::subtitle_key(directory(p)) != parent);
 }
 
 fn local_source<'a>(source: &'a str, saved: Option<&'a Path>, streaming: bool) -> Option<&'a Path> {
@@ -110,64 +180,168 @@ impl Player {
         }
         if kind == TrackKind::Subtitle {
             let file = local_source(&self.source, self.saved.as_deref(), self.selected.is_some());
-            if changed || self.picker.folder.as_deref() != file {
-                self.picker.scan = None;
+            if self.picker.folder.as_deref() != file {
                 self.local.clear();
-                self.picker.search.clear();
-                self.picker.folder = file.map(Path::to_owned);
+                self.picker = Picker {
+                    graph,
+                    next_read: self.picker.next_read,
+                    folder: file.map(Path::to_owned),
+                    ..Default::default()
+                };
                 dirty = true;
-                if let Some(path) = self.picker.folder.clone() {
-                    let profile = self.services.engine.subtitle_search();
-                    let request = path.clone();
-                    let scan = cx
-                        .background_executor()
-                        .spawn(async move { media::subtitles_for(&request) });
-                    self.picker.scan = Some(cx.spawn(async move |weak, cx| {
-                        // Publish neighbors immediately. A configured folder may be
-                        // a slow network share or a wildcard matching many directories.
-                        let current = |this: &Player| {
-                            this.panel == Panel::Captions
-                                && this.picker.graph == graph
-                                && this.picker.folder.as_ref() == Some(&path)
-                        };
-                        let files = scan.await;
-                        if !weak
-                            .update(cx, |this, cx| {
-                                if !current(this) {
-                                    return false;
-                                }
-                                this.local = files;
-                                cx.notify();
-                                true
-                            })
-                            .unwrap_or(false)
-                        {
-                            return;
-                        }
-                        let request = path.clone();
-                        let found = cx
-                            .background_executor()
-                            .spawn(async move { profile.find(&request) })
-                            .await;
-                        let _ = weak.update(cx, |this, cx| {
-                            if current(this) {
-                                this.picker.search = found;
-                                this.picker.scan = None;
-                                cx.notify();
-                            }
-                        });
-                    }));
-                }
             }
+            dirty |= self.scan_subtitles(force || changed, cx);
         }
         dirty
+    }
+
+    pub(super) fn rescan_subtitles(&mut self, cx: &mut Context<Self>) {
+        if self.panel == Panel::Captions && self.refresh_picker(true, cx) {
+            cx.notify();
+        }
+    }
+
+    fn scan_subtitles(&mut self, force: bool, cx: &mut Context<Self>) -> bool {
+        let Some(path) = self.picker.folder.as_ref() else {
+            return false;
+        };
+        let profile = self.services.engine.subtitle_search();
+        let first = self.picker.profile.is_none();
+        let full = first || force;
+        let due = self
+            .picker
+            .watch
+            .is_some_and(|(next, _)| next <= Instant::now());
+        // File results depend on the source path and profile, not on whether
+        // the graph has finished opening. Keep both jobs independent.
+        if self.picker.neighbors.is_none() && (full || due) {
+            let path = path.clone();
+            let request = path.clone();
+            let previous = if full {
+                None
+            } else {
+                self.picker.watch.map(|(_, stamp)| stamp)
+            };
+            let scan = cx
+                .background_executor()
+                .spawn(async move { neighbors(&request, previous) });
+            self.picker.neighbors = Some(cx.spawn(async move |weak, cx| {
+                let (stamp, files) = scan.await;
+                let _ = weak.update(cx, |this, cx| {
+                    if this.panel != Panel::Captions || this.picker.folder.as_ref() != Some(&path) {
+                        return;
+                    }
+                    this.picker.neighbors = None;
+                    this.picker.watch =
+                        stamp.map(|stamp| (Instant::now() + Duration::from_secs(2), stamp));
+                    let mut dirty = this.picker.finish_scan();
+                    if let Some(files) = files
+                        && files != this.local
+                    {
+                        this.local = files;
+                        dirty = true;
+                    }
+                    if dirty {
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        // Snapshot comparison is in-memory. Only a profile change or an
+        // explicit scan enumerates configured paths (including UNC shares).
+        if self.picker.profile.as_ref() != Some(&profile)
+            || (force && self.picker.search_task.is_none())
+        {
+            self.picker.profile = Some(profile.clone());
+            let path = path.clone();
+            let request = path.clone();
+            let scan = cx.background_executor().spawn(async move {
+                let mut found = profile.find(&request);
+                exclude_neighbors(&request, &mut found);
+                found
+            });
+            // Dropping a previous task on profile change cancels publication
+            // of its results even if native enumeration is still finishing.
+            self.picker.search_task = Some(cx.spawn(async move |weak, cx| {
+                let found = scan.await;
+                let _ = weak.update(cx, |this, cx| {
+                    if this.panel != Panel::Captions || this.picker.folder.as_ref() != Some(&path) {
+                        return;
+                    }
+                    this.picker.search_task = None;
+                    let dirty = this.picker.finish_scan();
+                    if dirty || this.picker.search != found {
+                        this.picker.search = found;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        let show = full && !self.picker.show_progress;
+        self.picker.show_progress |= full;
+        show
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Panel, Picker, SourceSession, State, TrackKind, local_source, prefs, same_track};
-    use std::path::Path;
+    use super::{
+        Opening, Panel, Picker, SourceSession, State, TrackControls, TrackKind, exclude_neighbors,
+        local_source, neighbors, prefs, same_track,
+    };
+    use std::{fs, path::Path, time::SystemTime};
+
+    #[test]
+    fn subtitle_load_uses_the_graph_command_state_but_allows_queuing_while_opening() {
+        let mut session = SourceSession::default();
+        let mut state = State::default();
+        let mut controls = TrackControls {
+            can_load_subtitle: 1,
+            ..Default::default()
+        };
+        assert!(!session.can_load_subtitle(&state, &controls));
+        state.load = 2;
+        assert!(session.can_load_subtitle(&state, &controls));
+        controls.can_load_subtitle = 0;
+        assert!(!session.can_load_subtitle(&state, &controls));
+        session.opening = Opening::Waiting(4);
+        assert!(session.can_load_subtitle(&state, &controls));
+        state.load = 1;
+        assert!(session.can_load_subtitle(&state, &controls));
+    }
+
+    #[test]
+    fn unchanged_directory_skips_listing_and_changed_directory_adds_and_removes_neighbors() {
+        let folder = tempfile::tempdir().unwrap();
+        let video = folder.path().join("film.mkv");
+        let subtitle = video.with_extension("fr.srt");
+        fs::write(&subtitle, "caption").unwrap();
+        // Simulate the previous observation without relying on filesystem timestamp granularity.
+        let stale = Some(SystemTime::UNIX_EPOCH);
+        let (stamp, files) = neighbors(&video, stale);
+        assert_eq!(files.unwrap(), [subtitle.clone()]);
+        assert!(stamp.is_some());
+        assert_eq!(neighbors(&video, stamp), (stamp, None));
+        fs::remove_file(subtitle).unwrap();
+        assert!(neighbors(&video, stale).1.unwrap().is_empty());
+    }
+
+    #[test]
+    fn cached_search_does_not_restore_deleted_neighbors_or_drop_other_directories() {
+        let mut found = vec![
+            "movies/film.en.srt".into(),
+            "movies/subs/film.en.srt".into(),
+            "movies/film.other".into(),
+        ];
+        exclude_neighbors(Path::new("Movies/film.mkv"), &mut found);
+        assert_eq!(
+            found,
+            [
+                Path::new("movies/subs/film.en.srt"),
+                Path::new("movies/film.other")
+            ]
+        );
+    }
 
     #[test]
     fn only_real_media_paths_are_scanned_for_neighboring_subtitles() {

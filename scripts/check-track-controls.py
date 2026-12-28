@@ -196,17 +196,13 @@ def exercise(root, clip, external, external_sub, sibling):
             command(open_command)
             shown(marker)
 
-        def fill_picker(title, path, *, prompt=False):
-            # GPUI sets the confirmation button label, leaving the dialog
-            # title localized. The native audio picker sets the title.
+        def fill_picker(title, path):
             dialog = wait_for(lambda: next((h for h, cls, t in windows(proc.pid)
-                                            if cls == "#32770" and (prompt or t == title)), None))
+                                            if cls == "#32770" and t == title), None))
             check_display(dialog)
             USER.GetWindow.restype = win.HWND
             owner = USER.GetWindow(dialog, 4)  # GW_OWNER
-            owner_pid = win.DWORD()
-            USER.GetWindowThreadProcessId(owner, ctypes.byref(owner_pid))
-            assert owner and owner_pid.value == proc.pid, f"{title} picker is not owned by the player"
+            assert owner == ui, (title, "picker owner", owner, ui)
             controls = []
 
             @ctypes.WINFUNCTYPE(win.BOOL, win.HWND, win.LPARAM)
@@ -224,11 +220,6 @@ def exercise(root, clip, external, external_sub, sibling):
                 opens = [h for h, cls, ident in controls if cls == "Button" and ident == 1
                          and USER.IsWindowVisible(h)]
                 if len(edits) == len(opens) == 1:
-                    if prompt:
-                        label = ctypes.create_unicode_buffer(256)
-                        USER.SendMessageW(opens[0], 0x000D, len(label), ctypes.addressof(label))  # WM_GETTEXT
-                        if label.value.replace("&", "") != title:
-                            return None
                     return edits[0], opens[0]
             edit, confirm = wait_for(ready)
             for char in str(path):
@@ -333,7 +324,7 @@ def exercise(root, clip, external, external_sub, sibling):
         before_sub_names = {r["name"] for r in rows()}
         assert external_sub.name not in " ".join(before_sub_names)
         command(809)  # ID_FILE_LOAD_SUBTITLE
-        fill_picker("Load subtitles", external_sub, prompt=True)
+        fill_picker("Load subtitles", external_sub)
         def loaded_subtitle():
             current = rows()
             added_names = [r["name"] for r in current

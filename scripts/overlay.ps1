@@ -169,7 +169,7 @@ $header = [IO.File]::ReadAllText("$original/MainFrm.h")
 $external = 'std::list<ISubStream*> m_ExternalSubstreams;'
 if (!$header.Contains($external)) { throw 'Missing external subtitle list' }
 $header = $header.Replace('#pragma once', "#pragma once`n#include <map>")
-$header = $header.Replace($external, "$external`n    std::map<ISubStream*, CStringW> canopySubtitlePaths;")
+$header = $header.Replace($external, "$external`n    std::map<ISubStream*, CStringW> canopySubtitlePaths;`n    CStringW canopyDvsSubtitlePath;")
 $header = $header.Replace('void ShowTrayIcon(bool fShow);', 'void ShowTrayIcon(bool fShow); void OnPlayerSize(UINT nType);')
 $header = $header.Replace('DECLARE_DYNAMIC(CMainFrame)', 'DECLARE_DYNAMIC(CMainFrame) friend struct CanopyFileInfo; friend struct CanopyLibrary; friend struct CanopyTrackStyles; friend struct CanopyTuner; friend struct CanopyPanScan; friend struct ActiveFilters; friend struct CanopyThumbnails; friend struct CanopySaveCopy; friend struct CanopySaveSubtitle; friend struct CanopyOpenMedia; friend struct CanopyNavigation;')
 Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge; friend struct CanopyDisplay; friend struct CanopyCues; friend struct CanopyShaders; friend struct CanopyCapture; friend struct CatalogGeneral; friend void catalog_general(struct Catalog&); friend struct CatalogAV; friend void catalog_av(struct Catalog&); friend void catalog_network(struct Catalog&);')
@@ -277,12 +277,21 @@ $main = $main -creplace $previewPopup, '// Thumbnail is presented on the GPUI ti
 # the live stream instead of its index, including bitmap and Matroska subs.
 $paths = @{
     'm_ExternalSubstreams.emplace_back(r);' = 'canopySubtitlePaths[r] = fname;'
-    'if (m_pSubStreams.size() > c) {' = @'
-                    for (auto it = std::next(m_pSubStreams.begin(), c); it != m_pSubStreams.end(); ++it) {
-                        canopySubtitlePaths[it->p] = fname;
+    'InsertSubStream(&m_pSubStreams, CComQIPtr<ISubStream>(pTPTF));' = @'
+                // AddTextPassThruFilter scans the whole graph. Only the
+                // connected Matroska source can identify the provider's file.
+                if (CComQIPtr<IFileSourceFilter> source = pBF) {
+                    WCHAR* file = nullptr;
+                    if (SUCCEEDED(source->GetCurFile(&file, nullptr)) && file) {
+                        const auto extension = wcsrchr(file, L'.');
+                        if (extension && !_wcsicmp(extension, L".mks")) {
+                            canopySubtitlePaths[m_pSubStreams.back().p] = file;
+                        }
                     }
+                    CoTaskMemFree(file);
+                }
 '@
-    'm_ExternalSubstreams.clear();' = 'canopySubtitlePaths.clear();'
+    'm_ExternalSubstreams.clear();' = 'canopySubtitlePaths.clear(); canopyDvsSubtitlePath.Empty();'
     'if (pSubStreamOld == pSubStream.p) {' = @'
             if (auto node = canopySubtitlePaths.extract(pSubStreamOld); !node.empty()) {
                 node.key() = pSubStreamNew;

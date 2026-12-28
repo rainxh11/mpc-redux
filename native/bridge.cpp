@@ -149,6 +149,17 @@ struct CanopyBridge {
         // With embedded tracks, the last DVS slot selects the source filter.
         return embedded > 0 && count > 0 ? count - 1 : count;
     }
+    static bool load_dvs_subtitle(CMainFrame* f, const wchar_t* path) {
+        // A failed replacement may still have changed the filter. Forget the
+        // previous origin before asking it to open another file.
+        f->canopyDvsSubtitlePath = CString();
+        if (FAILED(f->m_pDVS->put_FileName(const_cast<wchar_t*>(path)))) return false;
+        f->m_pDVS->put_SelectedLanguage(0);
+        f->m_pDVS->put_HideSubtitles(true);
+        f->m_pDVS->put_HideSubtitles(false);
+        f->canopyDvsSubtitlePath = path;
+        return true;
+    }
     static bool subtitles(CMainFrame* f, std::vector<Track>& tracks) {
         if (!loaded(f)) return false;
         const bool capture = f->GetPlaybackMode() == PM_CAPTURE && AfxGetAppSettings().iDefaultCaptureDevice == 1;
@@ -182,10 +193,14 @@ struct CanopyBridge {
                 }
             }
             const int external_count = external_languages(count, !embedded.empty());
+            if (external_count != 1) f->canopyDvsSubtitlePath = CString();
             for (int i = 0; i < external_count; ++i) {
                 WCHAR* name = nullptr;
                 f->m_pDVS->get_LanguageName(i, &name);
-                tracks.push_back({name ? name : L"", true, !hidden && selected == i});
+                // DVS does not expose a reliable per-language origin. Only
+                // attach a path when this graph has one external language.
+                tracks.push_back({name ? name : L"", true, !hidden && selected == i,
+                                  external_count == 1 ? f->canopyDvsSubtitlePath : CString()});
                 CoTaskMemFree(name);
             }
             tracks.insert(tracks.end(), embedded.begin(), embedded.end());
@@ -412,6 +427,10 @@ struct CanopyBridge {
         f->OnUpdateSubtitlesDefStyle(&useDefault);
         f->OnUpdateSubtitlesForcedOnly(&forced);
         out->can_load_audio = load.enabled;
+        Probe subtitle;
+        f->OnUpdateFileLoadSubtitle(&subtitle);
+        out->can_load_subtitle = subtitle.enabled;
+        out->direct_vobsub = !!f->m_pDVS;
         out->can_style = style.enabled;
         out->can_reload = reload.enabled;
         out->enabled = enabled.checked;
@@ -837,7 +856,7 @@ struct CanopyBridge {
     }
     static int load_sub(const wchar_t* path, const wchar_t* original, const wchar_t* video) {
         auto f = frame(); if (!loaded(f) || !path || !*path) return 0;
-        if (f->m_pDVS) { if (FAILED(f->m_pDVS->put_FileName(const_cast<LPWSTR>(path)))) return 0; f->m_pDVS->put_SelectedLanguage(0); f->m_pDVS->put_HideSubtitles(true); f->m_pDVS->put_HideSubtitles(false); }
+        if (f->m_pDVS) { if (!load_dvs_subtitle(f, path)) return 0; }
         else {
             // A sibling may already have been auto-loaded by MPC-BE while opening the graph.
             // Reuse its track, including any edits made in the subtitle resync window.
@@ -1140,7 +1159,9 @@ int32_t mpc_subtitle_tracks(void* context, mpc_subtitle_visitor visit) {
 int32_t mpc_select_subtitle_track(int32_t i) { return CanopyBridge::select_sub(i); }
 int32_t mpc_subtitle_off(void) { return CanopyBridge::sub_off(); }
 int32_t mpc_load_subtitle(const wchar_t* p, const wchar_t* original, const wchar_t* video) {
-    return CanopyBridge::load_sub(p, original, video);
+    try { return CanopyBridge::load_sub(p, original, video); }
+    catch (CException* error) { error->Delete(); } catch (...) {}
+    return 0;
 }
 int32_t mpc_set_subtitle_delay(int32_t d) { return CanopyBridge::delay(d); }
 void* mpc_frame_hwnd(void) { auto f = CanopyBridge::frame(); return f ? f->GetSafeHwnd() : nullptr; }

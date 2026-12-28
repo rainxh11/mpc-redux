@@ -22,6 +22,7 @@ unsafe extern "C" {
     );
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SubtitleSearch(Vec<Vec<u16>>);
 
 impl Backend {

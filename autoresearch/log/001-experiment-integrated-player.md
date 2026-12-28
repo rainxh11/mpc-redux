@@ -557,6 +557,14 @@ The export action used the legacy frame’s dialog, and the registry writer cons
 
 A linked player exported its isolated INI and reopened the edited shortcuts, gain and compand arguments. A mismatched registry destination retained its original bytes. `scripts/check-profile-export.ps1` exercised the registry writer on a temporary volatile tree, including Unicode and escaped strings, multiple sections, binary data, numbers and a failed open. Headless tests covered Save As cancellation, overwrite confirmation, locked targets and provider failure. The combined build passed 152 workspace and 154 native-feature tests, all eight evaluation areas, the live update test and the linked catalog, icon, license and update checks. Interactive Save As ownership still needs a secondary display.
 
+### External subtitle selection and discovery
+
+The unrestricted picker previously offered unrelated files, and selecting multiple files replaced the first DirectVobSub selection with each subsequent one. Ctrl+L now uses a player-owned Windows picker with the native subtitle formats and four additional sidecar extensions. The internal renderer receives files in selection order. DirectVobSub receives the first file from each batch, including batches queued before the video opens. The chooser follows native command availability and checks for folder changes off the player thread. Configured paths and network locations can be rescanned manually.
+
+The MSVC track fixture covered embedded streams, capture, DirectVobSub origin ambiguity, separate Matroska file sources and exceptions at the C boundary. The VobSub fixture matched packed and plain pixels and verified export, reload and forced switching. A private torrent loaded IDX, IFO and RAR companions and matched local SRT pixels. Track styles and resync passed. The Rust tests covered stale selections, directory changes, extension order and queued files. The combined build passed 152 workspace tests, 159 native-feature tests, the separate live updater test, all eight evaluation areas and the linked settings, icon, license and update checks.
+
+Windows reported only the primary display. The updated secondary-display checks for picker ownership, filtering, multi-select, cancellation and visible captions remain unrun.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

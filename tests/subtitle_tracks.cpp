@@ -1,9 +1,11 @@
 #include <algorithm>
 #include <cstdlib>
+#include <cstdint>
 #include <cwchar>
 #include <iostream>
 #include <map>
 #include <string>
+#include <stdexcept>
 #include <vector>
 
 using DWORD = unsigned long;
@@ -61,19 +63,32 @@ struct ISubStream {
     int GetStreamCount() { return static_cast<int>(names.size()); }
     int GetStreamInfo(int i, WCHAR** name, void*) { *name = namecopy(names.at(i)); return 0; }
 };
+struct IFileSourceFilter {
+    std::wstring path;
+    int result = 0;
+    int GetCurFile(WCHAR** file, void*) {
+        *file = namecopy(path);
+        return result;
+    }
+};
 struct DVS {
     std::vector<std::wstring> names;
     int current = 0;
     bool hidden = false;
+    bool failLoad = false;
     int get_LanguageCount(int* n) { *n = static_cast<int>(names.size()); return 0; }
     int get_SelectedLanguage(int* n) { *n = current; return 0; }
     int get_HideSubtitles(bool* n) { *n = hidden; return 0; }
     int get_LanguageName(int i, WCHAR** name) { *name = namecopy(names.at(i)); return 0; }
+    int put_FileName(wchar_t*) { return failLoad ? -1 : 0; }
+    int put_SelectedLanguage(int n) { current = n; return 0; }
+    int put_HideSubtitles(bool value) { hidden = value; return 0; }
 };
 struct CMainFrame {
     Source m_pMainSourceFilter;
     std::vector<ISubStream*> m_pSubStreams;
     std::map<ISubStream*, std::wstring> canopySubtitlePaths;
+    std::wstring canopyDvsSubtitlePath;
     DVS* m_pDVS = nullptr;
     int m_iSubtitleSel = 0, mode = PM_FILE;
     bool ready = true;
@@ -85,13 +100,40 @@ struct CanopyBridge {
     struct Track { CString name; bool external; bool selected; CString path; };
     static bool loaded(CMainFrame* f) { return f && f->ready; }
 #include "subtitle_collector_fixture.inc"
+    static int load_sub(const wchar_t*, const wchar_t*, const wchar_t*);
 };
+static int loadMode = 0, deletedExceptions = 0;
+struct CException { void Delete() { ++deletedExceptions; delete this; } };
+int CanopyBridge::load_sub(const wchar_t*, const wchar_t*, const wchar_t*) {
+    if (loadMode == 1) throw std::runtime_error("filesystem error");
+    if (loadMode == 2) throw new CException;
+    return 7;
+}
+#include "subtitle_load_wrapper_fixture.inc"
 static void require(bool ok, const char* msg) { if (!ok) { std::cerr << "FAIL: " << msg << '\n'; std::exit(1); } }
 static void selectedMatchesGetter(CMainFrame& f, const std::vector<CanopyBridge::Track>& tracks) {
     const int expected = settings.fEnableSubtitles ? f.GetSubtitleTrackIdx() : -1;
     for (size_t i = 0; i < tracks.size(); ++i) require(tracks[i].selected == (static_cast<int>(i) == expected), "selection differs from native getter");
 }
+static void testMatroskaOrigins() {
+    ISubStream embedded, first, second, unrelated, unavailable;
+    IFileSourceFilter video{L"movie.mkv"}, a{L"caption.mks"}, b{L"second.MKS"}, failed{L"unknown.mks", -1};
+    std::map<ISubStream*, std::wstring> canopySubtitlePaths;
+    std::vector<CComQIPtr<ISubStream>> m_pSubStreams;
+    auto insert = [&](IFileSourceFilter* pBF, ISubStream* stream) {
+        m_pSubStreams.emplace_back(stream);
+#include "subtitle_mks_fixture.inc"
+    };
+    insert(&video, &embedded);
+    insert(&a, &first);
+    insert(nullptr, &unrelated);
+    insert(&b, &second);
+    insert(&failed, &unavailable);
+    require(canopySubtitlePaths.size() == 2 && canopySubtitlePaths.at(&first) == a.path &&
+            canopySubtitlePaths.at(&second) == b.path, "MKS origins follow connected source only");
+}
 int main() {
+    testMatroskaOrigins();
     IAMStreamSelect source{{{0, 0, L"video"}, {2, 0, L"English"}, {2, 1, L"French"}, {2, 0, L"Arabic"}}};
     ISubStream embedded{{L"embedded provider"}}, external{{L"External English", L"External French"}};
     CMainFrame f;
@@ -185,6 +227,25 @@ int main() {
     require(source.infoCalls == 4 && dvsTracks[0].external && dvsTracks[0].name == L"External DVS" &&
             dvsTracks[0].path.empty() && dvsTracks[2].selected && !dvsTracks[0].selected,
             "DVS embedded selection, unknown origin and bounded scan");
+    require(CanopyBridge::load_dvs_subtitle(&f, L"explicit.srt"), "DVS explicit load succeeds");
+    std::vector<CanopyBridge::Track> knownOrigin;
+    require(CanopyBridge::subtitles(&f, knownOrigin) && knownOrigin[0].path == L"explicit.srt" &&
+            knownOrigin[0].selected && knownOrigin[1].path.empty(), "single external DVS origin");
+    dvs.failLoad = true;
+    require(!CanopyBridge::load_dvs_subtitle(&f, L"missing.srt") && f.canopyDvsSubtitlePath.empty(),
+            "failed DVS load clears previous origin");
+    dvs.failLoad = false;
+    require(CanopyBridge::load_dvs_subtitle(&f, L"explicit.srt"), "DVS replacement succeeds");
+    dvs.names.insert(dvs.names.begin() + 1, L"Another external");
+    std::vector<CanopyBridge::Track> ambiguous;
+    require(CanopyBridge::subtitles(&f, ambiguous) && ambiguous[0].path.empty() && ambiguous[1].path.empty(),
+            "multiple DVS languages have no inferred origin");
+    require(f.canopyDvsSubtitlePath.empty(), "ambiguous DVS state clears stored origin");
+    dvs.names.erase(dvs.names.begin() + 1);
+    require(CanopyBridge::load_dvs_subtitle(&f, L"explicit.srt"), "DVS origin set before graph teardown");
+    f.canopyDvsSubtitlePath.clear(); // graph teardown clears the tracked origin
+    std::vector<CanopyBridge::Track> nextGraph;
+    require(CanopyBridge::subtitles(&f, nextGraph) && nextGraph[0].path.empty(), "new graph has no previous origin");
     IAMStreamSelect empty;
     f.m_pMainSourceFilter.p = &empty;
     dvs.current = 1;
@@ -233,5 +294,11 @@ int main() {
     f.mode = PM_OTHER;
     std::vector<CanopyBridge::Track> other;
     require(!CanopyBridge::subtitles(&f, other), "unsupported mode");
+    require(mpc_load_subtitle(L"file.srt", nullptr, nullptr) == 7, "load wrapper returns success");
+    loadMode = 1;
+    require(mpc_load_subtitle(L"file.srt", nullptr, nullptr) == 0, "load wrapper catches standard exception");
+    loadMode = 2;
+    require(mpc_load_subtitle(L"file.srt", nullptr, nullptr) == 0 && deletedExceptions == 1,
+            "load wrapper deletes MFC exception");
     std::cout << "Subtitle collection matches native file getter; file, disabled, capture and DVS cases passed.\n";
 }
