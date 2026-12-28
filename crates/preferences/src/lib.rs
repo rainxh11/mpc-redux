@@ -834,6 +834,14 @@ impl Store {
     }
 
     fn apply(&mut self, mut change: Change, cx: &mut Context<Self>) -> Result<(), String> {
+        if matches!(&change, Change::Set { id, .. } if id == "subsource.key") {
+            // Never copy a credential into the searchable settings snapshot.
+            (self.handler)(change, cx)?;
+            if let Some(reload) = &self.reload {
+                self.replace(reload(), cx);
+            }
+            return Ok(());
+        }
         let mut refresh = false;
         if let Change::Set { id, value } = &mut change {
             if let Some(row) = self.snapshot.options.iter().find(|s| s.id == *id) {

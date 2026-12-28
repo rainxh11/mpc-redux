@@ -16,6 +16,7 @@ pub struct Input {
     selecting: bool,
     placeholder: SharedString,
     colors: Option<(u32, u32, u32)>,
+    pub(crate) masked: bool,
 }
 
 impl Input {
@@ -30,6 +31,7 @@ impl Input {
             selecting: false,
             placeholder: SharedString::default(),
             colors: None,
+            masked: false,
         }
     }
 
@@ -103,12 +105,42 @@ impl Input {
             .map_or(self.caret, |g| self.caret + g.len())
     }
 
+    pub(crate) fn display_text(&self) -> String {
+        if self.masked {
+            "*".repeat(self.content.chars().count())
+        } else {
+            self.content.clone()
+        }
+    }
+
+    fn display_index(&self, index: usize) -> usize {
+        if self.masked {
+            self.content[..index].chars().count()
+        } else {
+            index
+        }
+    }
+
     fn index_at(&self, position: Point<Pixels>) -> usize {
         self.layout
             .as_ref()
-            .filter(|(line, _)| line.text == self.content)
+            .filter(|(line, _)| {
+                if self.masked {
+                    line.text == self.display_text()
+                } else {
+                    line.text == self.content
+                }
+            })
             .map_or(self.caret, |(line, origin)| {
-                line.closest_index_for_x(position.x - origin.x)
+                let offset = line.closest_index_for_x(position.x - origin.x);
+                if self.masked {
+                    self.content
+                        .char_indices()
+                        .nth(offset)
+                        .map_or(self.content.len(), |(i, _)| i)
+                } else {
+                    offset
+                }
             })
     }
 
@@ -128,7 +160,7 @@ impl Input {
                 }
             }
             "c" | "x" if ctrl => {
-                if !range.is_empty() {
+                if !self.masked && !range.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(
                         self.content[range].to_owned(),
                     ));
@@ -179,7 +211,11 @@ impl EntityInputHandler for Input {
     ) -> Option<String> {
         let r = self.range_from_utf16(r);
         *actual = Some(self.range_to_utf16(r.clone()));
-        Some(self.content[r].to_owned())
+        if self.masked {
+            Some("*".repeat(self.content[r].encode_utf16().count()))
+        } else {
+            Some(self.content[r].to_owned())
+        }
     }
 
     fn selected_text_range(
@@ -302,7 +338,7 @@ impl Render for Input {
             .cursor_text()
             .track_focus(&self.focus)
             .role(Role::TextInput)
-            .aria_value(self.content.clone())
+            .aria_value(self.display_text())
             .aria_placeholder(self.placeholder.clone())
             .when(!self.placeholder.is_empty(), |d| {
                 d.aria_label(self.placeholder.clone())
@@ -359,7 +395,7 @@ impl Render for Input {
                         let display = if placeholder {
                             input.placeholder.clone()
                         } else {
-                            input.content.clone().into()
+                            input.display_text().into()
                         };
                         let run = TextRun {
                             len: display.len(),
@@ -375,7 +411,7 @@ impl Render for Input {
                             &[run],
                             None,
                         );
-                        let x = line.x_for_index(input.caret);
+                        let x = line.x_for_index(input.display_index(input.caret));
                         let scroll = (x + px(2.) - bounds.size.width).max(px(0.));
                         let origin = point(bounds.left() - scroll, bounds.top());
                         let r = input.selected();
@@ -385,8 +421,8 @@ impl Render for Input {
                                 ElementInputHandler::new(bounds, entity.clone()),
                                 cx,
                             );
-                            let left = origin.x + line.x_for_index(r.start);
-                            let right = origin.x + line.x_for_index(r.end);
+                            let left = origin.x + line.x_for_index(input.display_index(r.start));
+                            let right = origin.x + line.x_for_index(input.display_index(r.end));
                             let selection = Bounds::from_corners(
                                 point(left.min(right), bounds.top()),
                                 point(right.max(left) + px(1.), bounds.bottom()),

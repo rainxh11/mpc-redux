@@ -6,6 +6,8 @@ pub use mpc_preferences::hotkeys;
 pub mod media;
 #[cfg(feature = "native")]
 mod player;
+#[cfg(all(windows, any(test, feature = "native")))]
+mod subsource_key;
 
 pub mod settings;
 

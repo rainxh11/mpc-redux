@@ -1711,6 +1711,21 @@ impl Backend {
         // need the same colors without enumerating devices and filter catalogs.
         unsafe { mpc_interface_style(&mut s.interface) };
         s.options.extend(self.1.borrow().options());
+        if expanded {
+            let key = crate::subsource_key::read();
+            let status = Value::Text(if matches!(key, Ok(Some(_))) { "Saved" } else { "Add key" }.into());
+            s.options.push(Setting {
+                id: "subsource.key".into(),
+                page: Page::Subtitles,
+                group: "Online subtitles".into(),
+                label: "SubSource API key".into(),
+                description: "Get a free key from your SubSource dashboard under API. Saved in Windows Credential Manager. Leave blank to remove it.".into(),
+                value: status.clone(),
+                default: status,
+                choices: vec![],
+                unavailable: key.err(),
+            });
+        }
         // SAFETY: all descriptors are static and native calls use caller-owned out parameters.
         unsafe {
             for i in 0..mpc_option_count() {
@@ -1963,6 +1978,10 @@ impl Backend {
                 }
                 Change::Seek(ms) => checked(mpc_seek(ms as i64)),
                 Change::Set { id, value } => {
+                    if id == "subsource.key" {
+                        let Value::Text(key) = value else { return Err("Expected an API key.".into()) };
+                        return crate::subsource_key::save(&key);
+                    }
                     if let Some(key) = id.strip_prefix("catalog.") {
                         return catalog::set(key, value);
                     }

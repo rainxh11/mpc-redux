@@ -352,6 +352,7 @@ impl Settings {
                 this.section = None;
             }
             if stale {
+                this.clear_secret(cx);
                 this.clear_interface_preview(cx);
                 this.clear_logo(window);
                 this.mode = Mode::Browse;
@@ -448,7 +449,17 @@ impl Settings {
         }
     }
 
+    fn clear_secret(&self, cx: &mut Context<Self>) {
+        if self.value.read(cx).masked {
+            self.value.update(cx, |input, cx| {
+                input.masked = false;
+                input.reset(String::new(), cx);
+            });
+        }
+    }
+
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_secret(cx);
         self.clear_interface_preview(cx);
         self.clear_logo(window);
         self.menu = false;
@@ -474,6 +485,7 @@ impl Settings {
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_secret(cx);
         self.clear_interface_preview(cx);
         self.clear_logo(window);
         self.slider.stop();
@@ -604,7 +616,13 @@ impl Settings {
                 scroll.set_offset(point(px(0.), y));
                 cx.notify();
             }
-            "enter" if self.value.read(cx).focus.is_focused(window) => self.submit(window, cx),
+            "enter" if self.value.read(cx).focus.is_focused(window) => {
+                let input = self.value.read(cx);
+                // Removing a saved key requires an explicit click on Remove key.
+                if !input.masked || !input.content.trim().is_empty() {
+                    self.submit(window, cx);
+                }
+            }
             "f" if stroke.modifiers.control
                 && self.choice_search(&self.store.read(cx).snapshot)
                 && !self.menu =>

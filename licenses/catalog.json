@@ -892,28 +892,38 @@
    ]
   },
   {
+   "name": "constant_time_eq 0.6.2",
+   "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+   "docs": [
+    149,
+    81,
+    150,
+    151
+   ]
+  },
+  {
    "name": "convert_case 0.10.0",
    "license": "MIT",
    "docs": [
-    149,
-    150
+    152,
+    153
    ]
   },
   {
    "name": "core_detect 1.0.0",
    "license": "MIT/Apache-2.0",
    "docs": [
-    151,
+    154,
     84,
-    152
+    155
    ]
   },
   {
    "name": "core_maths 0.1.1",
    "license": "MIT",
    "docs": [
-    153,
-    154
+    156,
+    157
    ]
   },
   {
@@ -922,7 +932,7 @@
    "docs": [
     122,
     123,
-    155
+    158
    ]
   },
   {
@@ -938,9 +948,9 @@
    "name": "crc32fast 1.5.6",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    156,
+    159,
     118,
-    157
+    160
    ]
   },
   {
@@ -948,7 +958,7 @@
    "license": "MIT OR Apache-2.0",
    "docs": [
     84,
-    158
+    161
    ]
   },
   {
@@ -956,7 +966,7 @@
    "license": "MIT OR Apache-2.0",
    "docs": [
     84,
-    158
+    161
    ]
   },
   {
@@ -964,7 +974,7 @@
    "license": "MIT OR Apache-2.0",
    "docs": [
     84,
-    158
+    161
    ]
   },
   {
@@ -973,7 +983,7 @@
    "docs": [
     122,
     123,
-    159
+    162
    ]
   },
   {
@@ -982,103 +992,103 @@
    "docs": [
     122,
     123,
-    160
+    163
    ]
   },
   {
    "name": "crypto-hash 0.3.4",
    "license": "MIT",
    "docs": [
-    161,
-    162
+    164,
+    165
    ]
   },
   {
    "name": "darling 0.20.11",
    "license": "MIT",
    "docs": [
-    163,
-    164
+    166,
+    167
    ]
   },
   {
    "name": "darling 0.24.1",
    "license": "MIT",
    "docs": [
-    163,
-    164
+    166,
+    167
    ]
   },
   {
    "name": "darling_core 0.20.11",
    "license": "MIT",
    "docs": [
-    163,
-    164
+    166,
+    167
    ]
   },
   {
    "name": "darling_core 0.24.1",
    "license": "MIT",
    "docs": [
-    163,
-    164
+    166,
+    167
    ]
   },
   {
    "name": "darling_macro 0.20.11",
    "license": "MIT",
    "docs": [
-    163,
-    164
+    166,
+    167
    ]
   },
   {
    "name": "darling_macro 0.24.1",
    "license": "MIT",
    "docs": [
-    163,
-    164
+    166,
+    167
    ]
   },
   {
    "name": "dashmap 6.2.1",
    "license": "MIT",
    "docs": [
-    165,
-    166
+    168,
+    169
    ]
   },
   {
    "name": "data-encoding 2.11.1",
    "license": "MIT",
    "docs": [
-    167
+    170
    ]
   },
   {
    "name": "data-url 0.3.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    168,
+    171,
     84,
-    169
+    172
    ]
   },
   {
    "name": "derive_more 2.1.1",
    "license": "MIT",
    "docs": [
-    170,
-    171
+    173,
+    174
    ]
   },
   {
    "name": "derive_more-impl 2.1.1",
    "license": "MIT",
    "docs": [
-    170,
-    171
+    173,
+    174
    ]
   },
   {
@@ -1087,7 +1097,7 @@
    "docs": [
     122,
     123,
-    172
+    175
    ]
   },
   {
@@ -1096,16 +1106,16 @@
    "docs": [
     122,
     123,
-    173
+    176
    ]
   },
   {
    "name": "directories 6.0.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    174,
-    175,
-    176,
+    177,
+    178,
+    179,
     69
    ]
   },
@@ -1113,9 +1123,9 @@
    "name": "dirs 6.0.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    174,
-    175,
     177,
+    178,
+    180,
     69
    ]
   },
@@ -1123,9 +1133,9 @@
    "name": "dirs-sys 0.5.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    174,
-    175,
     177,
+    178,
+    180,
     69
    ]
   },
@@ -1133,7 +1143,7 @@
    "name": "displaydoc 0.2.7",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    178,
+    181,
     84,
     72
    ]
@@ -1142,17 +1152,17 @@
    "name": "dontfrag 1.0.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    179,
-    180,
-    181
+    182,
+    183,
+    184
    ]
   },
   {
    "name": "dunce 1.0.5",
    "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
    "docs": [
-    182,
-    183,
+    185,
+    150,
     69
    ]
   },
@@ -1170,15 +1180,15 @@
    "license": "MIT OR Apache-2.0",
    "docs": [
     84,
-    184
+    186
    ]
   },
   {
    "name": "embed-resource 3.0.12",
    "license": "MIT",
    "docs": [
-    185,
-    186
+    187,
+    188
    ]
   },
   {
@@ -1186,10 +1196,10 @@
    "license": "(Apache-2.0 OR MIT) AND BSD-3-Clause",
    "docs": [
     140,
-    187,
+    189,
     6,
     142,
-    188
+    190
    ]
   },
   {
@@ -1206,25 +1216,25 @@
    "license": "Apache-2.0 OR MIT",
    "docs": [
     84,
-    189
+    191
    ]
   },
   {
    "name": "errno 0.3.15",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    190,
+    192,
     84,
-    191
+    193
    ]
   },
   {
    "name": "etagere 0.2.15",
    "license": "MIT/Apache-2.0",
    "docs": [
-    192,
-    193,
     194,
+    195,
+    196,
     69
    ]
   },
@@ -1232,10 +1242,10 @@
    "name": "euclid 0.22.14",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    195,
-    196,
+    197,
+    198,
     84,
-    197
+    199
    ]
   },
   {
@@ -1251,7 +1261,7 @@
    "name": "event-listener-strategy 0.5.4",
    "license": "Apache-2.0 OR MIT",
    "docs": [
-    198,
+    200,
     84,
     72
    ]
@@ -1260,8 +1270,8 @@
    "name": "exr 1.74.3",
    "license": "BSD-3-Clause",
    "docs": [
-    199,
-    200
+    201,
+    202
    ]
   },
   {
@@ -1277,17 +1287,17 @@
    "name": "fax 0.2.7",
    "license": "MIT",
    "docs": [
-    201,
-    202
+    203,
+    204
    ]
   },
   {
    "name": "fdeflate 0.3.7",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    203,
-    204,
-    205
+    205,
+    206,
+    207
    ]
   },
   {
@@ -1311,21 +1321,13 @@
    "name": "flate2 1.1.11",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    206,
-    84,
-    207
-   ]
-  },
-  {
-   "name": "float-cmp 0.9.0",
-   "license": "MIT",
-   "docs": [
     208,
+    84,
     209
    ]
   },
   {
-   "name": "fluent-uri 0.1.4",
+   "name": "float-cmp 0.9.0",
    "license": "MIT",
    "docs": [
     210,
@@ -1333,10 +1335,18 @@
    ]
   },
   {
+   "name": "fluent-uri 0.1.4",
+   "license": "MIT",
+   "docs": [
+    212,
+    213
+   ]
+  },
+  {
    "name": "flume 0.12.0",
    "license": "Apache-2.0/MIT",
    "docs": [
-    212,
+    214,
     6,
     72
    ]
@@ -1347,105 +1357,105 @@
    "docs": [
     136,
     84,
-    213
+    215
    ]
   },
   {
    "name": "foldhash 0.2.0",
    "license": "Zlib",
    "docs": [
-    214,
-    215
+    216,
+    217
    ]
   },
   {
    "name": "font-types 0.12.7",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    216,
-    217
+    218,
+    219
    ]
   },
   {
    "name": "fontdb 0.23.0",
    "license": "MIT",
    "docs": [
-    218,
-    219
+    220,
+    221
    ]
   },
   {
    "name": "fontdb 0.24.0",
    "license": "MIT",
    "docs": [
-    218,
-    219
+    220,
+    221
    ]
   },
   {
    "name": "form_urlencoded 1.2.3",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    220,
+    222,
     84,
-    221
+    223
    ]
   },
   {
    "name": "funty 2.0.0",
    "license": "MIT",
    "docs": [
-    222,
-    223
+    224,
+    225
    ]
   },
   {
    "name": "futf 0.1.5",
    "license": "MIT / Apache-2.0",
    "docs": [
-    224,
+    226,
     84,
-    225
+    227
    ]
   },
   {
    "name": "futures 0.3.34",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    226,
-    227
+    228,
+    229
    ]
   },
   {
    "name": "futures-channel 0.3.34",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    226,
-    227
+    228,
+    229
    ]
   },
   {
    "name": "futures-core 0.3.34",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    226,
-    227
+    228,
+    229
    ]
   },
   {
    "name": "futures-executor 0.3.34",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    226,
-    227
+    228,
+    229
    ]
   },
   {
    "name": "futures-io 0.3.34",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    226,
-    227
+    228,
+    229
    ]
   },
   {
@@ -1462,24 +1472,24 @@
    "name": "futures-macro 0.3.34",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    226,
-    227
+    228,
+    229
    ]
   },
   {
    "name": "futures-sink 0.3.34",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    226,
-    227
+    228,
+    229
    ]
   },
   {
    "name": "futures-task 0.3.34",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    226,
-    227
+    228,
+    229
    ]
   },
   {
@@ -1495,311 +1505,285 @@
    "name": "futures-util 0.3.34",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    226,
-    227
+    228,
+    229
    ]
   },
   {
    "name": "generic-array 0.12.4",
    "license": "MIT",
    "docs": [
-    228,
-    229
+    230,
+    231
    ]
   },
   {
    "name": "generic-array 0.14.7",
    "license": "MIT",
    "docs": [
-    228,
-    229
+    230,
+    231
    ]
   },
   {
    "name": "getrandom 0.3.4",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    230,
-    231,
-    232
+    232,
+    233,
+    234
    ]
   },
   {
    "name": "getrandom 0.4.4",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    230,
-    231,
-    233
+    232,
+    233,
+    235
    ]
   },
   {
    "name": "gif 0.14.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    203,
+    205,
     84,
-    234
+    236
    ]
   },
   {
    "name": "governor 0.10.4",
    "license": "MIT",
    "docs": [
-    235,
-    236
+    237,
+    238
    ]
   },
   {
    "name": "gpui 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-base 0.11.0",
    "license": "Apache-2.0",
    "docs": [
-    238
+    240
    ]
   },
   {
    "name": "gpui-kit 0.11.0",
    "license": "Apache-2.0",
    "docs": [
-    238
+    240
    ]
   },
   {
    "name": "gpui-macros 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    239,
-    237
+    241,
+    239
    ]
   },
   {
    "name": "gpui-pre-collections 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre-derive-refineable 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre-http-client 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre-macros 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre-platform 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre-refineable 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre-scheduler 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre-shared-string 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre-sum-tree 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre-util 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre-windows 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre-ztracing 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui-pre-ztracing-macro 0.3.14",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui_derive_refineable 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui_http_client 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui_platform 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui_platform_windows 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui_refineable 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui_renderer_d3d11 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui_scheduler 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui_shared_string 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui_sum_tree 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "gpui_util 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    237
+    239
    ]
   },
   {
    "name": "half 2.7.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    240,
-    204,
-    241
+    242,
+    206,
+    243
    ]
   },
   {
    "name": "harfrust 0.12.0",
    "license": "MIT",
    "docs": [
-    242
+    244
    ]
   },
   {
    "name": "hash32 0.3.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    243,
+    245,
     84,
-    244
+    246
    ]
   },
   {
    "name": "hashbrown 0.14.5",
-   "license": "MIT OR Apache-2.0",
-   "docs": [
-    245,
-    84,
-    246
-   ]
-  },
-  {
-   "name": "hashbrown 0.16.1",
-   "license": "MIT OR Apache-2.0",
-   "docs": [
-    245,
-    84,
-    246
-   ]
-  },
-  {
-   "name": "hashbrown 0.17.2",
-   "license": "MIT OR Apache-2.0",
-   "docs": [
-    84,
-    246
-   ]
-  },
-  {
-   "name": "heapless 0.9.4",
    "license": "MIT OR Apache-2.0",
    "docs": [
     247,
@@ -1808,81 +1792,107 @@
    ]
   },
   {
+   "name": "hashbrown 0.16.1",
+   "license": "MIT OR Apache-2.0",
+   "docs": [
+    247,
+    84,
+    248
+   ]
+  },
+  {
+   "name": "hashbrown 0.17.2",
+   "license": "MIT OR Apache-2.0",
+   "docs": [
+    84,
+    248
+   ]
+  },
+  {
+   "name": "heapless 0.9.4",
+   "license": "MIT OR Apache-2.0",
+   "docs": [
+    249,
+    84,
+    250
+   ]
+  },
+  {
    "name": "heck 0.5.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
     84,
-    249
+    251
    ]
   },
   {
    "name": "hex 0.3.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    250,
+    252,
     118,
-    251
+    253
    ]
   },
   {
    "name": "hex 0.4.3",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    250,
+    252,
     118,
-    252
+    254
    ]
   },
   {
    "name": "html5ever 0.27.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    253,
+    255,
     84,
-    254
+    256
    ]
   },
   {
    "name": "http 1.6.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    255,
-    256,
-    257
+    257,
+    258,
+    259
    ]
   },
   {
    "name": "http-body 1.1.0",
    "license": "MIT",
    "docs": [
-    258,
-    259
+    260,
+    261
    ]
   },
   {
    "name": "http-body-util 0.1.5",
    "license": "MIT",
    "docs": [
-    258,
-    259
+    260,
+    261
    ]
   },
   {
    "name": "httparse 1.10.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    260,
+    262,
     84,
-    261
+    263
    ]
   },
   {
    "name": "httpdate 1.0.4",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    262,
-    263,
-    264
+    264,
+    265,
+    266
    ]
   },
   {
@@ -1891,15 +1901,15 @@
    "docs": [
     122,
     123,
-    265
+    267
    ]
   },
   {
    "name": "hyper 1.13.1",
    "license": "MIT",
    "docs": [
-    260,
-    266
+    262,
+    268
    ]
   },
   {
@@ -1907,112 +1917,112 @@
    "license": "Apache-2.0 OR ISC OR MIT",
    "docs": [
     84,
-    267,
-    268
+    269,
+    270
    ]
   },
   {
    "name": "hyper-util 0.1.22",
    "license": "MIT",
    "docs": [
-    260,
-    269
+    262,
+    271
    ]
   },
   {
    "name": "icu_collections 2.4.0",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "icu_locale_core 2.4.0",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "icu_locale_fallback 2.4.0",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "icu_locale_fallback_data 2.4.0",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "icu_normalizer 2.4.0",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "icu_normalizer_data 2.4.0",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "icu_properties 2.4.0",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "icu_properties_data 2.4.0",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "icu_provider 2.4.0",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "icu_segmenter 2.4.0",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "icu_segmenter_data 2.4.0",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "ident_case 1.0.1",
    "license": "MIT/Apache-2.0",
    "docs": [
-    163,
-    241,
+    166,
+    243,
     69
    ]
   },
@@ -2020,51 +2030,51 @@
    "name": "idna 1.1.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    220,
+    222,
     84,
-    169
+    172
    ]
   },
   {
    "name": "idna_adapter 1.2.2",
    "license": "Apache-2.0 OR MIT",
    "docs": [
-    220,
+    222,
     84,
-    272
+    274
    ]
   },
   {
    "name": "image 0.25.10",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    203,
-    204,
-    205
+    205,
+    206,
+    207
    ]
   },
   {
    "name": "image-webp 0.2.5",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    204,
-    205
+    206,
+    207
    ]
   },
   {
    "name": "imagesize 0.14.0",
    "license": "MIT",
    "docs": [
-    273,
-    274
+    275,
+    276
    ]
   },
   {
    "name": "imagesize 0.15.0",
    "license": "MIT",
    "docs": [
-    273,
-    274
+    275,
+    276
    ]
   },
   {
@@ -2072,7 +2082,7 @@
    "license": "Apache-2.0 OR MIT",
    "docs": [
     84,
-    275
+    277
    ]
   },
   {
@@ -2080,23 +2090,23 @@
    "license": "Apache-2.0 OR MIT",
    "docs": [
     84,
-    275
+    277
    ]
   },
   {
    "name": "instant 0.1.13",
    "license": "BSD-3-Clause",
    "docs": [
-    276,
-    277
+    278,
+    279
    ]
   },
   {
    "name": "intervaltree 0.2.7",
    "license": "MIT",
    "docs": [
-    278,
-    279
+    280,
+    281
    ]
   },
   {
@@ -2121,9 +2131,9 @@
    "name": "ipnet 2.12.3",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    280,
-    281,
-    282
+    282,
+    283,
+    284
    ]
   },
   {
@@ -2132,7 +2142,7 @@
    "docs": [
     88,
     84,
-    184
+    186
    ]
   },
   {
@@ -2141,7 +2151,7 @@
    "docs": [
     88,
     84,
-    184
+    186
    ]
   },
   {
@@ -2150,7 +2160,7 @@
    "docs": [
     88,
     84,
-    184
+    186
    ]
   },
   {
@@ -2265,7 +2275,7 @@
    "license": "Apache-2.0 OR MIT",
    "docs": [
     6,
-    283
+    285
    ]
   },
   {
@@ -2273,14 +2283,14 @@
    "license": "Apache-2.0 OR MIT",
    "docs": [
     6,
-    283
+    285
    ]
   },
   {
    "name": "lazy_static 1.5.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    284,
+    286,
     84,
     72
    ]
@@ -2289,17 +2299,17 @@
    "name": "leaky-bucket 1.1.5",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    285,
+    287,
     84,
-    286
+    288
    ]
   },
   {
    "name": "lebe 0.5.3",
    "license": "BSD-3-Clause",
    "docs": [
-    199,
-    287
+    201,
+    289
    ]
   },
   {
@@ -2307,7 +2317,7 @@
    "license": "MIT OR Apache-2.0",
    "docs": [
     81,
-    288
+    290
    ]
   },
   {
@@ -2315,23 +2325,23 @@
    "license": "MIT OR Apache-2.0",
    "docs": [
     81,
-    288
+    290
    ]
   },
   {
    "name": "libm 0.2.16",
    "license": "MIT",
    "docs": [
-    289,
-    290
+    291,
+    292
    ]
   },
   {
    "name": "librqbit 9.1.0",
    "license": "Apache-2.0",
    "docs": [
-    291,
-    292,
+    293,
+    294,
     69
    ]
   },
@@ -2339,7 +2349,7 @@
    "name": "librqbit-bencode 9.1.0",
    "license": "Apache-2.0",
    "docs": [
-    292,
+    294,
     69
    ]
   },
@@ -2347,7 +2357,7 @@
    "name": "librqbit-buffers 9.1.0",
    "license": "Apache-2.0",
    "docs": [
-    292,
+    294,
     69
    ]
   },
@@ -2355,7 +2365,7 @@
    "name": "librqbit-clone-to-owned 9.1.0",
    "license": "Apache-2.0",
    "docs": [
-    292,
+    294,
     69
    ]
   },
@@ -2363,7 +2373,7 @@
    "name": "librqbit-core 9.1.0",
    "license": "Apache-2.0",
    "docs": [
-    292,
+    294,
     69
    ]
   },
@@ -2371,7 +2381,7 @@
    "name": "librqbit-dht 9.1.0",
    "license": "Apache-2.0",
    "docs": [
-    292,
+    294,
     69
    ]
   },
@@ -2379,7 +2389,7 @@
    "name": "librqbit-dualstack-sockets 0.7.0",
    "license": "Apache-2.0",
    "docs": [
-    293,
+    295,
     69
    ]
   },
@@ -2387,7 +2397,7 @@
    "name": "librqbit-lsd 9.1.0",
    "license": "Apache-2.0",
    "docs": [
-    292,
+    294,
     69
    ]
   },
@@ -2395,7 +2405,7 @@
    "name": "librqbit-peer-protocol 9.1.0",
    "license": "Apache-2.0",
    "docs": [
-    292,
+    294,
     69
    ]
   },
@@ -2403,7 +2413,7 @@
    "name": "librqbit-sha1-wrapper 9.1.0",
    "license": "Apache-2.0",
    "docs": [
-    292,
+    294,
     69
    ]
   },
@@ -2411,7 +2421,7 @@
    "name": "librqbit-tracker-comms 9.1.0",
    "license": "Apache-2.0",
    "docs": [
-    292,
+    294,
     69
    ]
   },
@@ -2419,8 +2429,8 @@
    "name": "librqbit-upnp 9.1.0",
    "license": "Apache-2.0",
    "docs": [
-    291,
-    292,
+    293,
+    294,
     69
    ]
   },
@@ -2428,7 +2438,7 @@
    "name": "librqbit-utp 0.7.0",
    "license": "Apache-2.0",
    "docs": [
-    292,
+    294,
     69
    ]
   },
@@ -2436,26 +2446,26 @@
    "name": "litemap 0.8.3",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "lock_api 0.4.14",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    245,
+    247,
     84,
-    294
+    296
    ]
   },
   {
    "name": "lock_api 0.5.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    245,
+    247,
     84,
-    294
+    296
    ]
   },
   {
@@ -2471,16 +2481,16 @@
    "name": "lsp-types 0.97.0",
    "license": "MIT",
    "docs": [
-    295,
-    296
+    297,
+    298
    ]
   },
   {
    "name": "lyon_geom 1.0.20",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    192,
-    297,
+    194,
+    299,
     69
    ]
   },
@@ -2488,8 +2498,8 @@
    "name": "lyon_path 1.0.19",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    192,
-    297,
+    194,
+    299,
     69
    ]
   },
@@ -2497,7 +2507,7 @@
    "name": "mac 0.1.1",
    "license": "MIT/Apache-2.0",
    "docs": [
-    298,
+    300,
     17,
     69
    ]
@@ -2506,42 +2516,42 @@
    "name": "markdown 1.0.0",
    "license": "MIT",
    "docs": [
-    299,
-    300
+    301,
+    302
    ]
   },
   {
    "name": "markup5ever 0.12.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    253,
+    255,
     84,
-    254
+    256
    ]
   },
   {
    "name": "markup5ever_rcdom 0.3.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    253,
+    255,
     84,
-    254
+    256
    ]
   },
   {
    "name": "matchit 0.8.4",
    "license": "MIT AND BSD-3-Clause",
    "docs": [
-    301,
-    302,
-    303
+    303,
+    304,
+    305
    ]
   },
   {
    "name": "memchr 2.8.4",
    "license": "Unlicense OR MIT",
    "docs": [
-    304,
+    306,
     77,
     78,
     79
@@ -2551,98 +2561,98 @@
    "name": "memmap2 0.9.12",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    305,
-    306,
-    307
+    307,
+    308,
+    309
    ]
   },
   {
    "name": "metrics 0.24.6",
    "license": "MIT",
    "docs": [
-    308,
-    309
+    310,
+    311
    ]
   },
   {
    "name": "mime 0.3.18",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    260,
+    262,
     84,
-    310
+    312
    ]
   },
   {
    "name": "mime_guess 2.0.5",
    "license": "MIT",
    "docs": [
-    311,
-    312
+    313,
+    314
    ]
   },
   {
    "name": "miniz_oxide 0.8.9",
    "license": "MIT OR Zlib OR Apache-2.0",
    "docs": [
-    313,
-    314,
-    204,
-    315
+    315,
+    316,
+    206,
+    317
    ]
   },
   {
    "name": "miniz_oxide 0.9.1",
    "license": "MIT OR Zlib OR Apache-2.0",
    "docs": [
-    313,
-    314,
-    204,
-    315
+    315,
+    316,
+    206,
+    317
    ]
   },
   {
    "name": "mio 1.2.6",
    "license": "MIT",
    "docs": [
-    316,
-    317
+    318,
+    319
    ]
   },
   {
    "name": "moxcms 0.8.1",
    "license": "BSD-3-Clause OR Apache-2.0",
    "docs": [
-    318,
-    319,
-    320
+    320,
+    321,
+    322
    ]
   },
   {
    "name": "moxcms 0.8.2",
    "license": "BSD-3-Clause OR Apache-2.0",
    "docs": [
-    318,
-    319,
-    320
+    320,
+    321,
+    322
    ]
   },
   {
    "name": "multiversion 0.8.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    321,
+    323,
     6,
-    322
+    324
    ]
   },
   {
    "name": "multiversion-macros 0.8.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    321,
+    323,
     6,
-    322
+    324
    ]
   },
   {
@@ -2650,7 +2660,7 @@
    "license": "Apache-2.0 OR MIT",
    "docs": [
     140,
-    323,
+    325,
     6,
     142
    ]
@@ -2659,21 +2669,13 @@
    "name": "network-interface 2.0.5",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    324,
-    325,
-    326
-   ]
-  },
-  {
-   "name": "new_debug_unreachable 1.0.6",
-   "license": "MIT",
-   "docs": [
+    326,
     327,
     328
    ]
   },
   {
-   "name": "nix 0.30.1",
+   "name": "new_debug_unreachable 1.0.6",
    "license": "MIT",
    "docs": [
     329,
@@ -2681,11 +2683,19 @@
    ]
   },
   {
+   "name": "nix 0.30.1",
+   "license": "MIT",
+   "docs": [
+    331,
+    332
+   ]
+  },
+  {
    "name": "nonzero_ext 0.3.0",
    "license": "Apache-2.0",
    "docs": [
-    235,
-    331
+    237,
+    333
    ]
   },
   {
@@ -2746,16 +2756,16 @@
    "name": "num_cpus 1.17.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    260,
+    262,
     84,
-    261
+    263
    ]
   },
   {
    "name": "once_cell 1.21.4",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    332,
+    334,
     84,
     72
    ]
@@ -2764,7 +2774,7 @@
    "name": "option-ext 0.2.0",
    "license": "MPL-2.0",
    "docs": [
-    174,
+    177,
     15
    ]
   },
@@ -2772,102 +2782,102 @@
    "name": "parking 2.2.1",
    "license": "Apache-2.0 OR MIT",
    "docs": [
-    333,
+    335,
     84,
     72,
-    334
+    336
    ]
   },
   {
    "name": "parking_lot 0.12.5",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    245,
+    247,
     84,
-    294
+    296
    ]
   },
   {
    "name": "parking_lot 0.13.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    245,
+    247,
     84,
-    294
+    296
    ]
   },
   {
    "name": "parking_lot_core 0.10.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    245,
+    247,
     84,
-    294
+    296
    ]
   },
   {
    "name": "parking_lot_core 0.9.12",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    245,
+    247,
     84,
-    294
+    296
    ]
   },
   {
    "name": "percent-encoding 2.3.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    220,
+    222,
     84,
-    169
+    172
    ]
   },
   {
    "name": "phf 0.11.3",
    "license": "MIT",
    "docs": [
-    335,
-    336
+    337,
+    338
    ]
   },
   {
    "name": "phf_codegen 0.11.3",
    "license": "MIT",
    "docs": [
-    335,
-    336
+    337,
+    338
    ]
   },
   {
    "name": "phf_generator 0.11.3",
    "license": "MIT",
    "docs": [
-    335,
-    336
+    337,
+    338
    ]
   },
   {
    "name": "phf_shared 0.11.3",
    "license": "MIT",
    "docs": [
-    335,
-    336
+    337,
+    338
    ]
   },
   {
    "name": "pico-args 0.5.0",
    "license": "MIT",
    "docs": [
-    218,
-    337
+    220,
+    339
    ]
   },
   {
    "name": "pin-project 1.2.0",
    "license": "Apache-2.0 OR MIT",
    "docs": [
-    204,
+    206,
     72
    ]
   },
@@ -2875,7 +2885,7 @@
    "name": "pin-project-internal 1.2.0",
    "license": "Apache-2.0 OR MIT",
    "docs": [
-    204,
+    206,
     72
    ]
   },
@@ -2883,7 +2893,7 @@
    "name": "pin-project-lite 0.2.19",
    "license": "Apache-2.0 OR MIT",
    "docs": [
-    204,
+    206,
     72
    ]
   },
@@ -2909,18 +2919,18 @@
    "name": "png 0.17.16",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    203,
+    205,
     84,
-    338
+    340
    ]
   },
   {
    "name": "png 0.18.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    203,
+    205,
     84,
-    338
+    340
    ]
   },
   {
@@ -2936,9 +2946,9 @@
    "name": "pollster 0.4.0",
    "license": "Apache-2.0/MIT",
    "docs": [
-    212,
+    214,
     84,
-    339
+    341
    ]
   },
   {
@@ -2946,14 +2956,14 @@
    "license": "MIT OR Apache-2.0",
    "docs": [
     6,
-    283
+    285
    ]
   },
   {
    "name": "portable-atomic 1.15.0",
    "license": "Apache-2.0 OR MIT",
    "docs": [
-    204,
+    206,
     72
    ]
   },
@@ -2961,32 +2971,32 @@
    "name": "potential_utf 0.1.6",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "ppv-lite86 0.2.21",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    340,
-    341,
-    342
+    342,
+    343,
+    344
    ]
   },
   {
    "name": "precomputed-hash 0.1.1",
    "license": "MIT",
    "docs": [
-    343,
-    344
+    345,
+    346
    ]
   },
   {
    "name": "proc-macro-crate 3.5.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    345,
+    347,
     75,
     72
    ]
@@ -2995,7 +3005,7 @@
    "name": "proc-macro2 1.0.107",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    346,
+    348,
     81,
     72
    ]
@@ -3004,7 +3014,7 @@
    "name": "proc-macro2 1.0.112",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    346,
+    348,
     81,
     72
    ]
@@ -3013,8 +3023,8 @@
    "name": "profiling 1.0.18",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    347,
-    348,
+    349,
+    350,
     69
    ]
   },
@@ -3022,8 +3032,8 @@
    "name": "profiling-procmacros 1.0.18",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    347,
-    348,
+    349,
+    350,
     69
    ]
   },
@@ -3031,51 +3041,51 @@
    "name": "pxfm 0.1.30",
    "license": "BSD-3-Clause OR Apache-2.0",
    "docs": [
-    318,
-    319,
-    320
+    320,
+    321,
+    322
    ]
   },
   {
    "name": "pxfm 0.2.4",
    "license": "BSD-3-Clause OR Apache-2.0",
    "docs": [
-    318,
-    319,
-    320
+    320,
+    321,
+    322
    ]
   },
   {
    "name": "qoi 0.4.1",
    "license": "MIT/Apache-2.0",
    "docs": [
-    349,
-    350,
-    351
+    351,
+    352,
+    353
    ]
   },
   {
    "name": "quanta 0.12.6",
    "license": "MIT",
    "docs": [
-    308,
-    352
+    310,
+    354
    ]
   },
   {
    "name": "quick-error 2.0.1",
    "license": "MIT/Apache-2.0",
    "docs": [
-    353,
+    355,
     118,
-    354
+    356
    ]
   },
   {
    "name": "quick-xml 0.41.0",
    "license": "MIT",
    "docs": [
-    355
+    357
    ]
   },
   {
@@ -3091,105 +3101,105 @@
    "name": "radium 0.7.0",
    "license": "MIT",
    "docs": [
-    356,
-    357
+    358,
+    359
    ]
   },
   {
    "name": "rand 0.10.5",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    358,
-    359,
     360,
-    361
+    361,
+    362,
+    363
    ]
   },
   {
    "name": "rand 0.8.8",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    358,
-    362,
     360,
-    361
+    364,
+    362,
+    363
    ]
   },
   {
    "name": "rand 0.9.5",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    358,
-    362,
     360,
-    361
+    364,
+    362,
+    363
    ]
   },
   {
    "name": "rand_chacha 0.9.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    363,
+    365,
+    364,
     362,
-    360,
-    361
+    363
    ]
   },
   {
    "name": "rand_core 0.10.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    230,
-    364,
-    365,
-    366
+    232,
+    366,
+    367,
+    368
    ]
   },
   {
    "name": "rand_core 0.6.4",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    358,
-    362,
-    365,
-    361
+    360,
+    364,
+    367,
+    363
    ]
   },
   {
    "name": "rand_core 0.9.5",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    358,
-    362,
-    365,
-    361
+    360,
+    364,
+    367,
+    363
    ]
   },
   {
    "name": "rapidhash 4.5.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    367,
-    368,
-    369
+    369,
+    370,
+    371
    ]
   },
   {
    "name": "raw-cpuid 11.6.0",
    "license": "MIT",
    "docs": [
-    370,
-    371
+    372,
+    373
    ]
   },
   {
    "name": "raw-window-handle 0.6.2",
    "license": "MIT OR Apache-2.0 OR Zlib",
    "docs": [
-    372,
-    204,
-    373,
-    374
+    374,
+    206,
+    375,
+    376
    ]
   },
   {
@@ -3197,7 +3207,7 @@
    "license": "MIT OR Apache-2.0",
    "docs": [
     84,
-    375
+    377
    ]
   },
   {
@@ -3205,15 +3215,15 @@
    "license": "MIT OR Apache-2.0",
    "docs": [
     84,
-    375
+    377
    ]
   },
   {
    "name": "read-fonts 0.41.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    216,
-    217
+    218,
+    219
    ]
   },
   {
@@ -3238,7 +3248,7 @@
    "name": "regex 1.13.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    376,
+    378,
     84,
     120
    ]
@@ -3247,7 +3257,7 @@
    "name": "regex-automata 0.4.19",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    376,
+    378,
     84,
     120
    ]
@@ -3256,111 +3266,111 @@
    "name": "regex-syntax 0.8.12",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    376,
+    378,
     84,
     120,
-    377
+    379
    ]
   },
   {
    "name": "reqwest 0.13.5",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    260,
-    378,
-    379
+    262,
+    380,
+    381
    ]
   },
   {
    "name": "resvg 0.46.0",
    "license": "Apache-2.0 OR MIT",
    "docs": [
-    204,
-    380
+    206,
+    382
    ]
   },
   {
    "name": "resvg 0.49.0",
    "license": "Apache-2.0 OR MIT",
    "docs": [
-    204,
-    380
+    206,
+    382
    ]
   },
   {
    "name": "rgb 0.8.53",
    "license": "MIT",
    "docs": [
-    381,
-    382
+    383,
+    384
    ]
   },
   {
    "name": "ringbuf 0.4.8",
    "license": "MIT/Apache-2.0",
    "docs": [
-    383,
+    385,
     84,
-    384
+    386
    ]
   },
   {
    "name": "rlimit 0.11.0",
    "license": "MIT",
    "docs": [
-    385,
-    386
+    387,
+    388
    ]
   },
   {
    "name": "ropey 2.0.0-beta.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    387,
-    388,
-    389
+    389,
+    390,
+    391
    ]
   },
   {
    "name": "roxmltree 0.21.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    218,
+    220,
     84,
-    390
+    392
    ]
   },
   {
    "name": "roxmltree 0.21.3",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    218,
+    220,
     84,
-    390
+    392
    ]
   },
   {
    "name": "rust-embed 8.14.0",
    "license": "MIT",
    "docs": [
-    391,
-    392
+    393,
+    394
    ]
   },
   {
    "name": "rust-embed-impl 8.14.0",
    "license": "MIT",
    "docs": [
-    391,
-    392
+    393,
+    394
    ]
   },
   {
    "name": "rust-embed-utils 8.14.0",
    "license": "MIT",
    "docs": [
-    391,
-    392
+    393,
+    394
    ]
   },
   {
@@ -3395,17 +3405,17 @@
    "license": "MIT OR Apache-2.0",
    "docs": [
     84,
-    294
+    296
    ]
   },
   {
    "name": "rustix 1.1.6",
    "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
    "docs": [
-    393,
-    394,
-    84,
     395,
+    396,
+    84,
+    397,
     72
    ]
   },
@@ -3414,16 +3424,16 @@
    "license": "Apache-2.0 OR ISC OR MIT",
    "docs": [
     84,
-    267,
-    268
+    269,
+    270
    ]
   },
   {
    "name": "rustls-pki-types 1.16.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    396,
-    397
+    398,
+    399
    ]
   },
   {
@@ -3431,14 +3441,14 @@
    "license": "MIT OR Apache-2.0",
    "docs": [
     6,
-    398
+    400
    ]
   },
   {
    "name": "rustls-webpki 0.103.17",
    "license": "ISC",
    "docs": [
-    399
+    401
    ]
   },
   {
@@ -3454,8 +3464,8 @@
    "name": "rustybuzz 0.20.1",
    "license": "MIT",
    "docs": [
-    400,
-    242
+    402,
+    244
    ]
   },
   {
@@ -3473,7 +3483,7 @@
    "docs": [
     76,
     77,
-    401,
+    403,
     79
    ]
   },
@@ -3481,16 +3491,16 @@
    "name": "schemars 1.2.3",
    "license": "MIT",
    "docs": [
-    402,
-    403
+    404,
+    405
    ]
   },
   {
    "name": "schemars_derive 1.2.3",
    "license": "MIT",
    "docs": [
-    402,
-    403
+    404,
+    405
    ]
   },
   {
@@ -3499,14 +3509,14 @@
    "docs": [
     88,
     84,
-    404
+    406
    ]
   },
   {
    "name": "seahash 4.1.0",
    "license": "MIT",
    "docs": [
-    405,
+    407,
     17
    ]
   },
@@ -3523,7 +3533,7 @@
    "name": "serde 1.0.230",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    406,
+    408,
     81,
     72
    ]
@@ -3532,7 +3542,7 @@
    "name": "serde_core 1.0.230",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    406,
+    408,
     81,
     72
    ]
@@ -3541,7 +3551,7 @@
    "name": "serde_derive 1.0.230",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    406,
+    408,
     81,
     72
    ]
@@ -3550,7 +3560,7 @@
    "name": "serde_derive_internals 0.30.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    406,
+    408,
     81,
     72
    ]
@@ -3592,42 +3602,42 @@
    "name": "serde_spanned 1.1.3",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    407,
-    408
+    409,
+    410
    ]
   },
   {
    "name": "serde_urlencoded 0.7.1",
    "license": "MIT/Apache-2.0",
    "docs": [
-    409,
+    411,
     81,
-    410
+    412
    ]
   },
   {
    "name": "serde_with 3.25.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    411,
+    413,
     84,
-    184
+    186
    ]
   },
   {
    "name": "serde_with_macros 3.25.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    412,
+    414,
     84,
-    184
+    186
    ]
   },
   {
    "name": "service-builder 0.3.0",
    "license": "MIT",
    "docs": [
-    413,
+    415,
     17
    ]
   },
@@ -3635,7 +3645,7 @@
    "name": "service-builder-macro 0.3.0",
    "license": "MIT",
    "docs": [
-    413,
+    415,
     17
    ]
   },
@@ -3643,8 +3653,8 @@
    "name": "sha1_smol 1.0.1",
    "license": "BSD-3-Clause",
    "docs": [
-    414,
-    415
+    416,
+    417
    ]
   },
   {
@@ -3653,7 +3663,7 @@
    "docs": [
     122,
     123,
-    416
+    418
    ]
   },
   {
@@ -3662,16 +3672,16 @@
    "docs": [
     122,
     123,
-    417
+    419
    ]
   },
   {
    "name": "shlex 2.0.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    418,
-    419,
     420,
+    421,
+    422,
     69
    ]
   },
@@ -3679,17 +3689,17 @@
    "name": "simd-adler32 0.3.10",
    "license": "MIT",
    "docs": [
-    421,
-    422
+    423,
+    424
    ]
   },
   {
    "name": "simdutf8 0.1.5",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    423,
-    204,
-    241
+    425,
+    206,
+    243
    ]
   },
   {
@@ -3697,44 +3707,44 @@
    "license": "Apache-2.0 OR MIT",
    "docs": [
     84,
-    424
+    426
    ]
   },
   {
    "name": "siphasher 1.0.5",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    425,
-    426,
+    427,
+    428,
     6,
-    427
+    429
    ]
   },
   {
    "name": "siphasher 1.0.6",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    425,
-    426,
+    427,
+    428,
     6,
-    427
+    429
    ]
   },
   {
    "name": "size_format 1.0.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    428,
+    430,
     84,
-    429
+    431
    ]
   },
   {
    "name": "skrifa 0.44.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    216,
-    217
+    218,
+    219
    ]
   },
   {
@@ -3742,33 +3752,33 @@
    "license": "MIT",
    "docs": [
     95,
-    430
+    432
    ]
   },
   {
    "name": "slotmap 1.1.1",
    "license": "Zlib",
    "docs": [
-    214,
-    431
+    216,
+    433
    ]
   },
   {
    "name": "smallvec 1.16.6",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    195,
+    197,
     84,
-    432
+    434
    ]
   },
   {
    "name": "smallvec 1.16.7",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    195,
+    197,
     84,
-    432
+    434
    ]
   },
   {
@@ -3784,7 +3794,7 @@
    "name": "smol_str 0.3.7",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    433,
+    435,
     84,
     72
    ]
@@ -3793,7 +3803,7 @@
    "name": "socket2 0.6.7",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    434,
+    436,
     84,
     113
    ]
@@ -3802,16 +3812,16 @@
    "name": "spin 0.10.1",
    "license": "MIT",
    "docs": [
-    435,
-    436
+    437,
+    438
    ]
   },
   {
    "name": "spin 0.9.9",
    "license": "MIT",
    "docs": [
-    435,
-    436
+    437,
+    438
    ]
   },
   {
@@ -3820,100 +3830,100 @@
    "docs": [
     117,
     6,
-    437
+    439
    ]
   },
   {
    "name": "stable_deref_trait 1.2.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    438,
+    440,
     84,
-    439
+    441
    ]
   },
   {
    "name": "static_assertions 1.1.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    440,
+    442,
     6,
-    441
+    443
    ]
   },
   {
    "name": "str_indices 0.4.4",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    387,
-    388,
-    241
+    389,
+    390,
+    243
    ]
   },
   {
    "name": "strict-num 0.1.1",
    "license": "MIT",
    "docs": [
-    218,
-    442
+    220,
+    444
    ]
   },
   {
    "name": "string_cache 0.8.9",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    195,
+    197,
     84,
-    197
+    199
    ]
   },
   {
    "name": "string_cache_codegen 0.5.4",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    195,
+    197,
     84,
-    197
+    199
    ]
   },
   {
    "name": "strsim 0.11.1",
    "license": "MIT",
    "docs": [
-    443,
-    444
+    445,
+    446
    ]
   },
   {
    "name": "strum 0.28.0",
    "license": "MIT",
    "docs": [
-    445,
-    446
+    447,
+    448
    ]
   },
   {
    "name": "strum_macros 0.28.0",
    "license": "MIT",
    "docs": [
-    445,
-    446
+    447,
+    448
    ]
   },
   {
    "name": "subtle 2.6.1",
    "license": "BSD-3-Clause",
    "docs": [
-    447,
-    448
+    449,
+    450
    ]
   },
   {
    "name": "svg_fmt 0.4.5",
    "license": "MIT/Apache-2.0",
    "docs": [
-    192,
-    449,
+    194,
+    451,
     69
    ]
   },
@@ -3922,7 +3932,7 @@
    "license": "Apache-2.0 OR MIT",
    "docs": [
     84,
-    450
+    452
    ]
   },
   {
@@ -3947,49 +3957,49 @@
    "name": "sync_wrapper 1.0.3",
    "license": "Apache-2.0",
    "docs": [
-    451,
-    204
+    453,
+    206
    ]
   },
   {
    "name": "synstructure 0.14.0",
    "license": "MIT",
    "docs": [
-    452,
-    453
+    454,
+    455
    ]
   },
   {
    "name": "sys-locale 0.3.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    454,
+    456,
     6,
-    455
+    457
    ]
   },
   {
    "name": "taffy 0.15.1",
    "license": "MIT",
    "docs": [
-    456,
-    457
+    458,
+    459
    ]
   },
   {
    "name": "taffy 0.16.1",
    "license": "MIT",
    "docs": [
-    456,
-    457
+    458,
+    459
    ]
   },
   {
    "name": "tap 1.0.1",
    "license": "MIT",
    "docs": [
-    458,
-    459
+    460,
+    461
    ]
   },
   {
@@ -3998,34 +4008,34 @@
    "docs": [
     136,
     84,
-    460
+    462
    ]
   },
   {
    "name": "target-features 0.1.6",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    321,
+    323,
     6,
-    461
+    463
    ]
   },
   {
    "name": "tempfile 3.27.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    462,
+    464,
     84,
-    463
+    465
    ]
   },
   {
    "name": "tendril 0.4.3",
    "license": "MIT/Apache-2.0",
    "docs": [
-    464,
+    466,
     84,
-    225
+    227
    ]
   },
   {
@@ -4086,48 +4096,48 @@
    "name": "tiff 0.11.3",
    "license": "MIT",
    "docs": [
-    203,
-    465
+    205,
+    467
    ]
   },
   {
    "name": "tiny-skia 0.11.4",
    "license": "BSD-3-Clause",
    "docs": [
-    218,
-    466
+    220,
+    468
    ]
   },
   {
    "name": "tiny-skia 0.12.0",
    "license": "BSD-3-Clause",
    "docs": [
-    218,
-    466
+    220,
+    468
    ]
   },
   {
    "name": "tiny-skia-path 0.11.4",
    "license": "BSD-3-Clause",
    "docs": [
-    218,
-    466
+    220,
+    468
    ]
   },
   {
    "name": "tiny-skia-path 0.12.0",
    "license": "BSD-3-Clause",
    "docs": [
-    218,
-    466
+    220,
+    468
    ]
   },
   {
    "name": "tinystr 0.8.5",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
@@ -4136,7 +4146,7 @@
    "docs": [
     130,
     6,
-    467,
+    469,
     133
    ]
   },
@@ -4144,196 +4154,205 @@
    "name": "tokio 1.55.0",
    "license": "MIT",
    "docs": [
-    468,
-    469
+    470,
+    471
    ]
   },
   {
    "name": "tokio-macros 2.7.2",
    "license": "MIT",
    "docs": [
-    468,
-    470
+    470,
+    472
    ]
   },
   {
    "name": "tokio-rustls 0.26.6",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    471,
-    472
+    473,
+    474
    ]
   },
   {
    "name": "tokio-socks 0.5.3",
    "license": "MIT",
    "docs": [
-    473,
-    474
+    475,
+    476
    ]
   },
   {
    "name": "tokio-stream 0.1.19",
    "license": "MIT",
    "docs": [
-    468,
-    469
+    470,
+    471
    ]
   },
   {
    "name": "tokio-util 0.7.20",
    "license": "MIT",
    "docs": [
-    468,
-    469
+    470,
+    471
    ]
   },
   {
    "name": "toml 1.2.3+spec-1.1.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    407,
-    408
+    409,
+    410
    ]
   },
   {
    "name": "toml_datetime 1.1.3+spec-1.1.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    407,
-    408
+    409,
+    410
    ]
   },
   {
    "name": "toml_edit 0.25.21+spec-1.1.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    407,
-    408
+    409,
+    410
    ]
   },
   {
    "name": "toml_parser 1.1.7+spec-1.1.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    407,
-    408
+    409,
+    410
    ]
   },
   {
    "name": "toml_writer 1.2.0+spec-1.1.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    407,
-    408
+    409,
+    410
    ]
   },
   {
    "name": "tower 0.5.3",
    "license": "MIT",
    "docs": [
-    475,
-    476
+    477,
+    478
    ]
   },
   {
    "name": "tower-http 0.6.11",
    "license": "MIT",
    "docs": [
-    475,
-    477
+    477,
+    479
    ]
   },
   {
    "name": "tower-layer 0.3.3",
    "license": "MIT",
    "docs": [
-    475,
-    476
+    477,
+    478
    ]
   },
   {
    "name": "tower-service 0.3.3",
    "license": "MIT",
    "docs": [
-    475,
-    476
+    477,
+    478
    ]
   },
   {
    "name": "tracing 0.1.44",
    "license": "MIT",
    "docs": [
-    478,
-    479
+    480,
+    481
    ]
   },
   {
    "name": "tracing 0.1.45",
    "license": "MIT",
    "docs": [
-    478,
-    479
+    480,
+    481
    ]
   },
   {
    "name": "tracing-attributes 0.1.31",
    "license": "MIT",
    "docs": [
-    480,
-    479
+    482,
+    481
    ]
   },
   {
    "name": "tracing-attributes 0.1.32",
    "license": "MIT",
    "docs": [
-    480,
-    479
+    482,
+    481
    ]
   },
   {
    "name": "tracing-core 0.1.36",
    "license": "MIT",
    "docs": [
-    468,
-    479,
-    436
+    470,
+    481,
+    438
    ]
   },
   {
    "name": "tracing-core 0.1.37",
    "license": "MIT",
    "docs": [
-    468,
-    479,
-    436
+    470,
+    481,
+    438
    ]
   },
   {
    "name": "try-lock 0.2.5",
    "license": "MIT",
    "docs": [
-    260,
-    481
+    262,
+    483
    ]
   },
   {
    "name": "ttf-parser 0.25.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    400,
+    402,
     84,
-    450
+    452
+   ]
+  },
+  {
+   "name": "typed-path 0.13.0",
+   "license": "MIT OR Apache-2.0",
+   "docs": [
+    484,
+    81,
+    72
    ]
   },
   {
    "name": "typenum 1.20.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    482,
-    483,
-    484
+    485,
+    486,
+    487
    ]
   },
   {
@@ -4341,54 +4360,54 @@
    "license": "Zlib",
    "docs": [
     90,
-    485
+    488
    ]
   },
   {
    "name": "unicase 2.10.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    260,
+    262,
     84,
-    266
+    268
    ]
   },
   {
    "name": "unicode-bidi 0.3.18",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    195,
-    486,
+    197,
+    489,
     84,
-    249
+    251
    ]
   },
   {
    "name": "unicode-bidi-mirroring 0.4.0",
    "license": "MIT/Apache-2.0",
    "docs": [
-    218,
+    220,
     84,
-    219
+    221
    ]
   },
   {
    "name": "unicode-ccc 0.4.0",
    "license": "MIT/Apache-2.0",
    "docs": [
-    218,
+    220,
     84,
-    219
+    221
    ]
   },
   {
    "name": "unicode-id 0.3.7",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    487,
-    488,
+    490,
+    491,
     84,
-    249
+    251
    ]
   },
   {
@@ -4398,14 +4417,14 @@
     82,
     81,
     72,
-    489
+    492
    ]
   },
   {
    "name": "unicode-linebreak 0.1.5",
    "license": "Apache-2.0",
    "docs": [
-    490,
+    493,
     6
    ]
   },
@@ -4413,53 +4432,53 @@
    "name": "unicode-properties 0.1.5",
    "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
    "docs": [
+    494,
     491,
-    488,
     84,
-    249,
-    492
+    251,
+    495
    ]
   },
   {
    "name": "unicode-script 0.5.9",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    493,
-    494,
-    495
+    496,
+    497,
+    498
    ]
   },
   {
    "name": "unicode-segmentation 1.14.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    496,
-    488,
+    499,
+    491,
     84,
-    249
+    251
    ]
   },
   {
    "name": "unicode-vo 0.1.0",
    "license": "MIT/Apache-2.0",
    "docs": [
-    497,
+    500,
     84,
-    424
+    426
    ]
   },
   {
    "name": "UnRAR",
    "license": "UnRAR source license",
    "docs": [
-    498
+    501
    ]
   },
   {
    "name": "unrar_sys 0.5.8",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    499,
+    502,
     17,
     69
    ]
@@ -4468,48 +4487,48 @@
    "name": "untrusted 0.9.0",
    "license": "ISC",
    "docs": [
-    500,
-    501
+    503,
+    504
    ]
   },
   {
    "name": "url 2.5.9",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    220,
+    222,
     84,
-    169
+    172
    ]
   },
   {
    "name": "urlencoding 2.1.3",
    "license": "MIT",
    "docs": [
-    502,
-    503
+    505,
+    506
    ]
   },
   {
    "name": "usvg 0.46.0",
    "license": "Apache-2.0 OR MIT",
    "docs": [
-    204,
-    380
+    206,
+    382
    ]
   },
   {
    "name": "usvg 0.49.0",
    "license": "Apache-2.0 OR MIT",
    "docs": [
-    204,
-    380
+    206,
+    382
    ]
   },
   {
    "name": "utf-8 0.7.6",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    168,
+    171,
     81,
     72
    ]
@@ -4519,7 +4538,7 @@
    "license": "Apache-2.0 OR MIT",
    "docs": [
     140,
-    504,
+    507,
     6,
     142
    ]
@@ -4529,7 +4548,7 @@
    "license": "Apache-2.0 OR MIT",
    "docs": [
     140,
-    505,
+    508,
     6,
     142
    ]
@@ -4539,7 +4558,7 @@
    "license": "Apache-2.0 OR MIT",
    "docs": [
     84,
-    506
+    509
    ]
   },
   {
@@ -4547,32 +4566,32 @@
    "license": "Apache-2.0 OR MIT",
    "docs": [
     84,
-    506
+    509
    ]
   },
   {
    "name": "version_check 0.9.5",
    "license": "MIT/Apache-2.0",
    "docs": [
-    507,
+    510,
     84,
-    508
+    511
    ]
   },
   {
    "name": "vswhom 0.1.0",
    "license": "MIT",
    "docs": [
-    509,
-    510
+    512,
+    513
    ]
   },
   {
    "name": "vswhom-sys 0.1.3",
    "license": "MIT",
    "docs": [
-    511,
-    510
+    514,
+    513
    ]
   },
   {
@@ -4598,42 +4617,42 @@
    "name": "want 0.3.2",
    "license": "MIT",
    "docs": [
-    260,
-    512
+    262,
+    515
    ]
   },
   {
    "name": "web-time 1.1.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    513,
-    514
+    516,
+    517
    ]
   },
   {
    "name": "weezl 0.1.12",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    203,
+    205,
     84,
-    515
+    518
    ]
   },
   {
    "name": "which 8.0.7",
    "license": "MIT",
    "docs": [
-    516,
-    517
+    519,
+    520
    ]
   },
   {
    "name": "winapi 0.3.9",
    "license": "MIT/Apache-2.0",
    "docs": [
-    518,
+    521,
     118,
-    519
+    522
    ]
   },
   {
@@ -4642,7 +4661,7 @@
    "docs": [
     76,
     77,
-    401,
+    403,
     79
    ]
   },
@@ -4650,230 +4669,230 @@
    "name": "windows 0.58.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    520,
-    521,
-    522
+    523,
+    524,
+    525
    ]
   },
   {
    "name": "windows 0.62.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-collections 0.3.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-core 0.58.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    520,
-    521,
-    522
+    523,
+    524,
+    525
    ]
   },
   {
    "name": "windows-core 0.62.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-future 0.3.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-implement 0.58.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    520,
-    521,
-    522
+    523,
+    524,
+    525
    ]
   },
   {
    "name": "windows-implement 0.60.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-interface 0.58.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    520,
-    521,
-    522
+    523,
+    524,
+    525
    ]
   },
   {
    "name": "windows-interface 0.59.3",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-link 0.101.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-link 0.2.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-numerics 0.3.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-registry 0.6.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-result 0.2.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    520,
-    521,
-    522
+    523,
+    524,
+    525
    ]
   },
   {
    "name": "windows-result 0.4.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-strings 0.1.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    520,
-    521,
-    522
+    523,
+    524,
+    525
    ]
   },
   {
    "name": "windows-strings 0.5.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-sys 0.101.0",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-sys 0.61.2",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows-targets 0.52.6",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    520,
-    521,
-    522
+    523,
+    524,
+    525
    ]
   },
   {
    "name": "windows-threading 0.2.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    521,
-    522
+    524,
+    525
    ]
   },
   {
    "name": "windows_x86_64_msvc 0.52.6",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    520,
-    521,
-    522
+    523,
+    524,
+    525
    ]
   },
   {
    "name": "winnow 1.0.5",
    "license": "MIT",
    "docs": [
-    523
+    526
    ]
   },
   {
    "name": "winreg 0.56.0",
    "license": "MIT",
    "docs": [
-    524,
-    525
+    527,
+    528
    ]
   },
   {
    "name": "winresource 0.1.34",
    "license": "MIT",
    "docs": [
-    526,
-    527
+    529,
+    530
    ]
   },
   {
    "name": "writeable 0.6.4",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "wyz 0.5.1",
    "license": "MIT",
    "docs": [
-    222,
+    224,
     121
    ]
   },
@@ -4881,108 +4900,132 @@
    "name": "xml5ever 0.18.1",
    "license": "MIT OR Apache-2.0",
    "docs": [
-    528,
+    531,
     84,
-    254
+    256
    ]
   },
   {
    "name": "xmlwriter 0.1.0",
    "license": "MIT",
    "docs": [
-    497,
-    529
+    500,
+    532
    ]
   },
   {
    "name": "yoke 0.8.4",
    "license": "Unicode-3.0",
    "docs": [
-    493,
-    271
+    496,
+    273
    ]
   },
   {
    "name": "yoke-derive 0.8.4",
    "license": "Unicode-3.0",
    "docs": [
-    493,
-    271
+    496,
+    273
    ]
   },
   {
    "name": "zerocopy 0.8.66",
    "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
    "docs": [
-    530,
-    531,
-    532
+    533,
+    534,
+    535
    ]
   },
   {
    "name": "zerocopy-derive 0.8.66",
    "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
    "docs": [
-    530,
-    531,
-    532
+    533,
+    534,
+    535
    ]
   },
   {
    "name": "zerofrom 0.1.8",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "zerofrom-derive 0.1.8",
    "license": "Unicode-3.0",
    "docs": [
-    493,
-    271
+    496,
+    273
    ]
   },
   {
    "name": "zeroize 1.9.2",
    "license": "Apache-2.0 OR MIT",
    "docs": [
-    533,
+    536,
     6,
-    534
+    537
+   ]
+  },
+  {
+   "name": "zeroize_derive 1.5.0",
+   "license": "Apache-2.0 OR MIT",
+   "docs": [
+    536,
+    6,
+    139
    ]
   },
   {
    "name": "zerotrie 0.2.5",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "zerovec 0.11.9",
    "license": "Unicode-3.0",
    "docs": [
-    270,
-    271
+    272,
+    273
    ]
   },
   {
    "name": "zerovec-derive 0.11.7",
    "license": "Unicode-3.0",
    "docs": [
-    493,
-    271
+    496,
+    273
    ]
   },
   {
    "name": "zip 2.6.1",
    "license": "MIT",
    "docs": [
-    535,
-    536
+    538,
+    539
+   ]
+  },
+  {
+   "name": "zip 9.10.1",
+   "license": "MIT",
+   "docs": [
+    538,
+    438
+   ]
+  },
+  {
+   "name": "zlib-rs 0.6.10",
+   "license": "Zlib",
+   "docs": [
+    540
    ]
   },
   {
@@ -4997,35 +5040,35 @@
    "name": "zopfli 0.8.4",
    "license": "Apache-2.0",
    "docs": [
-    537
+    541
    ]
   },
   {
    "name": "zstd 0.13.6",
    "license": "BSD-3-Clause",
    "docs": [
-    538,
-    539
+    542,
+    543
    ]
   },
   {
    "name": "zstd-safe 7.4.2",
    "license": "BSD-3-Clause",
    "docs": [
-    538,
-    539
+    542,
+    543
    ]
   },
   {
    "name": "zstd-sys 2.2.0+zstd.1.6.0",
    "license": "BSD-3-Clause AND BSD-2-Clause",
    "docs": [
-    538,
-    539,
-    540,
-    541,
     542,
-    543
+    543,
+    544,
+    545,
+    546,
+    547
    ]
   },
   {
@@ -5033,8 +5076,8 @@
    "license": "MIT OR Apache-2.0 OR Zlib",
    "docs": [
     6,
-    544,
-    545
+    548,
+    549
    ]
   },
   {
@@ -5042,8 +5085,8 @@
    "license": "MIT OR Apache-2.0 OR Zlib",
    "docs": [
     6,
-    544,
-    545
+    548,
+    549
    ]
   },
   {
@@ -5059,35 +5102,35 @@
    "license": "MIT OR Apache-2.0 OR Zlib",
    "docs": [
     6,
-    544,
-    545
+    548,
+    549
    ]
   },
   {
    "name": "zune-jpeg 0.5.15",
    "license": "MIT OR Apache-2.0 OR Zlib",
    "docs": [
-    546,
+    550,
     6,
-    544,
-    545
+    548,
+    549
    ]
   },
   {
    "name": "zune-jpeg 0.5.19",
    "license": "MIT OR Apache-2.0 OR Zlib",
    "docs": [
-    546,
+    550,
     6,
-    544,
-    545
+    548,
+    549
    ]
   },
   {
    "name": "aho-corasick-1.1.4",
    "license": "Rust standard library dependency",
    "docs": [
-    547,
+    551,
     78,
     79
    ]
@@ -5096,52 +5139,52 @@
    "name": "anstream-1.0.0",
    "license": "Rust standard library dependency",
    "docs": [
-    548,
+    552,
     118,
-    408
+    410
    ]
   },
   {
    "name": "anstyle-1.0.14",
    "license": "Rust standard library dependency",
    "docs": [
-    549,
+    553,
     118,
-    408
+    410
    ]
   },
   {
    "name": "anstyle-parse-1.0.0",
    "license": "Rust standard library dependency",
    "docs": [
-    550,
+    554,
     118,
-    408
+    410
    ]
   },
   {
    "name": "anstyle-query-1.1.5",
    "license": "Rust standard library dependency",
    "docs": [
-    551,
+    555,
     118,
-    408
+    410
    ]
   },
   {
    "name": "anstyle-wincon-3.0.11",
    "license": "Rust standard library dependency",
    "docs": [
-    552,
+    556,
     118,
-    408
+    410
    ]
   },
   {
    "name": "anyhow-1.0.102",
    "license": "Rust standard library dependency",
    "docs": [
-    553,
+    557,
     81,
     72
    ]
@@ -5150,7 +5193,7 @@
    "name": "autocfg-1.5.0",
    "license": "Rust standard library dependency",
    "docs": [
-    554,
+    558,
     84,
     102
    ]
@@ -5159,7 +5202,7 @@
    "name": "bitflags-2.11.0",
    "license": "Rust standard library dependency",
    "docs": [
-    555,
+    559,
     84,
     120
    ]
@@ -5168,7 +5211,7 @@
    "name": "bstr-1.13.1",
    "license": "Rust standard library dependency",
    "docs": [
-    556,
+    560,
     84,
     127
    ]
@@ -5177,7 +5220,7 @@
    "name": "cc-1.2.59",
    "license": "Rust standard library dependency",
    "docs": [
-    557,
+    561,
     84,
     113
    ]
@@ -5186,7 +5229,7 @@
    "name": "cc-1.4.3",
    "license": "Rust standard library dependency",
    "docs": [
-    558,
+    562,
     84,
     113
    ]
@@ -5195,7 +5238,7 @@
    "name": "cfg-if-1.0.4",
    "license": "Rust standard library dependency",
    "docs": [
-    559,
+    563,
     84,
     113
    ]
@@ -5204,103 +5247,103 @@
    "name": "clap-4.6.0",
    "license": "Rust standard library dependency",
    "docs": [
-    560,
+    564,
     118,
-    408
+    410
    ]
   },
   {
    "name": "clap_builder-4.6.0",
    "license": "Rust standard library dependency",
    "docs": [
-    561,
+    565,
     118,
-    408
+    410
    ]
   },
   {
    "name": "clap_derive-4.6.0",
    "license": "Rust standard library dependency",
    "docs": [
-    562,
+    566,
     118,
-    408
+    410
    ]
   },
   {
    "name": "clap_lex-1.1.0",
    "license": "Rust standard library dependency",
    "docs": [
-    563,
+    567,
     118,
-    408
+    410
    ]
   },
   {
    "name": "colorchoice-1.0.5",
    "license": "Rust standard library dependency",
    "docs": [
-    564,
+    568,
     118,
-    408
+    410
    ]
   },
   {
    "name": "crossbeam-deque-0.8.6",
    "license": "Rust standard library dependency",
    "docs": [
-    565,
+    569,
     84,
-    158
+    161
    ]
   },
   {
    "name": "crossbeam-epoch-0.9.18",
    "license": "Rust standard library dependency",
    "docs": [
-    566,
+    570,
     84,
-    158
+    161
    ]
   },
   {
    "name": "crossbeam-utils-0.8.21",
    "license": "Rust standard library dependency",
    "docs": [
-    567,
+    571,
     84,
-    158
+    161
    ]
   },
   {
    "name": "darling-0.23.0",
    "license": "Rust standard library dependency",
    "docs": [
-    568,
-    164
+    572,
+    167
    ]
   },
   {
    "name": "darling_core-0.23.0",
    "license": "Rust standard library dependency",
    "docs": [
-    569,
-    164
+    573,
+    167
    ]
   },
   {
    "name": "darling_macro-0.23.0",
    "license": "Rust standard library dependency",
    "docs": [
-    570,
-    164
+    574,
+    167
    ]
   },
   {
    "name": "dlmalloc-0.2.14",
    "license": "Rust standard library dependency",
    "docs": [
-    571,
+    575,
     84,
     113
    ]
@@ -5309,61 +5352,61 @@
    "name": "either-1.15.0",
    "license": "Rust standard library dependency",
    "docs": [
-    572,
+    576,
     84,
-    184
+    186
    ]
   },
   {
    "name": "env_filter-1.0.1",
    "license": "Rust standard library dependency",
    "docs": [
-    573,
+    577,
     118,
-    408
+    410
    ]
   },
   {
    "name": "env_logger-0.10.2",
    "license": "Rust standard library dependency",
    "docs": [
-    574,
+    578,
     118,
-    408
+    410
    ]
   },
   {
    "name": "env_logger-0.11.10",
    "license": "Rust standard library dependency",
    "docs": [
-    575,
+    579,
     118,
-    408
+    410
    ]
   },
   {
    "name": "equivalent-1.0.2",
    "license": "Rust standard library dependency",
    "docs": [
-    576,
+    580,
     84,
-    189
+    191
    ]
   },
   {
    "name": "errno-0.3.14",
    "license": "Rust standard library dependency",
    "docs": [
-    577,
+    581,
     84,
-    191
+    193
    ]
   },
   {
    "name": "fastrand-2.4.1",
    "license": "Rust standard library dependency",
    "docs": [
-    578,
+    582,
     84,
     72
    ]
@@ -5372,7 +5415,7 @@
    "name": "find-msvc-tools-0.1.11",
    "license": "Rust standard library dependency",
    "docs": [
-    579,
+    583,
     84,
     113
    ]
@@ -5381,7 +5424,7 @@
    "name": "find-msvc-tools-0.1.9",
    "license": "Rust standard library dependency",
    "docs": [
-    580,
+    584,
     84,
     113
    ]
@@ -5390,23 +5433,23 @@
    "name": "foldhash-0.1.5",
    "license": "Rust standard library dependency",
    "docs": [
-    581,
-    215
+    585,
+    217
    ]
   },
   {
    "name": "foldhash-0.2.0",
    "license": "Rust standard library dependency",
    "docs": [
-    582,
-    215
+    586,
+    217
    ]
   },
   {
    "name": "fortanix-sgx-abi-0.6.1",
    "license": "Rust standard library dependency",
    "docs": [
-    583,
+    587,
     15
    ]
   },
@@ -5414,7 +5457,7 @@
    "name": "getopts-0.2.24",
    "license": "Rust standard library dependency",
    "docs": [
-    584,
+    588,
     84,
     120
    ]
@@ -5423,79 +5466,79 @@
    "name": "getrandom-0.3.4",
    "license": "Rust standard library dependency",
    "docs": [
-    585,
-    231,
-    232
+    589,
+    233,
+    234
    ]
   },
   {
    "name": "getrandom-0.4.2",
    "license": "Rust standard library dependency",
    "docs": [
-    586,
-    231,
-    233
+    590,
+    233,
+    235
    ]
   },
   {
    "name": "gimli-0.34.0",
    "license": "Rust standard library dependency",
    "docs": [
-    587,
+    591,
     84,
-    249
+    251
    ]
   },
   {
    "name": "hashbrown-0.12.3",
    "license": "Rust standard library dependency",
    "docs": [
-    588,
+    592,
     84,
-    246
+    248
    ]
   },
   {
    "name": "hashbrown-0.15.5",
    "license": "Rust standard library dependency",
    "docs": [
-    589,
+    593,
     84,
-    246
+    248
    ]
   },
   {
    "name": "hashbrown-0.16.1",
    "license": "Rust standard library dependency",
    "docs": [
-    590,
+    594,
     84,
-    246
+    248
    ]
   },
   {
    "name": "hashbrown-0.17.1",
    "license": "Rust standard library dependency",
    "docs": [
-    591,
+    595,
     84,
-    246
+    248
    ]
   },
   {
    "name": "heck-0.5.0",
    "license": "Rust standard library dependency",
    "docs": [
-    592,
+    596,
     84,
-    249
+    251
    ]
   },
   {
    "name": "hermit-abi-0.5.2",
    "license": "Rust standard library dependency",
    "docs": [
-    593,
+    597,
     84,
     72
    ]
@@ -5504,7 +5547,7 @@
    "name": "hermit-abi-0.5.3",
    "license": "Rust standard library dependency",
    "docs": [
-    594,
+    598,
     84,
     72
    ]
@@ -5513,16 +5556,16 @@
    "name": "humantime-2.3.0",
    "license": "Rust standard library dependency",
    "docs": [
-    595,
+    599,
     118,
-    596
+    600
    ]
   },
   {
    "name": "id-arena-2.3.0",
    "license": "Rust standard library dependency",
    "docs": [
-    597,
+    601,
     84,
     113
    ]
@@ -5531,60 +5574,60 @@
    "name": "ident_case-1.0.1",
    "license": "Rust standard library dependency",
    "docs": [
-    598,
-    241
+    602,
+    243
    ]
   },
   {
    "name": "indexmap-1.9.3",
    "license": "Rust standard library dependency",
    "docs": [
-    599,
+    603,
     84,
-    275
+    277
    ]
   },
   {
    "name": "indexmap-2.13.1",
    "license": "Rust standard library dependency",
    "docs": [
-    600,
+    604,
     84,
-    275
+    277
    ]
   },
   {
    "name": "is-terminal-0.4.17",
    "license": "Rust standard library dependency",
    "docs": [
-    601,
+    605,
     72,
-    602
+    606
    ]
   },
   {
    "name": "is_terminal_polyfill-1.70.2",
    "license": "Rust standard library dependency",
    "docs": [
-    603,
+    607,
     118,
-    408
+    410
    ]
   },
   {
    "name": "itertools-0.15.0",
    "license": "Rust standard library dependency",
    "docs": [
-    604,
+    608,
     84,
-    184
+    186
    ]
   },
   {
    "name": "itoa-1.0.18",
    "license": "Rust standard library dependency",
    "docs": [
-    605,
+    609,
     81,
     72
    ]
@@ -5593,7 +5636,7 @@
    "name": "leb128fmt-0.1.0",
    "license": "Rust standard library dependency",
    "docs": [
-    606,
+    610,
     84,
     72
    ]
@@ -5602,37 +5645,37 @@
    "name": "libc-0.2.184",
    "license": "Rust standard library dependency",
    "docs": [
-    607,
+    611,
     81,
-    288
+    290
    ]
   },
   {
    "name": "libc-0.2.189",
    "license": "Rust standard library dependency",
    "docs": [
-    608,
+    612,
     81,
-    288
+    290
    ]
   },
   {
    "name": "linked-hash-map-0.5.6",
    "license": "Rust standard library dependency",
    "docs": [
-    609,
-    350,
-    249
+    613,
+    352,
+    251
    ]
   },
   {
    "name": "linux-raw-sys-0.12.1",
    "license": "Rust standard library dependency",
    "docs": [
-    610,
-    611,
+    614,
+    615,
     84,
-    395,
+    397,
     72
    ]
   },
@@ -5640,7 +5683,7 @@
    "name": "log-0.4.29",
    "license": "Rust standard library dependency",
    "docs": [
-    612,
+    616,
     84,
     120
    ]
@@ -5649,7 +5692,7 @@
    "name": "memchr-2.8.0",
    "license": "Rust standard library dependency",
    "docs": [
-    613,
+    617,
     78,
     79
    ]
@@ -5658,16 +5701,16 @@
    "name": "moto-rt-0.17.4",
    "license": "Rust standard library dependency",
    "docs": [
-    614,
-    615,
-    616
+    618,
+    619,
+    620
    ]
   },
   {
    "name": "once_cell-1.21.4",
    "license": "Rust standard library dependency",
    "docs": [
-    617,
+    621,
     84,
     72
    ]
@@ -5676,34 +5719,34 @@
    "name": "once_cell_polyfill-1.70.2",
    "license": "Rust standard library dependency",
    "docs": [
-    618,
+    622,
     118,
-    408
+    410
    ]
   },
   {
    "name": "ppv-lite86-0.2.21",
    "license": "Rust standard library dependency",
    "docs": [
-    619,
-    341,
-    342
+    623,
+    343,
+    344
    ]
   },
   {
    "name": "pretty_env_logger-0.5.0",
    "license": "Rust standard library dependency",
    "docs": [
-    620,
+    624,
     84,
-    621
+    625
    ]
   },
   {
    "name": "prettyplease-0.2.37",
    "license": "Rust standard library dependency",
    "docs": [
-    622,
+    626,
     81,
     72
    ]
@@ -5712,7 +5755,7 @@
    "name": "proc-macro2-1.0.106",
    "license": "Rust standard library dependency",
    "docs": [
-    623,
+    627,
     81,
     72
    ]
@@ -5721,23 +5764,23 @@
    "name": "quick-xml-0.33.0",
    "license": "Rust standard library dependency",
    "docs": [
-    624,
-    355
+    628,
+    357
    ]
   },
   {
    "name": "quick-xml-0.37.5",
    "license": "Rust standard library dependency",
    "docs": [
-    625,
-    355
+    629,
+    357
    ]
   },
   {
    "name": "quickcheck-1.1.0",
    "license": "Rust standard library dependency",
    "docs": [
-    626,
+    630,
     78,
     79
    ]
@@ -5746,7 +5789,7 @@
    "name": "quote-1.0.45",
    "license": "Rust standard library dependency",
    "docs": [
-    627,
+    631,
     81,
     72
    ]
@@ -5755,119 +5798,119 @@
    "name": "r-efi-5.3.0",
    "license": "Rust standard library dependency",
    "docs": [
-    628,
-    629
+    632,
+    633
    ]
   },
   {
    "name": "r-efi-6.0.0",
    "license": "Rust standard library dependency",
    "docs": [
-    630,
-    631
+    634,
+    635
    ]
   },
   {
    "name": "r-efi-alloc-2.1.0",
    "license": "Rust standard library dependency",
    "docs": [
-    632,
-    633
+    636,
+    637
    ]
   },
   {
    "name": "rand-0.10.1",
    "license": "Rust standard library dependency",
    "docs": [
-    634,
+    638,
+    364,
     362,
-    360,
-    361
+    363
    ]
   },
   {
    "name": "rand-0.9.4",
    "license": "Rust standard library dependency",
    "docs": [
-    635,
+    639,
+    364,
     362,
-    360,
-    361
+    363
    ]
   },
   {
    "name": "rand-0.9.5",
    "license": "Rust standard library dependency",
    "docs": [
-    636,
+    640,
+    364,
     362,
-    360,
-    361
+    363
    ]
   },
   {
    "name": "rand_chacha-0.9.0",
    "license": "Rust standard library dependency",
    "docs": [
-    637,
+    641,
+    364,
     362,
-    360,
-    361
+    363
    ]
   },
   {
    "name": "rand_core-0.10.0",
    "license": "Rust standard library dependency",
    "docs": [
-    638,
-    364,
-    365,
-    366
+    642,
+    366,
+    367,
+    368
    ]
   },
   {
    "name": "rand_core-0.9.5",
    "license": "Rust standard library dependency",
    "docs": [
-    639,
-    362,
-    365,
-    361
+    643,
+    364,
+    367,
+    363
    ]
   },
   {
    "name": "rand_xorshift-0.4.0",
    "license": "Rust standard library dependency",
    "docs": [
-    640,
+    644,
+    364,
     362,
-    360,
-    361
+    363
    ]
   },
   {
    "name": "rayon-1.11.0",
    "license": "Rust standard library dependency",
    "docs": [
-    641,
+    645,
     84,
-    375
+    377
    ]
   },
   {
    "name": "rayon-core-1.13.0",
    "license": "Rust standard library dependency",
    "docs": [
-    642,
+    646,
     84,
-    375
+    377
    ]
   },
   {
    "name": "regex-1.12.3",
    "license": "Rust standard library dependency",
    "docs": [
-    643,
+    647,
     84,
     120
    ]
@@ -5876,7 +5919,7 @@
    "name": "regex-automata-0.4.14",
    "license": "Rust standard library dependency",
    "docs": [
-    644,
+    648,
     84,
     120
    ]
@@ -5885,7 +5928,7 @@
    "name": "regex-syntax-0.8.10",
    "license": "Rust standard library dependency",
    "docs": [
-    645,
+    649,
     84,
     120
    ]
@@ -5894,7 +5937,7 @@
    "name": "rustc-demangle-0.1.28",
    "license": "Rust standard library dependency",
    "docs": [
-    646,
+    650,
     84,
     113
    ]
@@ -5903,7 +5946,7 @@
    "name": "rustc-literal-escaper-0.0.8",
    "license": "Rust standard library dependency",
    "docs": [
-    647,
+    651,
     81,
     72
    ]
@@ -5912,10 +5955,10 @@
    "name": "rustix-1.1.4",
    "license": "Rust standard library dependency",
    "docs": [
-    648,
-    394,
+    652,
+    396,
     84,
-    395,
+    397,
     72
    ]
   },
@@ -5923,7 +5966,7 @@
    "name": "ryu-1.0.23",
    "license": "Rust standard library dependency",
    "docs": [
-    649,
+    653,
     81,
     12
    ]
@@ -5932,49 +5975,13 @@
    "name": "same-file-1.0.6",
    "license": "Rust standard library dependency",
    "docs": [
-    650,
-    401,
+    654,
+    403,
     79
    ]
   },
   {
    "name": "semver-1.0.28",
-   "license": "Rust standard library dependency",
-   "docs": [
-    651,
-    81,
-    72
-   ]
-  },
-  {
-   "name": "serde-1.0.228",
-   "license": "Rust standard library dependency",
-   "docs": [
-    652,
-    81,
-    72
-   ]
-  },
-  {
-   "name": "serde_core-1.0.228",
-   "license": "Rust standard library dependency",
-   "docs": [
-    653,
-    81,
-    72
-   ]
-  },
-  {
-   "name": "serde_derive-1.0.228",
-   "license": "Rust standard library dependency",
-   "docs": [
-    654,
-    81,
-    72
-   ]
-  },
-  {
-   "name": "serde_json-1.0.149",
    "license": "Rust standard library dependency",
    "docs": [
     655,
@@ -5983,28 +5990,64 @@
    ]
   },
   {
-   "name": "serde_with-3.18.0",
+   "name": "serde-1.0.228",
    "license": "Rust standard library dependency",
    "docs": [
     656,
+    81,
+    72
+   ]
+  },
+  {
+   "name": "serde_core-1.0.228",
+   "license": "Rust standard library dependency",
+   "docs": [
+    657,
+    81,
+    72
+   ]
+  },
+  {
+   "name": "serde_derive-1.0.228",
+   "license": "Rust standard library dependency",
+   "docs": [
+    658,
+    81,
+    72
+   ]
+  },
+  {
+   "name": "serde_json-1.0.149",
+   "license": "Rust standard library dependency",
+   "docs": [
+    659,
+    81,
+    72
+   ]
+  },
+  {
+   "name": "serde_with-3.18.0",
+   "license": "Rust standard library dependency",
+   "docs": [
+    660,
     84,
-    184
+    186
    ]
   },
   {
    "name": "serde_with_macros-3.18.0",
    "license": "Rust standard library dependency",
    "docs": [
-    657,
+    661,
     84,
-    184
+    186
    ]
   },
   {
    "name": "serde_yaml-0.8.26",
    "license": "Rust standard library dependency",
    "docs": [
-    658,
+    662,
     84,
     72
    ]
@@ -6013,25 +6056,25 @@
    "name": "shlex-1.3.0",
    "license": "Rust standard library dependency",
    "docs": [
-    659,
-    419,
-    420
+    663,
+    421,
+    422
    ]
   },
   {
    "name": "shlex-2.0.1",
    "license": "Rust standard library dependency",
    "docs": [
-    660,
-    419,
-    420
+    664,
+    421,
+    422
    ]
   },
   {
    "name": "similar-3.2.0",
    "license": "Rust standard library dependency",
    "docs": [
-    661,
+    665,
     84
    ]
   },
@@ -6039,15 +6082,15 @@
    "name": "strsim-0.11.1",
    "license": "Rust standard library dependency",
    "docs": [
-    662,
-    444
+    666,
+    446
    ]
   },
   {
    "name": "syn-2.0.117",
    "license": "Rust standard library dependency",
    "docs": [
-    663,
+    667,
     81,
     72
    ]
@@ -6056,24 +6099,24 @@
    "name": "syscalls-0.6.18",
    "license": "Rust standard library dependency",
    "docs": [
-    664,
-    665
+    668,
+    669
    ]
   },
   {
    "name": "tempfile-3.27.0",
    "license": "Rust standard library dependency",
    "docs": [
-    666,
+    670,
     84,
-    463
+    465
    ]
   },
   {
    "name": "termcolor-1.4.1",
    "license": "Rust standard library dependency",
    "docs": [
-    667,
+    671,
     78,
     79
    ]
@@ -6082,27 +6125,27 @@
    "name": "unicode-ident-1.0.24",
    "license": "Rust standard library dependency",
    "docs": [
-    668,
+    672,
     81,
     72,
-    489
+    492
    ]
   },
   {
    "name": "unicode-xid-0.2.6",
    "license": "Rust standard library dependency",
    "docs": [
-    669,
-    488,
+    673,
+    491,
     84,
-    249
+    251
    ]
   },
   {
    "name": "unwinding-0.2.10",
    "license": "Rust standard library dependency",
    "docs": [
-    670,
+    674,
     81,
     72
    ]
@@ -6111,16 +6154,16 @@
    "name": "utf8parse-0.2.2",
    "license": "Rust standard library dependency",
    "docs": [
-    671,
+    675,
     81,
-    672
+    676
    ]
   },
   {
    "name": "vex-sdk-0.27.1",
    "license": "Rust standard library dependency",
    "docs": [
-    673,
+    677,
     17
    ]
   },
@@ -6128,7 +6171,7 @@
    "name": "walkdir-2.5.0",
    "license": "Rust standard library dependency",
    "docs": [
-    674,
+    678,
     78,
     79
    ]
@@ -6137,29 +6180,29 @@
    "name": "wasip1-1.0.0",
    "license": "Rust standard library dependency",
    "docs": [
-    675,
+    679,
     69,
     17,
-    676
+    680
    ]
   },
   {
    "name": "wasip2-1.0.2+wasi-0.2.9",
    "license": "Rust standard library dependency",
    "docs": [
-    677,
+    681,
     69,
     17,
-    676
+    680
    ]
   },
   {
    "name": "wasip2-2.0.1+wasi-0.2.12",
    "license": "Rust standard library dependency",
    "docs": [
-    678,
+    682,
     84,
-    395,
+    397,
     72
    ]
   },
@@ -6167,19 +6210,19 @@
    "name": "wasip3-0.4.0+wasi-0.3.0-rc-2026-01-06",
    "license": "Rust standard library dependency",
    "docs": [
-    679,
+    683,
     69,
     17,
-    676
+    680
    ]
   },
   {
    "name": "wasip3-0.9.0+wasi-0.3.0",
    "license": "Rust standard library dependency",
    "docs": [
-    680,
+    684,
     84,
-    395,
+    397,
     72
    ]
   },
@@ -6187,58 +6230,58 @@
    "name": "wasm-encoder-0.244.0",
    "license": "Rust standard library dependency",
    "docs": [
-    681,
+    685,
     69,
     17,
-    676
+    680
    ]
   },
   {
    "name": "wasm-metadata-0.244.0",
    "license": "Rust standard library dependency",
    "docs": [
-    682,
+    686,
     69,
     17,
-    676
+    680
    ]
   },
   {
    "name": "wasmparser-0.235.0",
    "license": "Rust standard library dependency",
    "docs": [
-    683,
+    687,
     69,
     17,
-    676
+    680
    ]
   },
   {
    "name": "wasmparser-0.244.0",
    "license": "Rust standard library dependency",
    "docs": [
-    684,
+    688,
     69,
     17,
-    676
+    680
    ]
   },
   {
    "name": "wasmprinter-0.235.0",
    "license": "Rust standard library dependency",
    "docs": [
-    685,
+    689,
     69,
     17,
-    676
+    680
    ]
   },
   {
    "name": "winapi-util-0.1.11",
    "license": "Rust standard library dependency",
    "docs": [
-    686,
-    401,
+    690,
+    403,
     79
    ]
   },
@@ -6246,27 +6289,27 @@
    "name": "windows-link-0.2.1",
    "license": "Rust standard library dependency",
    "docs": [
-    687,
-    521,
-    522
+    691,
+    524,
+    525
    ]
   },
   {
    "name": "windows-sys-0.61.2",
    "license": "Rust standard library dependency",
    "docs": [
-    688,
-    521,
-    522
+    692,
+    524,
+    525
    ]
   },
   {
    "name": "wit-bindgen-0.51.0",
    "license": "Rust standard library dependency",
    "docs": [
-    689,
+    693,
     84,
-    395,
+    397,
     72
    ]
   },
@@ -6274,9 +6317,9 @@
    "name": "wit-bindgen-0.62.0",
    "license": "Rust standard library dependency",
    "docs": [
-    690,
+    694,
     84,
-    395,
+    397,
     72
    ]
   },
@@ -6284,9 +6327,9 @@
    "name": "wit-bindgen-core-0.51.0",
    "license": "Rust standard library dependency",
    "docs": [
-    691,
+    695,
     84,
-    395,
+    397,
     72
    ]
   },
@@ -6294,9 +6337,9 @@
    "name": "wit-bindgen-rust-0.51.0",
    "license": "Rust standard library dependency",
    "docs": [
-    692,
+    696,
     84,
-    395,
+    397,
     72
    ]
   },
@@ -6304,9 +6347,9 @@
    "name": "wit-bindgen-rust-macro-0.51.0",
    "license": "Rust standard library dependency",
    "docs": [
-    693,
+    697,
     84,
-    395,
+    397,
     72
    ]
   },
@@ -6314,56 +6357,56 @@
    "name": "wit-component-0.244.0",
    "license": "Rust standard library dependency",
    "docs": [
-    694,
+    698,
     69,
     17,
-    676
+    680
    ]
   },
   {
    "name": "wit-parser-0.244.0",
    "license": "Rust standard library dependency",
    "docs": [
-    695,
+    699,
     69,
     17,
-    676
+    680
    ]
   },
   {
    "name": "yaml-rust-0.4.5",
    "license": "Rust standard library dependency",
    "docs": [
-    696,
+    700,
     84,
-    697
+    701
    ]
   },
   {
    "name": "zerocopy-0.8.48",
    "license": "Rust standard library dependency",
    "docs": [
-    698,
-    530,
-    531,
-    532
+    702,
+    533,
+    534,
+    535
    ]
   },
   {
    "name": "zerocopy-derive-0.8.48",
    "license": "Rust standard library dependency",
    "docs": [
-    699,
-    530,
-    531,
-    532
+    703,
+    533,
+    534,
+    535
    ]
   },
   {
    "name": "zmij-1.0.21",
    "license": "Rust standard library dependency",
    "docs": [
-    700,
+    704,
     72
    ]
   }
@@ -6518,6 +6561,9 @@
   "Authors: Stjepan Glavina <stjepang@gmail.com>, Taiki Endo <te316e89@gmail.com>, John Nunley <dev@notgull.net>",
   "Copyright (c) 2020-2026 The RustCrypto Project Developers\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
   "Copyright (c) 2021 Matias Rodriguez.\n\nThis software is provided 'as-is', without any express or implied\nwarranty. In no event will the authors be held liable for any damages\narising from the use of this software.\n\nPermission is granted to anyone to use this software for any purpose,\nincluding commercial applications, and to alter it and redistribute it\nfreely, subject to the following restrictions:\n\n1. The origin of this software must not be misrepresented; you must not\n   claim that you wrote the original software. If you use this software\n   in a product, an acknowledgment in the product documentation would be\n   appreciated but is not required.\n2. Altered source versions must be plainly marked as such, and must not be\n   misrepresented as being the original software.\n3. This notice may not be removed or altered from any source distribution.",
+  "Authors: Cesar Eduardo Barros <cesarb@cesarb.eti.br>",
+  "Creative Commons Legal Code\n\nCC0 1.0 Universal\n\n    CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE\n    LEGAL SERVICES. DISTRIBUTION OF THIS DOCUMENT DOES NOT CREATE AN\n    ATTORNEY-CLIENT RELATIONSHIP. CREATIVE COMMONS PROVIDES THIS\n    INFORMATION ON AN \"AS-IS\" BASIS. CREATIVE COMMONS MAKES NO WARRANTIES\n    REGARDING THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS\n    PROVIDED HEREUNDER, AND DISCLAIMS LIABILITY FOR DAMAGES RESULTING FROM\n    THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED\n    HEREUNDER.\n\nStatement of Purpose\n\nThe laws of most jurisdictions throughout the world automatically confer\nexclusive Copyright and Related Rights (defined below) upon the creator\nand subsequent owner(s) (each and all, an \"owner\") of an original work of\nauthorship and/or a database (each, a \"Work\").\n\nCertain owners wish to permanently relinquish those rights to a Work for\nthe purpose of contributing to a commons of creative, cultural and\nscientific works (\"Commons\") that the public can reliably and without fear\nof later claims of infringement build upon, modify, incorporate in other\nworks, reuse and redistribute as freely as possible in any form whatsoever\nand for any purposes, including without limitation commercial purposes.\nThese owners may contribute to the Commons to promote the ideal of a free\nculture and the further production of creative, cultural and scientific\nworks, or to gain reputation or greater distribution for their Work in\npart through the use and efforts of others.\n\nFor these and/or other purposes and motivations, and without any\nexpectation of additional consideration or compensation, the person\nassociating CC0 with a Work (the \"Affirmer\"), to the extent that he or she\nis an owner of Copyright and Related Rights in the Work, voluntarily\nelects to apply CC0 to the Work and publicly distribute the Work under its\nterms, with knowledge of his or her Copyright and Related Rights in the\nWork and the meaning and intended legal effect of CC0 on those rights.\n\n1. Copyright and Related Rights. A Work made available under CC0 may be\nprotected by copyright and related or neighboring rights (\"Copyright and\nRelated Rights\"). Copyright and Related Rights include, but are not\nlimited to, the following:\n\n  i. the right to reproduce, adapt, distribute, perform, display,\n     communicate, and translate a Work;\n ii. moral rights retained by the original author(s) and/or performer(s);\niii. publicity and privacy rights pertaining to a person's image or\n     likeness depicted in a Work;\n iv. rights protecting against unfair competition in regards to a Work,\n     subject to the limitations in paragraph 4(a), below;\n  v. rights protecting the extraction, dissemination, use and reuse of data\n     in a Work;\n vi. database rights (such as those arising under Directive 96/9/EC of the\n     European Parliament and of the Council of 11 March 1996 on the legal\n     protection of databases, and under any national implementation\n     thereof, including any amended or successor version of such\n     directive); and\nvii. other similar, equivalent or corresponding rights throughout the\n     world based on applicable law or treaty, and any national\n     implementations thereof.\n\n2. Waiver. To the greatest extent permitted by, but not in contravention\nof, applicable law, Affirmer hereby overtly, fully, permanently,\nirrevocably and unconditionally waives, abandons, and surrenders all of\nAffirmer's Copyright and Related Rights and associated claims and causes\nof action, whether now known or unknown (including existing as well as\nfuture claims and causes of action), in the Work (i) in all territories\nworldwide, (ii) for the maximum duration provided by applicable law or\ntreaty (including future time extensions), (iii) in any current or future\nmedium and for any number of copies, and (iv) for any purpose whatsoever,\nincluding without limitation commercial, advertising or promotional\npurposes (the \"Waiver\"). Affirmer makes the Waiver for the benefit of each\nmember of the public at large and to the detriment of Affirmer's heirs and\nsuccessors, fully intending that such Waiver shall not be subject to\nrevocation, rescission, cancellation, termination, or any other legal or\nequitable action to disrupt the quiet enjoyment of the Work by the public\nas contemplated by Affirmer's express Statement of Purpose.\n\n3. Public License Fallback. Should any part of the Waiver for any reason\nbe judged legally invalid or ineffective under applicable law, then the\nWaiver shall be preserved to the maximum extent permitted taking into\naccount Affirmer's express Statement of Purpose. In addition, to the\nextent the Waiver is so judged Affirmer hereby grants to each affected\nperson a royalty-free, non transferable, non sublicensable, non exclusive,\nirrevocable and unconditional license to exercise Affirmer's Copyright and\nRelated Rights in the Work (i) in all territories worldwide, (ii) for the\nmaximum duration provided by applicable law or treaty (including future\ntime extensions), (iii) in any current or future medium and for any number\nof copies, and (iv) for any purpose whatsoever, including without\nlimitation commercial, advertising or promotional purposes (the\n\"License\"). The License shall be deemed effective as of the date CC0 was\napplied by Affirmer to the Work. Should any part of the License for any\nreason be judged legally invalid or ineffective under applicable law, such\npartial invalidity or ineffectiveness shall not invalidate the remainder\nof the License, and in such case Affirmer hereby affirms that he or she\nwill not (i) exercise any of his or her remaining Copyright and Related\nRights in the Work or (ii) assert any associated claims and causes of\naction with respect to the Work, in either case contrary to Affirmer's\nexpress Statement of Purpose.\n\n4. Limitations and Disclaimers.\n\n a. No trademark or patent rights held by Affirmer are waived, abandoned,\n    surrendered, licensed or otherwise affected by this document.\n b. Affirmer offers the Work as-is and makes no representations or\n    warranties of any kind concerning the Work, express, implied,\n    statutory or otherwise, including without limitation warranties of\n    title, merchantability, fitness for a particular purpose, non\n    infringement, or the absence of latent or other defects, accuracy, or\n    the present or absence of errors, whether or not discoverable, all to\n    the greatest extent permissible under applicable law.\n c. Affirmer disclaims responsibility for clearing rights of other persons\n    that may apply to the Work or any use thereof, including without\n    limitation any person's Copyright and Related Rights in the Work.\n    Further, Affirmer disclaims responsibility for obtaining any necessary\n    consents, permissions or other rights required for any use of the\n    Work.\n d. Affirmer understands and acknowledges that Creative Commons is not a\n    party to this document and has no duty or obligation with respect to\n    this CC0 or use of the Work.",
+  "Permission is hereby granted, free of charge, to any person obtaining a\ncopy of this software and associated documentation files (the\n\"Software\"), to deal in the Software without restriction, including\nwithout limitation the rights to use, copy, modify, merge, publish,\ndistribute, sublicense, and/or sell copies of the Software, and to\npermit persons to whom the Software is furnished to do so.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS\nOR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\nMERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.\nIN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,\nTORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE\nSOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
   "Authors: rutrum <dave@rutrum.net>",
   "MIT License\n\nCopyright (c) 2025 rutrum\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
   "Authors: Thom Chiovoloni <chiovolonit@gmail.com>",
@@ -6552,7 +6598,6 @@
   "Apache License\n                           Version 2.0, January 2004\n                        http://www.apache.org/licenses/\n\n   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n   1. Definitions.\n\n      \"License\" shall mean the terms and conditions for use, reproduction,\n      and distribution as defined by Sections 1 through 9 of this document.\n\n      \"Licensor\" shall mean the copyright owner or entity authorized by\n      the copyright owner that is granting the License.\n\n      \"Legal Entity\" shall mean the union of the acting entity and all\n      other entities that control, are controlled by, or are under common\n      control with that entity. For the purposes of this definition,\n      \"control\" means (i) the power, direct or indirect, to cause the\n      direction or management of such entity, whether by contract or\n      otherwise, or (ii) ownership of fifty percent (50%) or more of the\n      outstanding shares, or (iii) beneficial ownership of such entity.\n\n      \"You\" (or \"Your\") shall mean an individual or Legal Entity\n      exercising permissions granted by this License.\n\n      \"Source\" form shall mean the preferred form for making modifications,\n      including but not limited to software source code, documentation\n      source, and configuration files.\n\n      \"Object\" form shall mean any form resulting from mechanical\n      transformation or translation of a Source form, including but\n      not limited to compiled object code, generated documentation,\n      and conversions to other media types.\n\n      \"Work\" shall mean the work of authorship, whether in Source or\n      Object form, made available under the License, as indicated by a\n      copyright notice that is included in or attached to the work\n      (an example is provided in the Appendix below).\n\n      \"Derivative Works\" shall mean any work, whether in Source or Object\n      form, that is based on (or derived from) the Work and for which the\n      editorial revisions, annotations, elaborations, or other modifications\n      represent, as a whole, an original work of authorship. For the purposes\n      of this License, Derivative Works shall not include works that remain\n      separable from, or merely link (or bind by name) to the interfaces of,\n      the Work and Derivative Works thereof.\n\n      \"Contribution\" shall mean any work of authorship, including\n      the original version of the Work and any modifications or additions\n      to that Work or Derivative Works thereof, that is intentionally\n      submitted to Licensor for inclusion in the Work by the copyright owner\n      or by an individual or Legal Entity authorized to submit on behalf of\n      the copyright owner. For the purposes of this definition, \"submitted\"\n      means any form of electronic, verbal, or written communication sent\n      to the Licensor or its representatives, including but not limited to\n      communication on electronic mailing lists, source code control systems,\n      and issue tracking systems that are managed by, or on behalf of, the\n      Licensor for the purpose of discussing and improving the Work, but\n      excluding communication that is conspicuously marked or otherwise\n      designated in writing by the copyright owner as \"Not a Contribution.\"\n\n      \"Contributor\" shall mean Licensor and any individual or Legal Entity\n      on behalf of whom a Contribution has been received by Licensor and\n      subsequently incorporated within the Work.\n\n   2. Grant of Copyright License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      copyright license to reproduce, prepare Derivative Works of,\n      publicly display, publicly perform, sublicense, and distribute the\n      Work and such Derivative Works in Source or Object form.\n\n   3. Grant of Patent License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      (except as stated in this section) patent license to make, have made,\n      use, offer to sell, sell, import, and otherwise transfer the Work,\n      where such license applies only to those patent claims licensable\n      by such Contributor that are necessarily infringed by their\n      Contribution(s) alone or by combination of their Contribution(s)\n      with the Work to which such Contribution(s) was submitted. If You\n      institute patent litigation against any entity (including a\n      cross-claim or counterclaim in a lawsuit) alleging that the Work\n      or a Contribution incorporated within the Work constitutes direct\n      or contributory patent infringement, then any patent licenses\n      granted to You under this License for that Work shall terminate\n      as of the date such litigation is filed.\n\n   4. Redistribution. You may reproduce and distribute copies of the\n      Work or Derivative Works thereof in any medium, with or without\n      modifications, and in Source or Object form, provided that You\n      meet the following conditions:\n\n      (a) You must give any other recipients of the Work or\n          Derivative Works a copy of this License; and\n\n      (b) You must cause any modified files to carry prominent notices\n          stating that You changed the files; and\n\n      (c) You must retain, in the Source form of any Derivative Works\n          that You distribute, all copyright, patent, trademark, and\n          attribution notices from the Source form of the Work,\n          excluding those notices that do not pertain to any part of\n          the Derivative Works; and\n\n      (d) If the Work includes a \"NOTICE\" text file as part of its\n          distribution, then any Derivative Works that You distribute must\n          include a readable copy of the attribution notices contained\n          within such NOTICE file, excluding those notices that do not\n          pertain to any part of the Derivative Works, in at least one\n          of the following places: within a NOTICE text file distributed\n          as part of the Derivative Works; within the Source form or\n          documentation, if provided along with the Derivative Works; or,\n          within a display generated by the Derivative Works, if and\n          wherever such third-party notices normally appear. The contents\n          of the NOTICE file are for informational purposes only and\n          do not modify the License. You may add Your own attribution\n          notices within Derivative Works that You distribute, alongside\n          or as an addendum to the NOTICE text from the Work, provided\n          that such additional attribution notices cannot be construed\n          as modifying the License.\n\n      You may add Your own copyright statement to Your modifications and\n      may provide additional or different license terms and conditions\n      for use, reproduction, or distribution of Your modifications, or\n      for any such Derivative Works as a whole, provided Your use,\n      reproduction, and distribution of the Work otherwise complies with\n      the conditions stated in this License.\n\n   5. Submission of Contributions. Unless You explicitly state otherwise,\n      any Contribution intentionally submitted for inclusion in the Work\n      by You to the Licensor shall be under the terms and conditions of\n      this License, without any additional terms or conditions.\n      Notwithstanding the above, nothing herein shall supersede or modify\n      the terms of any separate license agreement you may have executed\n      with Licensor regarding such Contributions.\n\n   6. Trademarks. This License does not grant permission to use the trade\n      names, trademarks, service marks, or product names of the Licensor,\n      except as required for reasonable and customary use in describing the\n      origin of the Work and reproducing the content of the NOTICE file.\n\n   7. Disclaimer of Warranty. Unless required by applicable law or\n      agreed to in writing, Licensor provides the Work (and each\n      Contributor provides its Contributions) on an \"AS IS\" BASIS,\n      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or\n      implied, including, without limitation, any warranties or conditions\n      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n      PARTICULAR PURPOSE. You are solely responsible for determining the\n      appropriateness of using or redistributing the Work and assume any\n      risks associated with Your exercise of permissions under this License.\n\n   8. Limitation of Liability. In no event and under no legal theory,\n      whether in tort (including negligence), contract, or otherwise,\n      unless required by applicable law (such as deliberate and grossly\n      negligent acts) or agreed to in writing, shall any Contributor be\n      liable to You for damages, including any direct, indirect, special,\n      incidental, or consequential damages of any character arising as a\n      result of this License or out of the use or inability to use the\n      Work (including but not limited to damages for loss of goodwill,\n      work stoppage, computer failure or malfunction, or any and all\n      other commercial damages or losses), even if such Contributor\n      has been advised of the possibility of such damages.\n\n   9. Accepting Warranty or Additional Liability. While redistributing\n      the Work or Derivative Works thereof, You may choose to offer,\n      and charge a fee for, acceptance of support, warranty, indemnity,\n      or other liability obligations and/or rights consistent with this\n      License. However, in accepting such obligations, You may act only\n      on Your own behalf and on Your sole responsibility, not on behalf\n      of any other Contributor, and only if You agree to indemnify,\n      defend, and hold each Contributor harmless for any liability\n      incurred by, or claims asserted against, such Contributor by reason\n      of your accepting any such warranty or additional liability.\n\n   END OF TERMS AND CONDITIONS\n\n   APPENDIX: How to apply the Apache License to your work.\n\n      To apply the Apache License to your work, attach the following\n      boilerplate notice, with the fields enclosed by brackets \"[]\"\n      replaced with your own identifying information. (Don't include\n      the brackets!)  The text should be enclosed in the appropriate\n      comment syntax for the file format. We also recommend that a\n      file or class name and description of purpose be included on the\n      same \"printed page\" as the copyright notice for easier\n      identification within third-party archives.\n\n   Copyright 2023 Nicolas Nattis\n\n   Licensed under the Apache License, Version 2.0 (the \"License\");\n   you may not use this file except in compliance with the License.\n   You may obtain a copy of the License at\n\n       http://www.apache.org/licenses/LICENSE-2.0\n\n   Unless required by applicable law or agreed to in writing, software\n   distributed under the License is distributed on an \"AS IS\" BASIS,\n   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n   See the License for the specific language governing permissions and\n   limitations under the License.",
   "MIT License\n\nCopyright (c) 2023 Nicolas Nattis\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
   "Authors: Kornel <kornel@geekhood.net>",
-  "Creative Commons Legal Code\n\nCC0 1.0 Universal\n\n    CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE\n    LEGAL SERVICES. DISTRIBUTION OF THIS DOCUMENT DOES NOT CREATE AN\n    ATTORNEY-CLIENT RELATIONSHIP. CREATIVE COMMONS PROVIDES THIS\n    INFORMATION ON AN \"AS-IS\" BASIS. CREATIVE COMMONS MAKES NO WARRANTIES\n    REGARDING THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS\n    PROVIDED HEREUNDER, AND DISCLAIMS LIABILITY FOR DAMAGES RESULTING FROM\n    THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED\n    HEREUNDER.\n\nStatement of Purpose\n\nThe laws of most jurisdictions throughout the world automatically confer\nexclusive Copyright and Related Rights (defined below) upon the creator\nand subsequent owner(s) (each and all, an \"owner\") of an original work of\nauthorship and/or a database (each, a \"Work\").\n\nCertain owners wish to permanently relinquish those rights to a Work for\nthe purpose of contributing to a commons of creative, cultural and\nscientific works (\"Commons\") that the public can reliably and without fear\nof later claims of infringement build upon, modify, incorporate in other\nworks, reuse and redistribute as freely as possible in any form whatsoever\nand for any purposes, including without limitation commercial purposes.\nThese owners may contribute to the Commons to promote the ideal of a free\nculture and the further production of creative, cultural and scientific\nworks, or to gain reputation or greater distribution for their Work in\npart through the use and efforts of others.\n\nFor these and/or other purposes and motivations, and without any\nexpectation of additional consideration or compensation, the person\nassociating CC0 with a Work (the \"Affirmer\"), to the extent that he or she\nis an owner of Copyright and Related Rights in the Work, voluntarily\nelects to apply CC0 to the Work and publicly distribute the Work under its\nterms, with knowledge of his or her Copyright and Related Rights in the\nWork and the meaning and intended legal effect of CC0 on those rights.\n\n1. Copyright and Related Rights. A Work made available under CC0 may be\nprotected by copyright and related or neighboring rights (\"Copyright and\nRelated Rights\"). Copyright and Related Rights include, but are not\nlimited to, the following:\n\n  i. the right to reproduce, adapt, distribute, perform, display,\n     communicate, and translate a Work;\n ii. moral rights retained by the original author(s) and/or performer(s);\niii. publicity and privacy rights pertaining to a person's image or\n     likeness depicted in a Work;\n iv. rights protecting against unfair competition in regards to a Work,\n     subject to the limitations in paragraph 4(a), below;\n  v. rights protecting the extraction, dissemination, use and reuse of data\n     in a Work;\n vi. database rights (such as those arising under Directive 96/9/EC of the\n     European Parliament and of the Council of 11 March 1996 on the legal\n     protection of databases, and under any national implementation\n     thereof, including any amended or successor version of such\n     directive); and\nvii. other similar, equivalent or corresponding rights throughout the\n     world based on applicable law or treaty, and any national\n     implementations thereof.\n\n2. Waiver. To the greatest extent permitted by, but not in contravention\nof, applicable law, Affirmer hereby overtly, fully, permanently,\nirrevocably and unconditionally waives, abandons, and surrenders all of\nAffirmer's Copyright and Related Rights and associated claims and causes\nof action, whether now known or unknown (including existing as well as\nfuture claims and causes of action), in the Work (i) in all territories\nworldwide, (ii) for the maximum duration provided by applicable law or\ntreaty (including future time extensions), (iii) in any current or future\nmedium and for any number of copies, and (iv) for any purpose whatsoever,\nincluding without limitation commercial, advertising or promotional\npurposes (the \"Waiver\"). Affirmer makes the Waiver for the benefit of each\nmember of the public at large and to the detriment of Affirmer's heirs and\nsuccessors, fully intending that such Waiver shall not be subject to\nrevocation, rescission, cancellation, termination, or any other legal or\nequitable action to disrupt the quiet enjoyment of the Work by the public\nas contemplated by Affirmer's express Statement of Purpose.\n\n3. Public License Fallback. Should any part of the Waiver for any reason\nbe judged legally invalid or ineffective under applicable law, then the\nWaiver shall be preserved to the maximum extent permitted taking into\naccount Affirmer's express Statement of Purpose. In addition, to the\nextent the Waiver is so judged Affirmer hereby grants to each affected\nperson a royalty-free, non transferable, non sublicensable, non exclusive,\nirrevocable and unconditional license to exercise Affirmer's Copyright and\nRelated Rights in the Work (i) in all territories worldwide, (ii) for the\nmaximum duration provided by applicable law or treaty (including future\ntime extensions), (iii) in any current or future medium and for any number\nof copies, and (iv) for any purpose whatsoever, including without\nlimitation commercial, advertising or promotional purposes (the\n\"License\"). The License shall be deemed effective as of the date CC0 was\napplied by Affirmer to the Work. Should any part of the License for any\nreason be judged legally invalid or ineffective under applicable law, such\npartial invalidity or ineffectiveness shall not invalidate the remainder\nof the License, and in such case Affirmer hereby affirms that he or she\nwill not (i) exercise any of his or her remaining Copyright and Related\nRights in the Work or (ii) assert any associated claims and causes of\naction with respect to the Work, in either case contrary to Affirmer's\nexpress Statement of Purpose.\n\n4. Limitations and Disclaimers.\n\n a. No trademark or patent rights held by Affirmer are waived, abandoned,\n    surrendered, licensed or otherwise affected by this document.\n b. Affirmer offers the Work as-is and makes no representations or\n    warranties of any kind concerning the Work, express, implied,\n    statutory or otherwise, including without limitation warranties of\n    title, merchantability, fitness for a particular purpose, non\n    infringement, or the absence of latent or other defects, accuracy, or\n    the present or absence of errors, whether or not discoverable, all to\n    the greatest extent permissible under applicable law.\n c. Affirmer disclaims responsibility for clearing rights of other persons\n    that may apply to the Work or any use thereof, including without\n    limitation any person's Copyright and Related Rights in the Work.\n    Further, Affirmer disclaims responsibility for obtaining any necessary\n    consents, permissions or other rights required for any use of the\n    Work.\n d. Affirmer understands and acknowledges that Creative Commons is not a\n    party to this document and has no duty or obligation with respect to\n    this CC0 or use of the Work.",
   "Copyright (c) 2015\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
   "Authors: наб <nabijaczleweli@nabijaczleweli.xyz>, Cat Plus Plus <piotrlegnica@piotrl.pl>, Liigo <liigo@qq.com>, azyobuzin <azyobuzin@users.sourceforge.jp>, Peter Atashian <retep998@gmail.com>, pravic <ehysta@gmail.com>, Gabriel Majeri <gabriel.majeri6@gmail.com>, SonnyX, Johan Andersson <repi@repi.se>, Jordan Poles <jpdev.noreply@gmail.com>, MSxDOS <melcodos@gmail.com>, Jim McGrath <jimmc2@gmail.com>, roblabla <unfiltered@roblab.la>, Jasper Bekkers <jasper@traverseresearch.nl>, Richard Markiewicz <rmarkiewicz@devolutions.net>, Emerson de Freitas Barcelos <emersonfxbx@gmail.com>, Li Keqing <me@kaze.ai>, Alexis Bourget <alexis.bourget@gmail.com>, Michael Farrell <micolous+git@gmail.com>, Jacob Okamoto <oko@oko.io>, Marijn Suijten <marijn@traverseresearch.nl>, Lucas Nogueira <lucas@tauri.app>, CharlesChen0823 <yongchen0823@gmail.com>, Daniel Schaefer <dhs@frame.work>, Rene Leonhardt, ssrlive, Kan-Ru Chen <kanru@kanru.info>, Tony <legendmastertony@gmail.com>, Berrysoft <Strawberry_Str@hotmail.com>, Marcus Ahlberg <marcus.ahlberg@kvaser.com>, Thomas Eizinger <thomas@eizinger.io>",
   "The MIT License (MIT)\n\nCopyright (c) 2017 nabijaczleweli\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
@@ -6851,6 +6896,7 @@
   "Copyright (c) 2019 Tokio Contributors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
   "Authors: Tokio Contributors <team@tokio.rs>, Eliza Weisman <eliza@buoyant.io>, David Barsky <dbarsky@amazon.com>",
   "Copyright (c) 2018-2023 Sean McArthur\nCopyright (c) 2016 Alex Crichton\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.",
+  "Authors: Chip Senkbeil <chip@senkbeil.org>",
   "MIT OR Apache-2.0",
   "Apache License\n                        Version 2.0, January 2004\n                     http://www.apache.org/licenses/\n\nTERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n1. Definitions.\n\n   \"License\" shall mean the terms and conditions for use, reproduction,\n   and distribution as defined by Sections 1 through 9 of this document.\n\n   \"Licensor\" shall mean the copyright owner or entity authorized by\n   the copyright owner that is granting the License.\n\n   \"Legal Entity\" shall mean the union of the acting entity and all\n   other entities that control, are controlled by, or are under common\n   control with that entity. For the purposes of this definition,\n   \"control\" means (i) the power, direct or indirect, to cause the\n   direction or management of such entity, whether by contract or\n   otherwise, or (ii) ownership of fifty percent (50%) or more of the\n   outstanding shares, or (iii) beneficial ownership of such entity.\n\n   \"You\" (or \"Your\") shall mean an individual or Legal Entity\n   exercising permissions granted by this License.\n\n   \"Source\" form shall mean the preferred form for making modifications,\n   including but not limited to software source code, documentation\n   source, and configuration files.\n\n   \"Object\" form shall mean any form resulting from mechanical\n   transformation or translation of a Source form, including but\n   not limited to compiled object code, generated documentation,\n   and conversions to other media types.\n\n   \"Work\" shall mean the work of authorship, whether in Source or\n   Object form, made available under the License, as indicated by a\n   copyright notice that is included in or attached to the work\n   (an example is provided in the Appendix below).\n\n   \"Derivative Works\" shall mean any work, whether in Source or Object\n   form, that is based on (or derived from) the Work and for which the\n   editorial revisions, annotations, elaborations, or other modifications\n   represent, as a whole, an original work of authorship. For the purposes\n   of this License, Derivative Works shall not include works that remain\n   separable from, or merely link (or bind by name) to the interfaces of,\n   the Work and Derivative Works thereof.\n\n   \"Contribution\" shall mean any work of authorship, including\n   the original version of the Work and any modifications or additions\n   to that Work or Derivative Works thereof, that is intentionally\n   submitted to Licensor for inclusion in the Work by the copyright owner\n   or by an individual or Legal Entity authorized to submit on behalf of\n   the copyright owner. For the purposes of this definition, \"submitted\"\n   means any form of electronic, verbal, or written communication sent\n   to the Licensor or its representatives, including but not limited to\n   communication on electronic mailing lists, source code control systems,\n   and issue tracking systems that are managed by, or on behalf of, the\n   Licensor for the purpose of discussing and improving the Work, but\n   excluding communication that is conspicuously marked or otherwise\n   designated in writing by the copyright owner as \"Not a Contribution.\"\n\n   \"Contributor\" shall mean Licensor and any individual or Legal Entity\n   on behalf of whom a Contribution has been received by Licensor and\n   subsequently incorporated within the Work.\n\n2. Grant of Copyright License. Subject to the terms and conditions of\n   this License, each Contributor hereby grants to You a perpetual,\n   worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n   copyright license to reproduce, prepare Derivative Works of,\n   publicly display, publicly perform, sublicense, and distribute the\n   Work and such Derivative Works in Source or Object form.\n\n3. Grant of Patent License. Subject to the terms and conditions of\n   this License, each Contributor hereby grants to You a perpetual,\n   worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n   (except as stated in this section) patent license to make, have made,\n   use, offer to sell, sell, import, and otherwise transfer the Work,\n   where such license applies only to those patent claims licensable\n   by such Contributor that are necessarily infringed by their\n   Contribution(s) alone or by combination of their Contribution(s)\n   with the Work to which such Contribution(s) was submitted. If You\n   institute patent litigation against any entity (including a\n   cross-claim or counterclaim in a lawsuit) alleging that the Work\n   or a Contribution incorporated within the Work constitutes direct\n   or contributory patent infringement, then any patent licenses\n   granted to You under this License for that Work shall terminate\n   as of the date such litigation is filed.\n\n4. Redistribution. You may reproduce and distribute copies of the\n   Work or Derivative Works thereof in any medium, with or without\n   modifications, and in Source or Object form, provided that You\n   meet the following conditions:\n\n   (a) You must give any other recipients of the Work or\n       Derivative Works a copy of this License; and\n\n   (b) You must cause any modified files to carry prominent notices\n       stating that You changed the files; and\n\n   (c) You must retain, in the Source form of any Derivative Works\n       that You distribute, all copyright, patent, trademark, and\n       attribution notices from the Source form of the Work,\n       excluding those notices that do not pertain to any part of\n       the Derivative Works; and\n\n   (d) If the Work includes a \"NOTICE\" text file as part of its\n       distribution, then any Derivative Works that You distribute must\n       include a readable copy of the attribution notices contained\n       within such NOTICE file, excluding those notices that do not\n       pertain to any part of the Derivative Works, in at least one\n       of the following places: within a NOTICE text file distributed\n       as part of the Derivative Works; within the Source form or\n       documentation, if provided along with the Derivative Works; or,\n       within a display generated by the Derivative Works, if and\n       wherever such third-party notices normally appear. The contents\n       of the NOTICE file are for informational purposes only and\n       do not modify the License. You may add Your own attribution\n       notices within Derivative Works that You distribute, alongside\n       or as an addendum to the NOTICE text from the Work, provided\n       that such additional attribution notices cannot be construed\n       as modifying the License.\n\n   You may add Your own copyright statement to Your modifications and\n   may provide additional or different license terms and conditions\n   for use, reproduction, or distribution of Your modifications, or\n   for any such Derivative Works as a whole, provided Your use,\n   reproduction, and distribution of the Work otherwise complies with\n   the conditions stated in this License.\n\n5. Submission of Contributions. Unless You explicitly state otherwise,\n   any Contribution intentionally submitted for inclusion in the Work\n   by You to the Licensor shall be under the terms and conditions of\n   this License, without any additional terms or conditions.\n   Notwithstanding the above, nothing herein shall supersede or modify\n   the terms of any separate license agreement you may have executed\n   with Licensor regarding such Contributions.\n\n6. Trademarks. This License does not grant permission to use the trade\n   names, trademarks, service marks, or product names of the Licensor,\n   except as required for reasonable and customary use in describing the\n   origin of the Work and reproducing the content of the NOTICE file.\n\n7. Disclaimer of Warranty. Unless required by applicable law or\n   agreed to in writing, Licensor provides the Work (and each\n   Contributor provides its Contributions) on an \"AS IS\" BASIS,\n   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or\n   implied, including, without limitation, any warranties or conditions\n   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n   PARTICULAR PURPOSE. You are solely responsible for determining the\n   appropriateness of using or redistributing the Work and assume any\n   risks associated with Your exercise of permissions under this License.\n\n8. Limitation of Liability. In no event and under no legal theory,\n   whether in tort (including negligence), contract, or otherwise,\n   unless required by applicable law (such as deliberate and grossly\n   negligent acts) or agreed to in writing, shall any Contributor be\n   liable to You for damages, including any direct, indirect, special,\n   incidental, or consequential damages of any character arising as a\n   result of this License or out of the use or inability to use the\n   Work (including but not limited to damages for loss of goodwill,\n   work stoppage, computer failure or malfunction, or any and all\n   other commercial damages or losses), even if such Contributor\n   has been advised of the possibility of such damages.\n\n9. Accepting Warranty or Additional Liability. While redistributing\n   the Work or Derivative Works thereof, You may choose to offer,\n   and charge a fee for, acceptance of support, warranty, indemnity,\n   or other liability obligations and/or rights consistent with this\n   License. However, in accepting such obligations, You may act only\n   on Your own behalf and on Your sole responsibility, not on behalf\n   of any other Contributor, and only if You agree to indemnify,\n   defend, and hold each Contributor harmless for any liability\n   incurred by, or claims asserted against, such Contributor by reason\n   of your accepting any such warranty or additional liability.\n\nEND OF TERMS AND CONDITIONS\n\nAPPENDIX: How to apply the Apache License to your work.\n\n   To apply the Apache License to your work, attach the following\n   boilerplate notice, with the fields enclosed by brackets \"[]\"\n   replaced with your own identifying information. (Don't include\n   the brackets!)  The text should be enclosed in the appropriate\n   comment syntax for the file format. We also recommend that a\n   file or class name and description of purpose be included on the\n   same \"printed page\" as the copyright notice for easier\n   identification within third-party archives.\n\nCopyright 2014 Paho Lurie-Gregg\n\nLicensed under the Apache License, Version 2.0 (the \"License\");\nyou may not use this file except in compliance with the License.\nYou may obtain a copy of the License at\n\n\thttp://www.apache.org/licenses/LICENSE-2.0\n\nUnless required by applicable law or agreed to in writing, software\ndistributed under the License is distributed on an \"AS IS\" BASIS,\nWITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\nSee the License for the specific language governing permissions and\nlimitations under the License.",
   "The MIT License (MIT)\n\nCopyright (c) 2014 Paho Lurie-Gregg\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
@@ -6906,6 +6952,7 @@
   "Copyright (c) 2018-2026 The RustCrypto Project Developers\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
   "Authors: Mathijs van de Nes <git@mathijs.vd-nes.nl>, Marli Frost <marli@frost.red>, Ryan Levick <ryan.levick@gmail.com>, Chris Hennick <hennickc@amazon.com>",
   "The MIT License (MIT)\n\nCopyright (c) 2014 Mathijs van de Nes\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n\nSome files in the \"tests/data\" subdirectory of this repository are under other\nlicences; see files named LICENSE.*.txt for details.",
+  "(C) 2024 Trifecta Tech Foundation\n\nThis software is provided 'as-is', without any express or implied\nwarranty. In no event will the authors be held liable for any damages\narising from the use of this software.\n\nPermission is granted to anyone to use this software for any purpose,\nincluding commercial applications, and to alter it and redistribute it\nfreely, subject to the following restrictions:\n\n1. The origin of this software must not be misrepresented; you must not\n   claim that you wrote the original software. If you use this software\n   in a product, an acknowledgment in the product documentation would be\n   appreciated but is not required.\n\n2. Altered source versions must be plainly marked as such, and must not be\n   misrepresented as being the original software.\n\n3. This notice may not be removed or altered from any source distribution.",
   "Apache License\n                           Version 2.0, January 2004\n                        http://www.apache.org/licenses/\n\n   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n   1. Definitions.\n\n      \"License\" shall mean the terms and conditions for use, reproduction,\n      and distribution as defined by Sections 1 through 9 of this document.\n\n      \"Licensor\" shall mean the copyright owner or entity authorized by\n      the copyright owner that is granting the License.\n\n      \"Legal Entity\" shall mean the union of the acting entity and all\n      other entities that control, are controlled by, or are under common\n      control with that entity. For the purposes of this definition,\n      \"control\" means (i) the power, direct or indirect, to cause the\n      direction or management of such entity, whether by contract or\n      otherwise, or (ii) ownership of fifty percent (50%) or more of the\n      outstanding shares, or (iii) beneficial ownership of such entity.\n\n      \"You\" (or \"Your\") shall mean an individual or Legal Entity\n      exercising permissions granted by this License.\n\n      \"Source\" form shall mean the preferred form for making modifications,\n      including but not limited to software source code, documentation\n      source, and configuration files.\n\n      \"Object\" form shall mean any form resulting from mechanical\n      transformation or translation of a Source form, including but\n      not limited to compiled object code, generated documentation,\n      and conversions to other media types.\n\n      \"Work\" shall mean the work of authorship, whether in Source or\n      Object form, made available under the License, as indicated by a\n      copyright notice that is included in or attached to the work\n      (an example is provided in the Appendix below).\n\n      \"Derivative Works\" shall mean any work, whether in Source or Object\n      form, that is based on (or derived from) the Work and for which the\n      editorial revisions, annotations, elaborations, or other modifications\n      represent, as a whole, an original work of authorship. For the purposes\n      of this License, Derivative Works shall not include works that remain\n      separable from, or merely link (or bind by name) to the interfaces of,\n      the Work and Derivative Works thereof.\n\n      \"Contribution\" shall mean any work of authorship, including\n      the original version of the Work and any modifications or additions\n      to that Work or Derivative Works thereof, that is intentionally\n      submitted to Licensor for inclusion in the Work by the copyright owner\n      or by an individual or Legal Entity authorized to submit on behalf of\n      the copyright owner. For the purposes of this definition, \"submitted\"\n      means any form of electronic, verbal, or written communication sent\n      to the Licensor or its representatives, including but not limited to\n      communication on electronic mailing lists, source code control systems,\n      and issue tracking systems that are managed by, or on behalf of, the\n      Licensor for the purpose of discussing and improving the Work, but\n      excluding communication that is conspicuously marked or otherwise\n      designated in writing by the copyright owner as \"Not a Contribution.\"\n\n      \"Contributor\" shall mean Licensor and any individual or Legal Entity\n      on behalf of whom a Contribution has been received by Licensor and\n      subsequently incorporated within the Work.\n\n   2. Grant of Copyright License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      copyright license to reproduce, prepare Derivative Works of,\n      publicly display, publicly perform, sublicense, and distribute the\n      Work and such Derivative Works in Source or Object form.\n\n   3. Grant of Patent License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      (except as stated in this section) patent license to make, have made,\n      use, offer to sell, sell, import, and otherwise transfer the Work,\n      where such license applies only to those patent claims licensable\n      by such Contributor that are necessarily infringed by their\n      Contribution(s) alone or by combination of their Contribution(s)\n      with the Work to which such Contribution(s) was submitted. If You\n      institute patent litigation against any entity (including a\n      cross-claim or counterclaim in a lawsuit) alleging that the Work\n      or a Contribution incorporated within the Work constitutes direct\n      or contributory patent infringement, then any patent licenses\n      granted to You under this License for that Work shall terminate\n      as of the date such litigation is filed.\n\n   4. Redistribution. You may reproduce and distribute copies of the\n      Work or Derivative Works thereof in any medium, with or without\n      modifications, and in Source or Object form, provided that You\n      meet the following conditions:\n\n      (a) You must give any other recipients of the Work or\n          Derivative Works a copy of this License; and\n\n      (b) You must cause any modified files to carry prominent notices\n          stating that You changed the files; and\n\n      (c) You must retain, in the Source form of any Derivative Works\n          that You distribute, all copyright, patent, trademark, and\n          attribution notices from the Source form of the Work,\n          excluding those notices that do not pertain to any part of\n          the Derivative Works; and\n\n      (d) If the Work includes a \"NOTICE\" text file as part of its\n          distribution, then any Derivative Works that You distribute must\n          include a readable copy of the attribution notices contained\n          within such NOTICE file, excluding those notices that do not\n          pertain to any part of the Derivative Works, in at least one\n          of the following places: within a NOTICE text file distributed\n          as part of the Derivative Works; within the Source form or\n          documentation, if provided along with the Derivative Works; or,\n          within a display generated by the Derivative Works, if and\n          wherever such third-party notices normally appear. The contents\n          of the NOTICE file are for informational purposes only and\n          do not modify the License. You may add Your own attribution\n          notices within Derivative Works that You distribute, alongside\n          or as an addendum to the NOTICE text from the Work, provided\n          that such additional attribution notices cannot be construed\n          as modifying the License.\n\n      You may add Your own copyright statement to Your modifications and\n      may provide additional or different license terms and conditions\n      for use, reproduction, or distribution of Your modifications, or\n      for any such Derivative Works as a whole, provided Your use,\n      reproduction, and distribution of the Work otherwise complies with\n      the conditions stated in this License.\n\n   5. Submission of Contributions. Unless You explicitly state otherwise,\n      any Contribution intentionally submitted for inclusion in the Work\n      by You to the Licensor shall be under the terms and conditions of\n      this License, without any additional terms or conditions.\n      Notwithstanding the above, nothing herein shall supersede or modify\n      the terms of any separate license agreement you may have executed\n      with Licensor regarding such Contributions.\n\n   6. Trademarks. This License does not grant permission to use the trade\n      names, trademarks, service marks, or product names of the Licensor,\n      except as required for reasonable and customary use in describing the\n      origin of the Work and reproducing the content of the NOTICE file.\n\n   7. Disclaimer of Warranty. Unless required by applicable law or\n      agreed to in writing, Licensor provides the Work (and each\n      Contributor provides its Contributions) on an \"AS IS\" BASIS,\n      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or\n      implied, including, without limitation, any warranties or conditions\n      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n      PARTICULAR PURPOSE. You are solely responsible for determining the\n      appropriateness of using or redistributing the Work and assume any\n      risks associated with Your exercise of permissions under this License.\n\n   8. Limitation of Liability. In no event and under no legal theory,\n      whether in tort (including negligence), contract, or otherwise,\n      unless required by applicable law (such as deliberate and grossly\n      negligent acts) or agreed to in writing, shall any Contributor be\n      liable to You for damages, including any direct, indirect, special,\n      incidental, or consequential damages of any character arising as a\n      result of this License or out of the use or inability to use the\n      Work (including but not limited to damages for loss of goodwill,\n      work stoppage, computer failure or malfunction, or any and all\n      other commercial damages or losses), even if such Contributor\n      has been advised of the possibility of such damages.\n\n   9. Accepting Warranty or Additional Liability. While redistributing\n      the Work or Derivative Works thereof, You may choose to offer,\n      and charge a fee for, acceptance of support, warranty, indemnity,\n      or other liability obligations and/or rights consistent with this\n      License. However, in accepting such obligations, You may act only\n      on Your own behalf and on Your sole responsibility, not on behalf\n      of any other Contributor, and only if You agree to indemnify,\n      defend, and hold each Contributor harmless for any liability\n      incurred by, or claims asserted against, such Contributor by reason\n      of your accepting any such warranty or additional liability.\n\n   END OF TERMS AND CONDITIONS\n\n   APPENDIX: How to apply the Apache License to your work.\n\n      To apply the Apache License to your work, attach the following\n      boilerplate notice, with the fields enclosed by brackets \"[]\"\n      replaced with your own identifying information. (Don't include\n      the brackets!)  The text should be enclosed in the appropriate\n      comment syntax for the file format. We also recommend that a\n      file or class name and description of purpose be included on the\n      same \"printed page\" as the copyright notice for easier\n      identification within third-party archives.\n\n   Copyright 2011 Google Inc.\n\n   Licensed under the Apache License, Version 2.0 (the \"License\");\n   you may not use this file except in compliance with the License.\n   You may obtain a copy of the License at\n\n       http://www.apache.org/licenses/LICENSE-2.0\n\n   Unless required by applicable law or agreed to in writing, software\n   distributed under the License is distributed on an \"AS IS\" BASIS,\n   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n   See the License for the specific language governing permissions and\n   limitations under the License.",
   "Authors: Alexandre Bury <alexandre.bury@gmail.com>",
   "BSD 3-Clause License\n\nCopyright (c) 2026, Alexandre Bury\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted provided that the following conditions are met:\n\n1. Redistributions of source code must retain the above copyright notice, this\n   list of conditions and the following disclaimer.\n\n2. Redistributions in binary form must reproduce the above copyright notice,\n   this list of conditions and the following disclaimer in the documentation\n   and/or other materials provided with the distribution.\n\n3. Neither the name of the copyright holder nor the names of its\n   contributors may be used to endorse or promote products derived from\n   this software without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\"\nAND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE\nIMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE\nDISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE\nFOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL\nDAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR\nSERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER\nCAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,\nOR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE\nOF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.",

@@ -7,7 +7,8 @@
 </p>
 <p align="center">
   <a href="https://github.com/rainxh11/mpc-redux/releases">Releases</a> ·
-  <a href="docs/releases/v0.1.22.md">What's new in 0.1.22</a> ·
+  <a href="docs/releases/v0.1.23.md">What's new in 0.1.23</a> ·
+  <a href="#find-subtitles-with-subsource">SubSource guide</a> ·
   <a href="docs/guide.md">Player and build guide</a> ·
   <a href="#screenshots">Screenshots</a>
 </p>
@@ -33,13 +34,13 @@ Choose a Windows x64 package from [Releases](https://github.com/rainxh11/mpc-red
 
 | Package | How to use it |
 | --- | --- |
-| `MPC-REDUX-0.1.22-portable.zip` | Extract the whole ZIP and run `MPC-REDUX.exe`. Preferences can still be saved in your Windows profile. |
-| `MPC-REDUX-0.1.22-setup.exe` | Run the per-user installer and choose an empty folder. You can add a desktop shortcut during setup. |
+| `MPC-REDUX-0.1.23-portable.zip` | Extract the whole ZIP and run `MPC-REDUX.exe`. Preferences can still be saved in your Windows profile. |
+| `MPC-REDUX-0.1.23-setup.exe` | Run the per-user installer and choose an empty folder. You can add a desktop shortcut during setup. |
 
 The builds are unsigned. To check a download, run the following in PowerShell from your download folder and compare the hash with the matching entry in `SHA256SUMS.txt`.
 
 ```powershell
-Get-ChildItem MPC-REDUX-0.1.22-*.zip, MPC-REDUX-0.1.22-*.exe |
+Get-ChildItem MPC-REDUX-0.1.23-*.zip, MPC-REDUX-0.1.23-*.exe |
     Get-FileHash -Algorithm SHA256 | Format-List Path, Hash
 ```
 
@@ -47,6 +48,7 @@ Press **Ctrl+Q** to open a file, **Space** to pause, **Enter** to toggle fullscr
 
 ## Added features
 
+- **[SubSource subtitles](#find-subtitles-with-subsource).** Press **D** during playback to find subtitles for a movie or TV season. Choose a language, download a release and load the right episode straight from its ZIP.
 - **Torrent streaming.** Drop a `.torrent` or paste a magnet with **Ctrl+V**. A single video starts automatically. For a collection, choose a file by name and size. The player shows transfer speed, verified bytes, total size and available ranges. [rqbit](https://github.com/ikatson/rqbit) shares pieces with peers while the session is active.
 - **HTTP downloads during playback.** Paste a direct video URL to save it under `Downloads\MPC-REDUX`. Servers with byte-range support use up to eight connections by default. Choose 1–32 in Playback settings. If ranges are unavailable, a warning explains that the download will start at the beginning over one connection.
 - **ZIP and RAR playback.** Play a video without extracting it to disk. The seekbar shows the current RAM buffer. Its default target is 60 seconds at the total bitrate, capped at 512 MiB. Both limits are adjustable. Seeking outside the buffer may take time while the archive decompresses.
@@ -57,6 +59,36 @@ Press **Ctrl+Q** to open a file, **Space** to pause, **Enter** to toggle fullscr
 ![Tide theme streaming Project Hail Mary with download rate, file progress and available ranges on the seekbar](docs/screenshots/tide-streaming.jpg)
 
 *Project Hail Mary* during live torrent playback in Tide. The highlighted ranges represent verified bytes. Their time positions are approximate for variable-bitrate video.
+
+## Find subtitles with SubSource
+
+### Get and save your API key
+
+1. Sign in to [SubSource](https://subsource.net/) or create an account. Open your account dashboard, select **API**, generate a personal key and copy it. See [SubSource’s API guide](https://subsource.net/api-docs) for account limits.
+2. In MPC-REDUX, press **O** to open **Settings**. Choose **Subtitles → Online subtitles → SubSource API key**.
+3. Paste your key and select **Save**. The row changes from **Add key** to **Saved**. Windows Credential Manager keeps the key for your Windows account.
+
+| Find the key setting | Paste the key and save |
+| --- | --- |
+| ![Settings with the SubSource API key row under Online subtitles](docs/screenshots/subsource-settings.png) | ![The masked key field and Save button](docs/screenshots/subsource-key.png) |
+
+To replace a key, open **Saved** and paste a new one. To remove it, leave the field empty and select **Remove key**.
+
+### Search while a video is playing
+
+Press **D**, or open **Alt+S → Search SubSource…** if you use **D** for another command. Check the suggested title before selecting **Search**. For a TV episode, keep the season number in the query. For example, `Breaking Bad S01E02` finds season 1.
+
+| 1. Edit the title and select Search | 2. Choose the movie or season |
+| --- | --- |
+| ![Search SubSource with a TV episode title filled in](docs/screenshots/subsource-search.png) | ![Matching titles with release years and seasons](docs/screenshots/subsource-titles.png) |
+| **3. Choose your subtitle language** | **4. Select a release to download its ZIP** |
+| ![Language choices for the selected season](docs/screenshots/subsource-languages.png) | ![English releases with ZIP identifiers and file counts](docs/screenshots/subsource-releases.png) |
+| **5. Pick the file for your episode** | **6. Press Alt+S to check the active track** |
+| ![Season pack with a separate SRT file for each episode](docs/screenshots/subsource-files.png) | ![The episode two subtitle selected for playback](docs/screenshots/subsource-selected.png) |
+
+Match the release name to your video for better timing. Selecting a file loads it immediately for the current video. Use **Save subtitles** to keep a separate copy.
+
+**Free-tier usage.** Opening the search window and typing use no requests. MPC-REDUX sends the search terms to SubSource when you search and never uploads your video. It reuses title searches for 24 hours, release lists for one hour and ZIPs for seven days, even after restarting. The [SubSource client](crates/subsource/README.md#quota-and-privacy) limits its disk cache to 128 MiB and explains how to clear it.
 
 ## Screenshots
 

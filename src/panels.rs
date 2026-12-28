@@ -735,7 +735,8 @@ impl Player {
         let playlist_menu = self.panel.playlist_menu();
         let search = playlist && self.search_visible();
         let stack_playlist = playlist && w.viewport_size().width < px(350.);
-        let chooser = captions
+        let online = matches!(self.panel, Panel::Online(_));
+        let chooser = captions || online
             || matches!(
                 self.panel,
                 Panel::Audio
@@ -1136,6 +1137,10 @@ impl Player {
                     "Choose a video"
                 }
             }
+            Panel::Online(step) => {
+                rows = self.online.rows(step);
+                step.title()
+            }
             Panel::Captions => {
                 let choices = subtitle_menu::choices(
                     &self.tracks,
@@ -1148,6 +1153,19 @@ impl Player {
                 rows = choices.rows;
                 headings = choices.headings;
                 selected_row = choices.selected;
+                if self.session.track_target(&self.state).is_some() && self.track_controls.can_load_subtitle != 0 {
+                    let hint = if keys.iter().any(|s| matches!(s.key.as_str(), "d" | "char-0064" | "char-0044")) {
+                        ""
+                    } else {
+                        "D"
+                    };
+                    rows.push((
+                        "search",
+                        "Search SubSource…".into(),
+                        hint.into(),
+                        Command::Show(Panel::Online(Step::Query)),
+                    ));
+                }
                 "Subtitles"
             }
             Panel::Audio => {
@@ -1170,7 +1188,9 @@ impl Player {
             Panel::GoTime | Panel::GoFrame => "Go to position",
         };
         let track_picker = self.panel.track_kind().is_some();
-        let panel_notice = if track_picker {
+        let panel_notice = if online {
+            self.online.status.as_ref()
+        } else if track_picker {
             self.picker.error.as_ref()
         } else if self.panel.quick_menu() {
             self.quick_error.as_ref()
@@ -1191,6 +1211,8 @@ impl Player {
                 "favorites"
             } else if self.panel == Panel::ClearHistory {
                 "clear-history"
+            } else if online {
+                "subsource-choices"
             } else if captions {
                 "caption-choices"
             } else if self.panel == Panel::Audio {
@@ -1354,7 +1376,7 @@ impl Player {
                     _ => false,
                 };
             // Keep the extension and the folder hierarchy independently legible.
-            let track_source = matches!(cmd, Command::Track(..)) && !info.is_empty();
+            let track_source = (online || matches!(cmd, Command::Track(..))) && !info.is_empty();
             let (name, folder) = if track_source {
                 (label.as_str(), Some(info.as_str()))
             } else if matches!(
@@ -1372,7 +1394,7 @@ impl Player {
             let stack_duration = playlist
                 && !info.is_empty()
                 && w.viewport_size().width < px(280. + 100. * row_scale);
-            let interactive = playlist || menu_keys;
+            let interactive = playlist || menu_keys || online;
             let disabled = matches!(cmd, Command::JumpTarget(i) if !jump_menu::enabled(&self.destinations.targets, i));
             let focused = menu_keys
                 && !disabled
@@ -1625,8 +1647,9 @@ impl Player {
             content = content.child(playlist_menu::rename_field(self, t, w, cx));
         } else if self.panel.editing() {
             let link = self.panel == Panel::Link;
+            let query = self.panel == Panel::Online(Step::Query);
             let frames = self.panel == Panel::GoFrame;
-            if !link {
+            if !link && !query {
                 content = content.child(
                     div()
                         .flex()
@@ -1668,7 +1691,7 @@ impl Player {
                         .bg(rgb(t.raised))
                         .child(div().flex_1().min_w_0().h(px(20.)).child(self.link.clone())),
                 )
-                .when(!link, |el| {
+                .when(!link && !query, |el| {
                     el.child(
                         div()
                             .typeset(Type::Help)
@@ -1687,9 +1710,9 @@ impl Player {
                 .child(button(
                     cx,
                     "link-go",
-                    if link { "link" } else { "goto" },
-                    if link { "Open" } else { "Go" },
-                    if link { Command::Link } else { Command::Jump },
+                    if query { "search" } else if link { "link" } else { "goto" },
+                    if query { "Search" } else if link { "Open" } else { "Go" },
+                    if query { Command::Online(subsource::Choice::Search) } else if link { Command::Link } else { Command::Jump },
                     t,
                     true,
                 ));
@@ -1830,7 +1853,9 @@ impl Player {
                     .when_some(panel_notice, |panel, message| {
                         panel.child(
                             div()
-                                .id(if track_picker {
+                                .id(if online {
+                                    "subsource-status"
+                                } else if track_picker {
                                     "track-notice"
                                 } else if self.panel.quick_menu() {
                                     "quick-notice"
@@ -1845,7 +1870,7 @@ impl Player {
                                 .typeset(Type::Help)
                                 .bg(rgb(t.raised))
                                 .text_color(rgb(t.text))
-                                .when(track_picker || self.panel.quick_menu(), |notice| {
+                                .when(online || track_picker || self.panel.quick_menu(), |notice| {
                                     choice_hint(notice, message.clone(), t.scrim)
                                         .max_h(px(48.))
                                         .overflow_y_scroll()
@@ -2022,7 +2047,9 @@ impl Player {
             "escape" if self.overlay.cancel() => {}
             "enter" if self.panel.editing() => {
                 if !e.keystroke.modifiers.alt {
-                    let cmd = if self.panel == Panel::Link {
+                    let cmd = if self.panel == Panel::Online(Step::Query) {
+                        Command::Online(subsource::Choice::Search)
+                    } else if self.panel == Panel::Link {
                         Command::Link
                     } else {
                         Command::Jump
@@ -2030,10 +2057,17 @@ impl Player {
                     self.dispatch(cmd, w, cx);
                 }
             }
-            _ if self.panel.editing() || !matches!(key, "escape" | "h" | "f1" | "," | "tab") => {
+            _ if self.panel.editing() || !matches!(key, "escape" | "d" | "h" | "f1" | "," | "tab") => {
                 return;
             }
             _ if native_shortcut(&e.keystroke, shortcuts) => return,
+            "d" if matches!(self.panel, Panel::None | Panel::Captions)
+                && self.state.load == 2
+                && self.state.audio_only == 0
+                && e.keystroke.modifiers == Modifiers::default() =>
+            {
+                self.dispatch(Command::Show(Panel::Online(Step::Query)), w, cx)
+            }
             "tab"
                 if self.panel == Panel::None
                     && self.error.is_empty()

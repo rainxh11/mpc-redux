@@ -83,6 +83,10 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Choose **Settings → Player → Export settings** to save the native MPC-BE profile. The picker suggests `.reg` for registry settings or `.ini` for a file-based profile. Use a different file from the live INI. Back up `%LOCALAPPDATA%\MPC-REDUX` separately for appearance and downloads. Keep profile backups private because they can contain personal file paths and account settings.
 - The native hotkey table drives command dispatch. GPUI appearance and download options are stored under `%LOCALAPPDATA%\MPC-REDUX`. MPC-BE settings still use its profile and portable INI support.
 
+### Download subtitles from SubSource
+
+Press **O** and save your personal key under **Subtitles → Online subtitles → SubSource API key**. With a video open, press **D** or choose **Alt+S → Search SubSource…**. Review the title, select **Search**, then choose the movie or season, language, release and file inside the ZIP. See the [illustrated SubSource guide](../README.md#find-subtitles-with-subsource) for key setup and an episode example.
+
 ### Change a shortcut
 
 Open **Settings → Hotkeys → Keyboard**, select a command and press a key combination. The number row and numeric keypad have separate bindings. Enter stays assigned to fullscreen and Alt+Enter stays disabled.

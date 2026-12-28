@@ -276,8 +276,17 @@ impl Settings {
                             )
                         })
                         .child(
-                            primary("Save", t)
-                                .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
+                            primary(
+                                if s.id == "subsource.key"
+                                    && self.value.read(cx).content.trim().is_empty()
+                                {
+                                    "Remove key"
+                                } else {
+                                    "Save"
+                                },
+                                t,
+                            )
+                            .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
                         );
                 } else {
                     let choices = data.choices(s);
@@ -681,11 +690,25 @@ impl Settings {
                                         .get_or_insert_with(|| w.text_system().all_font_names());
                                 }
                                 this.value.update(cx, |v, cx| {
+                                    v.masked = id == "subsource.key";
                                     v.set_placeholder(
-                                        if logo { "Image file path" } else { "" },
+                                        if v.masked {
+                                            "Paste a new SubSource API key"
+                                        } else if logo {
+                                            "Image file path"
+                                        } else {
+                                            ""
+                                        },
                                         cx,
                                     );
-                                    v.reset(label.clone(), cx);
+                                    v.reset(
+                                        if v.masked {
+                                            String::new()
+                                        } else {
+                                            label.clone()
+                                        },
+                                        cx,
+                                    );
                                 });
                                 if logo {
                                     this.preview_logo(w, cx);
@@ -1207,4 +1230,84 @@ pub(super) fn shortcut_label(key: &str) -> String {
 }
 pub(crate) fn timestamp(ms: u64, hours: bool) -> String {
     mpc_typography::clock(ms, if hours { 3_600_000 } else { 0 })
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::{Change, Page, Setting, Settings, Snapshot, Store, Value};
+    use gpui::{AppContext, Modifiers, TestAppContext, VisualTestContext, px, size};
+    #[test]
+    fn subsource_key_is_masked_and_never_enters_the_snapshot() {
+        use std::{cell::Cell, rc::Rc};
+        let mut app = TestAppContext::single();
+        let dir = tempfile::tempdir().unwrap();
+        let saved = Rc::new(Cell::new(false));
+        let store = app.update(|cx| {
+            let flag = saved.clone();
+            let state = saved.clone();
+            let snapshot = move || {
+                let label = Value::Text(if state.get() { "Saved" } else { "Add key" }.into());
+                Snapshot {
+                    options: vec![Setting {
+                        id: "subsource.key".into(),
+                        page: Page::Subtitles,
+                        group: "Online subtitles".into(),
+                        label: "SubSource API key".into(),
+                        description: String::new(),
+                        value: label.clone(),
+                        default: label,
+                        choices: vec![],
+                        unavailable: None,
+                    }],
+                    ..Default::default()
+                }
+            };
+            cx.new(|_| {
+                Store::new(
+                    dir.path().join("prefs.json"),
+                    snapshot(),
+                    move |change, _| {
+                        let Change::Set {
+                            value: Value::Text(key),
+                            ..
+                        } = change
+                        else {
+                            panic!()
+                        };
+                        assert!(key.is_empty() || key == "abc");
+                        flag.set(!key.is_empty());
+                        Ok(())
+                    },
+                )
+                .with_reload(snapshot)
+            })
+        });
+        let (ui, cx) =
+            app.add_window_view(|w, cx| Settings::new(store.clone(), Page::Subtitles, w, cx));
+        cx.simulate_resize(size(px(680.), px(820.)));
+        let click = |cx: &mut VisualTestContext, label| {
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+            let bounds = cx
+                .debug_bounds(label)
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            cx.simulate_click(bounds.center(), Modifiers::default());
+        };
+        click(cx, "SubSource API key · Add key");
+        cx.simulate_keystrokes("a b c");
+        cx.update(|_, cx| assert_eq!(ui.read(cx).value.read(cx).display_text(), "***"));
+        click(cx, "Save");
+        assert!(saved.get());
+        cx.update(|_, cx| {
+            assert_eq!(
+                store.read(cx).snapshot.options[0].value,
+                Value::Text("Saved".into())
+            );
+            assert!(ui.read(cx).value.read(cx).content.is_empty());
+        });
+        click(cx, "SubSource API key · Saved");
+        cx.simulate_keystrokes("enter");
+        assert!(saved.get());
+        click(cx, "Remove key");
+        assert!(!saved.get());
+    }
 }

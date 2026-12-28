@@ -76,6 +76,9 @@ mod tray_menu;
 mod tuner;
 #[path = "updates.rs"]
 mod updates;
+#[path = "subsource.rs"]
+mod subsource;
+use subsource::Step;
 
 #[builder]
 struct Services {
@@ -122,6 +125,7 @@ enum Panel {
     Favorites,
     ClearHistory,
     Captions,
+    Online(Step),
     Audio,
     AudioControls,
     SubtitleControls,
@@ -156,7 +160,7 @@ impl Panel {
     fn editing(self) -> bool {
         matches!(
             self,
-            Self::Link | Self::GoTime | Self::GoFrame | Self::RenamePlaylistItem
+            Self::Link | Self::GoTime | Self::GoFrame | Self::RenamePlaylistItem | Self::Online(Step::Query)
         )
     }
 }
@@ -259,6 +263,7 @@ struct SourceSession {
     opening: Opening,
     fullscreen: bool,
     subtitle_job: Option<usize>,
+    online_subtitles: Vec<tempfile::TempPath>,
     // Match native providers to the original torrent entry without parsing a
     // cache directory name. A new video/session drops the old associations.
     torrent_subtitles: std::collections::HashMap<usize, PathBuf>,
@@ -416,6 +421,7 @@ enum Command {
     Optical(u16),
     RefreshDiscs,
     RefreshSubtitles,
+    Online(subsource::Choice),
     Navigation,
     PlaylistTabs(u32),
     SaveCopy,
@@ -512,6 +518,7 @@ struct Player {
     saved: Option<PathBuf>,
     local: Vec<PathBuf>,
     picker: track_picker::Picker,
+    online: subsource::Picker,
     tracks: Vec<prefs::Track>,
     track_controls: TrackControls,
     next_track_update: Option<Instant>,
@@ -638,6 +645,7 @@ impl Player {
             saved: None,
             local: vec![],
             picker: Default::default(),
+            online: Default::default(),
             tracks: vec![],
             track_controls: TrackControls::default(),
             next_track_update: None,
@@ -1363,6 +1371,12 @@ impl Player {
     // Source changes can replace a panel outside show(), including when a
     // torrent finishes resolving. A previous row must never be actionable.
     fn set_panel(&mut self, panel: Panel) {
+        if matches!(self.panel, Panel::Online(_)) {
+            self.online.cancel();
+            if !matches!(panel, Panel::Online(_)) {
+                self.online = Default::default();
+            }
+        }
         self.quick_error = None;
         // Keep the exact history revision being confirmed. Only a new
         // menu (including a return from confirmation) reads the library.
@@ -1395,6 +1409,12 @@ impl Player {
     }
 
     fn show(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        if panel == Panel::Online(Step::Query) && !matches!(self.panel, Panel::Online(_)) {
+            if !self.start_subsource() {
+                cx.notify();
+                return;
+            }
+        }
         if panel == Panel::ClearHistory
             && (self.panel != Panel::Recent || self.quick_snapshot.history.is_empty())
         {
@@ -1483,6 +1503,7 @@ impl Player {
         } else if panel.editing() {
             self.jump.error = None;
             let (value, hint) = match panel {
+                Panel::Online(Step::Query) => (self.online.query.clone(), "Movie or TV series title"),
                 Panel::GoTime => (self.jump.initial(false), "hh:mm:ss.mmm"),
                 Panel::GoFrame => (self.jump.initial(true), "Frame, fps"),
                 _ => (String::new(), "Paste a magnet link or media URL"),
@@ -2066,6 +2087,7 @@ impl Player {
             && !matches!(
                 cmd,
                 Command::Show(_)
+                    | Command::Online(_)
                     | Command::PlaySession(..)
                     | Command::ConfirmClearHistory
                     | Command::Track(..)
@@ -2093,6 +2115,7 @@ impl Player {
             self.show(Panel::None, w, cx)
         }
         match cmd {
+            Command::Online(choice) => self.subsource_choice(choice, w, cx),
             Command::FullscreenWithoutModeChange => {
                 self.services.engine.toggle_fullscreen(w, false)
             }
