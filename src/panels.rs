@@ -357,6 +357,28 @@ fn choice_hint(row: Stateful<Div>, text: String, scrim: u32) -> Stateful<Div> {
         })
 }
 
+fn mouse_binding(
+    load: i32,
+    action: i32,
+    mut flags: i32,
+    mut lookup: impl FnMut(i32, i32) -> i32,
+) -> i32 {
+    if load == 1 && action != 4 {
+        return 0;
+    }
+    if load != 2 {
+        // mpc_mouse applies "Open recent file when idle" only to single clicks.
+        flags |= 0x10000;
+    }
+    let command = lookup(action, flags);
+    if action == 2 && command == 0 {
+        // As on the film, an unassigned double click is another single press.
+        lookup(1, flags)
+    } else {
+        command
+    }
+}
+
 fn button(
     cx: &Context<Player>,
     id: impl Into<ElementId>,
@@ -437,6 +459,7 @@ impl Player {
                     .flex()
                     .items_center()
                     .gap(px(10.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(button(
                         cx,
                         "open-file",
@@ -461,6 +484,7 @@ impl Player {
                     .absolute()
                     .bottom(px(14.))
                     .right(px(16.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(button(
                         cx,
                         "preferences",
@@ -1837,14 +1861,12 @@ impl Player {
         // A wheel or auxiliary button gesture consumes the pending right
         // click even if its chord is unassigned in the current profile.
         self.right_menu = false;
-        if self.state.load == 1 && action != 4 {
-            return;
-        }
-        let mut flags = self.mouse_flags(mods);
-        if self.state.load != 2 {
-            flags |= 0x10000;
-        }
-        let command = self.services.engine.mouse(action, flags);
+        let command = mouse_binding(
+            self.state.load,
+            action,
+            self.mouse_flags(mods),
+            |action, flags| self.services.engine.mouse(action, flags),
+        );
         if command != 0 {
             self.native_command(command, w, cx);
         }
@@ -2136,7 +2158,8 @@ impl Render for Player {
                 MouseButton::Left,
                 cx.listener(|p, e: &MouseDownEvent, w, cx| {
                     if p.panel == Panel::None {
-                        p.mouse_command(1, e.modifiers, w, cx)
+                        let action = if e.click_count == 2 { 2 } else { 1 };
+                        p.mouse_command(action, e.modifiers, w, cx)
                     }
                 }),
             ))
@@ -2376,6 +2399,54 @@ impl Render for Player {
                 }
             },
         )))
+    }
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use super::mouse_binding;
+
+    #[test]
+    fn idle_double_click_uses_its_own_binding_before_open_recent() {
+        for recent in [false, true] {
+            for double in [0, 830, 831, 889] {
+                let mut calls = Vec::new();
+                let command = mouse_binding(0, 2, 12, |action, flags| {
+                    calls.push(action);
+                    assert_eq!(flags, 0x10000 | 12);
+                    match action {
+                        2 => double,
+                        1 if recent => 889,
+                        1 => 0,
+                        _ => unreachable!(),
+                    }
+                });
+                if double != 0 {
+                    assert_eq!(calls, [2]);
+                    assert_eq!(command, double);
+                } else {
+                    assert_eq!(calls, [2, 1]);
+                    assert_eq!(command, if recent { 889 } else { 0 });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loading_suppresses_left_clicks_and_only_idle_sets_the_recent_flag() {
+        for action in [1, 2] {
+            assert_eq!(mouse_binding(1, action, 0, |_, _| panic!("loading")), 0);
+        }
+        for (load, expected) in [(0, 0x10000), (2, 0)] {
+            assert_eq!(
+                mouse_binding(load, 1, 0, |action, flags| {
+                    assert_eq!(action, 1);
+                    flags
+                }),
+                expected
+            );
+        }
+        assert_eq!(mouse_binding(1, 4, 0, |action, _| action), 4);
     }
 }
 

@@ -493,6 +493,10 @@ MPC-BE allows Escape, Delete and Backspace as shortcuts. The new editor had used
 
 The Windows message-only test covered rearming, modifier and repeat suppression, focus loss and window destruction. A second manifest collided with GPUI in the workspace build. Using GPUI's windows-manifest test feature passed both the standalone and workspace runs. Headless GPUI tests and the isolated x64 player verified conflicts, reassignment, Space and IME precedence, keypad chords and persistence after restart. The linked check also verified 192 default assignments and 1,269 settings rows. All 142 workspace tests, 136 overlapping native tests, the separate live updater test and all eight evaluation areas passed. Only the primary monitor was connected, so visible keyboard capture on the secondary display remains unverified.
 
+### Double-click on the idle player
+
+The empty GPUI surface sent only the left-click action. It now queries the double-click binding for a second press. Open file, Open link and Settings consume the background press, and the loaded video still toggles immediately on mouse-down. The two Rust tests passed with default, alternate and unassigned actions, both recent-file preferences and the loading guard. The new check-hotkeys.py --case idle-double compares the two players on a secondary monitor. Only the primary display was present, so this desktop check remains pending.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

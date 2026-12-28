@@ -74,6 +74,56 @@ def mouse_points(ui):
     return client, (pt.x & 0xffff) | ((pt.y & 0xffff) << 16)
 
 
+def check_idle_double(folder, binary, redux):
+    # Stock receives WM_LBUTTONDBLCLK; GPUI counts consecutive WM_LBUTTONDOWN
+    # messages itself. Both sequences target only this test player's window.
+    for name, assignment, expands in (("default", None, True),
+                                       ("secondary", 831, True),
+                                       ("disabled", 0, False)):
+        profile = folder / name
+        profile.mkdir(parents=True)
+        exe = profile / binary.name
+        shutil.copy2(binary, exe)
+        double = "" if assignment is None else f"ButtonLeftDblClick={assignment}\n"
+        exe.with_suffix(".ini").write_text(
+            f"; MPC-BE\n[Settings]\n{display_settings()}KeepHistory=0\n"
+            "WindowModeStartup=2\nSpecifiedWindowSize=900;560\n"
+            "[Mouse]\nButtonLeft=889\nButtonLeftOpenRecent=0\nEasyMove=0\n" + double,
+            encoding="utf-16")
+        env = dict(os.environ, TEMP=str(profile), TMP=str(profile), LOCALAPPDATA=str(profile))
+        proc = subprocess.Popen([str(exe), "/new"], cwd=profile, env=env)
+        try:
+            def find(cls):
+                assert proc.poll() is None, f"{exe.name} exited with {proc.returncode}"
+                return next((h for h, c, _ in windows(proc.pid) if c == cls), None)
+
+            ui = wait_for(lambda: find("Zed::Window" if redux else "MPC-BE"), 20)
+            time.sleep(.5)
+            check_display(ui)
+            normal = dimensions(ui)
+            client, _ = mouse_points(ui)
+            for msg, flags in ((0x200, 0), (0x201, 1), (0x202, 0)):
+                USER.SendMessageW(ui, msg, flags, client)
+            assert dimensions(ui) == normal, (name, "single click changed window size")
+            # The second press is the double-click message for a native window.
+            USER.SendMessageW(ui, 0x201 if redux else 0x203, 1, client)
+            USER.SendMessageW(ui, 0x202, 0, client)
+            if expands:
+                wait_for(lambda: dimensions(ui)[0] > normal[0], 5)
+            else:
+                time.sleep(.6)
+                assert dimensions(ui) == normal, (name, "disabled double click changed window size")
+            check_display(ui)
+            assert proc.poll() is None
+            print(exe.name, name, "idle double click passed", flush=True)
+            USER.PostMessageW(ui, 16, 0, 0)
+            assert proc.wait(15) == 0
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait()
+
+
 def check_mouse(ui, state):
     # MK_* in each message describes the gesture without touching the
     # desktop keyboard or moving the user's pointer.
@@ -598,8 +648,10 @@ def main():
     cases = ["default", "idle", "custom", "hover", "mouse", "repeat", "taskbar", "taskbar-off",
              "startup", "startup-fullscreen", "minimize", "continue", "tray",
              *FINISH, *MANUAL, *FOCUS]
-    parser.add_argument("--case", choices=cases, action="append")
+    parser.add_argument("--case", choices=[*cases, "idle-double"], action="append")
     args = parser.parse_args()
+    if args.case and "idle-double" in args.case and os.environ.get("MPC_TEST_SECONDARY") != "1":
+        parser.error("idle-double requires MPC_TEST_SECONDARY=1 and a connected secondary display")
     with tempfile.TemporaryDirectory(prefix="redux-hotkeys-") as temp:
         root = Path(temp)
         clip = root / "hotkeys.mkv"
@@ -619,6 +671,9 @@ def main():
         for player, redux in [(args.reference, False), (args.player, True)]:
             if player:
                 for index, case in enumerate(args.case or cases):
+                    if case == "idle-double":
+                        check_idle_double(root / f"test-{redux}-{index}-{case}", player, redux)
+                        continue
                     if case == "idle":
                         if redux:
                             check_idle(root / "idle", player)
