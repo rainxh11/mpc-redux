@@ -684,3 +684,16 @@ The linked dialog run exercised startup help and errors, MediaInfo, resource exp
 ### Decision summary
 
 Keep the secondary-placement guard and expanded color/picker acceptance drivers. No player appearance or playback implementation was changed for these checks. Remaining acceptance includes live system-theme changes, installed third-party property pages, elevated file associations in a disposable account, actual capture/tuner devices and clean Windows installation.
+
+
+## Checked subtitle shortcuts on 2026-12-28
+
+S and Shift+S now use the same native track map as the chooser, with checked splitter/renderer readback and best-effort rollback. Fixtures cover refusal, exceptions, missing or replacement providers, hidden captions, absent splitter selection and operation without the internal presenter. Manual placement is retained between embedded tracks. A separate review found different no-active-stream starting ordinals in the built-in and DirectVobSub paths; the corrected implementation now matches the extracted upstream algorithms in both directions.
+
+The MSVC native mapping and attachment fixtures passed. The rebuilt player passed a focused secondary-display check with two embedded and two explicitly loaded sidecars, forward/reverse commands 954/955 and wraparound, posted S, Off invariance, restore and reopening without duplicate tracks. This does not claim physical Shift+S input was exercised.
+
+Stock MPC-BE 1.9.3 and MPC-REDUX passed 116 byte-for-byte source/fullscreen image comparisons on the 3840 × 2160 secondary monitor with EVR Custom Presenter. The cases include embedded SRT, CP1256 mixed-script sidecars, authored ASS, VobSub bitmap, PGS, Matroska subtitles and timed lyrics, with visibility, placement, scaling, timing, reload and switching. Local comparison evidence is in `.cache/resume-subtitle-comparison.log` and its image directory. Actual third-party DirectVobSub behavior and every supported renderer remain outside this run.
+
+### Decision summary
+
+Keep the checked shortcut implementation and native-oracle comparisons. Record the focused real-player pass separately from the broad track-controls driver, which exposed pre-existing UI Automation assumptions and is still being repaired. The tests do not establish universal subtitle parity or unavailable provider/hardware behavior.

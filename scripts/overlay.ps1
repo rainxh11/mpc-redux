@@ -378,6 +378,36 @@ if ($main.Contains('ThumbBarAddButtons(') -or !$main.Contains('CreateThumbnailTo
 $main = $main.Replace('if (s.fUseSybresync) {', 'if (s.fUseSybresync || m_wndSubresyncBar.canopyEditors) {')
 $main = $main.Replace('if (AfxGetAppSettings().fUseSybresync) {', 'if (AfxGetAppSettings().fUseSybresync || m_wndSubresyncBar.canopyEditors) {')
 $main = $main -replace '(?m)if \(s\.fLaunchfullscreen && !([^\r\n]+)\) \{\s*ToggleFullscreen\(true, true\);\s*\}', ''
+# Keyboard, mouse, remote and WM_COMMAND share this handler. Retain the
+# native DVD cycle, which includes an Off step.
+$cycleStart = $main.IndexOf('nID -= ID_STREAM_SUB_NEXT;')
+if ($cycleStart -lt 0) { throw 'Missing subtitle shortcut handler' }
+$cycleEnd = $main.IndexOf('if (GetPlaybackMode() == PM_DVD && m_pDVDI && m_pDVDC)', $cycleStart)
+if ($cycleEnd -le $cycleStart -or
+    !$main.Substring($cycleStart, $cycleEnd - $cycleStart).Contains('std::vector<Stream> MixSS')) {
+    throw 'Unexpected native subtitle shortcut handler'
+}
+$fileCycle = @'
+nID -= ID_STREAM_SUB_NEXT;
+    if (GetPlaybackMode() == PM_FILE) {
+        extern int canopy_cycle_subtitle(CMainFrame*, bool, CString&, bool&);
+        CString name, message;
+        bool splitter = false;
+        const int result = canopy_cycle_subtitle(this, nID == 0, name, splitter);
+        if (result < 0) {
+            m_OSD.DisplayMessage(OSD_TOPLEFT, L"Could not switch subtitles.");
+        } else if (result > 0) {
+            if (splitter && !m_pDVS && m_pCAP) m_pCAP->Invalidate();
+            if (splitter && StartsWith(name, L"Subtitle - ")) name = name.Mid(11);
+            if (name.IsEmpty()) name = L"Unnamed track";
+            message.Format(ResStr(IDS_SUBTITLE_STREAM), name.GetString());
+            m_OSD.DisplayMessage(OSD_TOPLEFT, message);
+        }
+        return;
+    }
+
+'@
+$main = $main.Remove($cycleStart, $cycleEnd - $cycleStart).Insert($cycleStart, $fileCycle)
 # Retain native frame-rate detection, including the filter-pin fallback.
 $main = $main -replace '(?s)CGoToDlg dlg\(m_wndSeekBar.GetPos\(\), dur, .*?SeekTo\(dlg.m_time\);', 'extern void canopy_goto(REFERENCE_TIME, REFERENCE_TIME, double); canopy_goto(m_wndSeekBar.GetPos(), dur, atpf > 0 ? 1.0 / atpf : 0);'
 if (!$main.Contains('canopy_goto(m_wndSeekBar.GetPos()')) { throw 'Missing native Go To rate detection' }

@@ -288,3 +288,6 @@ The experiment record in [autoresearch](../autoresearch/MEMORY.md) separates aut
 For a secondary-display check of all ten palettes in Light, Dark and System, run `python -B scripts/check-color-modes.py`. Add `--output .cache/color-mode-captures` to save Settings images. It checks the current Windows app mode without changing it. The script requires `MPC_TEST_SECONDARY=1`. Run it separately from other visible tests.
 
 `python -B scripts/check-paths.py` checks actual file/folder selections, discarded drafts, cancellation, invalid download paths and clean-restart persistence using a disposable profile. It targets the secondary display and leaves the user's associations intact. The corner check now requires a connected non-primary display even when the environment variable was omitted.
+
+
+`python -B scripts/check-subtitle-cycle.py` isolates file-subtitle cycling with two embedded tracks and two OS-picked sidecars. It checks forward/reverse native commands, posted S, Off, restoration and reopening. It requires `MPC_TEST_SECONDARY=1`. The native fixture compares both cycling directions against MPC-BE's original ordering, including no enabled splitter stream. Physical Shift+S and third-party provider acceptance remain separate checks.

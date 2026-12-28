@@ -25,6 +25,25 @@ $oracleStart = $native.IndexOf('if (GetPlaybackMode() == PM_FILE && m_pDVS)', $o
 $oracleEnd = $native.IndexOf('if ((GetPlaybackMode() == PM_FILE ||', $oracleStart)
 if ($oracleFunction -lt 0 -or $oracleStart -lt 0 -or $oracleEnd -le $oracleStart) { throw 'Native DVS selector anchors changed' }
 [IO.File]::WriteAllText((Join-Path $cache 'subtitle_dvs_native_fixture.inc'), $native.Substring($oracleStart, $oracleEnd - $oracleStart))
+# Compare the actual MPC-BE file shortcut's mixed-stream ordering with
+# the production bridge, stopping before the native renderer side effects.
+$cycle = $native.IndexOf('void CMainFrame::OnStreamSub(UINT nID)')
+$dvsCycleStart = $native.IndexOf('int subcount = GetStreamCount(2);', $cycle)
+$dvsChoice = $native.IndexOf('iSelected = (iSelected + (nID == 0 ? 1 : subcount - 1)) % subcount;', $dvsCycleStart)
+if ($cycle -lt 0 -or $dvsCycleStart -le $cycle -or $dvsChoice -le $dvsCycleStart) { throw 'Missing native DVS cycle algorithm' }
+$dvsAlgorithm = $native.Substring($dvsCycleStart, $dvsChoice - $dvsCycleStart + 'iSelected = (iSelected + (nID == 0 ? 1 : subcount - 1)) % subcount;'.Length)
+[IO.File]::WriteAllText((Join-Path $cache 'subtitle_dvs_cycle_native_fixture.inc'), $dvsAlgorithm)
+$mix = $native.IndexOf('int splcnt', $cycle)
+$choice = $native.IndexOf('int nNewStream2 = MixSS[', $mix)
+$stop = $native.IndexOf(';', $choice)
+if ($cycle -lt 0 -or $mix -le $cycle -or $choice -le $mix -or $stop -le $choice) { throw 'Missing native cycle algorithm' }
+$algorithm = $native.Substring($mix, $stop - $mix + 1)
+$algorithm = $algorithm.Replace('CComQIPtr<IBaseFilter> pBF = pSS.p;', 'const auto& pBF = m_pMainSourceFilter;')
+$algorithm = $algorithm.Replace('CComPtr<ISubStream>', 'ISubStream*').Replace('return;', 'return -1;')
+$header = [IO.File]::ReadAllText("$root/MPC-BE-1.9.3/src/apps/mplayerc/MainFrm.h")
+$stream = [regex]::Match($header, '(?s)struct Stream \{.*?\};').Value
+if (!$stream.Contains('int  Num') -or !$algorithm.Contains('ss.Num++')) { throw 'Native stream ordering changed' }
+[IO.File]::WriteAllText((Join-Path $cache 'subtitle_cycle_native_fixture.inc'), $stream + [Environment]::NewLine + $algorithm)
 $selectStart = $bridge.IndexOf('    static bool switch_splitter(')
 $selectEnd = $bridge.IndexOf('    static int load_sub(', $selectStart)
 if ($selectStart -lt 0 -or $selectEnd -le $selectStart) { throw 'Subtitle selector anchors changed' }

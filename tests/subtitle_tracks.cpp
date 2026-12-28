@@ -31,7 +31,11 @@ static WCHAR* namecopy(const std::wstring& name) {
     std::wcscpy(p, name.c_str());
     return p;
 }
-struct Settings { bool fDisableInternalSubtitles = false, fEnableSubtitles = true; int iDefaultCaptureDevice = 1; } settings;
+struct Settings {
+    bool fDisableInternalSubtitles = false, fEnableSubtitles = true;
+    int iDefaultCaptureDevice = 1;
+    struct { struct { struct { int x = 0, y = 0; } ShiftPos; int iPosRelative = 0; } SubpicSets; } m_VRSettings;
+} settings;
 static Settings& AfxGetAppSettings() { return settings; }
 static int deletedExceptions = 0;
 struct CException { void Delete() { ++deletedExceptions; delete this; } };
@@ -141,11 +145,14 @@ struct CMainFrame {
     ISubStream* m_pCurrentSubStream = nullptr;
     int m_iSubtitleSel = 0, m_nSelSub2 = 0, mode = PM_FILE, selected = -1, updates = 0;
     bool ready = true;
+    std::function<void()> onUpdate;
     int GetPlaybackMode() { return mode; }
     int GetStreamCount(DWORD group) { return m_pMainSourceFilter.p ? static_cast<int>(std::count_if(m_pMainSourceFilter.p->rows.begin(), m_pMainSourceFilter.p->rows.end(), [=](const Row& row) { return row.group == group; })) : 0; }
     void SetSubtitleTrackIdx(int i) { selected = i; }
     void UpdateSubtitle() {
         ++updates;
+        settings.m_VRSettings.SubpicSets.ShiftPos = {0, 0};
+        settings.m_VRSettings.SubpicSets.iPosRelative = 0;
         int ordinal = m_iSubtitleSel;
         m_pCurrentSubStream = nullptr;
         for (auto* stream : m_pSubStreams) {
@@ -153,8 +160,24 @@ struct CMainFrame {
             if (ordinal < stream->GetStreamCount()) { if (!stream->refuse) stream->current = ordinal; m_pCurrentSubStream = stream; break; }
             ordinal -= stream->GetStreamCount();
         }
+        if (onUpdate) onUpdate();
     }
     void ToggleSubtitleOnOff(bool) { settings.fEnableSubtitles = !settings.fEnableSubtitles; }
+    int nativeCycle(UINT nID) {
+        using BOOL = int;
+#include "subtitle_cycle_native_fixture.inc"
+            return nNewStream2;
+        }
+        return -1;
+    }
+    int nativeDvsCycle(UINT nID) {
+        int nLangs = 0;
+        m_pDVS->get_LanguageCount(&nLangs);
+#include "subtitle_dvs_cycle_native_fixture.inc"
+            return iSelected;
+        }
+        return -1;
+    }
     int GetSubtitleTrackIdx();
     void nativeSelectDvs(UINT id);
 };
@@ -438,6 +461,176 @@ static void testSilentRefusals() {
     currentFrame = nullptr;
     require(ok, "silent-refusal regressions");
 }
+static void testSubtitleCycling() {
+    settings.fDisableInternalSubtitles = false;
+    settings.fEnableSubtitles = true;
+    IAMStreamSelect source{{{0, 0, L"video"}, {2, AMSTREAMSELECTINFO_ENABLED, L"Embedded A"},
+                            {1, 0, L"audio"}, {2, 0, L"Embedded B"}}};
+    DVS dvs{{L"External DVS", L"Splitter"}, 0, false};
+    CMainFrame f;
+    f.m_pMainSourceFilter.p = &source;
+    f.m_pDVS = &dvs;
+    currentFrame = &f;
+    CString name;
+    auto cycle = [&](bool forward, int result, const wchar_t* expected, const char* message) {
+        name = L"untouched";
+        const int actual = CanopyBridge::cycle_subtitle(&f, forward, name);
+        require(actual == result && name == (result == 1 ? expected : L"untouched"), message);
+    };
+    dvs.hidden = true;
+    cycle(true, 0, L"", "hidden DVS does not cycle");
+    require(dvs.hidden && dvs.current == 0 && source.lastEnabled == -1,
+            "hidden DVS keeps language and splitter selection");
+    dvs.hidden = false;
+    source.refuseEnable = true;
+    source.rows[1].flags = 0;
+    source.rows[3].flags = AMSTREAMSELECTINFO_ENABLED;
+    cycle(true, -1, L"", "DVS refuses a splitter change without announcing the requested track");
+    require(dvs.current == 0 && !dvs.hidden, "DVS failure restores the external language");
+    source.refuseEnable = false;
+    cycle(true, 1, L"Embedded A", "DVS external to first splitter");
+    cycle(true, 1, L"Embedded B", "DVS first to second splitter");
+    cycle(true, 1, L"External DVS", "DVS forward wraps to external");
+    cycle(false, 1, L"Embedded B", "DVS backward wraps to last splitter");
+    cycle(false, 1, L"Embedded A", "DVS backward follows splitter order");
+    cycle(false, 1, L"External DVS", "DVS backward returns to external");
+    const std::vector<CString> dvsLabels{L"External DVS", L"Embedded A", L"Embedded B"};
+    for (bool forward : {true, false}) {
+        dvs.current = 1;
+        source.rows[1].flags = source.rows[3].flags = 0;
+        const int native = f.nativeDvsCycle(forward ? 0 : 1);
+        require(native >= 0 && native < static_cast<int>(dvsLabels.size()), "native DVS absent-pin ordinal");
+        cycle(forward, 1, dvsLabels[native].c_str(), "DVS absent-pin cycle matches MPC-BE");
+    }
+    dvs.current = 0;
+    dvs.names = {L"External DVS"};
+    source.rows.clear();
+    cycle(true, 1, L"External DVS", "single DVS language remains selectable");
+    source.rows = {{0, 0, L"video"}, {2, AMSTREAMSELECTINFO_ENABLED, L"Embedded A"},
+                   {1, 0, L"audio"}, {2, 0, L"Embedded B"}};
+    dvs.names = {L"External DVS", L"Splitter"};
+    dvs.current = 0;
+    source.onEnable = [&](DWORD i) { if (i == 1) throw std::runtime_error("reconnect"); };
+    try { CanopyBridge::cycle_subtitle(&f, true, name); require(false, "DVS exception propagates"); }
+    catch (const std::runtime_error&) {}
+    require(dvs.current == 0 && !dvs.hidden && (source.rows[1].flags & AMSTREAMSELECTINFO_ENABLED),
+            "DVS exception restores language and splitter");
+    source.onEnable = nullptr;
+    f.mode = PM_CAPTURE;
+    cycle(true, 0, L"", "capture does not use file subtitle cycling");
+    f.mode = PM_FILE;
+
+    f.m_pDVS = nullptr;
+    ISubStream embedded{{L"splitter provider"}}, external{{L"Local A", L"Local B"}};
+    f.m_pSubStreams = {&embedded, &external};
+    f.m_iSubtitleSel = f.m_nSelSub2 = 0;
+    f.m_pCurrentSubStream = &embedded;
+    source.rows[1].flags = AMSTREAMSELECTINFO_ENABLED;
+    source.rows[3].flags = 0;
+    const std::vector<CString> labels{L"Embedded A", L"Embedded B", L"Local A", L"Local B"};
+    for (bool forward : {true, false}) {
+        for (size_t i = 0; i < labels.size(); ++i) {
+            int native = f.nativeCycle(forward ? 0 : 1);
+            require(native >= 0 && native < static_cast<int>(labels.size()), "native mixed ordinal");
+            cycle(forward, 1, labels[native].c_str(), "shortcut matches MPC-BE mixed stream order");
+            require(f.GetSubtitleTrackIdx() == native, "native shortcut and actual selected index agree");
+        }
+    }
+    f.updates = 0;
+    source.rows[3].flags = 0;
+    cycle(true, 1, L"Embedded B", "built-in splitter advances by displayed ordinal");
+    require(f.updates == 0, "changing pins on the same provider preserves manual placement");
+    cycle(true, 1, L"Local A", "built-in splitter advances to local provider");
+    cycle(true, 1, L"Local B", "built-in local advances within provider");
+    source.refuseEnable = true;
+    cycle(true, -1, L"", "silent splitter refusal while leaving a sidecar");
+    require(f.m_iSubtitleSel == 2 && f.m_nSelSub2 == 2 &&
+            f.m_pCurrentSubStream == &external && external.current == 1,
+            "failed sidecar to splitter cycle restores the original local language");
+    source.refuseEnable = false;
+    ISubStream replacement{{L"new input"}};
+    bool attachedBeforeEnable = false;
+    source.onEnable = [&](DWORD) {
+        attachedBeforeEnable = f.m_pCurrentSubStream == &embedded;
+        f.m_pSubStreams.front() = &replacement;
+    };
+    cycle(true, 1, L"Embedded A", "built-in forward wraps from local to splitter");
+    require(attachedBeforeEnable && f.m_pCurrentSubStream == &replacement,
+            "the embedded input is connected before Enable and replaced after reconnect");
+    source.onEnable = nullptr;
+    f.m_pSubStreams.front() = &embedded;
+    f.m_pCurrentSubStream = &embedded;
+    settings.m_VRSettings.SubpicSets.ShiftPos = {12, -8};
+    settings.m_VRSettings.SubpicSets.iPosRelative = 2;
+    source.onEnable = [&](DWORD) { f.m_pSubStreams.front() = &replacement; };
+    cycle(true, 1, L"Embedded B", "embedded reconnect replaces the input");
+    require(settings.m_VRSettings.SubpicSets.ShiftPos.x == 12 && settings.m_VRSettings.SubpicSets.ShiftPos.y == -8 &&
+            settings.m_VRSettings.SubpicSets.iPosRelative == 2,
+            "embedded reconnect retains manual placement");
+    source.onEnable = nullptr;
+    f.m_pSubStreams.front() = &embedded;
+    f.m_pCurrentSubStream = &embedded;
+    source.rows[1].flags = AMSTREAMSELECTINFO_ENABLED;
+    source.rows[3].flags = 0;
+    cycle(false, 1, L"Local B", "built-in backward wraps to local provider");
+    cycle(false, 1, L"Local A", "built-in backward follows local order");
+    cycle(false, 1, L"Embedded B", "built-in local returns to splitter");
+    cycle(true, 1, L"Local A", "move to sidecar before removed input test");
+    source.rows[1].flags = AMSTREAMSELECTINFO_ENABLED;
+    source.rows[3].flags = 0;
+    source.onEnable = [&](DWORD i) {
+        if (i == 3) f.m_pSubStreams = {&external};
+        else f.m_pSubStreams = {&embedded, &external};
+    };
+    cycle(false, -1, L"", "removed embedded input is not mistaken for sidecar");
+    require(f.m_iSubtitleSel == 1 && f.m_nSelSub2 == 1 && f.m_pCurrentSubStream == &external &&
+            (source.rows[1].flags & AMSTREAMSELECTINFO_ENABLED),
+            "removed input restores the sidecar and previous splitter");
+    source.onEnable = nullptr;
+    cycle(false, 1, L"Embedded B", "return to splitter after removal");
+    bool throwUpdate = true;
+    f.onUpdate = [&] { if (throwUpdate) { throwUpdate = false; throw std::runtime_error("renderer update"); } };
+    try { CanopyBridge::cycle_subtitle(&f, true, name); require(false, "renderer exception propagates"); }
+    catch (const std::runtime_error&) {}
+    require(f.m_iSubtitleSel == 0 && f.m_nSelSub2 == 0 && f.m_pCurrentSubStream == &embedded,
+            "renderer exception restores prior provider and selection");
+    f.onUpdate = nullptr;
+    for (bool forward : {true, false}) {
+        source.rows[1].flags = source.rows[3].flags = 0;
+        f.m_iSubtitleSel = f.m_nSelSub2 = 0;
+        f.m_pCurrentSubStream = &embedded;
+        const int native = f.nativeCycle(forward ? 0 : 1);
+        require(native >= 0 && native < static_cast<int>(labels.size()), "native absent-pin ordinal");
+        cycle(forward, 1, labels[native].c_str(), "built-in absent-pin cycle matches MPC-BE");
+    }
+    cycle(false, 1, L"Embedded B", "return to splitter after absent pin test");
+    external.refuse = true;
+    external.current = 1;
+    cycle(true, -1, L"", "renderer refusal is reported");
+    require(f.m_iSubtitleSel == 0 && f.m_nSelSub2 == 0 && f.m_pCurrentSubStream == &embedded &&
+            settings.fEnableSubtitles && (source.rows[3].flags & AMSTREAMSELECTINFO_ENABLED),
+            "renderer refusal preserves previous selection");
+    external.refuse = false;
+    settings.fEnableSubtitles = false;
+    cycle(true, 0, L"", "disabled internal subtitles do not cycle");
+    require(!settings.fEnableSubtitles && f.m_iSubtitleSel == 0,
+            "disabled internal subtitles stay off");
+    settings.fEnableSubtitles = true;
+    f.m_pSubStreams.clear();
+    source.rows[1].flags = AMSTREAMSELECTINFO_ENABLED;
+    source.rows[3].flags = 0;
+    f.m_pCurrentSubStream = nullptr;
+    cycle(true, -1, L"", "missing splitter provider is reported");
+    require(source.rows[1].flags & AMSTREAMSELECTINFO_ENABLED,
+            "missing provider keeps the prior splitter selection");
+    f.m_pCAP = nullptr;
+    cycle(true, 1, L"Embedded B", "splitter can still cycle without an internal presenter");
+    f.m_pCAP = reinterpret_cast<void*>(1);
+    source.rows.erase(source.rows.begin() + 3);
+    f.m_pSubStreams = {&embedded};
+    cycle(true, 0, L"", "single subtitle does not cycle");
+    currentFrame = nullptr;
+}
 int main() {
     testMatroskaOrigins();
     IAMStreamSelect source{{{0, 0, L"video"}, {2, 0, L"English"}, {2, 1, L"French"}, {2, 0, L"Arabic"}}};
@@ -610,5 +803,6 @@ int main() {
     testSelection();
     testSplitterRollback();
     testSilentRefusals();
+    testSubtitleCycling();
     std::cout << "Verified file and capture subtitle mappings, DVS and DVD selection, error handling and retries.\n";
 }

@@ -112,12 +112,16 @@ def buttons(hwnd):
         if ($row.Name -and !$r.IsEmpty) {
             [pscustomobject]@{
                 name = $row.Name
+                kind = $row.ControlType.ProgrammaticName
                 x = ($r.X+$r.Width/2-$bounds.X)/$bounds.Width
                 y = ($r.Y+$r.Height/2-$bounds.Y)/$bounds.Height
                 selected = if ($row.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox) {
                     $item.GetCurrentPropertyValue([System.Windows.Automation.TogglePattern]::ToggleStateProperty) -eq [System.Windows.Automation.ToggleState]::On
                 } else {
-                    $item.GetCurrentPropertyValue([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty)
+                    # Non-selection controls otherwise return the default False,
+                    # which makes clocks and action buttons look like track rows.
+                    $value = $item.GetCurrentPropertyValue([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty, $true)
+                    if ($value -is [bool]) { $value } else { $null }
                 }
             }
         }
