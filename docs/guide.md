@@ -56,6 +56,7 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Keep either chooser open to see track changes made with keyboard shortcuts. Embedded tracks appear as the video opens. The subtitle chooser looks for files in the video folder in the background, so you can select an embedded track while the folder is still being read.
 - Open **Alt+S → Controls** to enable subtitles, force the default style, show only forced subtitles, choose a stereo layout or adjust timing. The menu uses the delay step from Settings. Position, text size, track styles and reload appear when supported by the active renderer and track.
 - When saving a VobSub track, keep the exported `.idx` and `.sub` files together. You can continue viewing and seeking through the original track after export.
+- Choose **Settings → Audio → Audio renderer properties** to reach the built-in MPC Audio Renderer controls, including WASAPI mode and sound device. External renderers can provide their own property pages. DirectSound system default and null outputs have no property page.
 - Open **Alt+A → Load audio file…** to attach one or more external audio files to the playing video. The last newly added track becomes active. **Audio controls** adjusts delay in 10 ms steps and switches the saved delay on or off. It also shows the gain and center level in dB. Automatic volume control hides the manual gain commands.
 - Right-click and choose **Open disc**. Ctrl+D opens the DVD or Blu-ray folder picker directly. Select the disc root, `VIDEO_TS` or `BDMV`. The image picker lists formats supported by your active disc image driver. Choose **Refresh drives** after inserting a disc. Hidden optical drives stay hidden.
 - During DVD title playback, Alt+S lists the disc’s subtitle languages and Alt+A lists its audio streams. Choosing a subtitle enables it. **Off** disables DVD subtitles without changing your file playback preference. A disc can restrict changes during menus or specific scenes.
@@ -167,6 +168,7 @@ python scripts/check-taskbar.py --renderer mpcvr
 ./scripts/check-compact-audio.ps1
 ./scripts/check-tray.ps1
 ./scripts/check-profile-export.ps1
+./scripts/check-settings-dialogs.ps1
 ./scripts/check-folder-actions.ps1
 ./scripts/check-subtitle-tracks.ps1
 ./scripts/check-subtitle-resync.ps1
@@ -193,6 +195,8 @@ python -B scripts/check-track-controls.py
 python -B scripts/check-resync.py
 python -B scripts/check-click-latency.py
 ```
+
+Use `./scripts/check-settings-dialogs.ps1` to test native dialog routing with hidden owner windows and simulated providers. On a secondary display, `python -B scripts/check-paths.py --case native-pickers` checks the DVD, web root, yt-dlp and DirectShow filter pickers, including closing and cancelling without changing saved values.
 
 Use `./scripts/check-tray.ps1` for simulated notification area clicks and placement. With a secondary monitor connected and `$env:MPC_TEST_SECONDARY = "1"`, run `python -B scripts/check-hotkeys.py --case tray` to verify that opening and dismissing the tray menu leaves a minimized video paused before left-click restores it.
 

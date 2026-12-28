@@ -3,6 +3,16 @@ use search::{Filter, Hit};
 
 impl Settings {
     pub(super) fn send(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        if let Change::Set {
+            id,
+            value: Value::Action { confirm },
+        } = &change
+            && let Some(dialog) = self.store.read(cx).dialog_action
+            && (dialog.handles)(id)
+        {
+            self.open_action(id, *confirm, dialog.open, window, cx);
+            return;
+        }
         let reset_style = matches!(change, Change::ResetSubtitleStyle);
         let result = self.store.update(cx, |s, cx| s.apply(change, cx));
         if reset_style && result.is_ok() {

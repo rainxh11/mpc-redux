@@ -15,7 +15,7 @@ PROFILE = ("; MPC-BE\n[Settings]\nKeepHistory=0\nTrayIcon=0\nUseGlobalMedia=0\n"
            "UpdaterAutoCheck=0\n[WebServer]\nEnableWebServer=0\n")
 
 
-def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None, video=None, audio=None, export=False):
+def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts=None, video=None, audio=None, export=False, dialogs=False):
     folder = exe.parent
     settings, bindings = folder / "settings.tsv", folder / "bindings.tsv"
     for path in (settings, bindings):
@@ -25,6 +25,10 @@ def report(exe, custom="", interface=False, volume=False, clock=False, shortcuts
     env = dict(os.environ, LOCALAPPDATA=str(folder), APPDATA=str(folder),
                TEMP=str(folder), TMP=str(folder), MPC_REDUX_REPORT_ONLY="1",
                MPC_REDUX_SETTINGS_REPORT=str(settings), MPC_REDUX_BINDINGS_REPORT=str(bindings))
+    if dialogs:
+        path = folder / "dialogs.json"
+        path.unlink(missing_ok=True)
+        env["MPC_REDUX_DIALOG_REPORT"] = str(path)
     if interface:
         path = folder / "interface.json"
         path.unlink(missing_ok=True)
@@ -401,6 +405,10 @@ def audio_settings(exe):
     initial, changed, stereo, reset, enabled, selected, edited, final = read()
     outputs(initial, mpc, direct)
     outputs(changed, direct, mpc)
+    assert initial["catalog.av.audio_renderer"]["value"] == 0
+    assert initial["catalog.av.mar_device"]["choices"]
+    assert not initial["catalog.av.audio_properties"]["disabled"]
+    assert changed["catalog.av.audio_properties"]["disabled"]
     name, args = "catalog.av.filter_name", "catalog.av.filter"
     assert initial[name]["choices"] == ["None", "compand"]
     assert stereo[name]["value"] == 1 and stereo["catalog.av.filters"]["value"]
@@ -472,7 +480,18 @@ def main():
         export_settings(exe)
         shortcut_edits(exe)
         subtitle_search(exe)
-        settings, bindings = report(exe)
+        settings, bindings = report(exe, dialogs=True)
+        dialogs = json.loads((exe.parent / "dialogs.json").read_text(encoding="utf-8"))
+        assert dialogs == {
+            "catalog.av.audio_properties": False,
+            "catalog.av.video_properties": False,
+            "catalog.formats.external.add_file": False,
+            "catalog.network.web.browse": False,
+            "catalog.network.web.deploy": True,
+            "catalog.network.dvd.browse": False,
+            "catalog.network.online.browse": False,
+        }, dialogs
+        print("Verified seven Settings dialogs, confirmation flags and missing-owner rejection")
         verify_bindings(bindings)
         print(f"Verified {verify_settings(settings)} linked settings rows")
         advanced(settings)

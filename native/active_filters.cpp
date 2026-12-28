@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "MainFrm.h"
 #include "catalog.h"
+#include "settings_dialogs.h"
 #include "active_filters.h"
 #include "filters/parser/AviSplitter/AviSplitter.h"
 #include "filters/parser/MpegSplitter/MpegSplitter.h"
@@ -146,12 +147,17 @@ extern "C" int mpc_active_pins(int i,void* context,mpc_active_pin_visitor visit)
     }
     return 1;
 }
-extern "C" int mpc_active_external_properties(int i) {
-    auto x=item(i); if (!x) return 0;
-    if (x->owned) { error=L"Built-in filter pages must be opened in the player."; return 0; }
-    CComQIPtr<ISpecifyPropertyPages> pages=x->filter; if(!pages) { error=L"This filter has no property pages."; return 0; }
-    CAUUID ids{}; if(FAILED(pages->GetPages(&ids))) { error=L"Could not obtain property pages."; return 0; }
-    IUnknown* object=x->filter; HWND owner=GetActiveWindow(); if(!owner && AfxGetMainFrame()) owner=AfxGetMainFrame()->GetSafeHwnd();
-    HRESULT hr=OleCreatePropertyFrame(owner,0,0,x->name,1,&object,ids.cElems,ids.pElems,0,0,nullptr); CoTaskMemFree(ids.pElems);
-    if(FAILED(hr)) { error=L"Could not open the external filter properties."; return 0; } return 1;
+extern "C" int mpc_active_external_properties(int i, void* owner) {
+    try {
+        auto x = item(i);
+        if (!x) return 0;
+        if (x->owned) {
+            error = L"Built-in filter pages must be opened in the player.";
+            return 0;
+        }
+        error = settings_dialogs::properties(static_cast<HWND>(owner), x->filter, x->name);
+        return error.IsEmpty();
+    } catch (CException* e) { e->Delete(); } catch (...) {}
+    error = L"Could not open the external filter properties.";
+    return 0;
 }

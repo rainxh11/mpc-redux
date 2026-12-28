@@ -43,7 +43,7 @@ unsafe extern "C" {
         context: *mut c_void,
         visit: unsafe extern "C" fn(*mut c_void, *const u16, i32, *const u16, *const u16),
     ) -> i32;
-    fn mpc_active_external_properties(index: i32) -> i32;
+    fn mpc_active_external_properties(index: i32, owner: isize) -> i32;
     fn mpc_active_error() -> *const u16;
     fn mpc_active_close();
 }
@@ -570,13 +570,40 @@ impl Manager {
         }
         // Call the provider after ending the GPUI update. The vendor dialog
         // may run a nested message loop, including focus and repaint events.
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(RawWindowHandle::Win32(handle)) =
+            HasWindowHandle::window_handle(w).map(|h| h.as_raw())
+        else {
+            self.error = Some("Could not get the Active filters window handle.".into());
+            cx.notify();
+            return;
+        };
+        let owner = handle.hwnd.get();
         let index = self.selected;
+        let filter = &self.filters[index];
+        let identity = (filter.clsid.clone(), filter.name.clone());
         cx.spawn_in(w, async move |weak, cx| {
             let Some(view) = weak.upgrade() else {
                 return;
             };
-            let error =
-                (unsafe { mpc_active_external_properties(index as i32) } == 0).then(last_error);
+            if !cx
+                .update(|_, cx| {
+                    let this = view.read(cx);
+                    this.selected == index
+                        && this.filters.get(index).is_some_and(|filter| {
+                            filter.vendor_pages
+                                && filter.clsid == identity.0
+                                && filter.name == identity.1
+                        })
+                })
+                .unwrap_or(false)
+            {
+                return;
+            }
+            // SAFETY: on the player apartment, the bridge revalidates graph membership
+            // and retains the selected filter until the provider returns.
+            let error = (unsafe { mpc_active_external_properties(index as i32, owner) } == 0)
+                .then(last_error);
             let _ = cx.update(|w, cx| {
                 view.update(cx, |this, cx| {
                     if let Some(message) = error {

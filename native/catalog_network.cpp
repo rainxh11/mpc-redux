@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "MainFrm.h"
 #include "catalog.h"
+#include "settings_dialogs.h"
 #include "WebServer.h"
 #include "DSUtil/HTTPAsync.h"
 #include "DSUtil/FileHandle.h"
@@ -373,17 +374,11 @@ void dvdLanguage(Catalog& c, const wchar_t* id, const wchar_t* name, LCID CAppSe
     int current=addMissing(c.s.*member), factory=addMissing(c.defaults.*member); CAppSettings* s=&c.s;
     c.choice(id,name,current,factory,labels,[s,member,ids](int i) { if(i<0 || i>=static_cast<int>(ids.size())) return CString(L"Invalid language"); s->*member=ids[i]; return CString(); });
 }
-bool pickPath(CMainFrame* frame, bool folder, CString& path) {
-    CComPtr<IFileOpenDialog> dialog;
-    if (FAILED(dialog.CoCreateInstance(CLSID_FileOpenDialog))) return false;
-    DWORD options=0;
-    if (FAILED(dialog->GetOptions(&options)) || FAILED(dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST)))) return false;
-    if (FAILED(dialog->Show(frame ? frame->GetSafeHwnd() : nullptr))) return false;
-    CComPtr<IShellItem> item;
-    if (FAILED(dialog->GetResult(&item))) return false;
-    PWSTR value=nullptr;
-    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &value)) || !value) return false;
-    path=value; CoTaskMemFree(value); return true;
+CString webRootFolder(const CAppSettings* settings) {
+    CString path = settings->strWebRoot;
+    path.TrimLeft(L'*');
+    if (PathIsRelativeW(path)) path = GetProgramDir() + path;
+    return path;
 }
 void restartWeb(CAppSettings* s, CMainFrame* frame) { if (s->fEnableWebServer && frame) { frame->StopWebServer(); frame->StartWebServer(s->nWebServerPort); } }
 }
@@ -404,8 +399,26 @@ void catalog_network(Catalog& c) {
     c.text(L"network.web.index",L"Default index",s->strWebDefIndex,d.strWebDefIndex,[s](CString v) { s->strWebDefIndex=v; return CString(); });
     c.text(L"network.web.cgi",L"CGI settings",s->strWebServerCGI,d.strWebServerCGI,[s,frame](CString v) { s->strWebServerCGI=v; restartWeb(s,frame); return CString(); });
     c.action(L"network.web.open",L"Open web interface",false,[s]() { if(!s->fEnableWebServer) return CString(L"Enable the web server first"); CString url; url.Format(L"http://localhost:%d/",s->nWebServerPort); if((INT_PTR)ShellExecuteW(nullptr,L"open",url,nullptr,nullptr,SW_SHOWNORMAL)<=32) return CString(L"Could not open the web interface"); return CString(); });
-    c.action(L"network.web.browse",L"Browse for web root",false,[s,frame]() { CString dir; if(pickPath(frame,true,dir)) { CString relative; if(PathRelativePathToW(relative.GetBuffer(MAX_PATH),GetProgramDir(),FILE_ATTRIBUTE_DIRECTORY,dir,FILE_ATTRIBUTE_DIRECTORY)) { relative.ReleaseBuffer(); dir=relative; } else relative.ReleaseBuffer(); s->strWebRoot=(s->strWebRoot.Find(L'*')<0 ? CString() : CString(L"*"))+dir; restartWeb(s,frame); } return CString(); });
-    c.action(L"network.web.deploy",L"Deploy web interface",true,[frame]() { CString dir; if(pickPath(frame,true,dir)) { if(dir.Right(1)!=L"\\") dir+=L"\\"; CWebServer::Deploy(dir); } return CString(); });
+    c.dialog(L"network.web.browse", L"Browse for web root", false, [s,frame](HWND owner) {
+        CString dir;
+        auto error = settings_dialogs::pick(owner, L"Choose web root", webRootFolder(s), dir);
+        if (!error.IsEmpty() || dir.IsEmpty()) return error;
+        wchar_t relative[MAX_PATH]{};
+        if (dir.GetLength() < MAX_PATH && PathRelativePathToW(relative, GetProgramDir(),
+                FILE_ATTRIBUTE_DIRECTORY, dir, FILE_ATTRIBUTE_DIRECTORY)) dir = relative;
+        if (s->strWebRoot.Find(L'*') >= 0) dir = L"*" + dir;
+        if (dir != s->strWebRoot) {
+            s->strWebRoot = dir;
+            restartWeb(s, frame);
+        }
+        return CString();
+    });
+    c.dialog(L"network.web.deploy", L"Deploy web interface", true, [s](HWND owner) {
+        CString dir;
+        auto error = settings_dialogs::pick(owner, L"Choose web interface destination", webRootFolder(s), dir);
+        if (error.IsEmpty() && !dir.IsEmpty()) CWebServer::Deploy(GetAddSlash(dir));
+        return error;
+    });
     c.group=L"Capture";
     c.choice(L"network.capture.type",L"Default capture device",s->iDefaultCaptureDevice,d.iDefaultCaptureDevice,{L"Analog",L"Digital"},[s](int v) { if(v<0 || v>1) return CString(L"Invalid capture type"); s->iDefaultCaptureDevice=v; return CString(); });
     device(c,L"network.capture.video",L"Analog video device",CLSID_VideoInputDeviceCategory,&CAppSettings::strAnalogVideo);
@@ -417,7 +430,12 @@ void catalog_network(Catalog& c) {
       auto index=[&](int v) { for(size_t i=0;i<values.size();++i) if(values[i]==v) return static_cast<int>(i); CString l; l.Format(L"Unavailable country (%d)",v); labels.push_back(l); values.push_back(v); return static_cast<int>(values.size()-1); };
       int cur=index(s->iAnalogCountry), def=index(d.iAnalogCountry); c.choice(L"network.capture.country",L"Analog country",cur,def,labels,[s,values](int i) { if(i<0 || i>=static_cast<int>(values.size())) return CString(L"Invalid country"); s->iAnalogCountry=values[i]; return CString(); }); }
     c.group=L"DVD";
-    c.action(L"network.dvd.browse",L"Browse for DVD path",false,[s,frame]() { CString dir; if(pickPath(frame,true,dir)) s->strDVDPath=dir; return CString(); });
+    c.dialog(L"network.dvd.browse", L"Browse for DVD path", false, [s](HWND owner) {
+        CString dir;
+        auto error = settings_dialogs::pick(owner, L"Choose DVD folder", s->strDVDPath, dir);
+        if (error.IsEmpty() && !dir.IsEmpty()) s->strDVDPath = dir;
+        return error;
+    });
     c.toggle(L"network.dvd.maintitle",L"Start main title",s->bStartMainTitle,d.bStartMainTitle,[s](bool v) { s->bStartMainTitle=v; return CString(); });
     dvdLanguage(c,L"network.dvd.menu",L"Menu language",&CAppSettings::idMenuLang);
     dvdLanguage(c,L"network.dvd.audio",L"Audio language",&CAppSettings::idAudioLang);
@@ -431,7 +449,14 @@ void catalog_network(Catalog& c) {
       for(auto code:codes) { wchar_t buf[256]={}; labels.emplace_back(GetLocaleInfoEx(code,LOCALE_SLOCALIZEDDISPLAYNAME,buf,_countof(buf)) ? buf : code); values.emplace_back(code); }
       auto index=[&](const CString& v) { for(size_t i=0;i<values.size();++i) if(values[i].CompareNoCase(v)==0) return static_cast<int>(i); labels.push_back(L"Unavailable: "+v); values.push_back(v); return static_cast<int>(values.size()-1); };
       int cur=index(s->strYdlAudioLang), def=index(d.strYdlAudioLang); c.choice(L"network.online.language",L"Preferred audio language",cur,def,labels,[s,values](int i) { if(i<0 || i>=static_cast<int>(values.size())) return CString(L"Invalid language"); s->strYdlAudioLang=values[i]; return CString(); }); }
-    c.action(L"network.online.browse",L"Browse for yt-dlp executable",false,[s,frame]() { CString path; if(pickPath(frame,false,path)) s->strYdlExePath=path; return CString(); });
+    c.dialog(L"network.online.browse", L"Browse for yt-dlp executable", false, [s](HWND owner) {
+        const COMDLG_FILTERSPEC filter{L"Executable files (*.exe)", L"*.exe"};
+        CString path;
+        auto error = settings_dialogs::pick(owner, L"Choose yt-dlp executable",
+            GetFolderPath(s->strYdlExePath), path, &filter);
+        if (error.IsEmpty() && !path.IsEmpty()) s->strYdlExePath = path;
+        return error;
+    });
     auto address=[&](const wchar_t* id,const wchar_t* label,CStringW CAppSettings::*member) { c.text(id,label,s->*member,d.*member,[s,member](CString v) { if(!PathIsURLW(v)) return CString(L"Enter a valid URL"); s->*member=v; return CString(); }); };
     address(L"network.online.acestream",L"Ace Stream address",&CAppSettings::strAceStreamAddress);
     address(L"network.online.torrserver",L"TorrServer address",&CAppSettings::strTorrServerAddress);

@@ -2447,6 +2447,7 @@ pub extern "C" fn canopy_run() -> i32 {
                         })
                         .with_subtitle_preview(Backend::subtitle_sample)
                         .with_logo_preview(Backend::logo_preview)
+                        .with_dialog_action(Backend::is_dialog_action, Backend::open_dialog_action)
                         .with_reload(move || reload.settings(true))
                 });
                 let prefs = store.clone();

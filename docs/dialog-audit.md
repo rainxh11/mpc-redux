@@ -31,6 +31,12 @@ The media and external audio pickers use the active MPC format profile. The medi
 
 Browse starts in the directory of the field's first absolute file path. Empty audio and subtitle fields use the media file's directory when available. Disabling Keep history asks Windows to omit selections from Recent Items for all three fields and the folder picker.
 
+## Settings and filter dialogs
+
+The native catalog marks the actions that need an owner window. Settings validates the selected row, waits until GPUI has finished handling the click, then passes its own window handle to the Windows picker or provider. This also applies to inline folder buttons and the confirmed web interface deployment. The native dispatcher rejects missing, disabled, destroyed and cross-thread owners. Failed or cancelled file choices leave the old value in place.
+
+The built-in MPC Audio Renderer opens a GPUI section under Audio. Third-party filter and renderer property pages use the invoking Settings or Active filters window. The bridge holds the filter and title while the provider runs its message loop. `scripts/check-settings-dialogs.ps1` exercises this lifetime and catalog replacement using test providers. Testing a specific installed provider still requires that provider and a desktop session.
+
 ## Window placement
 
 Player-owned tools open on the display of the window that launched them. Startup help has no player window. It uses the saved window position when it still intersects a connected display, then the one-based `/monitor` selection if supplied. GPUI falls back to its primary display if neither is available.

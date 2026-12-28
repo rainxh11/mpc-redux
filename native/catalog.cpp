@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "MainFrm.h"
 #include "catalog.h"
+#include "settings_dialogs.h"
 #include <cmath>
 #include <cwctype>
 #include <memory>
@@ -67,6 +68,10 @@ Catalog::Row& Catalog::text(CString id, CString name, CString value, CString fac
 }
 Catalog::Row& Catalog::action(CString id, CString name, bool confirm, Action invoke) {
     rows.push_back({id,group,name,{}, {},confirm ? 6 : 5,{}, {},{},[invoke](CString) {return invoke();}});
+    return rows.back();
+}
+Catalog::Row& Catalog::dialog(CString id, CString name, bool confirm, Set<HWND> show) {
+    rows.push_back({id,group,name,{}, {},confirm ? 6 : 5,{}, {},{}, {},std::move(show)});
     return rows.back();
 }
 Catalog::Row& Catalog::color(CString id, CString name, COLORREF value, COLORREF factory, Set<COLORREF> set) {
@@ -138,13 +143,28 @@ extern "C" const wchar_t* mpc_catalog_choice(int i, int j) {
     return j>=0 && size_t(j)<choices.size() ? choices[j].GetString() : nullptr;
 }
 extern "C" const wchar_t* mpc_catalog_error() { return failure.GetString(); }
-extern "C" int mpc_catalog_set(const wchar_t* id, const wchar_t* value) {
-    if (!id || !value || !current) return 0;
+extern "C" int mpc_catalog_is_dialog(const wchar_t* id) {
+    if (!id || !current) return 0;
+    for (const auto& row : current->rows) if (row.id == id) return !!row.show;
+    return 0;
+}
+static int apply_catalog_row(const wchar_t* id, const wchar_t* value, HWND owner) {
     try {
-        for (const auto& row : current->rows) {
-            if (row.id!=id) continue;
-            auto write=row.write;
-            failure = row.disabled.IsEmpty() ? write(value) : row.disabled;
+        if (id && current) for (const auto& row : current->rows) {
+            if (row.id != id) continue;
+            // A provider can pump messages and replace the entire catalog.
+            // Keep the callback alive and avoid reading the row after invoking it.
+            if (!row.disabled.IsEmpty()) {
+                failure = row.disabled;
+            } else if (row.show && !value && settings_dialogs::valid_owner(owner)) {
+                auto show = row.show;
+                failure = show(owner);
+            } else if (row.write && value && !owner) {
+                auto write = row.write;
+                failure = write(value);
+            } else {
+                failure = L"Open this option from the Settings window.";
+            }
             return failure.IsEmpty();
         }
         failure=L"This option is no longer available.";
@@ -155,4 +175,10 @@ extern "C" int mpc_catalog_set(const wchar_t* id, const wchar_t* value) {
         e->Delete();
     } catch (...) { failure=L"The player could not apply this setting."; }
     return 0;
+}
+extern "C" int mpc_catalog_set(const wchar_t* id, const wchar_t* value) {
+    return apply_catalog_row(id, value, nullptr);
+}
+extern "C" int mpc_catalog_dialog(const wchar_t* id, HWND owner) {
+    return apply_catalog_row(id, nullptr, owner);
 }

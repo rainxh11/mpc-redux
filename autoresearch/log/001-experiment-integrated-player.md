@@ -565,6 +565,14 @@ The MSVC track fixture covered embedded streams, capture, DirectVobSub origin am
 
 Windows reported only the primary display. The updated secondary-display checks for picker ownership, filtering, multi-select, cancellation and visible captions remain unrun.
 
+### Settings dialog ownership and audio renderer properties
+
+The DVD, web root and yt-dlp pickers, the DirectShow filter picker and renderer properties used the clipped playback frame. Some other property pages used whichever window was active. The catalog now distinguishes owner-dependent actions from ordinary setters. GPUI rechecks the originating row and confirmation, releases its update borrow and passes the initiating Settings or Active filters window. The native bridge keeps the dialog callback, COM filter and title alive while Windows pumps messages. Cancelled or failed selections leave the setting unchanged.
+
+The built-in Audio renderer properties action previously only reported that no third-party page existed. It now navigates to the MPC Audio Renderer section. The control is disabled for DirectSound system default and null outputs. The video properties action also follows the renderer types supported by MPC-BE.
+
+Three headless GPUI tests covered browse icons, ordinary actions, duplicate clicks, confirmation, stale rows, failure reporting, refresh and renderer navigation. The hidden-window MSVC fixture checked actual catalog dispatch with simulated shell and COM providers, including owner validation, cancellation, provider failure, catalog replacement during selection and filter lifetime. The combined build passed 155 workspace tests, 159 native-feature tests, the separate live updater check, all eight evaluation areas and the linked settings, icon, license and updater checks. The linked report verified seven default dialog actions and rejected missing owners. The desktop only exposed the primary display, so the new secondary-display picker checks and third-party window behavior still need live verification.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

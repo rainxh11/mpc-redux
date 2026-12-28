@@ -162,6 +162,9 @@ pub(super) fn section_for(s: &Setting) -> &str {
 }
 
 pub(super) fn topic(s: &Setting) -> &str {
+    if s.group == "Audio › MPC Audio Renderer" {
+        return "MPC Audio Renderer";
+    }
     match s.group.split(" › ").next().unwrap_or_default() {
         "Subtitle colors" | "Subtitle font" | "Subtitle outline" | "Subtitle position" => {
             "Subtitle style"
@@ -294,7 +297,7 @@ fn symbol(name: &str) -> &'static str {
         "Web server" | "Web content" => "network",
         "Logo" | "Player" | "Interface" => "window",
         "Frame synchronization" => "clock",
-        "Audio" | "Sample formats" => "waveform",
+        "Audio" | "Sample formats" | "MPC Audio Renderer" => "waveform",
         "Subtitles" | "Subtitle style" | "Rendering" => "subtitles",
         "Video" | "Presentation" => "video",
         "Internal filters" | "External filters" | "Audio filters" | "Filter priority" => "chip",

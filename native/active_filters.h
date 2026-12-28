@@ -22,7 +22,7 @@ int mpc_active_row(int index, mpc_active_row_info *info);
 const wchar_t *mpc_active_choice(int row, int choice);
 int mpc_active_set(const wchar_t *id, const wchar_t *value);
 int mpc_active_pins(int index, void *context, mpc_active_pin_visitor visitor);
-int mpc_active_external_properties(int index);
+int mpc_active_external_properties(int index, void* owner);
 const wchar_t *mpc_active_error(void);
 void mpc_active_close(void);
 #ifdef __cplusplus

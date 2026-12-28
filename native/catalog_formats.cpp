@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "MainFrm.h"
 #include "catalog.h"
+#include "settings_dialogs.h"
 #include "PPageFormats.h"
 #include "PPageInternalFilters.h"
 #include "PPageExternalFilters.h"
@@ -185,20 +186,15 @@ CString changeExtensions(CMediaFormatCategory& category, CString value, CAppSett
  SHChangeNotify(SHCNE_ASSOCCHANGED,SHCNF_IDLIST,nullptr,nullptr);
  return ok ? CString() : CString(L"Some file associations could not be updated. Administrator privileges may be required.");
 }
-CString prop(FilterOverride* f, CWnd* owner) {
+CString prop(FilterOverride* f, HWND owner) {
+ const CString title = filterName(*f);
  CComPtr<IBaseFilter> bf;
  if (f->type == FilterOverride::REGISTERED) { CStringW name; if (!CreateFilter(f->dispname, &bf, name)) return L"Unable to create this filter."; }
  else if (FAILED(LoadExternalFilter(f->path, f->clsid, &bf))) return L"Unable to load this filter.";
- CComQIPtr<ISpecifyPropertyPages> pages = bf.p;
- if (!pages) return L"This filter does not expose property pages.";
  if (CComQIPtr<ISpecifyPropertyPages2>(bf)) return L"Built-in filter properties are available in the player settings.";
- CAUUID ids{};
- if (FAILED(pages->GetPages(&ids))) return L"Unable to enumerate filter property pages.";
- CComPtr<IFilterGraph> graph; if (SUCCEEDED(graph.CoCreateInstance(CLSID_FilterGraph))) graph->AddFilter(bf, L"");
- IUnknown* object=bf; HWND hwnd=GetActiveWindow(); if (!hwnd && owner) hwnd=owner->GetSafeHwnd();
- HRESULT hr=OleCreatePropertyFrame(hwnd,0,0,filterName(*f),1,&object,ids.cElems,ids.pElems,0,0,nullptr);
- CoTaskMemFree(ids.pElems);
- return FAILED(hr) ? CString(L"Unable to open filter properties.") : CString();
+ CComPtr<IFilterGraph> graph;
+ if (SUCCEEDED(graph.CoCreateInstance(CLSID_FilterGraph))) graph->AddFilter(bf, L"");
+ return settings_dialogs::properties(owner, bf, title);
 }
 }
 
@@ -290,11 +286,12 @@ void catalog_formats(Catalog& c) {
   c.toggle(id,autoplayNames[i],CPPageFormats::IsAutoPlayRegistered(kind),false,[kind](bool v) { CPPageFormats::AddAutoPlayToRegistry(kind,v); if(kind==CPPageFormats::AP_DVDMOVIE) CPPageFormats::AddAutoPlayToRegistry(CPPageFormats::AP_BDMOVIE,v); return CPPageFormats::IsAutoPlayRegistered(kind)==v ? CString() : CString(L"Unable to change autoplay registration."); });
  }
  c.group = L"External filters";
- c.action(L"formats.external.add_file", L"Add filters from file", false, [&s, owner=c.frame]() {
-  CFileDialog dlg(TRUE, nullptr, nullptr, OFN_EXPLORER|OFN_ENABLESIZING|OFN_HIDEREADONLY|OFN_NOCHANGEDIR, L"DirectShow filters (*.ax;*.dll)|*.ax;*.dll||", owner);
-  dlg.m_ofn.lpstrInitialDir = s.strLastOpenFilterDir;
-  if (dlg.DoModal() != IDOK) return CString();
-  CString path = dlg.GetPathName(); CFilterMapper2 mapper(false); mapper.Register(path);
+ c.dialog(L"formats.external.add_file", L"Add filters from file", false, [&s](HWND owner) {
+  const COMDLG_FILTERSPEC filter{L"DirectShow filters (*.ax;*.dll)", L"*.ax;*.dll"};
+  CString path;
+  auto error = settings_dialogs::pick(owner, L"Add DirectShow filters", s.strLastOpenFilterDir, path, &filter);
+  if (!error.IsEmpty() || path.IsEmpty()) return error;
+  CFilterMapper2 mapper(false); mapper.Register(path);
   if (mapper.m_filters.empty()) return CString(L"No DirectShow filters were found in this file.");
   for (const auto& f : mapper.m_filters) if (IsSupportedExternalVideoRenderer(f->clsid)) return CString(L"Select video renderers in Video settings.");
   s.strLastOpenFilterDir = GetAddSlash(GetFolderPath(path)); s.m_ExternalFilters.splice(s.m_ExternalFilters.end(), mapper.m_filters); return CString();
@@ -327,7 +324,7 @@ void catalog_formats(Catalog& c) {
   c.choice(id+L".load",L"Loading behavior",f->iLoadType,FilterOverride::PREFERRED,loads,[exists,f](int v) { if (!exists()) return stale(); if (v == FilterOverride::BLOCK && f->type == FilterOverride::EXTERNAL) return CString(L"External file filters cannot be blocked."); f->iLoadType=v; return CString(); });
   CString merit; merit.Format(L"%08X",f->dwMerit);
   c.text(id+L".merit",L"Merit (hexadecimal)",merit,merit,[exists,f](CString v) { if (!exists()) return stale(); v.Trim(); if (v.IsEmpty() || v.GetLength()>8 || v.SpanIncluding(L"0123456789abcdefABCDEF").GetLength()!=v.GetLength()) return CString(L"Enter up to eight hexadecimal digits."); f->dwMerit=wcstoul(v,nullptr,16); return CString(); });
-  c.action(id+L".properties",L"Filter properties",false,[exists,f,owner=c.frame]() { return exists() ? prop(f,owner) : stale(); });
+  c.dialog(id+L".properties",L"Filter properties",false,[exists,f](HWND owner) { return exists() ? prop(f,owner) : stale(); });
   c.action(id+L".remove",L"Remove filter",true,[&s,f]() { auto it=findFilter(s.m_ExternalFilters,f); if (it==s.m_ExternalFilters.end()) return stale(); s.m_ExternalFilters.erase(it); return CString(); });
   c.action(id+L".up",L"Move up",false,[&s,f]() { auto& fs=s.m_ExternalFilters; auto it=findFilter(fs,f); if(it==fs.end()) return stale(); if(it!=fs.begin()) fs.splice(std::prev(it),fs,it); return CString(); });
   c.action(id+L".down",L"Move down",false,[&s,f]() { auto& fs=s.m_ExternalFilters; auto it=findFilter(fs,f); if(it==fs.end()) return stale(); auto next=std::next(it); if(next!=fs.end()) fs.splice(std::next(next),fs,it); return CString(); });

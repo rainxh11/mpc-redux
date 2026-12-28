@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "MainFrm.h"
 #include "catalog.h"
+#include "settings_dialogs.h"
 #include "filters/switcher/AudioSwitcher/IAudioSwitcherFilter.h"
 #include <d3d9.h>
 #include <clsids.h>
@@ -57,13 +58,22 @@ void catalog_av(Catalog& c) {
         c.choice(L"av.gpu",L"Direct3D device",current,factory,labels,[&s,frame,values](int v){s.m_VRSettings.ExtraSets.sD3DRenderDevice=values[v];if(frame)frame->ApplyExraRendererSettings();return CString();});
     }
 
-    c.action(L"av.video_properties",L"Video renderer properties",false,[&s,frame](){
-        CLSID clsid=CLSID_NULL;
-        switch(s.m_VRSettings.iVideoRenderer){case VIDRNDT_MPCVR:clsid=CLSID_MPCVR;break;case VIDRNDT_DXR:clsid=CLSID_DXR;break;case VIDRNDT_MADVR:clsid=CLSID_madVR;break;case VIDRNDT_FRANKY:clsid=CLSID_FrankyRenderer;break;default:return CString(L"No third-party property page is available for this renderer.");}
-        CComPtr<IBaseFilter> filter;if(frame && frame->m_pGB)filter=FindFilter(clsid,frame->m_pGB);if(!filter)filter.CoCreateInstance(clsid);
-        CComQIPtr<ISpecifyPropertyPages> pages=filter;if(!pages)return CString(L"Renderer properties are unavailable.");
-        CAUUID ids={};if(FAILED(pages->GetPages(&ids)))return CString(L"Could not obtain renderer properties.");IUnknown* object=filter;HRESULT hr=OleCreatePropertyFrame(frame?frame->GetSafeHwnd():nullptr,0,0,L"Video renderer properties",1,&object,ids.cElems,ids.pElems,0,0,nullptr);CoTaskMemFree(ids.pElems);return FAILED(hr)?CString(L"Could not open renderer properties."):CString();
-    });
+    CLSID provider = CLSID_NULL;
+    switch (s.m_VRSettings.iVideoRenderer) {
+        case VIDRNDT_MPCVR: provider = CLSID_MPCVR; break;
+        case VIDRNDT_DXR: provider = CLSID_DXR; break;
+        case VIDRNDT_MADVR: provider = CLSID_madVR; break;
+        case VIDRNDT_FRANKY: provider = CLSID_FrankyRenderer; break;
+    }
+    auto& videoProperties = c.dialog(L"av.video_properties", L"Video renderer properties", false,
+        [provider,frame](HWND owner) {
+            CComPtr<IBaseFilter> filter;
+            if (frame && frame->m_pGB) filter = FindFilter(provider, frame->m_pGB);
+            if (!filter) filter.CoCreateInstance(provider);
+            return settings_dialogs::properties(owner, filter, L"Video renderer properties");
+        });
+    if (provider == CLSID_NULL)
+        videoProperties.disabled = L"This renderer has no external property pages.";
 
     c.group=L"Color correction";
 #define COLOR(id,label,field,lo,hi) c.number(L"av." L##id,L##label,s.m_VRSettings.field,d.m_VRSettings.field,lo,hi,[&s,frame](int v){auto& r=s.m_VRSettings;r.field=v;if(frame){frame->SetColorControl(ProcAmp_All,r.iBrightness,r.iContrast,r.iHue,r.iSaturation);frame->ApplyExraRendererSettings();}return CString();})
@@ -222,17 +232,23 @@ void catalog_av(Catalog& c) {
         c.number(L"av.volume",L"Volume",s.nVolume,d.nVolume,0,100,[&s,frame](int v){s.nVolume=v;if(frame)frame->m_wndToolBar.Volume=v;return CString();});
     }
 
-    c.action(L"av.audio_properties",L"Audio renderer properties",false,[&s,frame](){
-        if(s.strAudioRendererDisplayName==AUDRNDT_MPC)return CString(L"The built-in renderer has no third-party property page.");
+    auto& audioProperties = c.dialog(L"av.audio_properties", L"Audio renderer properties", false, [&s](HWND owner) {
+        if (s.strAudioRendererDisplayName == AUDRNDT_MPC)
+            return CString(L"Open MPC Audio Renderer in Audio settings.");
         CComPtr<IBaseFilter> filter;
         BeginEnumSysDev(CLSID_AudioRendererCategory, moniker) {
             LPOLESTR name=nullptr;if(FAILED(moniker->GetDisplayName(nullptr,nullptr,&name)))continue;
             bool match=s.strAudioRendererDisplayName==name;CoTaskMemFree(name);if(!match)continue;
             moniker->BindToObject(nullptr,nullptr,IID_PPV_ARGS(&filter));break;
         } EndEnumSysDev;
-        CComQIPtr<ISpecifyPropertyPages> pages=filter;if(!pages)return CString(L"Renderer properties are unavailable.");
-        CAUUID ids={};if(FAILED(pages->GetPages(&ids)))return CString(L"Could not obtain renderer properties.");IUnknown* object=filter;HRESULT hr=OleCreatePropertyFrame(frame?frame->GetSafeHwnd():nullptr,0,0,L"Audio renderer properties",1,&object,ids.cElems,ids.pElems,0,0,nullptr);CoTaskMemFree(ids.pElems);return FAILED(hr)?CString(L"Could not open renderer properties."):CString();
+        return settings_dialogs::properties(owner, filter, L"Audio renderer properties");
     });
+
+    if (s.strAudioRendererDisplayName == AUDRNDT_MPC)
+        audioProperties.help = L"Open the built-in WASAPI, sound device and output settings.";
+    else if (s.strAudioRendererDisplayName.IsEmpty() || s.strAudioRendererDisplayName == AUDRNDT_NULL_COMP
+             || s.strAudioRendererDisplayName == AUDRNDT_NULL_UNCOMP)
+        audioProperties.disabled = L"This renderer has no external property pages.";
 
     c.group=L"Audio › MPC Audio Renderer";
     {

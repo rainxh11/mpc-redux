@@ -933,6 +933,27 @@ impl Backend {
                 .options
                 .iter()
                 .any(|option| option.id == "catalog.retry");
+        if let Some(path) = std::env::var_os("MPC_REDUX_DIALOG_REPORT") {
+            let path = std::path::PathBuf::from(path);
+            if Self::isolated_profile(&path).is_err() {
+                return 1;
+            }
+            let mut dialogs = serde_json::Map::new();
+            for option in &snapshot.options {
+                if let Value::Action { confirm } = option.value
+                    && Self::is_dialog_action(&option.id)
+                {
+                    // A missing owner must never open a shell or provider window.
+                    if Self::open_dialog_action(&option.id, 0).is_ok() {
+                        return 1;
+                    }
+                    dialogs.insert(option.id.clone(), serde_json::json!(confirm));
+                }
+            }
+            if std::fs::write(path, serde_json::Value::Object(dialogs).to_string()).is_err() {
+                return 1;
+            }
+        }
         let store = backend.preferences(snapshot, |_, _| unreachable!());
         if let Some(path) = std::env::var_os("MPC_REDUX_CLOCK_REPORT") {
             let clock = || {
@@ -1033,6 +1054,8 @@ impl Backend {
                     setting.id.as_str(),
                     "catalog.av.audio_renderer"
                         | "catalog.av.audio_renderer2"
+                        | "catalog.av.audio_properties"
+                        | "catalog.av.mar_device"
                         | "catalog.av.filter_name"
                         | "catalog.av.filter"
                         | "catalog.av.gain"
@@ -1043,6 +1066,7 @@ impl Backend {
                         Value::Text(s) => serde_json::json!(s),
                         Value::Float(x) => serde_json::json!(x),
                         Value::Bool(b) => serde_json::json!(b),
+                        Value::Action { confirm } => serde_json::json!(confirm),
                         _ => continue,
                     };
                     rows.insert(

@@ -20,6 +20,8 @@ unsafe extern "C" {
     fn mpc_catalog_get(i: i32, out: *mut Info) -> i32;
     fn mpc_catalog_choice(i: i32, j: i32) -> *const u16;
     fn mpc_catalog_error() -> *const u16;
+    fn mpc_catalog_is_dialog(id: *const u16) -> i32;
+    fn mpc_catalog_dialog(id: *const u16, owner: isize) -> i32;
     fn mpc_catalog_set(id: *const u16, value: *const u16) -> i32;
 }
 pub(super) fn page(group: &str) -> Page {
@@ -106,15 +108,38 @@ pub(super) fn set(key: &str, value: Value) -> Result<(), String> {
         _ => return Err("Invalid setting value.".into()),
     };
     // SAFETY: both strings are live for the synchronous call.
-    unsafe {
-        if mpc_catalog_set(wide(key).as_ptr(), wide(&input).as_ptr()) == 0 {
-            let err = mpc_catalog_error();
-            return Err(if err.is_null() || *err == 0 {
-                "Could not apply this setting.".into()
-            } else {
-                label(err)
-            });
-        }
+    result(unsafe { mpc_catalog_set(wide(key).as_ptr(), wide(&input).as_ptr()) })
+}
+
+fn result(status: i32) -> Result<(), String> {
+    if status != 0 {
+        return Ok(());
     }
-    Ok(())
+    // SAFETY: copy the player thread's error before another catalog operation.
+    unsafe {
+        let err = mpc_catalog_error();
+        Err(if err.is_null() || *err == 0 {
+            "Could not apply this setting.".into()
+        } else {
+            label(err)
+        })
+    }
+}
+
+impl super::Backend {
+    pub fn is_dialog_action(id: &str) -> bool {
+        id.strip_prefix("catalog.").is_some_and(|key| {
+            // SAFETY: synchronous lookup against the current catalog on the player thread.
+            unsafe { mpc_catalog_is_dialog(wide(key).as_ptr()) != 0 }
+        })
+    }
+
+    pub fn open_dialog_action(id: &str, owner: isize) -> Result<(), String> {
+        let key = id
+            .strip_prefix("catalog.")
+            .ok_or("Unknown dialog action.")?;
+        // SAFETY: the key stays alive for this call. Native dispatch checks the
+        // window, its owning thread, the action type and current availability.
+        result(unsafe { mpc_catalog_dialog(wide(key).as_ptr(), owner) })
+    }
 }

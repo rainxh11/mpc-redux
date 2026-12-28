@@ -573,6 +573,12 @@ impl Preferences {
 
 type Handler = dyn FnMut(Change, &mut App) -> Result<(), String>;
 
+#[derive(Clone, Copy)]
+struct DialogAction {
+    handles: fn(&str) -> bool,
+    open: fn(&str, isize) -> Result<(), String>,
+}
+
 pub struct Store {
     path: PathBuf,
     prefs: Preferences,
@@ -580,6 +586,7 @@ pub struct Store {
     interface_preview: Option<InterfaceStyle>,
     snapshot: Snapshot,
     handler: Box<Handler>,
+    dialog_action: Option<DialogAction>,
     reload: Option<Box<dyn Fn() -> Snapshot>>,
     subtitle_sample: Option<Box<dyn Fn() -> Option<std::sync::Arc<gpui::RenderImage>>>>,
     logo_preview: Option<fn(&str) -> Option<std::sync::Arc<gpui::RenderImage>>>,
@@ -621,6 +628,7 @@ impl Store {
             path,
             snapshot,
             handler: Box::new(handler),
+            dialog_action: None,
             reload: None,
             subtitle_sample: None,
             logo_preview: None,
@@ -657,6 +665,18 @@ impl Store {
 
     pub fn with_reload(mut self, read: impl Fn() -> Snapshot + 'static) -> Self {
         self.reload = Some(Box::new(read));
+        self
+    }
+
+    /// Run owner-modal native actions on the UI thread outside GPUI's update.
+    /// Both callbacks receive the full setting ID. The second also gets the
+    /// Settings window's HWND, valid only during that call.
+    pub fn with_dialog_action(
+        mut self,
+        handles: fn(&str) -> bool,
+        open: fn(&str, isize) -> Result<(), String>,
+    ) -> Self {
+        self.dialog_action = Some(DialogAction { handles, open });
         self
     }
 

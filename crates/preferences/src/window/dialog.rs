@@ -82,6 +82,110 @@ impl Store {
     }
 }
 
+impl Settings {
+    fn dialog_target<'a>(
+        &self,
+        id: &str,
+        confirm: bool,
+        data: &'a Snapshot,
+    ) -> Option<&'a Setting> {
+        let row = data.options.iter().find(|s| s.id == id)?;
+        if row.value != (Value::Action { confirm })
+            || row.unavailable.is_some()
+            || data.disabled_reason(row).is_some()
+        {
+            return None;
+        }
+        match &self.mode {
+            Mode::Browse if !confirm => Some(row),
+            Mode::Confirm(selected) if confirm && selected.as_ref() == row => Some(row),
+            _ => None,
+        }
+    }
+
+    pub(super) fn open_action(
+        &mut self,
+        id: &str,
+        confirm: bool,
+        open: fn(&str, isize) -> Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dialog_pending {
+            return;
+        }
+        let Some(row) = self
+            .dialog_target(id, confirm, self.store.read(cx).snapshot())
+            .cloned()
+        else {
+            return;
+        };
+        if id == "catalog.av.audio_properties" {
+            let settings = &self.store.read(cx).snapshot().options;
+            // The native renderer catalog always places the built-in device first.
+            if settings
+                .iter()
+                .any(|s| s.id == "catalog.av.audio_renderer" && s.value == Value::Choice(0))
+            {
+                if let Some(control) = settings.iter().find(|s| s.id == "catalog.av.mar_device") {
+                    let section = groups::topic(control).to_owned();
+                    self.navigate(Page::Audio, window, cx);
+                    self.section = Some(section);
+                } else {
+                    self.error = Some("MPC Audio Renderer settings are unavailable.".into());
+                    cx.notify();
+                }
+                return;
+            }
+        }
+        self.dialog_pending = true;
+        cx.spawn_in(window, async move |weak, cx| {
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            // A refresh or cancellation may have run between click and dispatch.
+            let Ok(Some(owner)) = cx.update(|w, cx| {
+                view.update(cx, |this, cx| {
+                    let data = this.store.read(cx).snapshot();
+                    if this.dialog_target(&row.id, confirm, data) != Some(&row) {
+                        this.dialog_pending = false;
+                        return None;
+                    }
+                    let Some(owner) = native_handle(w) else {
+                        this.dialog_pending = false;
+                        this.error = Some("Could not get the Settings window handle.".into());
+                        cx.notify();
+                        return None;
+                    };
+                    Some(owner)
+                })
+            }) else {
+                return;
+            };
+            // Property pages and file dialogs pump nested focus and paint events.
+            // Keep the UI apartment but release every GPUI borrow first.
+            let result = open(&row.id, owner);
+            let _ = cx.update(|w, cx| {
+                view.update(cx, |this, cx| {
+                    this.dialog_pending = false;
+                    this.store.update(cx, |store, cx| {
+                        if let Some(reload) = &store.reload {
+                            store.replace(reload(), cx);
+                        }
+                    });
+                    match result {
+                        Ok(()) if confirm => this.cancel(w, cx),
+                        Ok(()) => this.error = None,
+                        Err(error) => this.error = Some(error),
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+    }
+}
+
 impl PlayerDialogs<'_> {
     pub fn capture(self, cx: &App) -> DialogOwner {
         DialogOwner {
@@ -123,6 +227,12 @@ fn native_handle(window: &Window) -> Option<isize> {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
         _ => None,
     }
+}
+
+#[cfg(any(test, not(windows)))]
+fn native_handle(_: &Window) -> Option<isize> {
+    // Headless GPUI windows have no HWND. Only test providers accept zero.
+    cfg!(test).then_some(0)
 }
 
 #[cfg(windows)]
@@ -274,5 +384,210 @@ mod tests {
             change(HWND_NOTOPMOST);
             assert!(!topmost(dialog.0));
         }
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod action_tests {
+    use super::{Change, Mode, Page, Setting, Settings, Snapshot, Store, Value};
+    use crate::appearance::{click, option, show_store};
+    use gpui::{Context, VisualTestContext, Window};
+    use std::cell::RefCell;
+
+    const BROWSE: &str = "catalog.network.dvd.browse";
+    const PROPERTIES: &str = "catalog.formats.external.1234567890abcdef.1.properties";
+    const DEPLOY: &str = "catalog.network.web.deploy";
+
+    thread_local! {
+        static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn open(id: &str, owner: isize) -> Result<(), String> {
+        assert_eq!(owner, 0); // Headless test window
+        CALLS.with_borrow_mut(|calls| calls.push(id.into()));
+        if id == PROPERTIES {
+            return Err("Properties unavailable".into());
+        }
+        Ok(())
+    }
+
+    fn action(id: &str, label: &str, confirm: bool) -> Setting {
+        Setting {
+            id: id.into(),
+            ..option(Page::Playback, "DVD", label, Value::Action { confirm })
+        }
+    }
+
+    #[test]
+    fn dialog_actions_route_buttons_and_browse_icons_and_refresh_after_completion() {
+        let data = Snapshot {
+            options: vec![
+                option(Page::Playback, "DVD", "DVD path", Value::Text("old".into())),
+                action(BROWSE, "Browse for DVD path", false),
+                action(PROPERTIES, "Filter properties", false),
+                action(DEPLOY, "Deploy web interface", true),
+                action("catalog.other", "Other action", false),
+            ],
+            ..Default::default()
+        };
+        let (_dir, store, mut cx) = show_store(|path| {
+            let mut refreshed = data.clone();
+            refreshed.options[0].value = Value::Text("new".into());
+            Store::new(path, data, |change, _| {
+                assert!(matches!(change, Change::Set { id, .. } if id == "catalog.other"));
+                Err("Ordinary handler".into())
+            })
+            .with_dialog_action(|id| matches!(id, BROWSE | PROPERTIES | DEPLOY), open)
+            .with_reload(move || refreshed.clone())
+        });
+        click(&mut cx, "Playback");
+        click(&mut cx, "Browse for DVD path");
+        cx.run_until_parked();
+        assert_eq!(CALLS.take(), [BROWSE]);
+        assert_eq!(
+            cx.update(|_, cx| store.read(cx).snapshot.options[0].value.clone()),
+            Value::Text("new".into())
+        );
+        click(&mut cx, "Filter properties");
+        cx.run_until_parked();
+        assert_eq!(CALLS.take(), [PROPERTIES]);
+        let error = |cx: &mut VisualTestContext| {
+            cx.update(|w, cx| {
+                w.root::<Settings>()
+                    .flatten()
+                    .unwrap()
+                    .read(cx)
+                    .error
+                    .clone()
+            })
+        };
+        assert_eq!(error(&mut cx).as_deref(), Some("Properties unavailable"));
+        click(&mut cx, "Other action");
+        assert_eq!(error(&mut cx).as_deref(), Some("Ordinary handler"));
+        click(&mut cx, "Deploy web interface");
+        click(&mut cx, "Cancel");
+        click(&mut cx, "Deploy web interface");
+        assert!(CALLS.take().is_empty());
+        click(&mut cx, "Confirm");
+        cx.run_until_parked();
+        assert_eq!(CALLS.take(), [DEPLOY]);
+        assert!(error(&mut cx).is_none());
+        assert!(
+            cx.update(
+                |w, cx| w.root::<Settings>().flatten().unwrap().read(cx).mode == Mode::Browse
+            )
+        );
+    }
+
+    #[test]
+    fn dialog_actions_route_builtin_audio_to_its_gpui_section_only() {
+        const PROPS: &str = "catalog.av.audio_properties";
+        let data = Snapshot {
+            options: vec![
+                Setting {
+                    id: "catalog.av.audio_renderer".into(),
+                    choices: vec!["MPC Audio Renderer".into(), "External".into()],
+                    ..option(Page::Audio, "Audio", "Audio renderer", Value::Choice(0))
+                },
+                Setting {
+                    id: PROPS.into(),
+                    ..option(
+                        Page::Audio,
+                        "Audio",
+                        "Audio renderer properties",
+                        Value::Action { confirm: false },
+                    )
+                },
+                Setting {
+                    id: "catalog.av.mar_device".into(),
+                    choices: vec!["Default".into()],
+                    ..option(
+                        Page::Audio,
+                        "Audio › MPC Audio Renderer",
+                        "Sound device",
+                        Value::Choice(0),
+                    )
+                },
+            ],
+            ..Default::default()
+        };
+        let (_dir, store, mut cx) = show_store(|path| {
+            Store::new(path, data, |_, _| panic!("unexpected direct dispatch"))
+                .with_dialog_action(|id| id == PROPS, open)
+        });
+        click(&mut cx, "Audio");
+        click(&mut cx, "Audio renderer properties");
+        cx.run_until_parked();
+        assert!(CALLS.take().is_empty());
+        cx.update(|w, cx| {
+            let settings = w.root::<Settings>().flatten().unwrap();
+            assert_eq!(
+                settings.read(cx).section.as_deref(),
+                Some("MPC Audio Renderer")
+            );
+            store.update(cx, |s, _| s.snapshot.options[0].value = Value::Choice(1));
+            settings.update(cx, |this, cx| this.navigate(Page::Audio, w, cx));
+        });
+        click(&mut cx, "Audio renderer properties");
+        cx.run_until_parked();
+        assert_eq!(CALLS.take(), [PROPS]);
+    }
+
+    #[test]
+    fn dialog_actions_recheck_rows_and_ignore_duplicate_or_unconfirmed_dispatch() {
+        let data = Snapshot {
+            options: vec![
+                action(BROWSE, "Browse", false),
+                action(DEPLOY, "Deploy", true),
+            ],
+            ..Default::default()
+        };
+        let (_dir, store, mut cx) = show_store(|path| {
+            Store::new(path, data, |_, _| panic!("unexpected direct dispatch"))
+                .with_dialog_action(|_| true, open)
+        });
+        let dispatch = |cx: &mut VisualTestContext, disable: bool| {
+            cx.update(|w, cx| {
+                w.root::<Settings>()
+                    .flatten()
+                    .unwrap()
+                    .update(cx, |this, cx| {
+                        assert!(!this.dialog_pending);
+                        let send = |this: &mut Settings,
+                                    id: &str,
+                                    confirm,
+                                    w: &mut Window,
+                                    cx: &mut Context<Settings>| {
+                            this.send(
+                                Change::Set {
+                                    id: id.into(),
+                                    value: Value::Action { confirm },
+                                },
+                                w,
+                                cx,
+                            )
+                        };
+                        send(this, DEPLOY, true, w, cx);
+                        send(this, DEPLOY, false, w, cx);
+                        send(this, "removed", false, w, cx);
+                        assert!(!this.dialog_pending);
+                        send(this, BROWSE, false, w, cx);
+                        send(this, BROWSE, false, w, cx);
+                        assert!(this.dialog_pending);
+                        assert!(CALLS.take().is_empty());
+                    });
+                if disable {
+                    store.update(cx, |s, _| {
+                        s.snapshot.options[0].unavailable = Some("Busy".into())
+                    });
+                }
+            });
+            cx.run_until_parked();
+        };
+        dispatch(&mut cx, true);
+        assert!(CALLS.take().is_empty());
+        store.update(&mut cx, |s, _| s.snapshot.options[0].unavailable = None);
+        dispatch(&mut cx, false);
+        assert_eq!(CALLS.take(), [BROWSE]);
     }
 }

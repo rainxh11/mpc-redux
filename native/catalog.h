@@ -16,6 +16,7 @@ struct Catalog {
         CString value, factory;
         Labels choices;
         Set<CString> write;
+        Set<HWND> show;
     };
     std::vector<Row> rows;
     CString group;
@@ -33,6 +34,9 @@ struct Catalog {
     // value and factory are zero-based indexes. Include an unavailable current device as a choice.
     Row& choice(CString id, CString name, int value, int factory, Labels labels, Set<int> set);
     Row& action(CString id, CString name, bool confirm, Action invoke);
+    // Dialog actions run after GPUI releases its update borrow. The window
+    // that invoked them is the owner, even if activation changes meanwhile.
+    Row& dialog(CString id, CString name, bool confirm, Set<HWND> show);
     Row& color(CString id, CString name, COLORREF value, COLORREF factory, Set<COLORREF> set);
 };
 // Example inside void catalog_player(Catalog& c)

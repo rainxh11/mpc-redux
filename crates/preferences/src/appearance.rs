@@ -193,7 +193,7 @@ fn show(data: Snapshot) -> (tempfile::TempDir, Entity<Store>, VisualTestContext)
 }
 
 #[cfg(debug_assertions)]
-fn option(page: Page, group: &str, label: &str, value: Value) -> Setting {
+pub(super) fn option(page: Page, group: &str, label: &str, value: Value) -> Setting {
     Setting {
         page,
         id: label.into(),
@@ -742,10 +742,17 @@ fn show_with(
     data: Snapshot,
     handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static,
 ) -> (tempfile::TempDir, Entity<Store>, VisualTestContext) {
+    show_store(|path| Store::new(path, data, handler))
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn show_store(
+    build: impl FnOnce(PathBuf) -> Store,
+) -> (tempfile::TempDir, Entity<Store>, VisualTestContext) {
     let app = TestAppContext::single();
     let dir = tempfile::tempdir().unwrap();
     let store = app.update(|cx| {
-        let s = cx.new(|_| Store::new(dir.path().join("settings.json"), data, handler));
+        let s = cx.new(|_| build(dir.path().join("settings.json")));
         open(s.clone(), cx).unwrap();
         open(s.clone(), cx).unwrap();
         s
@@ -764,7 +771,7 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 #[cfg(debug_assertions)]
-fn click(cx: &mut VisualTestContext, label: &'static str) {
+pub(super) fn click(cx: &mut VisualTestContext, label: &'static str) {
     draw(cx);
     let bounds = cx
         .debug_bounds(label)
