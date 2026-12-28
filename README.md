@@ -7,7 +7,8 @@
 </p>
 <p align="center">
   <a href="https://github.com/rainxh11/mpc-redux/releases">Releases</a> ·
-  <a href="docs/releases/v0.1.23.md">What's new in 0.1.23</a> ·
+  <a href="docs/releases/v0.1.24.md">What's new in 0.1.24</a> ·
+  <a href="#player-context-menu">Player menu</a> ·
   <a href="#find-subtitles-with-subsource">SubSource guide</a> ·
   <a href="docs/guide.md">Player and build guide</a> ·
   <a href="#screenshots">Screenshots</a>
@@ -34,13 +35,13 @@ Choose a Windows x64 package from [Releases](https://github.com/rainxh11/mpc-red
 
 | Package | How to use it |
 | --- | --- |
-| `MPC-REDUX-0.1.23-portable.zip` | Extract the whole ZIP and run `MPC-REDUX.exe`. Preferences can still be saved in your Windows profile. |
-| `MPC-REDUX-0.1.23-setup.exe` | Run the per-user installer and choose an empty folder. You can add a desktop shortcut during setup. |
+| [MPC-REDUX-0.1.24-portable.zip](https://github.com/rainxh11/mpc-redux/releases/download/v0.1.24/MPC-REDUX-0.1.24-portable.zip) | Extract the whole ZIP and run `MPC-REDUX.exe`. Preferences can still be saved in your Windows profile. |
+| [MPC-REDUX-0.1.24-setup.exe](https://github.com/rainxh11/mpc-redux/releases/download/v0.1.24/MPC-REDUX-0.1.24-setup.exe) | Run the per-user installer and choose an empty folder. You can add a desktop shortcut during setup. |
 
 The builds are unsigned. To check a download, run the following in PowerShell from your download folder and compare the hash with the matching entry in `SHA256SUMS.txt`.
 
 ```powershell
-Get-ChildItem MPC-REDUX-0.1.23-*.zip, MPC-REDUX-0.1.23-*.exe |
+Get-ChildItem MPC-REDUX-0.1.24-*.zip, MPC-REDUX-0.1.24-*.exe |
     Get-FileHash -Algorithm SHA256 | Format-List Path, Hash
 ```
 
@@ -48,17 +49,30 @@ Press **Ctrl+Q** to open a file, **Space** to pause, **Enter** to toggle fullscr
 
 ## Added features
 
+- **[Player context menu](#player-context-menu).** Right-click the video to switch tracks, adjust playback speed, open an archive or inspect the current stream.
 - **[SubSource subtitles](#find-subtitles-with-subsource).** Press **D** during playback to find subtitles for a movie or TV season. Choose a language, download a release and load the right episode straight from its ZIP.
 - **Torrent streaming.** Drop a `.torrent` or paste a magnet with **Ctrl+V**. A single video starts automatically. For a collection, choose a file by name and size. The player shows transfer speed, verified bytes, total size and available ranges. [rqbit](https://github.com/ikatson/rqbit) shares pieces with peers while the session is active.
 - **HTTP downloads during playback.** Paste a direct video URL to save it under `Downloads\MPC-REDUX`. Servers with byte-range support use up to eight connections by default. Choose 1–32 in Playback settings. If ranges are unavailable, a warning explains that the download will start at the beginning over one connection.
 - **ZIP and RAR playback.** Play a video without extracting it to disk. The seekbar shows the current RAM buffer. Its default target is 60 seconds at the total bitrate, capped at 512 MiB. Both limits are adjustable. Seeking outside the buffer may take time while the archive decompresses.
 - **Subtitles in one place.** Press **Alt+S** to switch between embedded tracks, torrent subtitles and nearby files, or **Ctrl+L** to browse the disk. Adjust encoding, typeface, weight, size, colors, outline and shadow. **Ctrl+6** opens subtitle timing.
-- **Searchable settings.** Press **O**, then **Ctrl+F** to find options across every category. Edit a result directly or click anywhere on a switch row. Under Appearance, choose a theme and set the control background to windowed only, always or never. Fullscreen starts without the gradient.
+- **Searchable settings.** Press **O**, then **Ctrl+F** to find options across every category. Edit a result directly or click anywhere on a switch row. Under **Appearance**, choose **Light**, **Dark** or **System** for any of the ten palettes. System follows Windows by default. You can also show the control background in windowed mode only, always or never.
 - **Playback tools.** Inspect MediaInfo reports, build shader chains, edit playlists and export stills or thumbnail sheets. Open **About → Licenses** with **Ctrl+F1** to read the bundled notices offline.
 
 ![Tide theme streaming Project Hail Mary with download rate, file progress and available ranges on the seekbar](docs/screenshots/tide-streaming.jpg)
 
 *Project Hail Mary* during live torrent playback in Tide. The highlighted ranges represent verified bytes. Their time positions are approximate for variable-bitrate video.
+
+## Player context menu
+
+Right-click the video or press the **Menu** key. The top row opens **Subtitles**, **Audio tracks** and **Video tracks**. The available tracks depend on the file and the active splitter.
+
+![The compact Iris player menu with track selectors, playback controls, grouped file actions and media details](docs/screenshots/iris-menu.jpg)
+
+Use the playback strip to skip ten seconds, pause, adjust volume or toggle fullscreen. Click the volume percentage for more audio controls. To seek to a specific point, use the main timeline or press **Ctrl+G**.
+
+**Open & Manage** brings files, links, discs and archives together. **Playback Tools** includes A–B repeat, shuffle, speed and the playlist. Under **Media Info**, select **Media information** to open the full MediaInfo report when available.
+
+Use **↑** and **↓** to move between commands, **Enter** to activate one, **←** to go back and **Esc** to dismiss the menu.
 
 ## Find subtitles with SubSource
 
@@ -92,7 +106,7 @@ Match the release name to your video for better timing. Selecting a file loads i
 
 ## Screenshots
 
-These screenshots from MPC-REDUX 0.1.0 show *Princess Mononoke* at different points in the film. Select any screenshot for the full 1600 × 900 view.
+Explore the player in different palettes with *Princess Mononoke*. Select a screenshot for the full 1600 × 900 view. The [player menu](#player-context-menu), Appearance and About screenshots show version 0.1.24.
 
 | Canopy · Seek preview | Signal · Playlist |
 | --- | --- |
@@ -100,13 +114,13 @@ These screenshots from MPC-REDUX 0.1.0 show *Princess Mononoke* at different poi
 | **Slate · Subtitles** | **Fjord · Audio** |
 | ![Available subtitle languages](docs/screenshots/slate-subs.jpg) | ![Audio track selection](docs/screenshots/fjord-audio.jpg) |
 | **Canopy · Appearance** | **Fjord · Settings search** |
-| ![Ten theme swatches in Appearance](docs/screenshots/canopy-settings.jpg) | ![Global results for the small jump setting](docs/screenshots/fjord-search.jpg) |
+| ![Canopy Appearance settings with Light, Dark and System previews and the color palettes](docs/screenshots/canopy-settings.jpg) | ![Global results for the small jump setting](docs/screenshots/fjord-search.jpg) |
 | **Porcelain · Shortcuts** | **Mist · Subtitle style** |
 | ![Keyboard command bindings](docs/screenshots/porcelain-keys.jpg) | ![Subtitle font controls and preview](docs/screenshots/mist-substyle.jpg) |
 | **Ember · Shaders** | **Orbit · Go to position** |
 | ![Shader selector and playback chain](docs/screenshots/ember-shader.jpg) | ![Go to a time or frame](docs/screenshots/orbit-jump.jpg) |
 | **Iris · Player menu** | **Iris · About** |
-| ![Player menu over the film](docs/screenshots/iris-menu.jpg) | ![MPC-REDUX logo and version in the About window](docs/screenshots/iris-about.jpg) |
+| ![Compact player context menu in Iris](docs/screenshots/iris-menu.jpg) | ![MPC-REDUX 0.1.24 in the About window](docs/screenshots/iris-about.jpg) |
 | **Ember · Playback** | **Fjord · Playback** |
 | ![Warm playback controls in Ember](docs/screenshots/ember-play.jpg) | ![Fjord controls over a green landscape](docs/screenshots/fjord-play.jpg) |
 
