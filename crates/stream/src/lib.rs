@@ -460,6 +460,45 @@ async fn prime_video(torrent: Arc<ManagedTorrent>, id: usize, bytes: u64) -> any
     Ok(())
 }
 
+#[derive(Debug, PartialEq)]
+enum PeerAction {
+    Done,
+    Wait,
+    Requeue,
+    Restart,
+}
+
+#[derive(Default)]
+struct PeerSample {
+    finished: bool,
+    seen: u32,
+    live: u32,
+    queued: u32,
+    connecting: u32,
+    idle: u32,
+    dead: u32,
+}
+
+impl PeerSample {
+    fn action(&self, requeued: bool) -> PeerAction {
+        if self.finished {
+            return PeerAction::Done;
+        }
+        // A peer can still be live when the old completion handler starts
+        // disconnecting it. Let active peers and rqbit's backoff run normally.
+        if self.seen == 0 || self.live != 0 || self.queued != 0 || self.connecting != 0 {
+            return PeerAction::Wait;
+        }
+        if self.idle > 0 && !requeued {
+            return PeerAction::Requeue;
+        }
+        if self.idle == 0 && self.dead == 0 {
+            return PeerAction::Restart;
+        }
+        PeerAction::Wait
+    }
+}
+
 // On completion rqbit disconnects seeds. A simultaneous file change
 // can miss that disconnect or lose the last seed as it gets requeued.
 async fn recover_peers(
@@ -468,31 +507,52 @@ async fn recover_peers(
     files: HashSet<usize>,
     mut cancel: tokio::sync::oneshot::Receiver<()>,
 ) -> anyhow::Result<()> {
-    for attempt in 0..2 {
+    let mut requeued = false;
+    let mut confirm_loss = false;
+    loop {
+        let delay = if confirm_loss {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(1)
+        };
         tokio::select! {
             biased;
             _ = &mut cancel => break,
-            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            _ = tokio::time::sleep(delay) => {}
         }
-        let stats = torrent.stats();
-        let Some(live) = stats.live else { break };
-        let peers = live.snapshot.peer_stats;
-        if stats.finished || peers.seen == 0 || peers.live + peers.queued + peers.connecting > 0 {
-            break;
+        let Some(live) = torrent.live() else { break };
+        let Some(hns) = live.get_hns() else { break };
+        let peers = live.stats_snapshot().peer_stats;
+        let sample = PeerSample {
+            finished: hns.finished(),
+            seen: peers.seen,
+            live: peers.live,
+            queued: peers.queued,
+            connecting: peers.connecting,
+            idle: peers.not_needed,
+            dead: peers.dead,
+        };
+        drop(live);
+        match sample.action(requeued) {
+            PeerAction::Done => break,
+            PeerAction::Wait => confirm_loss = false,
+            PeerAction::Requeue => {
+                // Try the retained addresses only once per selection.
+                session.update_only_files(&torrent, &files).await?;
+                requeued = true;
+                confirm_loss = false;
+            }
+            // The counters change separately during a peer state transition.
+            // Confirm a completely empty table before disturbing discovery.
+            PeerAction::Restart if !confirm_loss => confirm_loss = true,
+            PeerAction::Restart => {
+                // Rebuild discovery once, including explicit magnet peers.
+                // rqbit preserves verified pieces and open streams on pause.
+                session.pause(&torrent).await?;
+                session.unpause(&torrent).await?;
+                break;
+            }
         }
-        if peers.not_needed > 0 && attempt == 0 {
-            // Requeue retained seeds without interrupting discovery.
-            session.update_only_files(&torrent, &files).await?;
-            continue;
-        }
-        if peers.not_needed == 0 && peers.dead == 0 {
-            // No addresses remain, even in backoff. Rebuild discovery once,
-            // including the finite list of explicit magnet peers. rqbit
-            // preserves verified pieces and open file streams across pause.
-            session.pause(&torrent).await?;
-            session.unpause(&torrent).await?;
-        }
-        break;
     }
     Ok(())
 }
@@ -1134,6 +1194,34 @@ mod torrent {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn private_subtitles_after_completed_video() -> anyhow::Result<()> {
         private_subtitles(true).await
+    }
+
+    #[test]
+    fn peer_check_survives_delayed_disconnect_and_requeue() {
+        use PeerAction::*;
+        let mut sample = PeerSample {
+            seen: 1,
+            live: 1,
+            ..Default::default()
+        };
+        assert_eq!(sample.action(false), Wait);
+        sample.live = 0;
+        sample.idle = 1;
+        assert_eq!(sample.action(false), Requeue);
+        sample.idle = 0;
+        sample.queued = 1;
+        assert_eq!(sample.action(true), Wait);
+        sample.queued = 0;
+        sample.connecting = 1;
+        assert_eq!(sample.action(true), Wait);
+        sample.connecting = 0;
+        sample.dead = 1;
+        assert_eq!(sample.action(true), Wait);
+        sample.dead = 0;
+        assert_eq!(sample.action(true), Restart);
+        sample.finished = true;
+        assert_eq!(sample.action(true), Done);
+        assert_eq!(PeerSample::default().action(false), Wait);
     }
 
     async fn private_subtitles(after_completion: bool) -> anyhow::Result<()> {
