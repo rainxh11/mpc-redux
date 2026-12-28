@@ -15,14 +15,25 @@ const SOURCE: usize = 0;
 const AUDIO: usize = 1;
 const SUBS: usize = 2;
 const LABELS: [&str; 3] = ["Media file or link", "External audio", "Subtitles"];
-const PROMPTS: [&str; 3] = ["Open media", "Choose audio files", "Choose subtitles"];
+const PROMPTS: [&str; 3] = [
+    "Choose media files",
+    "Choose audio files",
+    "Choose subtitles",
+];
 const HINTS: [&str; 3] = [
     "File, URL, magnet link, torrent or archive",
     "Optional audio files",
     "Optional subtitle files",
 ];
 
-type FolderVisitor = extern "C" fn(*mut c_void, *const u16, usize);
+type TextVisitor = extern "C" fn(*mut c_void, *const u16, usize);
+
+// COMDLG_FILTERSPEC. Both strings are owned by the picker thread.
+#[repr(C)]
+struct FileType {
+    label: *const u16,
+    pattern: *const u16,
+}
 
 unsafe extern "C" {
     fn mpc_take_launch(
@@ -31,12 +42,17 @@ unsafe extern "C" {
         visit: extern "C" fn(*mut c_void, i32, *const u16, usize),
         start: *mut i64,
     ) -> i32;
-    fn mpc_last_folder(context: *mut c_void, visit: FolderVisitor);
-    fn mpc_pick_folder(
+    fn mpc_last_folder(context: *mut c_void, visit: TextVisitor);
+    fn mpc_picker_options(field: i32, context: *mut c_void, visit: TextVisitor) -> i32;
+    fn mpc_pick_paths(
         owner: isize,
+        title: *const u16,
         initial: *const u16,
+        history: i32,
+        types: *const FileType,
+        count: u32,
         context: *mut c_void,
-        visit: FolderVisitor,
+        visit: TextVisitor,
     ) -> i32;
     fn mpc_open_folder(source: *const u16, recursive: i32) -> i32;
     fn mpc_open_options(
@@ -372,10 +388,9 @@ fn dialog(store: Entity<Store>, player: &Window, cx: &mut App, folder: bool) -> 
 struct Folder {
     initial: String,
     recursive: bool,
-    picking: bool,
 }
 
-extern "C" fn copy_folder(context: *mut c_void, path: *const u16, len: usize) {
+extern "C" fn copy_text(context: *mut c_void, path: *const u16, len: usize) {
     // SAFETY: The adapter only calls back synchronously with a borrowed
     // UTF-16 path and the calling thread's uniquely borrowed output.
     let output = unsafe { &mut *context.cast::<String>() };
@@ -390,14 +405,65 @@ fn folder_path(value: &str) -> Result<String, &'static str> {
     Ok(value.replace('/', "\\"))
 }
 
+fn file_directory(value: &str) -> Option<String> {
+    let first = paths(value).into_iter().next()?;
+    if !first.is_absolute() {
+        return None;
+    }
+    let path = first.to_str()?;
+    if path.ends_with(['\\', '/']) {
+        return Some(path.to_owned());
+    }
+    first.parent()?.to_str().map(str::to_owned)
+}
+
+const CAPTIONS: &str = "*.srt;*.ass;*.ssa;*.vtt;*.sub;*.smi;*.sami;*.sup;*.usf;*.ssf;*.psb;*.xss;*.rt;*.s2k;*.mpl;*.mks;*.ttml;*.idx;*.lrc";
+
+fn file_types(field: usize, native: &str) -> Vec<(String, String)> {
+    // MPC uses alternating label|pattern| pairs. Preserve custom format
+    // extensions and ignore empty categories in the user's profile.
+    let mut types = Vec::new();
+    let mut parts = native.split('|');
+    while let (Some(label), Some(pattern)) = (parts.next(), parts.next()) {
+        let pattern = pattern
+            .split(';')
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(";");
+        if !label.is_empty() && !pattern.is_empty() && pattern != "*.*" {
+            types.push((label.trim().to_owned(), pattern));
+        }
+    }
+    if field == SOURCE {
+        // The first native group is All media. Include files that the
+        // frontend resolves or splits into companion subtitles itself.
+        let mut downloads = String::from("*.torrent;*.zip;*.rar");
+        // A wildcard like *.r?? would also match unrelated files such as RTF.
+        for part in 0..100 {
+            use std::fmt::Write;
+            write!(downloads, ";*.r{part:02}").unwrap();
+        }
+        let mut all = format!("{downloads};{CAPTIONS}");
+        if let Some((_, pattern)) = types.first() {
+            all = format!("{pattern};{all}");
+        }
+        types.insert(0, ("All supported files".into(), all));
+        types.insert(1, ("Torrents and archives".into(), downloads));
+    }
+    if field == SOURCE || field == SUBS {
+        types.push(("Subtitle files".into(), CAPTIONS.into()));
+    }
+    types.push(("All files".into(), "*.*".into()));
+    types
+}
+
 impl Folder {
     fn new() -> Self {
         let mut initial = String::new();
-        unsafe { mpc_last_folder((&mut initial as *mut String).cast(), copy_folder) };
+        unsafe { mpc_last_folder((&mut initial as *mut String).cast(), copy_text) };
         Self {
             initial,
             recursive: true,
-            picking: false,
         }
     }
 
@@ -424,6 +490,7 @@ struct OpenMedia {
     scroll: ScrollHandle,
     paste: bool,
     append: bool,
+    picking: bool,
     error: &'static str,
 }
 
@@ -490,6 +557,7 @@ impl OpenMedia {
             scroll: ScrollHandle::new(),
             paste,
             append: false,
+            picking: false,
             error: "",
         }
     }
@@ -539,84 +607,105 @@ impl OpenMedia {
     }
 
     fn pick(&mut self, field: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(folder) = &mut self.folder {
-            if folder.picking {
-                return;
-            }
-            let Ok(RawWindowHandle::Win32(hwnd)) =
-                HasWindowHandle::window_handle(w).map(|h| h.as_raw())
-            else {
-                self.error = "Could not open the folder picker.";
-                cx.notify();
-                return;
-            };
-            let owner = hwnd.hwnd.get();
-            let initial = folder_path(&self.fields[SOURCE].read(cx).content)
-                .unwrap_or_else(|_| folder.initial.clone());
-            // A fresh thread provides the shell dialog with its own COM STA.
-            let Ok(dialog) = std::thread::Builder::new().spawn(move || {
-                let mut path = String::new();
-                let result = unsafe {
-                    mpc_pick_folder(
-                        owner,
-                        wide(&initial).as_ptr(),
-                        (&mut path as *mut String).cast(),
-                        copy_folder,
-                    )
-                };
-                (result, path)
-            }) else {
-                self.error = "Could not start the folder picker.";
-                cx.notify();
-                return;
-            };
-            folder.picking = true;
-            self.error = "";
-            cx.notify();
-            cx.spawn_in(w, async move |weak, cx| {
-                while !dialog.is_finished() {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(50))
-                        .await;
-                }
-                let result = dialog.join();
-                let _ = cx.update(|w, cx| {
-                    weak.update(cx, |this, cx| {
-                        if let Some(folder) = &mut this.folder {
-                            folder.picking = false;
-                        }
-                        match result {
-                            Ok((1, path)) => this.put(SOURCE, path, w, cx),
-                            Ok((0, _)) => (),
-                            _ => this.error = "Could not open the folder picker.",
-                        }
-                        cx.notify();
-                    })
-                });
-            })
-            .detach();
+        if self.picking {
             return;
         }
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(PROMPTS[field].into()),
-        });
-        cx.spawn_in(w, async move |weak, cx| {
-            if let Ok(Ok(Some(files))) = picker.await {
-                let _ = cx
-                    .update(|w, cx| weak.update(cx, |this, cx| this.receive(field, &files, w, cx)));
+        let Ok(RawWindowHandle::Win32(hwnd)) =
+            HasWindowHandle::window_handle(w).map(|h| h.as_raw())
+        else {
+            self.error = "Could not open the picker.";
+            cx.notify();
+            return;
+        };
+        let owner = hwnd.hwnd.get();
+        let source = &self.fields[SOURCE].read(cx).content;
+        let mut filter = String::new();
+        // Read MPC settings on the player thread before launching the shell STA.
+        let history = unsafe {
+            mpc_picker_options(
+                if self.folder.is_some() {
+                    -1
+                } else {
+                    field as i32
+                },
+                std::ptr::from_mut(&mut filter).cast(),
+                copy_text,
+            )
+        };
+        let (title, initial, types) = if let Some(folder) = &self.folder {
+            let initial = folder_path(source).unwrap_or_else(|_| folder.initial.clone());
+            ("Choose a folder", initial, Vec::new())
+        } else {
+            let initial = file_directory(&self.fields[field].read(cx).content)
+                .or_else(|| file_directory(source))
+                .unwrap_or_default();
+            (PROMPTS[field], initial, file_types(field, &filter))
+        };
+        let Ok(dialog) = std::thread::Builder::new().spawn(move || {
+            extern "C" fn collect(ctx: *mut c_void, path: *const u16, len: usize) {
+                // SAFETY: Each path is borrowed for one synchronous callback.
+                let files = unsafe { &mut *ctx.cast::<Vec<PathBuf>>() };
+                let path = unsafe { std::slice::from_raw_parts(path, len) };
+                files.push(String::from_utf16_lossy(path).into());
             }
+            let strings: Vec<_> = types.iter().map(|(l, p)| (wide(l), wide(p))).collect();
+            let specs: Vec<_> = strings
+                .iter()
+                .map(|(label, pattern)| FileType {
+                    label: label.as_ptr(),
+                    pattern: pattern.as_ptr(),
+                })
+                .collect();
+            let mut files = Vec::<PathBuf>::new();
+            // SAFETY: The shell consumes the pointers before this thread returns.
+            let result = unsafe {
+                mpc_pick_paths(
+                    owner,
+                    wide(title).as_ptr(),
+                    wide(&initial).as_ptr(),
+                    history,
+                    specs.as_ptr(),
+                    specs.len() as u32,
+                    std::ptr::from_mut(&mut files).cast(),
+                    collect,
+                )
+            };
+            (result, files)
+        }) else {
+            self.error = "Could not start the picker.";
+            cx.notify();
+            return;
+        };
+        self.picking = true;
+        self.error = "";
+        cx.notify();
+        cx.spawn_in(w, async move |weak, cx| {
+            while !dialog.is_finished() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+            let result = dialog.join();
+            let _ = cx.update(|w, cx| {
+                weak.update(cx, |this, cx| {
+                    this.picking = false;
+                    match result {
+                        Ok((1, files)) => this.receive(field, &files, w, cx),
+                        Ok((0, _)) => (),
+                        _ => this.error = "Could not open the picker.",
+                    }
+                    cx.notify();
+                })
+            });
         })
         .detach();
     }
 
     fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.picking {
+            return;
+        }
         if let Some(folder) = &self.folder {
-            if folder.picking {
-                return;
-            }
             match folder.submit(&self.fields[SOURCE].read(cx).content) {
                 Ok(()) => w.remove_window(),
                 Err(message) => {
@@ -1080,6 +1169,63 @@ impl Render for OpenMedia {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn browse_uses_the_first_local_path_and_skips_links() {
+        assert_eq!(
+            file_directory(r#""D:\Music videos\映画.mkv"|E:\b.mkv"#).as_deref(),
+            Some(r"D:\Music videos")
+        );
+        assert_eq!(
+            file_directory(r"\\host\media\captions\").as_deref(),
+            Some(r"\\host\media\captions\")
+        );
+        for text in [
+            "",
+            "movie.mp4",
+            "https://example.org/path/movie.mp4",
+            "magnet:?xt=urn:test",
+        ] {
+            assert_eq!(file_directory(text), None);
+        }
+    }
+
+    #[test]
+    fn browse_filters_keep_profile_formats_and_companion_files() {
+        let source = file_types(
+            SOURCE,
+            "Media|*.mp4;;*.custom|Video|*.mp4|Disabled||All files|*.*||",
+        );
+        let supported: Vec<_> = source[0].1.split(';').collect();
+        for ext in [
+            "*.mp4",
+            "*.custom",
+            "*.rar",
+            "*.r00",
+            "*.r99",
+            "*.zip",
+            "*.torrent",
+            "*.srt",
+            "*.idx",
+        ] {
+            assert!(supported.contains(&ext), "{ext}");
+        }
+        assert!(!supported.contains(&""));
+        assert!(!source.iter().any(|(name, _)| name == "Disabled"));
+        assert_eq!(source.iter().filter(|(_, p)| p == "*.*").count(), 1);
+        let audio = file_types(AUDIO, "Audio|*.flac;*.custom|All files|*.*||");
+        assert_eq!(audio[0].1, "*.flac;*.custom");
+        assert_eq!(audio.len(), 2);
+        let subs = file_types(SUBS, "");
+        assert_eq!(subs.len(), 2);
+        assert!(
+            subs[0]
+                .1
+                .split(';')
+                .all(|p| media::is_subtitle(Path::new(p)))
+        );
+        assert_eq!(subs[1].1, "*.*");
+    }
 
     #[test]
     fn folder_accepts_one_quoted_directory_and_rejects_multiple_paths_or_links() {

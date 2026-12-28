@@ -8,7 +8,7 @@ The backend and frontend share a UI thread. `native/host.cpp` queues commands. `
 
 | Entry | GPUI surface | Backend behavior |
 | --- | --- | --- |
-| Open media and folder, 800 and 1016 | `open_media.rs` | Separate audio and subtitle files, recent paths, append mode and recursive folder enumeration. Managed streams resolve before companion tracks are submitted. |
+| Open media and folder, 800 and 1016 | `open_media.rs` | Separate audio and subtitle files, recent paths, append mode and recursive folder enumeration. Managed streams resolve before companion tracks are submitted. Browse and Ctrl+O open a Windows picker owned by the GPUI dialog. |
 | File properties, 814 | `properties.rs` | Existing collectors supply graph details, clip tags and resources without showing their MFC pages. MediaInfo runs on a worker for local files. It skips URLs and UNC shares. An inactive playlist item opens its own file report. |
 | History and favorites, 936–938, 1006 and 1018 | `library.rs` | Preserves native sessions, playback positions and DVD state. Quick Add, 975, retains its direct behavior. |
 | Select shaders and Shader editor, 1039 and 826 | `shader_selector.rs` and `shaders.rs` | Ordered DX9 and DX11 chains, preview, apply and rollback. Source editing includes new and delete actions. |
@@ -24,6 +24,12 @@ The backend and frontend share a UI thread. `native/host.cpp` queues commands. `
 | Confirmations, retry and warnings | `alerts.rs` | A separate invocation of the same executable receives a read-only question through an inherited Windows handle. The caller waits for the selected Win32 reply without recursively entering GPUI. |
 | Settings, About and Go to position | `crates/preferences`, `about.rs`, `jump.rs` and `panels.rs` | Options, licenses, keyboard bindings, time and frame input use GPUI. |
 | Flybar | `crates/transport`, `player.rs` and `panels.rs` | The original topmost popup and timer are disabled. GPUI reads the native profile and opens the same Settings and File properties windows as the corresponding keyboard commands. |
+
+## Browsing for media
+
+The media and external audio pickers use the active MPC format profile. The media picker also shows torrents, ZIP and RAR archives, and subtitle files so a video and its captions can be selected together. The subtitle picker starts with supported caption formats. All three allow multiple files and offer an All files option.
+
+Browse starts in the directory of the field's first absolute file path. Empty audio and subtitle fields use the media file's directory when available. Disabling Keep history asks Windows to omit selections from Recent Items for all three fields and the folder picker.
 
 ## Window placement
 

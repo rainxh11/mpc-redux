@@ -146,35 +146,61 @@ extern "C" int mpc_open_folder(LPCWSTR source, int recursive) {
     return CanopyOpenMedia::folder(source, recursive != 0);
 }
 
-using FolderVisitor = void (*)(void*, LPCWSTR, size_t);
+using TextVisitor = void (*)(void*, LPCWSTR, size_t);
 
-extern "C" void mpc_last_folder(void* context, FolderVisitor visit) {
+extern "C" void mpc_last_folder(void* context, TextVisitor visit) {
     const auto& path = AfxGetAppSettings().strLastOpenDir;
     visit(context, path, path.GetLength());
 }
 
-// Run the shell dialog in its own STA with a copy of the current folder.
+// Snapshot the active profile on the player thread. Subtitles and folders
+// don't need an MPC format list, but still respect the history preference.
+extern "C" int mpc_picker_options(int field, void* context, TextVisitor visit) {
+    auto& settings = AfxGetAppSettings();
+    CString filter;
+    std::vector<CString> masks;
+    if (field == 0) settings.m_Formats.GetFilter(filter, masks);
+    if (field == 1) settings.m_Formats.GetAudioFilter(filter, masks);
+    if (!filter.IsEmpty()) visit(context, filter, filter.GetLength());
+    return settings.bKeepHistory;
+}
+
+// Run the shell dialog in its own STA with copies of the folder and filters.
 // No player or GPUI state is touched from this worker.
-extern "C" int mpc_pick_folder(HWND owner, LPCWSTR initial, void* context, FolderVisitor visit) {
+extern "C" int mpc_pick_paths(HWND owner, LPCWSTR title, LPCWSTR initial, int history,
+        const COMDLG_FILTERSPEC* types, UINT count, void* context, TextVisitor visit) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return -1;
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
     CComPtr<IFileOpenDialog> dialog;
     if (!IsWindow(owner) || FAILED(dialog.CoCreateInstance(CLSID_FileOpenDialog))) return -1;
     FILEOPENDIALOGOPTIONS options{};
-    if (FAILED(dialog->GetOptions(&options)) ||
-        FAILED(dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
-                                  FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR))) return -1;
+    if (FAILED(dialog->GetOptions(&options))) return -1;
+    options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+    if (!history) options |= FOS_DONTADDTORECENT;
+    if (count) {
+        options |= FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST;
+        if (FAILED(dialog->SetFileTypes(count, types)) || FAILED(dialog->SetFileTypeIndex(1))) return -1;
+    } else {
+        options |= FOS_PICKFOLDERS;
+    }
+    if (FAILED(dialog->SetOptions(options))) return -1;
     CComPtr<IShellItem> start;
     if (initial && *initial && SUCCEEDED(SHCreateItemFromParsingName(initial, nullptr, IID_PPV_ARGS(&start)))) {
         dialog->SetFolder(start);
     }
-    dialog->SetTitle(L"Choose a folder");
+    dialog->SetTitle(title);
     const HRESULT hr = dialog->Show(owner);
     if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return 0;
-    CComPtr<IShellItem> item;
-    CComHeapPtr<wchar_t> path;
-    if (FAILED(hr) || FAILED(dialog->GetResult(&item)) ||
-        FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return -1;
-    visit(context, path, wcslen(path));
+    CComPtr<IShellItemArray> items;
+    DWORD selected = 0;
+    if (FAILED(hr) || FAILED(dialog->GetResults(&items)) ||
+        FAILED(items->GetCount(&selected)) || !selected) return -1;
+    for (DWORD i = 0; i < selected; ++i) {
+        CComPtr<IShellItem> item;
+        CComHeapPtr<wchar_t> path;
+        if (FAILED(items->GetItemAt(i, &item)) ||
+            FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return -1;
+        visit(context, path, wcslen(path));
+    }
     return 1;
 }
