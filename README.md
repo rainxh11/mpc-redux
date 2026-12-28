@@ -7,7 +7,7 @@
 </p>
 <p align="center">
   <a href="https://github.com/rainxh11/mpc-redux/releases">Releases</a> ·
-  <a href="docs/releases/v0.1.26.md">What's new in 0.1.26</a> ·
+  <a href="docs/releases/v0.1.27.md">What's new in 0.1.27</a> ·
   <a href="#player-context-menu">Player menu</a> ·
   <a href="#find-subtitles-with-subsource">SubSource guide</a> ·
   <a href="docs/guide.md">Player and build guide</a> ·
@@ -35,13 +35,13 @@ Choose a Windows x64 package from [Releases](https://github.com/rainxh11/mpc-red
 
 | Package | How to use it |
 | --- | --- |
-| [MPC-REDUX-0.1.26-portable.zip](https://github.com/rainxh11/mpc-redux/releases/download/v0.1.26/MPC-REDUX-0.1.26-portable.zip) | Extract the whole ZIP and run `MPC-REDUX.exe`. Preferences can still be saved in your Windows profile. |
-| [MPC-REDUX-0.1.26-setup.exe](https://github.com/rainxh11/mpc-redux/releases/download/v0.1.26/MPC-REDUX-0.1.26-setup.exe) | Run the per-user installer and choose an empty folder. You can add a desktop shortcut during setup. |
+| [MPC-REDUX-0.1.27-portable.zip](https://github.com/rainxh11/mpc-redux/releases/download/v0.1.27/MPC-REDUX-0.1.27-portable.zip) | Extract the whole ZIP and run `MPC-REDUX.exe`. Preferences can still be saved in your Windows profile. |
+| [MPC-REDUX-0.1.27-setup.exe](https://github.com/rainxh11/mpc-redux/releases/download/v0.1.27/MPC-REDUX-0.1.27-setup.exe) | Run the per-user installer and choose an empty folder. You can add a desktop shortcut during setup. |
 
 The builds are unsigned. To check a download, run the following in PowerShell from your download folder and compare the hash with the matching entry in `SHA256SUMS.txt`.
 
 ```powershell
-Get-ChildItem MPC-REDUX-0.1.26-*.zip, MPC-REDUX-0.1.26-*.exe |
+Get-ChildItem MPC-REDUX-0.1.27-*.zip, MPC-REDUX-0.1.27-*.exe |
     Get-FileHash -Algorithm SHA256 | Format-List Path, Hash
 ```
 
@@ -49,9 +49,10 @@ Press **Ctrl+Q** to open a file, **Space** to pause, **Enter** to toggle fullscr
 
 ## Added features
 
+- **Recent media.** Launch the player without a file to replay the last item or browse recent files. For torrents and archives, the player remembers the video you selected.
 - **[Player context menu](#player-context-menu).** Right-click the video to switch tracks, adjust playback speed, open an archive or inspect the current stream.
 - **[SubSource subtitles](#find-subtitles-with-subsource).** Press **D** during playback to find subtitles for a movie or TV season. Choose a language, download a release and load the right episode straight from its ZIP.
-- **Torrent streaming.** Drop a `.torrent` or paste a magnet with **Ctrl+V**. A single video starts automatically. For a collection, choose a file by name and size. The player shows transfer speed, verified bytes, total size and available ranges. [rqbit](https://github.com/ikatson/rqbit) shares pieces with peers while the session is active.
+- **Torrent streaming.** Drop a `.torrent` or paste a magnet with **Ctrl+V**. A single video starts automatically. For a collection, choose a file by name and size. Click the speedometer to limit downloads. Reopening a torrent reuses verified pieces until they expire. Set the temporary folder and retention period in **Settings → Playback → Torrents**. [rqbit](https://github.com/ikatson/rqbit) shares pieces with peers while the session is active.
 - **HTTP downloads during playback.** Paste a direct video URL to save it under `Downloads\MPC-REDUX`. Servers with byte-range support use up to eight connections by default. Choose 1–32 in Playback settings. If ranges are unavailable, a warning explains that the download will start at the beginning over one connection.
 - **ZIP and RAR playback.** Play a video without extracting it to disk. The seekbar shows the current RAM buffer. Its default target is 60 seconds at the total bitrate, capped at 512 MiB. Both limits are adjustable. Seeking outside the buffer may take time while the archive decompresses.
 - **Subtitles in one place.** Press **Alt+S** to switch between embedded tracks, torrent subtitles and nearby files, or **Ctrl+L** to browse the disk. Adjust encoding, typeface, weight, size, colors, outline and shadow. **Ctrl+6** opens subtitle timing.
@@ -72,7 +73,7 @@ Use the playback strip to skip ten seconds, pause, adjust volume or toggle fulls
 
 **Open & Manage** brings files, links, discs and archives together. **Playback Tools** includes A–B repeat, shuffle, speed and the playlist. Under **Media Info**, select **Media information** to open the full MediaInfo report when available.
 
-Use **↑** and **↓** to move between commands, **Enter** to activate one, **←** to go back and **Esc** to dismiss the menu.
+Use **↑** and **↓** to move between commands and **Enter** to activate one. Click the **Back** arrow or press **←** to go back (**Alt+←** while editing text). Press **Esc** to dismiss the menu.
 
 ## Find subtitles with SubSource
 
