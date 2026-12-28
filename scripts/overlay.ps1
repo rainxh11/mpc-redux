@@ -172,7 +172,7 @@ $header = $header.Replace('#pragma once', "#pragma once`n#include <map>")
 $header = $header.Replace($external, "$external`n    std::map<ISubStream*, CStringW> canopySubtitlePaths;")
 $header = $header.Replace('void ShowTrayIcon(bool fShow);', 'void ShowTrayIcon(bool fShow); void OnPlayerSize(UINT nType);')
 $header = $header.Replace('DECLARE_DYNAMIC(CMainFrame)', 'DECLARE_DYNAMIC(CMainFrame) friend struct CanopyFileInfo; friend struct CanopyLibrary; friend struct CanopyTrackStyles; friend struct CanopyTuner; friend struct CanopyPanScan; friend struct ActiveFilters; friend struct CanopyThumbnails; friend struct CanopySaveCopy; friend struct CanopySaveSubtitle; friend struct CanopyOpenMedia; friend struct CanopyNavigation;')
-Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge; friend struct CanopyCues; friend struct CanopyShaders; friend struct CanopyCapture; friend struct CatalogGeneral; friend void catalog_general(struct Catalog&); friend struct CatalogAV; friend void catalog_av(struct Catalog&); friend void catalog_network(struct Catalog&);')
+Write-OverlayFile 'MainFrm.h' ($header -replace '(class CMainFrame : [^\r\n]+\s*\{)', '$1 friend struct CanopyBridge; friend struct CanopyDisplay; friend struct CanopyCues; friend struct CanopyShaders; friend struct CanopyCapture; friend struct CatalogGeneral; friend void catalog_general(struct Catalog&); friend struct CatalogAV; friend void catalog_av(struct Catalog&); friend void catalog_network(struct Catalog&);')
 $header = [IO.File]::ReadAllText("$original/mplayerc.h")
 Write-OverlayFile 'mplayerc.h' ($header.Replace('virtual BOOL InitInstance();','virtual BOOL InitInstance(); virtual int Run() override;'))
 $cpp = [IO.File]::ReadAllText("$original/mplayerc.cpp")
@@ -251,6 +251,8 @@ $cpp = $cpp.Replace('std::vector<ACCEL> Accel(wmcmds.size());', $reserve.Replace
 Write-OverlayFile 'AppSettings.cpp' $cpp
 # The GPUI surface owns fullscreen transitions, including launch preferences.
 $main = [IO.File]::ReadAllText("$original/MainFrm.cpp")
+Write-OverlayFile 'display_mode.inc' ([IO.File]::ReadAllText("$root/native/display_mode.inc"))
+$main = & "$PSScriptRoot/overlay-display.ps1" -Main $main
 # Reuse the native keyframe and DVD title/timecode logic. GPUI presents
 # the captured image, so the MFC preview window must remain hidden.
 $previewPopup = 'if \(!m_wndPreView\.IsWindowVisible\(\)\) \{\s*m_wndPreView\.ShowWindow\(SW_SHOWNOACTIVATE\);\s*\}'

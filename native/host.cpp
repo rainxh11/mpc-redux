@@ -254,6 +254,7 @@ static LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
         if (LOWORD(w) == 50442) return canopy_queue(0x10007);
         if (LOWORD(w) == 50443) return canopy_queue(0x10009);
         switch (LOWORD(w)) {
+            case ID_VIEW_FULLSCREEN: case ID_VIEW_FULLSCREEN_2:
             case ID_VIEW_SUBRESYNC: case ID_VIEW_PLAYLIST:
             case ID_VIEW_CAPTURE: case ID_VIEW_SHADEREDITOR:
             case ID_VIEW_NAVIGATION: case ID_NAVIGATE_TUNERSCAN: case ID_SHADERS_SELECT:
@@ -279,6 +280,10 @@ static LRESULT CALLBACK frame_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
 
 static bool wasPlaying = false, wasFullscreen = false;
 static bool fullscreenMovedMonitor = false;
+extern HMONITOR canopy_fullscreen_monitor();
+extern void canopy_display_sync(HWND, bool, bool);
+static bool matchRateOnEntry = true, displayChanged = false;
+extern "C" void mpc_prepare_fullscreen(int matchRate) { matchRateOnEntry = matchRate != 0; }
 static CSize movie;
 static double fit_scale(const CAppSettings& s, CSize video, const CRect& area) {
     double factor = s.nAutoFitFactor==33 ? 1./3 : s.nAutoFitFactor==67 ? 2./3 : s.nAutoFitFactor/100.;
@@ -328,23 +333,19 @@ static void position_player(HWND ui, bool playing, bool fullscreen) {
         lastNormal = rect;
     }
     if (!fullscreen) fullscreenMovedMonitor = false;
-    if (fullscreen && !wasFullscreen && s.strFullScreenMonitor != L"Current") {
-        MONITORINFOEXW target = {};
-        target.cbSize = sizeof(target);
-        EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR h,HDC,LPRECT,LPARAM data)->BOOL {
-            MONITORINFOEXW m = {};
-            m.cbSize = sizeof(m);
-            if (GetMonitorInfoW(h,&m) && AfxGetAppSettings().strFullScreenMonitor == m.szDevice) {
-                *reinterpret_cast<MONITORINFOEXW*>(data) = m;
-                return FALSE;
-            }
-            return TRUE;
-        },reinterpret_cast<LPARAM>(&target));
-        CRect monitor(target.rcMonitor);
-        if (!monitor.IsRectEmpty()) {
-            const auto previous = MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST);
-            SetWindowPos(ui,nullptr,monitor.left,monitor.top,monitor.Width(),monitor.Height(),SWP_NOZORDER|SWP_NOACTIVATE);
-            fullscreenMovedMonitor = previous != MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST);
+    // GPUI updates its display metadata on WM_DISPLAYCHANGE, but the borderless
+    // window still has the old pixel bounds. Refit outside the message callback.
+    const bool refit = displayChanged;
+    displayChanged = false;
+    if (fullscreen && (refit || (!wasFullscreen && s.strFullScreenMonitor != L"Current"))) {
+        const auto previous = MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO target = {sizeof(target)};
+        const auto screen = canopy_fullscreen_monitor();
+        if (GetMonitorInfoW(screen ? screen : previous, &target)) {
+            CRect monitor(target.rcMonitor);
+            if (!monitor.IsRectEmpty() && monitor != rect)
+                SetWindowPos(ui,nullptr,monitor.left,monitor.top,monitor.Width(),monitor.Height(),SWP_NOZORDER|SWP_NOACTIVATE);
+            if (!wasFullscreen) fullscreenMovedMonitor = previous != MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST);
         }
     }
     if (transition) {
@@ -493,7 +494,13 @@ static void align_surfaces(HWND ui, bool visible, bool fullscreen) {
 }
 
 extern "C" void mpc_align(HWND ui, int visible, int fullscreen) {
+    const bool entering = fullscreen && !wasFullscreen;
     position_player(ui, visible != 0, fullscreen != 0);
+    if (!IsIconic(ui)) {
+        canopy_display_sync(ui, fullscreen != 0, matchRateOnEntry);
+        if (entering) matchRateOnEntry = true;
+    }
+    // The native video owner must still be hidden when GPUI is minimized.
     align_surfaces(ui, visible != 0, fullscreen != 0);
 }
 
@@ -657,6 +664,7 @@ static LRESULT CALLBACK input_proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
     if (msg == WM_NCHITTEST && !IsZoomed(hwnd) && (GetWindowLongPtr(hwnd, GWL_STYLE) & WS_THICKFRAME)) {
         if (int hit = resize_hit(hwnd, l)) return hit;
     }
+    if (msg == WM_DISPLAYCHANGE && hwnd == chrome) displayChanged = true;
     if (msg == WM_WINDOWPOSCHANGED && hwnd == chrome) {
         const auto flags = reinterpret_cast<WINDOWPOS*>(l)->flags;
         const auto result = DefSubclassProc(hwnd, msg, w, l);

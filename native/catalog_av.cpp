@@ -9,6 +9,7 @@
 #include "filters/renderer/MpcAudioRenderer/AudioDevice.h"
 
 void canopy_apply_audio();
+HWND canopy_player_window();
 
 void catalog_av(Catalog& c) {
     auto& s = c.s; auto& d = c.defaults; auto* frame = c.frame;
@@ -79,7 +80,7 @@ void catalog_av(Catalog& c) {
     AV_DEC("sync_limit","Control limit",m_VRSettings.ExtraSets.dControlLimit,-10000,10000);
     c.group=L"Fullscreen";
     AV_NUM("bars_timeout","Controls timeout (seconds)",nShowBarsWhenFullScreenTimeOut,-1,10);
-    AV_NUM("display_delay","Display mode change delay (ms)",iDMChangeDelay,0,9999);
+    AV_NUM("display_delay","Display mode change delay (seconds)",iDMChangeDelay,0,9).help = L"Wait before resuming playback while the display switches modes.";
     AV_BOOL("default_mode","Apply default display mode",fullScreenModes.bApplyDefault);
     // The selected display owns its ordered set of frame-rate rules.
     {
@@ -97,7 +98,14 @@ void catalog_av(Catalog& c) {
             }
             adapter={sizeof(adapter)};
         }
-        MONITORINFOEXW info={};info.cbSize=sizeof(info); HMONITOR active=MonitorFromWindow(frame?frame->GetSafeHwnd():nullptr,MONITOR_DEFAULTTONEAREST); if(GetMonitorInfoW(active,&info))for(size_t i=1;i<monitors.size();++i)if(monitors[i].name==info.szDevice){monitors[0].id=monitors[i].id;break;}
+        MONITORINFOEXW info={}; info.cbSize=sizeof(info);
+        HWND ui = canopy_player_window();
+        if (!IsWindow(ui) && frame) ui = frame->GetSafeHwnd();
+        if (GetMonitorInfoW(MonitorFromWindow(ui, MONITOR_DEFAULTTONEAREST), &info)) {
+            for (size_t i=1; i<monitors.size(); ++i) {
+                if (monitors[i].name == info.szDevice) { monitors[0].id=monitors[i].id; break; }
+            }
+        }
         auto findMonitor=[&](const CString& name,const CString& id){for(size_t i=0;i<monitors.size();++i)if(monitors[i].name==name && (id.IsEmpty() || monitors[i].id==id))return int(i);monitors.push_back({name,id,L"Unavailable: "+name});return int(monitors.size()-1);};
         int current=findMonitor(s.strFullScreenMonitor,s.strFullScreenMonitorID),factory=findMonitor(d.strFullScreenMonitor,d.strFullScreenMonitorID);
         Catalog::Labels ml;for(auto& m:monitors)ml.push_back(m.label);
@@ -132,7 +140,7 @@ void catalog_av(Catalog& c) {
             s.fullScreenModes.res.push_back({defaults,monitorId});return &s.fullScreenModes.res.back();
         };
         c.group=L"Fullscreen";
-        c.choice(L"av.auto_mode",L"Automatic display mode",s.fullScreenModes.bEnabled,d.fullScreenModes.bEnabled,{L"Disabled",L"After playback starts",L"Before playback starts"},[&s,ensure](int v){if(v && !ensure())return CString(L"No display modes are available for this monitor.");s.fullScreenModes.bEnabled=v;return CString();});
+        c.choice(L"av.auto_mode",L"Automatic display mode",s.fullScreenModes.bEnabled,d.fullScreenModes.bEnabled,{L"Disabled",L"In fullscreen",L"Before playback starts"},[&s,ensure](int v){if(v && !ensure())return CString(L"No display modes are available for this monitor.");s.fullScreenModes.bEnabled=v;return CString();});
         auto* existing=locate();
         std::vector<fpsmode> visible=existing&&!existing->dmFullscreenRes.empty()?existing->dmFullscreenRes:defaults;
         c.group=L"Fullscreen › Display rules";

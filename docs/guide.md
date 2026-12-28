@@ -28,6 +28,8 @@ With **Multiple instances** set to **Use same process for every file**, opening 
 - Right-click a playing video and choose **Playback** to change speed, step through frames or toggle **Repeat forever**. When the source provides multiple video streams or DVD angles, select one here. The menu shows the actions available for the current media.
 - In a player menu, move the focus outline with Up and Down or Tab and Shift+Tab. Home and End jump to the first and last choices. Page Up and Page Down move by a screen. Right opens a submenu, Left goes back and Escape closes the menu. Press Enter to activate the outlined choice. During playback with the menu closed, Enter toggles fullscreen.
 - Press `[` at the start of a passage and `]` at the end to repeat it. The seekbar shows both marks. Press either key again to clear that point. Right-click and choose **A–B repeat** to see the precise times, mark or clear either point, or select **Reset A–B** to resume normal playback.
+- In **Settings → Video → Fullscreen**, choose **Automatic display mode → In fullscreen** to match the display to the video's frame rate. Ctrl+Enter and the fullscreen button use the first enabled matching rule. Enter skips rate matching on entry. **Apply default display mode** can still change the mode on exit. **Before playback starts** also applies when opening a video in a window.
+- Keep **Restore display mode on exit** enabled to return each changed display to its original mode when you quit. Turning it off allows MPC-BE to save the new Windows display mode. **Display mode change delay** accepts 0–9 seconds.
 - Press **B** to pause, leave fullscreen and minimize. Restoring the player keeps playback paused. **Prevent minimize** applies when fullscreen moves the player to another monitor.
 - Ctrl+C closes the current file. **Exit fullscreen at end** also applies when you close a file manually. With **Exit fullscreen on focus loss** enabled, switching to another app on the same monitor leaves fullscreen unless the current **Always on top** mode keeps the player pinned. Opening Settings or working on a different monitor keeps the video fullscreen.
 - Ctrl+G opens **Go to position**. Enter a time such as `01:23.500` or choose **Frame** and enter a frame number. A comma followed by a rate such as `240, 24` overrides the detected frame rate. Enter submits the field and Escape cancels.
@@ -179,6 +181,8 @@ python -B scripts/check-track-controls.py
 python -B scripts/check-resync.py
 python -B scripts/check-click-latency.py
 ```
+
+Run `./scripts/check-display-modes.ps1` with MSVC to test fullscreen transitions, frame rate selection, playback delay and per-monitor restoration. It compiles the overlaid native functions with simulated Windows display calls and leaves the desktop unchanged.
 
 The linked settings check runs a temporary copy of the built player with an isolated INI profile. It reads the native settings and shortcut tables before GPUI opens a window. It compares the default keyboard and media bindings, Advanced fields, subtitle style controls and encoding choices with MPC-BE 1.9.3. It imports and edits bindings, checks command precedence after a reset and verifies the table again after the player saves and reopens the profile.
 

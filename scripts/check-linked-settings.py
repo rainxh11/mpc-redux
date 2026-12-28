@@ -313,6 +313,27 @@ def interface_settings(player, root):
     print(f"Verified interface theme surfaces, profile colors and restarts across {len(cases)} profiles")
 
 
+def display_settings(exe):
+    # Only edit the isolated profile. Leave automatic switching off throughout.
+    for delay, width, height in [(0, 300, 200), (4, 1280, 720), (9, 3840, 2160)]:
+        profile = (f"[Settings]\nWindowModeStartup=2\nSpecifiedWindowSize={width};{height}\n"
+                   f"DisplayModeChangeDelay={delay}\n")
+        for source in (profile, None):
+            settings, _ = report(exe, source)
+            labels = {row[3] for raw in settings.read_text(encoding="utf-8").splitlines()
+                      if (row := raw.split("\t"))[2] in ("Window size", "Fullscreen")}
+            expected = {"Use current window size", "Display mode change delay (seconds)",
+                        "Automatic display mode", "Fullscreen display", "Apply default display mode"}
+            assert expected <= labels, expected - labels
+            ini = configparser.ConfigParser(interpolation=None)
+            ini.read(exe.with_suffix(".ini"), encoding="utf-8-sig")
+            values = ini["Settings"]
+            assert values.getint("WindowModeStartup") == 2
+            assert values["SpecifiedWindowSize"] == f"{width};{height}"
+            assert values.getint("DisplayModeChangeDelay") == delay
+    print("Verified specified dimensions and display delay across three profiles and restarts")
+
+
 def clock_settings(exe):
     for remaining, precise in [(0, 0), (0, 1), (1, 0), (1, 1)]:
         # OSD remaining time uses the same key in a different section.
@@ -360,6 +381,7 @@ def main():
         shutil.copyfile(player, exe)
         seek_settings(exe, Path(temp))
         interface_settings(exe, Path(temp))
+        display_settings(exe)
         clock_settings(exe)
         volume_settings(exe)
         shortcut_edits(exe)

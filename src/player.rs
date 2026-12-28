@@ -276,6 +276,7 @@ fn torrent_track_names(entries: &[Entry], id: usize, video: Option<usize>) -> (&
 #[derive(Clone, PartialEq)]
 enum Command {
     Ui(Action),
+    FullscreenWithoutModeChange,
     Show(Panel),
     File(bool),
     GoTo,
@@ -1079,7 +1080,10 @@ impl Player {
             if (next.launch_fullscreen != 0 || fullscreen && next.audio_only == 0)
                 && !w.is_fullscreen()
             {
-                w.toggle_fullscreen()
+                // Launch fullscreen is already handled by CheckMediaInfoFps.
+                self.services
+                    .engine
+                    .toggle_fullscreen(w, next.launch_fullscreen == 0);
             }
             self.session.opening = Opening::Idle;
             self.message.clear();
@@ -1580,7 +1584,8 @@ impl Player {
                 self.wake();
                 return;
             }
-            830 | 831 => Command::Ui(Action::Fullscreen),
+            830 => Command::Ui(Action::Fullscreen),
+            831 => Command::FullscreenWithoutModeChange,
             889 => {
                 // A shortcut or remote command must leave the open panel alone.
                 self.click_restore = None;
@@ -1735,8 +1740,10 @@ impl Player {
             cx.notify();
             return;
         }
-        let keep_playlist = matches!(cmd, Command::Ui(Action::Fullscreen))
-            && self.panel == Panel::Playlist
+        let keep_playlist = matches!(
+            cmd,
+            Command::Ui(Action::Fullscreen) | Command::FullscreenWithoutModeChange
+        ) && self.panel == Panel::Playlist
             && (w.is_fullscreen() || !self.playlist_options.checked(17));
         if self.panel != Panel::None
             && !keep_playlist
@@ -1766,6 +1773,9 @@ impl Player {
             self.show(Panel::None, w, cx)
         }
         match cmd {
+            Command::FullscreenWithoutModeChange => {
+                self.services.engine.toggle_fullscreen(w, false)
+            }
             Command::Ui(action) => match action {
                 Action::TogglePlay => {
                     self.toggle_playback(cx);
@@ -1801,7 +1811,7 @@ impl Player {
                     w.on_next_frame(|w, _| toggle_maximize(w));
                 }
                 Action::Maximize => toggle_maximize(w),
-                Action::Fullscreen => w.toggle_fullscreen(),
+                Action::Fullscreen => self.services.engine.toggle_fullscreen(w, true),
                 Action::Close => w.remove_window(),
                 Action::Preview(_) | Action::TogglePreview => unreachable!(),
             },

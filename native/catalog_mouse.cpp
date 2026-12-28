@@ -19,7 +19,7 @@ void catalog_mouse(Catalog& c) {
          {0,ID_PLAY_PLAYPAUSE},{L"None", L"Play or pause"});
     bind(L"double",L"Double click",s.nMouseLeftDblClick,d.nMouseLeftDblClick,
          {0,ID_PLAY_PLAYPAUSE,ID_VIEW_FULLSCREEN,ID_VIEW_FULLSCREEN_2},
-         {L"None", L"Play or pause", L"Fullscreen", L"Fullscreen (secondary)"});
+         {L"None", L"Play or pause", L"Fullscreen", L"Fullscreen without changing resolution"});
     bind(L"right",L"Right click",s.nMouseRightClick,d.nMouseRightClick,
          {0,ID_MENU_PLAYER_LONG,ID_MENU_PLAYER_SHORT},{L"Automatic menu", L"Full menu", L"Short menu"});
     auto& recent = c.toggle(L"mouse.recent",L"Open recent file when idle",s.bMouseLeftClickOpenRecent,d.bMouseLeftClickOpenRecent,

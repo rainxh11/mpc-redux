@@ -667,6 +667,7 @@ unsafe extern "C" {
     fn mpc_hide_cursor(hwnd: *mut c_void);
     fn canopy_release_catalog();
     fn mpc_attach(hwnd: *mut c_void) -> i32;
+    fn mpc_prepare_fullscreen(match_rate: i32);
     fn mpc_align(hwnd: *mut c_void, visible: i32, fullscreen: i32);
     fn mpc_minimize_window(hwnd: *mut c_void);
     fn mpc_bar(style: i32, out: *mut u16, size: usize) -> i32;
@@ -1055,6 +1056,13 @@ impl Backend {
     }
     pub fn bar(&self, style: i32) -> String {
         unsafe { text(|b, n| mpc_bar(style, b, n)) }
+    }
+    pub fn toggle_fullscreen(&self, window: &mut Window, match_rate: bool) {
+        if !window.is_fullscreen() {
+            // SAFETY: the display policy and the next GPUI transition belong to this STA.
+            unsafe { mpc_prepare_fullscreen(match_rate.into()) }
+        }
+        window.toggle_fullscreen();
     }
     pub fn sync(
         &self,
