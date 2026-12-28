@@ -157,6 +157,13 @@ def exercise(root, sample, output):
                 else:
                     assert not any(i == 0 for i, _, _ in seed.requests)
                     print("Reopened the last magnet from the start screen using the same cache")
+                    USER.PostMessageW(ui, 0x100, 0x5d, 1)
+                    USER.PostMessageW(ui, 0x101, 0x5d, 0xc0000001)
+                    def choices():
+                        return {r["name"].split(" · ")[0] for r in buttons(ui)}
+                    wait_for(lambda: "Torrent files" in choices())
+                    assert "Playlist" not in choices()
+                    print("Torrent files is the only video chooser")
                 assert USER.PostMessageW(ui, 16, 0, 0)
                 assert proc.wait(20) == 0
             finally:

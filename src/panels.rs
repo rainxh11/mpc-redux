@@ -30,22 +30,16 @@ pub(super) fn shortcut_hint(keys: &[prefs::Shortcut], id: &str) -> String {
 
 pub(super) type MenuRow = (&'static str, String, String, Command);
 
-fn volume_rows(state: &State, back: Panel, keys: &[prefs::Shortcut]) -> Vec<MenuRow> {
+fn volume_rows(back: Panel, keys: &[prefs::Shortcut]) -> Vec<MenuRow> {
     let mut rows = vec![(
         "chevron-left",
         "Player".into(),
         String::new(),
         Command::Show(back),
     )];
-    let mute = if state.muted != 0 {
-        (909, "volume", "Unmute")
-    } else {
-        (909, "mute", "Mute")
-    };
     for (id, icon, label) in [
         (907, "arrow-up", "Volume up"),
         (908, "arrow-down", "Volume down"),
-        mute,
     ] {
         rows.push((
             icon,
@@ -78,6 +72,7 @@ fn speed_label(rate: f64) -> String {
 }
 
 fn playback_rows(
+    panel: Panel,
     state: &State,
     menu: &PlaybackMenu,
     back: Panel,
@@ -89,26 +84,9 @@ fn playback_rows(
         String::new(),
         Command::Show(back),
     )];
-    let toggle = if state.play == 2 {
-        (889, "pause", "Pause")
-    } else {
-        (889, "play", "Play")
-    };
-    let repeat = if menu.repeat_forever {
-        "check"
-    } else {
-        "repeat"
-    };
-    for (id, image, label) in [
-        toggle,
-        (890, "stop", "Stop"),
-        (892, "previous", "Previous frame"),
-        (891, "next", "Next frame"),
-        (894, "arrow-down", "Slower"),
-        (895, "arrow-up", "Faster"),
-        (896, "reset", "Normal speed"),
-        (967, repeat, "Repeat forever"),
-    ] {
+    // The tray can open Playback without the dashboard's dedicated tiles.
+    let standalone = panel == Panel::Playback && back == Panel::None;
+    let mut action = |id: u32, image, label: &str| {
         if menu.commands.contains(&id) {
             rows.push((
                 image,
@@ -117,6 +95,21 @@ fn playback_rows(
                 Command::Playback(id),
             ));
         }
+    };
+    if panel == Panel::Playback {
+        action(890, "stop", "Stop");
+        action(892, "previous", "Previous frame");
+        action(891, "next", "Next frame");
+    }
+    if panel == Panel::Speed || standalone {
+        action(894, "arrow-down", "Slower");
+        action(895, "arrow-up", "Faster");
+        action(896, "reset", "Normal speed");
+    }
+    if standalone {
+        action(967, if menu.repeat_forever { "check" } else { "repeat" }, "Repeat forever");
+    } else if panel != Panel::VideoTracks {
+        return rows;
     }
     let video = if state.dvd != 0 { "camera" } else { "video" };
     rows.extend(menu.videos.iter().map(|(id, label, selected)| {
@@ -507,20 +500,14 @@ impl Player {
             Command::Show(Panel::View),
         ));
         rows.extend(renderer_menu::entry(&self.state));
-        let (image, label, target) = if archive && !self.entries.is_empty() {
+        let (image, label, target) = if self.entries.is_empty() {
+            ("playlist", "Playlist", Panel::Playlist)
+        } else if archive {
             ("folder", "Archive videos", Panel::Files)
         } else {
-            ("playlist", "Playlist", Panel::Playlist)
+            ("download", "Torrent files", Panel::Files)
         };
         rows.push((image, label.into(), hint("824"), Command::Show(target)));
-        if !archive && !self.entries.is_empty() {
-            rows.push((
-                "download",
-                "Torrent files".into(),
-                String::new(),
-                Command::Show(Panel::Files),
-            ))
-        }
         if self.state.load == 2 {
             if self.state.dvd != 0 && !self.services.engine.dvd_commands().is_empty() {
                 rows.push((
@@ -653,6 +640,7 @@ impl Player {
         let mut rows: Vec<MenuRow> = vec![];
         let menu_keys = self.panel.uses_menu_keys();
         let parent = self.menu_keys.parent();
+        let player_menu = self.menu_keys.player_root();
         let back = parent.unwrap_or(Panel::None);
         let captions = self.panel == Panel::Captions;
         let adjusting = self.panel.adjusting_tracks();
@@ -720,14 +708,6 @@ impl Player {
                         Command::SaveSubtitle,
                     ),
                 ]);
-                if self.selected.is_none() {
-                    rows.push((
-                        "playlist",
-                        "Save playlist".into(),
-                        String::new(),
-                        Command::SavePlaylist,
-                    ));
-                }
                 "Save media"
             }
             Panel::OpenDisc => {
@@ -819,59 +799,37 @@ impl Player {
                 "Playback time"
             }
             Panel::Volume => {
-                rows = volume_rows(&self.state, back, keys);
+                rows = volume_rows(back, keys);
                 "Volume"
             }
-            Panel::Speed => {
-                rows = playback_rows(&self.state, &self.playback, back, keys);
-                rows.retain(|r| matches!(r.3, Command::Show(_) | Command::Playback(894..=896)));
-                "Playback speed"
-            }
-            Panel::Playback | Panel::VideoTracks => {
-                rows = playback_rows(&self.state, &self.playback, back, keys);
+            Panel::Playback | Panel::Speed | Panel::VideoTracks => {
+                rows = playback_rows(self.panel, &self.state, &self.playback, back, keys);
                 let tracks = self.panel == Panel::VideoTracks;
-                if tracks {
-                    rows.retain(|r| {
-                        matches!(r.3, Command::Show(_) | Command::Playback(2400..=2499))
-                    });
-                    if self.playback.videos.is_empty() {
-                        rows.push((
-                            "check",
-                            self.playback
-                                .single_video
-                                .clone()
-                                .unwrap_or_else(|| "Current video".into()),
-                            String::new(),
-                            Command::Show(Panel::None),
-                        ));
-                        video_start = Some(1);
-                        selected_row = Some(1);
-                    }
-                }
-                if !self.playback.videos.is_empty() {
+                if tracks && self.playback.videos.is_empty() {
+                    video_start = Some(rows.len());
+                    selected_row = video_start;
+                    rows.push((
+                        "check",
+                        self.playback.single_video.clone().unwrap_or_else(|| "Current video".into()),
+                        String::new(),
+                        Command::Show(Panel::None),
+                    ));
+                } else if !self.playback.videos.is_empty()
+                    && (tracks || (self.panel == Panel::Playback && parent.is_none()))
+                {
                     let start = rows.len() - self.playback.videos.len();
                     video_start = Some(start);
-                    let heading = if self.state.dvd != 0 {
-                        "DVD angles"
-                    } else {
-                        "Video streams"
-                    };
                     if !tracks {
+                        let heading = if self.state.dvd != 0 { "DVD angles" } else { "Video streams" };
                         headings.push((start, heading));
                     }
-                    selected_row = self
-                        .playback
-                        .videos
-                        .iter()
-                        .position(|row| row.2)
-                        .map(|i| start + i);
+                    selected_row = self.playback.videos.iter().position(|row| row.2).map(|i| start + i);
                 }
-                if tracks && self.state.dvd != 0 {
-                    "DVD angles"
-                } else if tracks {
-                    "Video tracks"
-                } else {
-                    "Playback"
+                match self.panel {
+                    Panel::Speed => "Playback speed",
+                    Panel::VideoTracks if self.state.dvd != 0 => "DVD angles",
+                    Panel::VideoTracks => "Video tracks",
+                    _ => "Playback",
                 }
             }
             Panel::Repeat => {
@@ -993,18 +951,6 @@ impl Player {
                         String::new(),
                         Command::Show(Panel::Presets),
                     ),
-                    (
-                        "type",
-                        "Subtitle styles".into(),
-                        hint("1172"),
-                        Command::TrackStyles,
-                    ),
-                    (
-                        "resync",
-                        "Subtitle timing".into(),
-                        hint("823"),
-                        Command::Resync,
-                    ),
                     ("capture", "Capture".into(), hint("825"), Command::Capture),
                     (
                         "waveform",
@@ -1014,12 +960,15 @@ impl Player {
                     ),
                     ("network", "Tuner scan".into(), hint("974"), Command::Tuner),
                 ]);
-                rows.push((
-                    "playlist",
-                    "Playlist tabs".into(),
-                    String::new(),
-                    Command::PlaylistTabs(0x10009),
-                ));
+                // Streams replace Playlist with a file chooser or hide its tabs.
+                if self.selected.is_some() || !self.entries.is_empty() {
+                    rows.push((
+                        "playlist",
+                        "Playlist tabs".into(),
+                        String::new(),
+                        Command::PlaylistTabs(0x10009),
+                    ));
+                }
                 rows.push((
                     "clock",
                     "After playback".into(),
@@ -1164,6 +1113,26 @@ impl Player {
             Panel::Link => "Open a link",
             Panel::GoTime | Panel::GoFrame => "Go to position",
         };
+        // Direct hotkeys can open these panels without the player dashboard.
+        // Keep their standalone actions when no ancestor already offers them.
+        match (self.panel, player_menu) {
+            (Panel::Recent, Some(Panel::More)) => {
+                rows.retain(|r| !matches!(r.3, Command::Library(sessions::Tab::History)));
+            }
+            (Panel::Favorites, Some(Panel::More)) => {
+                rows.retain(|r| !matches!(r.3, Command::Library(sessions::Tab::Add)));
+            }
+            (Panel::PlaylistOptions, Some(_)) => {
+                rows.retain(|r| !matches!(r.3, Command::PlaylistEdit(9)));
+            }
+            (Panel::PlaylistItem, Some(_)) if rows.len() > 2 => {
+                rows.retain(|r| !matches!(r.3, Command::PlayItem(_)));
+            }
+            (Panel::Online(Step::Query), _) if parent == Some(Panel::Captions) => {
+                rows.retain(|r| !matches!(r.3, Command::Page(Page::Subtitles)));
+            }
+            _ => {}
+        }
         let track_picker = self.panel.track_kind().is_some();
         let panel_notice = if online {
             self.online.status.as_ref()
@@ -1342,6 +1311,7 @@ impl Player {
                 Command::PlaylistEdit(1) => Some("Order".into()),
                 Command::PlaylistEdit(11) => Some("Cleanup".into()),
                 Command::PlaylistEdit(9) => Some("Playback".into()),
+                Command::PlaylistEdit(14) if player_menu.is_some() => Some("Playback".into()),
                 Command::PlaylistEdit(17) => Some("Display".into()),
                 Command::CopyPlaylistPath if self.playlist_selection.len() > 1 => {
                     Some(format!("{} items selected", self.playlist_selection.len()).into())
@@ -1349,10 +1319,11 @@ impl Player {
                 Command::PlaylistEdit(12) => {
                     Some("Remove all items from this playlist? Files on disk will be kept.".into())
                 }
-                Command::PlayItem(id) if self.panel == Panel::PlaylistItem => self
+                _ if self.panel == Panel::PlaylistItem
+                    && index == 1 && self.playlist_selection.len() == 1 => self
                     .playlist
                     .iter()
-                    .find(|item| item.0 == id)
+                    .find(|item| Some(item.0) == self.playlist_item)
                     .map(|item| item.1.clone().into()),
                 Command::Adjust(id) => track_menu::heading(&self.track_controls, id),
                 _ => headings
@@ -1391,6 +1362,7 @@ impl Player {
                 );
             }
             let choice_state = match &cmd {
+                Command::Playback(967) => Some((Role::CheckBox, self.playback.repeat_forever)),
                 Command::TorrentLimit(kib) => Some((Role::RadioButton, self.services.engine.downloads().torrent_limit_kib == *kib)),
                 Command::Clock(option) => Some((Role::CheckBox, self.state.clock_checked(*option))),
                 Command::JumpTarget(i) => jump_menu::choice(&self.destinations.targets, *i),
@@ -1453,10 +1425,6 @@ impl Player {
                             .role(Role::Button)
                             .when(video_choice || matches!(cmd, Command::Track(..)), |row| {
                                 row.role(Role::RadioButton).aria_toggled(current.into())
-                            })
-                            .when(matches!(cmd, Command::Playback(967)), |row| {
-                                row.role(Role::CheckBox)
-                                    .aria_toggled(self.playback.repeat_forever.into())
                             })
                             .when_some(choice_state, |row, (role, selected)| {
                                 row.role(role).aria_toggled(selected.into())
@@ -1811,7 +1779,7 @@ impl Player {
                                 )
                             })
                             .when(
-                                matches!(self.panel, Panel::Playback | Panel::Speed),
+                                self.panel == Panel::Speed,
                                 |header| {
                                     let speed = speed_label(self.playback.rate);
                                     header.child(
@@ -2823,7 +2791,7 @@ mod playback_tests {
     };
 
     #[test]
-    fn volume_tracks_mute_state_and_configured_keys_in_both_player_menus() {
+    fn volume_keeps_step_shortcuts_and_leaves_mute_on_the_speaker() {
         let keys = [prefs::Shortcut {
             id: "907".into(),
             key: "ctrl-up".into(),
@@ -2831,19 +2799,13 @@ mod playback_tests {
             default: String::new(),
         }];
         for back in [Panel::Short, Panel::More] {
-            let mut state = State::default();
-            let rows = volume_rows(&state, back, &keys);
+            let rows = volume_rows(back, &keys);
             assert!(matches!(rows[0].3, Command::Show(p) if p == back));
             assert!(matches!(rows[1].3, Command::Volume(907)));
             assert_eq!(rows[1].2, "Ctrl+UP");
             assert!(matches!(rows[2].3, Command::Volume(908)));
             assert!(rows[2].2.is_empty());
-            assert_eq!(rows[3].1, "Mute");
-            state.muted = 1;
-            state.load = 2;
-            let rows = volume_rows(&state, back, &keys);
-            assert!(matches!(rows[3].3, Command::Volume(909)));
-            assert_eq!(rows[3].1, "Unmute");
+            assert_eq!(rows.len(), 3);
         }
     }
 
@@ -2869,7 +2831,7 @@ mod playback_tests {
             ..PlaybackMenu::default()
         };
         for back in [Panel::More, Panel::Short] {
-            let rows = playback_rows(&state, &menu, back, &[]);
+            let rows = playback_rows(Panel::Playback, &state, &menu, back, &[]);
             assert_eq!(rows.len(), 1);
             assert!(matches!(rows[0].3, Command::Show(panel) if panel == back));
         }
@@ -2877,14 +2839,11 @@ mod playback_tests {
 
     #[test]
     fn playback_actions_follow_native_availability_and_shortcuts() {
-        let mut state = State {
-            load: 2,
-            play: 2,
-            ..State::default()
-        };
-        let mut menu = PlaybackMenu {
+        let state = State { load: 2, ..State::default() };
+        let menu = PlaybackMenu {
             rate: 1.2,
             commands: vec![889, 890, 891, 892, 894, 895, 896, 967],
+            videos: vec![(2402, "Main".into(), true)],
             ..PlaybackMenu::default()
         };
         let keys = [prefs::Shortcut {
@@ -2893,37 +2852,23 @@ mod playback_tests {
             label: String::new(),
             default: String::new(),
         }];
-        let rows = playback_rows(&state, &menu, Panel::Short, &keys);
-        let actions: Vec<_> = rows[1..]
-            .iter()
-            .map(|(_, label, hint, cmd)| {
-                let Command::Playback(id) = cmd else {
-                    panic!("expected playback action")
-                };
-                (*id, label.as_str(), hint.as_str())
-            })
-            .collect();
-        assert_eq!(
-            actions,
-            [
-                (889, "Pause", ""),
-                (890, "Stop", ""),
-                (892, "Previous frame", ""),
-                (891, "Next frame", ""),
-                (894, "Slower", ""),
-                (895, "Faster", "Alt+Shift+F"),
-                (896, "Normal speed", ""),
-                (967, "Repeat forever", ""),
-            ]
-        );
-        assert_eq!(rows.last().unwrap().0, "repeat");
-        state.play = 1;
-        menu.commands = vec![889, 967];
-        menu.repeat_forever = true;
-        let rows = playback_rows(&state, &menu, Panel::Short, &keys);
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[1].1, "Play");
-        assert_eq!(rows[2].0, "check");
+        for back in [Panel::More, Panel::Short] {
+            let actions = |panel| {
+                playback_rows(panel, &state, &menu, back, &keys)
+                    .into_iter()
+                    .skip(1)
+                    .map(|(_, _, _, cmd)| match cmd {
+                        Command::Playback(id) => id,
+                        _ => panic!("expected playback action"),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(actions(Panel::Playback), [890, 892, 891]);
+            assert_eq!(actions(Panel::Speed), [894, 895, 896]);
+            assert_eq!(actions(Panel::VideoTracks), [2402]);
+            let speed = playback_rows(Panel::Speed, &state, &menu, back, &keys);
+            assert_eq!(speed[2].2, "Alt+Shift+F");
+        }
     }
 
     #[test]
@@ -2942,7 +2887,7 @@ mod playback_tests {
                 dvd,
                 ..State::default()
             };
-            let rows = playback_rows(&state, &menu, Panel::More, &[]);
+            let rows = playback_rows(Panel::VideoTracks, &state, &menu, Panel::More, &[]);
             assert_eq!(rows.len(), 3);
             assert_eq!(rows[1].0, "check");
             assert_eq!(rows[1].1, "Main / HD");

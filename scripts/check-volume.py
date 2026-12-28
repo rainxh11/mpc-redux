@@ -146,14 +146,15 @@ def exercise(folder, clip):
         expect(28, 1)
         click(ui, "Volume down")
         expect(21, 1)
-        # The transport may also expose an unqualified Mute button.
+        assert not matches(ui, "Unmute · Ctrl+M")
+        click(ui, "Back")
         click(ui, "Unmute · Ctrl+M")
         expect(21, 0)
         click(ui, "Mute · Ctrl+M")
         expect(21, 1)
         key(ui, 0x1b)
         wait_for(lambda: not lookup(ui, "Volume up"), 12)
-        print("Player > Volume menu up, down, mute and unmute followed native state")
+        print("Volume step commands and the player menu speaker followed native state")
 
         # Edit the native step through the same GPUI settings used by users.
         key(ui, ord("O"))

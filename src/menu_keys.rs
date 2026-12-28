@@ -71,6 +71,10 @@ impl MenuKeys {
         }
     }
 
+    pub(super) fn player_root(&self) -> Option<Panel> {
+        self.parents.first().copied().filter(|p| matches!(p, Panel::More | Panel::Short))
+    }
+
     pub(super) fn parent(&self) -> Option<Panel> {
         self.parents.last().copied()
     }

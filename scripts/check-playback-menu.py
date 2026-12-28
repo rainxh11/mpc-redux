@@ -97,10 +97,11 @@ def run(folder, clip):
                 return "blue"
             return None
 
-        def menu(section="Playback"):
+        def menu(section=None):
             key(0x5d)  # Apps key opens the player menu.
-            wait_for(lambda: any(b["name"] == "Playback" for b in buttons(ui)))
-            row(section)
+            wait_for(lambda: any(b["name"].startswith("Open file") for b in buttons(ui)))
+            if section:
+                row(section)
             time.sleep(.3)
 
         def switch_video():
@@ -126,10 +127,10 @@ def run(folder, clip):
         paused = status()[1]
         time.sleep(1)
         assert abs(status()[1] - paused) < 250, (paused, status())
-        menu()
         row("Play")
         wait_for(lambda: (s if (s := status()) and s[0] == 2 else None))
-        menu()
+        row("Playback")
+        wait_for(lambda: any(b["name"].startswith("Stop") for b in buttons(ui)))
         row("Stop")
         wait_for(lambda: (s if (s := status()) and s[0] == 0 else None))
         print("Playback menu pause, play and stop passed")
@@ -138,9 +139,12 @@ def run(folder, clip):
         row("Play")
         wait_for(lambda: (s if (s := status()) and s[0] == 2 else None))
 
+        key(0x1b)
+        wait_for(lambda: not any(b["name"].startswith("Open file") for b in buttons(ui)))
+
         def action(name, count=1):
             for _ in range(count):
-                menu("Speed" if name in ("Slower", "Faster", "Normal speed") else "Playback")
+                menu("Speed" if name in ("Slower", "Faster", "Normal speed") else None)
                 row(name)
                 time.sleep(.2)
 

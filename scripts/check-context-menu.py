@@ -148,13 +148,35 @@ def main():
 
             for name in ("Subtitles", "Audio tracks", "Video tracks", "Playback", "Speed",
                          "Magnet or URL", "Go to position", "Playlist", "Recent files",
-                         "Favorites", "Window"):
+                         "Favorites", "Window", "Save media", "Playback tools"):
                 target = row_for(rows, name)
                 assert target, name
                 if not 0 < target["y"] < 1:
                     continue  # Off screen on compact windows.
                 click(player, target)
                 submenu_rows, back = smoke.wait_for(submenu)
+                omitted = {
+                    "Playback": {"Play", "Pause", "Normal speed", "Faster", "Slower", "Repeat forever"},
+                    "Recent files": {"History"},
+                    "Favorites": {"Add favorite"},
+                    "Save media": {"Save playlist"},
+                    "Playback tools": {"Playlist tabs", "Subtitle timing", "Subtitle styles"},
+                }
+                # UIA also enumerates the player transport behind the menu.
+                # The fixed Back button is the first control of this panel.
+                names = {r["name"].split(" · ")[0] for r in submenu_rows[submenu_rows.index(back):]}
+                assert not names.intersection(omitted.get(name, set())), (name, names)
+                if name == "Playback":
+                    assert "Stop" in names and not any(r["kind"] == "ControlType.RadioButton" for r in submenu_rows)
+                if name == "Playlist":
+                    assert {"Save playlist", "Playlist tabs"} <= names
+                    click(player, row_for(submenu_rows, "Playlist options"))
+                    smoke.wait_for(lambda: row_for(smoke.buttons(player), "Play next on error"))
+                    options = smoke.buttons(player)
+                    assert not row_for(options, "Shuffle")
+                    key(player, 0x25)
+                    smoke.wait_for(lambda: row_for(smoke.buttons(player), "Playlist options"))
+                    submenu_rows, back = smoke.wait_for(submenu)
                 if name == "Video tracks":
                     assert any(r["kind"] == "ControlType.RadioButton" and r["selected"]
                                for r in submenu_rows), submenu_rows

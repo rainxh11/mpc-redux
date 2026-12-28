@@ -1,31 +1,29 @@
-# Player menu shortcuts and duplicates
+# Player menu actions
 
-The player builds its menu from the current media, so some entries appear only during playback or when a playlist or torrent is available. The paths below refer to the full context menu. The short menu shares its commands.
+Each action has one location within the player context menu. The full and short menus share the same layout for the controls they offer. When a hotkey opens a panel directly, its standalone shortcuts remain available.
 
-## Same destination under different names
-
-During torrent playback, **Playlist** and **Torrent files** both open the torrent video chooser. The player redirects Playlist to the file list when a stream has entries. For ZIP and RAR playback the Archive tile already takes that role. If this duplicate is removed later, keeping the explicit Torrent files label would make the destination clear.
-
-## Other repeated actions
-
-These provide shortcuts to commands that also appear alongside related options. All paths remain available.
-
-| Action | First path | Other path |
-| --- | --- | --- |
-| Toggle playback | Transport play button | Playback → Play/Pause |
-| Repeat indefinitely | Repeat | Playback → Repeat forever |
-| Change speed | Speed → Slower, Faster, Normal speed | Playback → same three commands |
-| Choose a video stream or DVD angle | Video tracks | Playback → video streams or DVD angles |
-| Toggle mute | Speaker button | Volume → Mute |
-| Shuffle | Shuffle | Playlist → Playlist options → Shuffle |
-| Open history | History | Recent files → History |
-| Add the current item to favorites | Add favorite | Favorites → Add favorite |
-| Save the playlist | Save media → Save playlist | Playlist → Save |
-| Manage playlist tabs | Playback tools → Playlist tabs | Playlist → Tabs |
-| Edit subtitle timing | Playback tools → Subtitle timing | Subtitles → Timing |
-| Edit subtitle styles | Playback tools → Subtitle styles | Subtitles → Controls → Subtitle styles |
-| Open subtitle preferences | Subtitles → Settings | Search SubSource → SubSource API key |
-| Play a playlist item | Activate a playlist row | Playlist → Item options → Play |
+| Action | Where to find it |
+| --- | --- |
+| Play or pause | Center transport button |
+| Stop or step one frame | Playback |
+| Loop the whole item | Repeat |
+| Adjust or reset the playback rate | Speed |
+| Choose a video stream or DVD angle | Video tracks |
+| Mute or unmute | Speaker button |
+| Change the volume by one step | Volume percentage |
+| Shuffle | Shuffle |
+| Choose another video from a torrent | Torrent files |
+| Choose another video from an archive | Archive |
+| Manage history | History |
+| Reopen a recent item | Recent files |
+| Save a favorite | Add favorite |
+| Browse or organize favorites | Favorites |
+| Save the playlist | Playlist → Save |
+| Manage playlist tabs | Playlist → Tabs. During streaming, use Playback tools when the playlist header is unavailable. |
+| Play a playlist item | Activate the playlist row |
+| Edit subtitle timing | Subtitles → Timing |
+| Edit subtitle styles | Subtitles → Controls → Subtitle styles |
+| Configure SubSource | Subtitles → Settings → Online subtitles |
 
 ## Similar controls with different effects
 

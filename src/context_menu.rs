@@ -7,6 +7,7 @@ struct Menu<'a, 'app> {
     t: &'a Theme,
     cx: &'a Context<'app, Player>,
     keys: &'a mut menu_keys::MenuKeys,
+    shortcuts: &'a [prefs::Shortcut],
     items: Vec<MenuRow>,
     index: usize,
     spacing: Spacing,
@@ -359,7 +360,11 @@ impl Menu<'_, '_> {
     ) -> Stateful<Div> {
         let t = self.t;
         let cmd = Command::Ui(action);
-        let hint = self.take(&cmd).map(|r| r.2).unwrap_or_default();
+        let hint = match action {
+            Action::TogglePlay => shortcut_hint(self.shortcuts, "889"),
+            Action::ToggleMute => shortcut_hint(self.shortcuts, "909"),
+            _ => self.take(&cmd).map(|r| r.2).unwrap_or_default(),
+        };
         let main = action == Action::TogglePlay;
         let size = self.spacing.transport;
         let button = self
@@ -410,6 +415,7 @@ impl Player {
             t,
             cx,
             keys: &mut self.menu_keys,
+            shortcuts,
             items,
             index: 0,
             spacing,
@@ -657,6 +663,9 @@ impl Player {
             );
         }
 
+        if !(890..=892).any(|id| self.playback.allows(id)) {
+            menu.take(&Command::Show(Panel::Playback));
+        }
         let mut right = column();
         let mut added = false;
         for group in [
