@@ -90,6 +90,7 @@ pub enum Action {
     Minimize,
     Maximize,
     Close,
+    TogglePreview,
     Preview(Option<u64>),
 }
 
@@ -148,6 +149,7 @@ struct Interaction {
     pending: Option<(u64, Instant)>,
     flyout: bool,
     volume_hover: bool,
+    preview_pressed: bool,
     preview_sent: Option<(u64, Instant)>,
 }
 
@@ -362,6 +364,7 @@ impl Overlay {
         if state.generation != model.generation || !model.loaded {
             *state = Interaction {
                 generation: model.generation,
+                preview_pressed: state.preview_pressed,
                 ..Default::default()
             };
         }
@@ -436,7 +439,26 @@ impl Overlay {
             self.flybar_focused = focus.contains_focused(window, cx);
             controls::flybar(&model, layout, focus, &dispatch)
         });
-        let root = div().absolute().top_0().left_0().size(px(0.));
+        // The zero-size root receives every outside release in capture, even
+        // if the seekbar hides between press and release. A new press clears
+        // stale ownership when Windows delivered the last release elsewhere.
+        let down = self.state.clone();
+        let up = self.state.clone();
+        let root = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(0.))
+            .on_mouse_down_out(move |event, _, _| {
+                if event.button == gpui::MouseButton::Middle {
+                    down.borrow_mut().preview_pressed = false;
+                }
+            })
+            .on_mouse_up_out(gpui::MouseButton::Middle, move |_, _, cx| {
+                if std::mem::take(&mut up.borrow_mut().preview_pressed) {
+                    cx.stop_propagation();
+                }
+            });
         if (model.hide_caption && !show_footer) || (opacity == 0. && !model.visible) {
             self.focused = false;
             return root.children(flybar).into_any_element();

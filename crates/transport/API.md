@@ -63,7 +63,10 @@ pub struct Model {
     pub can_next: bool,
     pub availability: Vec<(f64, f64)>, // normalized start and end, 0..=1
     pub chapter_markers: bool,
-    pub seek_previews: bool,
+    pub seek_previews: bool, // effective preview state for the current media
+    pub hide_tooltip: bool, // hide standalone hover times, retain the timestamp on images
+    pub tooltip_below: bool, // position standalone time below the rail where space allows
+    pub preview_percent: i32, // relative to player width, zero selects 160 DIP
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
     pub accent: u32, // 0xRRGGBB videoAccent
@@ -79,7 +82,7 @@ pub enum Action {
     TogglePlay, Previous, Next, Back10, Forward10,
     Seek(u64), SetVolume(u8), ToggleMute, Subtitles, ToggleFlybarPin, Properties, Settings,
     Fullscreen, More, Minimize, Maximize, Close,
-    Preview(Option<u64>),
+    TogglePreview, Preview(Option<u64>),
 }
 
 impl Overlay {
@@ -90,6 +93,8 @@ impl Overlay {
 ```
 
 Handle TogglePlay as replay when ended. Previous/Next select chapter or playlist depending on chapter availability. More must include Previous, Next, Subtitles, Settings and Fullscreen. Preview can be ignored without a separate thumbnail decoder. Never seek to generate previews. Supply the same generation's matching frame only. Use `..Default::default()` for optional fields.
+
+Middle-button down on the visible seekbar sends `TogglePreview` immediately. The overlay consumes the matching release, including over the video. The volume rail blocks middle clicks. Middle clicks on video retain the host binding. The host toggles the current media's preview engine when available and returns its effective state in `seek_previews`. Enabling previews requests the current pointer target without another mouse move. Disabling clears an outstanding preview with `Preview(None)`. Compact windows keep their time-only behavior.
 
 The host owns A–B repeat commands, looping and reset on media change. Either marker can appear alone. For a known positive duration the seekbar shows each endpoint in `0..=duration_ms` independently of chapter and preview preferences. An accent line connects A to B when A precedes B. Labels separate when crowded and their pointers stay at the timestamps. The markers have no separate hit targets and seeking stays continuous. The footer reserves 24 extra DIP above the rail while markers are visible.
 

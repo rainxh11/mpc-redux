@@ -1,4 +1,6 @@
 """Read real MPC-REDUX settings and accelerator tables without opening GPUI."""
+import configparser
+import json
 import os
 from pathlib import Path
 import re
@@ -101,6 +103,51 @@ def imported(bindings):
     assert all(row[0] != (13 | (16 << 16)) for row in commands.values())
 
 
+def seek_settings(player, root):
+    # Each case starts with an isolated local profile and optional appearance
+    # file. Missing keys are significant: they must not be mistaken for false.
+    cases = [
+        ("fresh", {}, {}, (True, True)),
+        ("native-off", {"UseSmartSeek": 0, "ChapterMarker": 0}, {}, (False, False)),
+        ("native-on", {"UseSmartSeek": 1, "ChapterMarker": 1}, {}, (True, True)),
+        ("native-mixed-a", {"UseSmartSeek": 0, "ChapterMarker": 1}, {}, (False, True)),
+        ("native-mixed-b", {"UseSmartSeek": 1, "ChapterMarker": 0}, {}, (True, False)),
+        ("native-preview-only", {"UseSmartSeek": 0}, {}, (False, True)),
+        ("native-markers-only", {"ChapterMarker": 0}, {}, (True, False)),
+        ("appearance-preview-only", {}, {"seek_previews": False}, (False, True)),
+        ("appearance-markers-only", {}, {"chapter_markers": False}, (True, False)),
+        ("preview-true", {"UseSmartSeek": 0, "ChapterMarker": 0}, {"seek_previews": True}, (True, False)),
+        ("preview-false", {"UseSmartSeek": 1, "ChapterMarker": 1}, {"seek_previews": False}, (False, True)),
+        ("markers-true", {"UseSmartSeek": 0, "ChapterMarker": 0}, {"chapter_markers": True}, (False, True)),
+        ("markers-false", {"UseSmartSeek": 1, "ChapterMarker": 1}, {"chapter_markers": False}, (True, False)),
+        ("both-a", {"UseSmartSeek": 1, "ChapterMarker": 0},
+         {"seek_previews": False, "chapter_markers": True}, (False, True)),
+        ("both-b", {"UseSmartSeek": 0, "ChapterMarker": 1},
+         {"seek_previews": True, "chapter_markers": False}, (True, False)),
+    ]
+    for name, native, appearance, expected in cases:
+        folder = root / name
+        folder.mkdir()
+        exe = folder / player.name
+        # Reuse the isolated copy without duplicating the player per case.
+        exe.hardlink_to(player)
+        additions = "".join(f"{key}={value}\n" for key, value in native.items())
+        exe.with_suffix(".ini").write_text(PROFILE.replace("[WebServer]\n", additions + "[WebServer]\n"),
+                                           encoding="utf-16")
+        if appearance:
+            path = folder / "MPC-REDUX" / "appearance.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps({"appearance": appearance}), encoding="utf-8")
+        for run in ("initial", "restart"):
+            report(exe, None)
+            ini = configparser.ConfigParser(interpolation=None)
+            ini.read(exe.with_suffix(".ini"), encoding="utf-8-sig")
+            actual = (ini.getboolean("Settings", "UseSmartSeek"),
+                      ini.getboolean("Settings", "ChapterMarker"))
+            assert actual == expected, (name, run, expected, actual)
+    print(f"Verified seek preview and chapter marker precedence across {len(cases)} profiles and restarts")
+
+
 def main():
     player = ROOT / "target/player/MPC-REDUX.exe"
     if b"MPC_REDUX_REPORT_ONLY" not in player.read_bytes():
@@ -108,6 +155,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="redux-linked-") as temp:
         exe = Path(temp) / player.name
         shutil.copyfile(player, exe)
+        seek_settings(exe, Path(temp))
         settings, bindings = report(exe)
         verify_bindings(bindings)
         print(f"Verified {verify_settings(settings)} linked settings rows")

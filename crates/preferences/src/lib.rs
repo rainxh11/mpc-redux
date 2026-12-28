@@ -441,12 +441,26 @@ struct Preferences {
 }
 
 impl Preferences {
+    #[cfg(test)]
     fn load(path: &Path) -> Self {
-        let mut prefs: Self = fs::read(path)
+        Self::load_with_timeline(path, true, true)
+    }
+
+    fn load_with_timeline(path: &Path, previews: bool, markers: bool) -> Self {
+        let saved: serde_json::Value = fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        // A pre-existing MPC-BE profile can supply either field. A partial
+        // appearance.json must only override the fields it actually stores.
+        let mut prefs = Self::deserialize(&saved).unwrap_or_default();
         let a = &mut prefs.appearance;
+        a.seek_previews = saved["appearance"]["seek_previews"]
+            .as_bool()
+            .unwrap_or(previews);
+        a.chapter_markers = saved["appearance"]["chapter_markers"]
+            .as_bool()
+            .unwrap_or(markers);
         if !THEMES.iter().any(|t| t.id == a.palette) {
             a.palette = "canopy".into();
         }
@@ -492,8 +506,25 @@ impl Store {
         snapshot: Snapshot,
         handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static,
     ) -> Self {
+        let defaults = Appearance::default();
+        Self::from_profile(
+            path,
+            snapshot,
+            defaults.seek_previews,
+            defaults.chapter_markers,
+            handler,
+        )
+    }
+
+    pub fn from_profile(
+        path: PathBuf,
+        snapshot: Snapshot,
+        previews: bool,
+        markers: bool,
+        handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static,
+    ) -> Self {
         Self {
-            prefs: Preferences::load(&path),
+            prefs: Preferences::load_with_timeline(&path, previews, markers),
             path,
             snapshot,
             handler: Box::new(handler),

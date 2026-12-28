@@ -343,6 +343,28 @@ impl Rail {
                 format!("{}%", self.value)
             });
         if time {
+            let press = state.clone();
+            let left = origin.clone();
+            let send = dispatch.clone();
+            el = el.on_mouse_down(MouseButton::Middle, move |event, window, cx| {
+                cx.stop_propagation();
+                window.prevent_default();
+                let mut s = press.borrow_mut();
+                s.preview_pressed = true;
+                if enabled && s.dragging.is_none() {
+                    let value = target(
+                        event.position.x.into(),
+                        left.get().into(),
+                        self.width,
+                        self.max,
+                    );
+                    // An explicit preview toggle bypasses the passive hover delay.
+                    s.hover = Some((value, Instant::now() - preview::HOVER_DELAY));
+                }
+                drop(s);
+                send(Action::TogglePreview, window, cx);
+                window.refresh();
+            });
             let stamp = |t| format!("{}.{:03}", clock(t, self.max), t % 1000);
             el = match m.repeat_points() {
                 [Some(a), Some(b)] => {

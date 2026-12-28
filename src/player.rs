@@ -405,9 +405,6 @@ struct Player {
 
 impl Player {
     fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        services
-            .engine
-            .previews(services.prefs.read(cx).appearance().seek_previews);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let link = cx.new(Input::new);
@@ -442,7 +439,7 @@ impl Player {
         cx.observe(&services.prefs, |this, store, cx| {
             this.services
                 .engine
-                .previews(store.read(cx).appearance().seek_previews);
+                .seek_options(store.read(cx).appearance());
             let theme = store.read(cx).theme().clone();
             this.link.update(cx, |i, cx| i.set_theme(&theme, cx));
             this.playlist_search
@@ -908,10 +905,14 @@ impl Player {
         if let Some((generation, ms, start)) = self.preview_request {
             if self.session.generation != generation || start.elapsed() > Duration::from_millis(850)
             {
+                if self.session.generation == generation {
+                    self.services.engine.end_preview();
+                }
                 self.preview_request = None;
             } else if start.elapsed() >= Duration::from_millis(75)
                 && let Some(image) = self.services.engine.preview_frame()
             {
+                self.services.engine.end_preview();
                 self.preview = Some((ms, image));
                 self.preview_request = None;
                 dirty = true;
@@ -1682,13 +1683,22 @@ impl Player {
         self.dispatch(cmd, w, cx)
     }
     fn dispatch(&mut self, cmd: Command, w: &mut Window, cx: &mut Context<Self>) {
-        if let Command::Ui(Action::Preview(target)) = cmd {
+        if let Command::Ui(action @ (Action::Preview(_) | Action::TogglePreview)) = cmd {
             if let Some((_, old)) = self.preview.take() {
                 let _ = w.drop_image(old);
             }
-            self.preview_request = target
-                .filter(|&ms| self.services.engine.request_preview(ms))
-                .map(|ms| (self.session.generation, ms, Instant::now()));
+            if self.preview_request.take().is_some() {
+                self.services.engine.end_preview();
+            }
+            if let Action::Preview(target) = action {
+                self.preview_request = target
+                    .filter(|&ms| self.services.engine.request_preview(ms))
+                    .map(|ms| (self.session.generation, ms, Instant::now()));
+            } else {
+                self.wake();
+                self.state.can_preview = self.services.engine.toggle_preview().into();
+                cx.notify();
+            }
             return;
         }
         self.wake();
@@ -1766,7 +1776,7 @@ impl Player {
                 Action::Maximize => toggle_maximize(w),
                 Action::Fullscreen => w.toggle_fullscreen(),
                 Action::Close => w.remove_window(),
-                Action::Preview(_) => unreachable!(),
+                Action::Preview(_) | Action::TogglePreview => unreachable!(),
             },
             Command::Page(page) => {
                 self.refresh(true, cx);
@@ -2176,18 +2186,16 @@ pub extern "C" fn canopy_run() -> i32 {
             };
             let player = cx.open_window(options, |w, cx| {
                 let engine = Rc::new(Backend::new(w).expect("attach player window"));
-                let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-                    .join(APP_NAME)
-                    .join("appearance.json");
                 let native = engine.clone();
                 let store = cx.new(|_| {
                     let reload = engine.clone();
-                    Store::new(path, engine.settings(false), move |change, _| {
-                        native.change(change)
-                    })
-                    .with_subtitle_preview(Backend::subtitle_sample)
-                    .with_logo_preview(Backend::logo_preview)
-                    .with_reload(move || reload.settings(true))
+                    engine
+                        .preferences(engine.settings(false), move |change, _| {
+                            native.change(change)
+                        })
+                        .with_subtitle_preview(Backend::subtitle_sample)
+                        .with_logo_preview(Backend::logo_preview)
+                        .with_reload(move || reload.settings(true))
                 });
                 let prefs = store.clone();
                 cx.on_app_quit({

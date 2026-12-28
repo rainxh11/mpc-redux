@@ -162,15 +162,24 @@ struct Player {
     model: Model,
     commands: Rc<RefCell<Vec<Action>>>,
     film: Rc<std::cell::Cell<usize>>,
+    middle: Rc<RefCell<Vec<&'static str>>>,
 }
 
 impl Render for Player {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let film = self.film.clone();
         let commands = self.commands.clone();
+        let down = self.middle.clone();
+        let up = self.middle.clone();
         div()
             .relative()
             .size_full()
+            .on_mouse_down(MouseButton::Middle, move |_, _, _| {
+                down.borrow_mut().push("down")
+            })
+            .on_mouse_up(MouseButton::Middle, move |_, _, _| {
+                up.borrow_mut().push("up")
+            })
             .child(
                 div()
                     .absolute()
@@ -765,6 +774,94 @@ fn focused_button_is_keyboard_operable_and_pins_visibility() {
         keystroke: gpui::Keystroke::parse("space").unwrap(),
     });
     assert_eq!(actions.take(), [Action::Minimize]);
+}
+
+#[test]
+fn seekbar_owns_middle_press_and_release_even_after_dragging_onto_video() {
+    let mut app = TestAppContext::single();
+    let player = player();
+    let actions = player.commands.clone();
+    let global = player.middle.clone();
+    let state = player.overlay.state.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    cx.simulate_resize(size(px(1048.), px(630.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    draw(cx);
+    let mods = Modifiers::default();
+    let seek = pos(524., 554.);
+    let video = pos(524., 300.);
+    let volume = pos(94., 594.);
+    for end in [seek, video] {
+        cx.simulate_mouse_down(seek, MouseButton::Middle, mods);
+        assert_eq!(actions.take(), [Action::TogglePreview]);
+        cx.simulate_mouse_move(end, MouseButton::Middle, mods);
+        draw(cx);
+        cx.simulate_mouse_up(end, MouseButton::Middle, mods);
+        assert!(!state.borrow().preview_pressed);
+        assert!(global.borrow().is_empty());
+        assert!(actions.borrow().is_empty());
+    }
+    // The volume rail already occludes the movie. Only a gesture on the
+    // video itself should reach the player's configured middle binding.
+    cx.simulate_mouse_down(volume, MouseButton::Middle, mods);
+    cx.simulate_mouse_up(volume, MouseButton::Middle, mods);
+    assert!(global.borrow().is_empty());
+    assert!(actions.borrow().is_empty());
+    cx.simulate_mouse_down(video, MouseButton::Middle, mods);
+    cx.simulate_mouse_up(video, MouseButton::Middle, mods);
+    assert_eq!(global.take(), ["down", "up"]);
+    assert!(actions.borrow().is_empty());
+    cx.simulate_mouse_down(seek, MouseButton::Middle, mods);
+    view.update(cx, |p, cx| {
+        p.model.visible = false;
+        cx.notify();
+    });
+    draw(cx);
+    cx.simulate_mouse_up(video, MouseButton::Middle, mods);
+    assert!(!state.borrow().preview_pressed);
+    assert!(global.borrow().is_empty());
+    assert_eq!(actions.take(), [Action::TogglePreview]);
+}
+
+#[test]
+fn middle_toggle_requests_the_stationary_target_each_time_previews_are_enabled() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    player.model.hide_tooltip = true;
+    let state = player.overlay.state.clone();
+    let actions = player.commands.clone();
+    let (view, cx) = app.add_window_view(move |_, _| player);
+    cx.simulate_resize(size(px(1048.), px(630.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    draw(cx);
+    let at = pos(324., 554.);
+    for enabled in [true, false, true] {
+        cx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::default());
+        view.update(cx, |p, cx| {
+            p.model.seek_previews = enabled;
+            cx.notify();
+        });
+        draw(cx);
+        cx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::default());
+        let s = state.borrow();
+        assert_eq!(s.preview_sent.map(|(ms, _)| ms), enabled.then_some(300));
+        assert!(s.pending.is_none() && s.dragging.is_none());
+    }
+    let actions = actions.borrow();
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| **a == Action::TogglePreview)
+            .count(),
+        3
+    );
+    assert!(
+        actions
+            .iter()
+            .all(|a| matches!(a, Action::TogglePreview | Action::Preview(_)))
+    );
 }
 
 #[test]

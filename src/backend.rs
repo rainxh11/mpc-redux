@@ -12,7 +12,7 @@ use crate::hotkeys;
 pub use cues::{Cue, CueSession};
 use gpui::{App, Window};
 use mpc_preferences::{
-    Change, Chapter, Page, Setting, Shortcut, Snapshot, Track, TrackKind, Value,
+    Appearance, Change, Chapter, Page, Setting, Shortcut, Snapshot, Store, Track, TrackKind, Value,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{collections::HashMap, ffi::c_void, ptr};
@@ -45,6 +45,7 @@ pub struct State {
     pub tooltip_position: i32,
     pub preview_size: i32,
     pub online_preview: i32,
+    pub can_preview: i32,
     pub hide_cursor: i32,
     pub gpu_decoding: i32,
     pub playlist_font_percent: i32,
@@ -560,7 +561,10 @@ unsafe extern "C" {
     fn mpc_set_mute(v: i32) -> i32;
     fn mpc_set_subtitle_delay(v: i32) -> i32;
     fn mpc_subtitle_sample(out: *mut u8, bytes: usize) -> i32;
-    fn mpc_preview_enabled(enabled: i32);
+    fn mpc_seek_defaults(previews: *mut i32, markers: *mut i32);
+    fn mpc_seek_options(previews: i32, markers: i32);
+    fn mpc_toggle_preview() -> i32;
+    fn mpc_end_preview();
     fn mpc_preview_seek(ms: i64) -> i32;
     fn mpc_preview_frame(out: *mut u8, size: usize) -> i32;
     fn mpc_load_subtitle(path: *const u16, original: *const u16, video: *const u16) -> i32;
@@ -686,8 +690,35 @@ impl Backend {
         let frame = image::Frame::new(image::RgbaImage::from_raw(width, height, pixels)?);
         Some(std::sync::Arc::new(gpui::RenderImage::new(vec![frame])))
     }
-    pub fn previews(&self, enabled: bool) {
-        unsafe { mpc_preview_enabled(enabled.into()) }
+    pub fn preferences(
+        &self,
+        snapshot: Snapshot,
+        handler: impl FnMut(Change, &mut App) -> Result<(), String> + 'static,
+    ) -> Store {
+        let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
+            .join(crate::APP_NAME)
+            .join("appearance.json");
+        let defaults = Appearance::default();
+        let mut previews = i32::from(defaults.seek_previews);
+        let mut markers = i32::from(defaults.chapter_markers);
+        unsafe { mpc_seek_defaults(&mut previews, &mut markers) };
+        let store = Store::from_profile(path, snapshot, previews != 0, markers != 0, handler);
+        self.seek_options(store.appearance());
+        store
+    }
+    pub fn seek_options(&self, appearance: &Appearance) {
+        unsafe {
+            mpc_seek_options(
+                appearance.seek_previews.into(),
+                appearance.chapter_markers.into(),
+            )
+        }
+    }
+    pub fn toggle_preview(&self) -> bool {
+        unsafe { mpc_toggle_preview() != 0 }
+    }
+    pub fn end_preview(&self) {
+        unsafe { mpc_end_preview() }
     }
     pub fn request_preview(&self, ms: u64) -> bool {
         unsafe { mpc_preview_seek(ms as i64) != 0 }
@@ -744,13 +775,13 @@ impl Backend {
         }
         let backend = Self::from_window(frame);
         let snapshot = backend.settings(true);
-        i32::from(
-            snapshot.shortcuts.is_empty()
-                || snapshot
-                    .options
-                    .iter()
-                    .any(|option| option.id == "catalog.retry"),
-        )
+        let invalid = snapshot.shortcuts.is_empty()
+            || snapshot
+                .options
+                .iter()
+                .any(|option| option.id == "catalog.retry");
+        let _store = backend.preferences(snapshot, |_, _| unreachable!());
+        i32::from(invalid)
     }
     pub fn downloads(&self) -> crate::settings::Downloads {
         self.1.borrow().clone()

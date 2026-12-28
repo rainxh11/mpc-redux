@@ -431,6 +431,12 @@ The player can now run the existing expanded settings reports before starting GP
 
 The linked snapshot contained 1,266 settings rows on this machine. The check mapped all 14 fields applied by PPageMisc to the Advanced group, 16 subtitle and rendering fields, 28 style controls and 17 encoding choices including system default. These checks verify loaded descriptors and command assignments. They do not exercise interaction, rendered subtitles or actual hardware key delivery.
 
+### Timeline settings and temporary previews
+
+The GPUI timeline previously overwrote the native smart seek option on startup, ignored the native chapter marker preference and passed middle clicks through to the video shortcut. The player now loads each saved value separately, gives an explicit appearance choice priority and writes both settings back to MPC-BE. Middle-clicking the seekbar calls the original temporary preview toggle. The linked preview path uses MPC-BE's file keyframe and DVD title and timecode selection. GPUI displays the captured image and the DVD preview graph pauses on capture, cancellation or timeout.
+
+The linked player saved and reopened all 15 isolated combinations of native settings, partial appearance files and defaults. The first GPUI test expected middle clicks on the volume rail to reach the video. That rail already absorbs clicks, so the test now checks that behavior separately from video shortcuts. All 30 transport tests passed, including dragging off the seekbar and toggling a stationary preview. The full suite passed 122 workspace tests, 112 overlapping native tests and eight evaluation areas. Only the primary display was connected. Live preview images, DVD timing and physical mouse delivery still need a secondary display check.
+
 ## Remaining checks
 
 Full command-by-command and subtitle-by-subtitle equivalence has not been established. Hardware capture, HDR display output and third-party filter dialogs require separate validation. Controls can cover low captions until the overlay hides. H hides the controls immediately when unassigned. Interactive Explorer drag gestures, machine-wide registration and Explorer selection, mixed-script fallback and the full multi-monitor DPI matrix require separate acceptance. Transfer intervals use verified byte offsets and approximate timestamps on variable-bitrate content.

@@ -2003,6 +2003,7 @@ impl Render for Player {
             transfer: self.transfer.clone(),
             chapter_markers: appearance.chapter_markers,
             seek_previews: appearance.seek_previews
+                && self.state.can_preview != 0
                 && !archive
                 && (self.state.online_preview != 0
                     || !(media::http(&self.source) || media::is_torrent(&self.source))),

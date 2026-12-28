@@ -20,7 +20,7 @@ typedef struct mpc_snapshot {
     int32_t ended, show_bars;
     int32_t control_bars, caption_mode, zero_hours, remaining_time;
     uint32_t playlist_id;
-    int32_t timeout, title_style, seek_style, tooltip, tooltip_position, preview_size, online_preview, hide_cursor;
+    int32_t timeout, title_style, seek_style, tooltip, tooltip_position, preview_size, online_preview, can_preview, hide_cursor;
     int32_t gpu_decoding; /* active hardware video decoder, independent of the renderer */
     int32_t playlist_font_percent, toolbar_size;
     uint32_t logo_revision;
@@ -36,7 +36,11 @@ void mpc_taskbar_buttons(uint32_t enabled);
 void mpc_toggle_flybar_pin(void);
 /* A null path reads the effective player logo. A path previews a file without applying it. */
 int32_t mpc_logo(const wchar_t* path, uint8_t* bgra, size_t capacity, uint32_t* width, uint32_t* height);
-void mpc_preview_enabled(int enabled);
+/* Read only explicit profile values, leaving the caller's defaults otherwise. */
+void mpc_seek_defaults(int* previews, int* markers);
+void mpc_seek_options(int previews, int markers);
+int mpc_toggle_preview(void);
+void mpc_end_preview(void);
 int mpc_preview_seek(int64_t ms);
 int mpc_preview_frame(uint8_t* out, size_t size);
 typedef void (*mpc_path_visitor)(void*, const wchar_t*, size_t);

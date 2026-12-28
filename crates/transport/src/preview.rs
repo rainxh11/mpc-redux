@@ -2,6 +2,8 @@ use super::*;
 use gpui::{ObjectFit, PathBuilder, canvas, img, point};
 use rail::{clock, fraction};
 
+pub(super) const HOVER_DELAY: Duration = Duration::from_millis(110);
+
 pub(super) fn chapter(m: &Model, target: u64, width: f32) -> Option<&str> {
     let duration = m.duration_ms?;
     m.chapters
@@ -63,16 +65,15 @@ pub(super) fn render(
     let (target, alpha) = if dragging {
         (s.target, 1.)
     } else if let Some((at, started)) = s.hover {
-        let elapsed = now.duration_since(started).as_secs_f32() * 1000. - 110.;
-        if elapsed < 0. {
+        let Some(elapsed) = now.duration_since(started).checked_sub(HOVER_DELAY) else {
             window.request_animation_frame();
             request(&mut s, None, now, window, dispatch);
             return None;
-        }
+        };
         let opacity = if m.reduce_motion {
             1.
         } else {
-            ease(elapsed / 100., true)
+            ease(elapsed.as_secs_f32() / 0.1, true)
         };
         if opacity < 1. {
             window.request_animation_frame();
@@ -170,18 +171,18 @@ pub(super) fn render(
                         .border(px(1.5))
                         .border_color(accent),
                 )
-                .when(!m.hide_tooltip || dragging, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .bottom(px(5.))
-                            .left_0()
-                            .w_full()
-                            .flex()
-                            .justify_center()
-                            .child(chip),
-                    )
-                }),
+                // The native preview includes its time even when the separate
+                // time-only tooltip is disabled.
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(5.))
+                        .left_0()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(chip),
+                ),
         );
     } else {
         stack = stack.child(chip);

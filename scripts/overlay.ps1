@@ -248,6 +248,11 @@ $cpp = $cpp.Replace('std::vector<ACCEL> Accel(wmcmds.size());', $reserve.Replace
 Write-OverlayFile 'AppSettings.cpp' $cpp
 # The GPUI surface owns fullscreen transitions, including launch preferences.
 $main = [IO.File]::ReadAllText("$original/MainFrm.cpp")
+# Reuse the native keyframe and DVD title/timecode logic. GPUI presents
+# the captured image, so the MFC preview window must remain hidden.
+$previewPopup = 'if \(!m_wndPreView\.IsWindowVisible\(\)\) \{\s*m_wndPreView\.ShowWindow\(SW_SHOWNOACTIVATE\);\s*\}'
+if ([regex]::Matches($main, $previewPopup).Count -ne 1) { throw 'Unexpected native seek preview popup' }
+$main = $main -creplace $previewPopup, '// Thumbnail is presented on the GPUI timeline.'
 # Native tracks can be reordered during autoload. Associate the file with
 # the live stream instead of its index, including bitmap and Matroska subs.
 $paths = @{

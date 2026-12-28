@@ -599,6 +599,7 @@ struct CanopyBridge {
         s->tooltip_position = settings.nTimeTooltipPosition;
         s->preview_size = settings.iSmartSeekSize;
         s->online_preview = settings.bSmartSeekOnline;
+        s->can_preview = loaded(f) && f->CanPreviewUse();
         s->hide_cursor = settings.bHideWindowedMousePointer;
         s->volume_step = settings.nVolumeStep;
         s->launch_fullscreen = settings.fLaunchfullscreen && !f->m_bAudioOnly;
@@ -919,23 +920,30 @@ struct CanopyBridge {
         for (size_t i = 3; i < bytes; i += 4) pixels[i] = 255;
         return 1;
     }
-    // Preview has its own paused graph. Never change position or media state
-    // on the main graph, and never put the MFC thumbnail window on screen.
+    // Only the DVD preview graph runs while seeking. Stop it after copying
+    // the thumbnail or cancelling the request, leaving playback untouched.
+    static void end_preview() {
+        auto f = frame();
+        if (loaded(f) && f->GetPlaybackMode() == PM_DVD && f->m_pMC_preview)
+            f->m_pMC_preview->Pause();
+    }
     static int request_preview(int64_t ms) {
         auto f = frame();
-        if (!loaded(f) || !f->CanPreviewUse() || !f->m_pMS_preview ||
-            !f->m_pMC_preview || f->GetPlaybackMode() != PM_FILE ||
+        if (!loaded(f) || !f->CanPreviewUse() || !f->m_pMC_preview ||
             ms < 0 || ms > f->GetDur() / 10000) return 0;
-        auto target = f->GetClosestKeyFrame(ms * 10000);
-        return SUCCEEDED(f->m_pMS_preview->SetPositions(&target,
-            AM_SEEKING_AbsolutePositioning, nullptr, AM_SEEKING_NoPositioning));
+        if (f->GetPlaybackMode() == PM_DVD) {
+            if (!f->m_pDVDI || !f->m_pDVDI_preview || !f->m_pDVDC_preview) return 0;
+        } else if (f->GetPlaybackMode() != PM_FILE || !f->m_pMS_preview) return 0;
+        // The overlay removes the popup from the original seeking routine.
+        return SUCCEEDED(f->PreviewWindowShow(ms * 10000));
     }
     static int preview_frame(uint8_t* dst, size_t capacity) {
         auto f = frame();
         if (!loaded(f) || !f->CanPreviewUse() || !f->m_pMC_preview || !dst ||
             capacity < 320 * 180 * 4) return 0;
         OAFilterState state;
-        if (f->m_pMC_preview->GetState(0, &state) != S_OK || state != State_Paused) return 0;
+        if (f->m_pMC_preview->GetState(0, &state) != S_OK ||
+            (state != State_Paused && !(state == State_Running && f->GetPlaybackMode() == PM_DVD))) return 0;
         BITMAPINFOHEADER info = {sizeof(info)};
         BYTE* pixels = nullptr;
         DWORD bytes = 0;
@@ -1025,7 +1033,22 @@ void mpc_toggle_flybar_pin() {
     auto& settings = AfxGetAppSettings();
     settings.fFlybarOnTop = !settings.fFlybarOnTop;
 }
-void mpc_preview_enabled(int enabled) { AfxGetAppSettings().fSmartSeek = enabled != 0; }
+void mpc_seek_defaults(int* previews, int* markers) {
+    auto& profile = AfxGetProfile();
+    bool value = false;
+    if (profile.ReadBool(IDS_R_SETTINGS, IDS_RS_SMARTSEEK, value)) *previews = value;
+    if (profile.ReadBool(IDS_R_SETTINGS, IDS_RS_CHAPTER_MARKER, value)) *markers = value;
+}
+void mpc_seek_options(int previews, int markers) {
+    auto& settings = AfxGetAppSettings();
+    settings.fSmartSeek = previews != 0;
+    settings.fChapterMarker = markers != 0;
+}
+int mpc_toggle_preview() {
+    auto f = CanopyBridge::frame();
+    return CanopyBridge::loaded(f) && f->TogglePreview();
+}
+void mpc_end_preview() { CanopyBridge::end_preview(); }
 int mpc_preview_seek(int64_t ms) { return CanopyBridge::request_preview(ms); }
 int mpc_preview_frame(uint8_t* out, size_t size) { return CanopyBridge::preview_frame(out, size); }
 int32_t mpc_open(const wchar_t* p) { return CanopyBridge::open(p); }
