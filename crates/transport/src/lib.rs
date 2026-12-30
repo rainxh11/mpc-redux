@@ -35,6 +35,7 @@ pub struct Model {
     pub media_title: String,
     pub transfer: String,
     pub torrent: Option<TorrentStatus>,
+    pub quality: String,
     pub generation: u64,
     pub visible: bool,
     pub loaded: bool,
@@ -111,6 +112,7 @@ pub enum Action {
     ToggleRemainingTime,
     TimeMenu,
     TorrentLimit,
+    Quality,
 }
 
 #[derive(Default)]
@@ -230,6 +232,11 @@ impl Model {
             .for_model(self)
             .footer_height(self)
     }
+
+    pub fn quality_anchor(&self, width: f32, height: f32) -> (f32, f32) {
+        let l = Layout::new(width, height).for_model(self);
+        (l.inset, l.quality_bottom(self) + 32.)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -304,8 +311,15 @@ impl Layout {
         if self.width < 540. { 50. } else if self.width < 850. { 26. } else { 0. }
     }
 
+    fn quality_bottom(self, m: &Model) -> f32 {
+        self.status_bottom(m) + if self.width < 540. { 26. } else { 0. }
+    }
+
     fn footer_height(self, m: &Model) -> f32 {
         if !m.hide_status {
+            if m.torrent.is_none() && !m.quality.is_empty() {
+                return self.quality_bottom(m) + 26.;
+            }
             let transfer = if m.torrent.is_some() {
                 self.torrent_offset()
             } else if !m.transfer.is_empty() && self.width < 520. {
@@ -684,6 +698,9 @@ fn footer(
         footer = footer.child(controls::time_button(clock, m, l, state, dispatch));
         if let Some(stats) = &m.torrent {
             footer = footer.child(controls::torrent_status(m, stats, l, dispatch));
+        } else if !m.quality.is_empty() {
+            let width = l.rail_width() - if l.width < 540. { 0. } else { clock.width + 12. };
+            footer = footer.child(controls::quality(m, l, width.max(0.), dispatch));
         } else if !m.transfer.is_empty() {
             let narrow = l.width < 520.;
             let width = if narrow {

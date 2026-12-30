@@ -598,7 +598,7 @@ impl Player {
         rows
     }
 
-    fn panel(&mut self, t: &Theme, w: &Window, cx: &Context<Self>) -> AnyElement {
+    fn panel(&mut self, t: &Theme, w: &Window, cx: &Context<Self>, quality_anchor: (f32, f32)) -> AnyElement {
         if matches!(self.panel, Panel::More | Panel::Short) {
             return self.context_menu(t, w, cx);
         }
@@ -990,6 +990,12 @@ impl Player {
                     _ => "Clear history?",
                 }
             }
+            Panel::Quality => {
+                rows = jump_menu::rows(&self.destinations.targets, back);
+                rows.retain(|row| matches!(row.3, Command::JumpTarget(i)
+                    if self.web_video.is_quality(&self.destinations.targets[i])));
+                "Video quality"
+            }
             Panel::JumpTo => {
                 rows = jump_menu::rows(&self.destinations.targets, back);
                 "Jump to"
@@ -1104,6 +1110,8 @@ impl Player {
                 "open-disc-choices"
             } else if self.panel == Panel::Disc {
                 "dvd-choices"
+            } else if self.panel == Panel::Quality {
+                "quality-choices"
             } else if self.panel == Panel::JumpTo {
                 "jump-choices"
             } else if chooser {
@@ -1228,6 +1236,7 @@ impl Player {
                 continue;
             }
             let heading: Option<SharedString> = match cmd {
+                Command::JumpTarget(_) if self.panel == Panel::Quality => None,
                 Command::JumpTarget(i) => jump_menu::heading(&self.destinations.targets, i),
                 Command::RefreshDiscs => Some("Optical drives".into()),
                 Command::PlaySession(sessions::Tab::Files, 0) => Some("Favorite files".into()),
@@ -1509,6 +1518,23 @@ impl Player {
                         }))
                     }),
             );
+        }
+        if self.panel == Panel::Quality {
+            self.menu_keys.finish();
+            let (right, bottom) = quality_anchor;
+            let height = (w.viewport_size().height - px(bottom + 28.)).clamp(px(0.), px(356.));
+            let width = (w.viewport_size().width - px(right + 12.)).min(px(320.));
+            return div().absolute().inset_0()
+                .child(div().absolute().inset_0().bottom(px(bottom - 6.)).occlude()
+                    .id("quality-backdrop")
+                    .on_click(cx.listener(|p, _, w, cx| p.show(Panel::None, w, cx))))
+                .child(div().id("quality-dropdown").absolute().occlude()
+                    .right(px(right)).bottom(px(bottom)).w(width)
+                    .p(px(6.)).rounded(px(12.)).border_1().border_color(rgb(t.edge))
+                    .bg(rgb(t.panel)).text_color(rgb(t.text)).shadow_lg()
+                    .role(Role::Group).aria_label(title)
+                    .child(content.max_h(height)))
+                .into_any_element();
         }
         if self.panel == Panel::JumpTo
             && let Some(message) = jump_menu::status(&self.destinations.targets)
@@ -1994,6 +2020,10 @@ impl Player {
         let shortcuts = &self.services.prefs.read(cx).snapshot().shortcuts;
         match key {
             "escape" if self.panel != Panel::None => self.show(Panel::None, w, cx),
+            "escape" if self.web_video.expanded => {
+                self.web_video.expanded = false;
+                self.wake();
+            }
             "escape" if self.session.opening.loading(self.state.load)
                 && !e.keystroke.modifiers.modified() =>
             {
@@ -2090,6 +2120,7 @@ impl Render for Player {
         let mut model = Model {
             title: self.display_title.clone(),
             media_title: self.media_title.clone(),
+            quality: self.web_video.quality.clone(),
             generation: self.session.generation,
             visible: !self.hidden,
             flybar_visible: self.flybar_visible(&self.state, w, cx),
@@ -2198,6 +2229,11 @@ impl Render for Player {
             loading::view(self, &model, &t, appearance.reduce_motion || cx.reduce_motion(), w, cx)
         });
         let weak = cx.weak_entity();
+        let size = w.viewport_size();
+        let quality_anchor = model.quality_anchor(size.width.into(), size.height.into());
+        let room = size.height - px(model.footer_height(size.width.into(), size.height.into()) + 92.);
+        let show_description = loaded && model.visible && !model.hide_caption
+            && self.state.seek_style != 0 && !self.web_video.description.is_empty() && room >= px(52.);
         let overlay = self.overlay.render(model, w, cx, move |action, w, cx| {
             let _ = weak.update(cx, |p, cx| p.dispatch(Command::Ui(action), w, cx));
         });
@@ -2466,6 +2502,9 @@ impl Render for Player {
         }
         if !matches!(self.panel, Panel::More | Panel::Short) {
             root = root.child(overlay);
+            if show_description {
+                root = root.child(self.description_view(room, w, cx));
+            }
         }
         if !fullscreen && !maximized {
             root = root.child(
@@ -2587,7 +2626,7 @@ impl Render for Player {
             );
         }
         if self.panel != Panel::None {
-            root = root.child(self.panel(panel_theme.as_ref().unwrap_or(&t), w, cx))
+            root = root.child(self.panel(panel_theme.as_ref().unwrap_or(&t), w, cx, quality_anchor))
         }
         // GPUI only delivers drops to hovered hitboxes. The connecting screen,
         // file chooser and transport intentionally occlude the film beneath.

@@ -146,7 +146,7 @@ impl Player {
     }
 
     pub(super) fn jump_to(&mut self, index: usize) -> bool {
-        if self.panel != Panel::JumpTo {
+        if !matches!(self.panel, Panel::JumpTo | Panel::Quality) {
             return false;
         }
         let state = self.services.engine.state();
@@ -156,9 +156,17 @@ impl Player {
         else {
             return false;
         };
+        if self.panel == Panel::Quality && !self.web_video.is_quality(row) {
+            return false;
+        }
         // The native side rechecks graph, source, destination and DVD user
         // operation flags before handing the offset to OnNavigateChapters.
-        unsafe { mpc_jump_select(row.kind as i32, row.id) != 0 }
+        let changed = unsafe { mpc_jump_select(row.kind as i32, row.id) != 0 };
+        if changed && row.kind == JumpKind::Online && !row.selected {
+            // A synchronous format switch can keep the same playlist ID.
+            self.session.opening = super::Opening::Native(Instant::now());
+        }
+        changed
     }
 }
 

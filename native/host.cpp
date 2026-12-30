@@ -637,10 +637,16 @@ static void align_surfaces(HWND ui, bool visible, bool fullscreen) {
     const int l = view.left - outer.left, t = view.top - outer.top;
     const int w = target.right - target.left, h = target.bottom - target.top;
     videoClip.apply(frame, CRect(l, t, l+w, t+h), radius, true);
-    if (!EqualRect(&target, &view) || !IsWindowVisible(frame)) {
-        SetWindowPos(frame, ui, target.left-l, target.top-t,
+    const bool showing = !IsWindowVisible(frame);
+    if (!EqualRect(&target, &view) || showing) {
+        if (SetWindowPos(frame, ui, target.left-l, target.top-t,
             w+l+outer.right-view.right, h+t+outer.bottom-view.bottom,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER) && showing) {
+            // Graph setup skips positioning while the frame is hidden. Switching
+            // episodes in fullscreen can also leave the size unchanged (no WM_SIZE).
+            player->MoveVideoWindow(false, true);
+            player->RepaintVideo(true);
+        }
     }
 }
 

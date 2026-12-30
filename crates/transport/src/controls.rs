@@ -208,6 +208,39 @@ pub(super) fn time_button(
         )
 }
 
+pub(super) fn quality(m: &Model, l: Layout, width: f32, dispatch: &Dispatch) -> Stateful<Div> {
+    let accent = rgb(m.accent);
+    let mut button = div()
+        .id("quality-button")
+        .debug_selector(|| "quality-button".into())
+        .absolute().right(px(l.inset)).bottom(px(l.quality_bottom(m)))
+        .h(px(26.)).max_w(px(width)).flex().items_center().gap(px(5.))
+        .px(px(8.)).rounded(px(6.)).typeset(Type::Speed).text_color(accent)
+        .child(div().min_w_0().truncate().child(m.quality.clone()))
+        .child(svg().path("icons/chevron-up.svg").size(px(14.)).flex_none().text_color(accent));
+    if m.visible {
+        let click = dispatch.clone();
+        let invoke = dispatch.clone();
+        button = button.occlude().cursor_pointer().role(Role::Button)
+            .aria_label(format!("Video quality: {}", m.quality))
+            .accessibility_id("quality-button").tab_index(0)
+            .hover(move |d| d.bg(accent.opacity(0.23)))
+            .focus_visible(|s| ring(s, m.accent))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                click(Action::Quality, window, cx);
+            })
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+                invoke(Action::Quality, window, cx)
+            });
+    }
+    button
+}
+
 pub(super) fn torrent_status(
     m: &Model,
     stats: &TorrentStatus,

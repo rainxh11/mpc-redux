@@ -110,6 +110,10 @@ const LONGLONG resumeLead =
 foreach ($name in 'PlayerCaptureDialog.cpp','PlayerYtDlp.cpp') {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$original/$name"))
 }
+# The quality picker needs the video prefix of the combined video/audio menu.
+$yt = [IO.File]::ReadAllText("$original/PlayerYtDlp.h")
+Write-OverlayFile 'PlayerYtDlp.h' ($yt.Replace('UINT GetFormatsCount() const;', 'UINT GetFormatsCount() const;
+    UINT GetVideoFormatCount() const { return static_cast<UINT>(mVideoFormats.size()); }'))
 # Keep the graph's availability check, the settings list and the aggregated
 # renderer creation on the same registration-free COM path.
 Write-OverlayFile 'mpcvr.h' ([IO.File]::ReadAllText("$root/native/mpcvr.h"))

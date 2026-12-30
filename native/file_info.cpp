@@ -32,6 +32,18 @@ static bool local_file(const wchar_t* path)
 }
 
 struct CanopyFileInfo {
+    static UINT online(void* ctx, FileInfoField field) {
+        auto* frame = DYNAMIC_DOWNCAST(CMainFrame, AfxGetMainWnd());
+        if (!frame || frame->GetLoadState() != MLS_LOADED || frame->GetPlaybackMode() != PM_FILE) return 0;
+        const auto& yt = frame->m_YtDlp;
+        const auto* video = yt.GetVFormat();
+        if (!video) return 0;
+        field(ctx, 0, L"Title", yt.mTitle);
+        field(ctx, 1, L"Author", yt.mAuthor);
+        field(ctx, 2, L"Description", yt.mDescription);
+        field(ctx, 3, L"Format", video->desc);
+        return yt.GetVideoFormatCount();
+    }
     static void summary(void* ctx, void (*visit)(void*, const wchar_t*));
     static bool loopback(const CStringW& value) {
         CStringW lower(value);
@@ -117,6 +129,10 @@ struct CanopyFileInfo {
         return 1;
     }
 };
+
+extern "C" UINT mpc_online_video(void* ctx, FileInfoField field) {
+    return CanopyFileInfo::online(ctx, field);
+}
 
 extern "C" int mpc_file_info(void* ctx, FileInfoField field, FileInfoResource resource)
 {

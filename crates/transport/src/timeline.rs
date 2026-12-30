@@ -1292,6 +1292,33 @@ fn precise_clock_and_transfer_keep_separate_bounds() {
 
 #[test]
 #[cfg(debug_assertions)]
+fn quality_picker_opens_above_the_status_row_without_clicking_the_movie() {
+    let mut app = TestAppContext::single();
+    let mut player = player();
+    let actions = player.commands.clone();
+    let film = player.film.clone();
+    player.model.quality = "DASH AV1 2160p".into();
+    let model = player.model.clone();
+    let (_, cx) = app.add_window_view(move |_, _| player);
+    for width in [360., 539., 540., 1120.] {
+        cx.simulate_resize(size(px(width), px(360.)));
+        draw(cx);
+        let clock = cx.debug_bounds("transport-time").unwrap();
+        let button = cx.debug_bounds("quality-button").unwrap();
+        let seek = cx.debug_bounds("transport-seek").unwrap();
+        let (right, bottom) = model.quality_anchor(width, 360.);
+        assert!(button.bottom() <= clock.top() || button.left() >= clock.right());
+        assert!(button.bottom() <= seek.top());
+        assert_eq!(button.right(), px(width - right));
+        assert!(px(360. - bottom) < button.top());
+        cx.simulate_click(button.center(), Modifiers::default());
+        assert_eq!(actions.take(), [Action::Quality]);
+        assert_eq!(film.get(), 0);
+    }
+}
+
+#[test]
+#[cfg(debug_assertions)]
 fn torrent_limit_reflows_and_never_clicks_the_movie() {
     for limit in [None, Some("512 KiB/s".into())] {
         let mut app = TestAppContext::single();

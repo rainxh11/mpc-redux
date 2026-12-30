@@ -38,6 +38,8 @@ mod menu_keys;
 mod navigation;
 #[path = "open_media.rs"]
 mod open_media;
+#[path = "online_video.rs"]
+mod online_video;
 #[path = "pan_scan.rs"]
 mod pan_scan;
 #[path = "panels.rs"]
@@ -117,6 +119,7 @@ enum Panel {
     GoTime,
     GoFrame,
     JumpTo,
+    Quality,
     Files,
     Playlist,
     PlaylistItem,
@@ -512,6 +515,7 @@ struct Player {
     title: String,
     display_title: String,
     media_title: String,
+    web_video: online_video::Video,
     session: SourceSession,
     chapters: Vec<(u64, String)>,
     entries: Vec<Entry>,
@@ -654,6 +658,7 @@ impl Player {
             title: APP_NAME.into(),
             display_title: APP_NAME.into(),
             media_title: String::new(),
+            web_video: Default::default(),
             session: SourceSession::default(),
             chapters: vec![],
             entries: vec![],
@@ -1154,7 +1159,7 @@ impl Player {
             // A stream ordinal belongs to one graph only.
             if matches!(
                 self.panel,
-                Panel::VideoTracks | Panel::Repeat | Panel::JumpTo
+                Panel::VideoTracks | Panel::Repeat | Panel::JumpTo | Panel::Quality
             ) || self.panel.framing()
                 || self.panel.renderer_menu()
                 || self.panel.adjusting_tracks()
@@ -1237,6 +1242,11 @@ impl Player {
         );
         self.services.engine.update_taskbar(&next);
         let opened = self.session.opening.opened(&self.state, &next);
+        if opened {
+            self.web_video = online_video::Video::read();
+        } else if !loaded && self.state.load == 2 {
+            self.web_video = Default::default();
+        }
         if loaded
             && next.duration > 0
             && (opened || self.state.duration != next.duration)
@@ -1276,19 +1286,29 @@ impl Player {
                     || next.seek_style != self.state.seek_style)
         {
             // Keep the selected name for loopback streams. The native graph only sees a private endpoint.
-            let selected = (self.selected.is_some()
+            let selected = if !self.web_video.title.is_empty() {
+                Some(self.web_video.title.as_str())
+            } else if self.selected.is_some()
                 || media::http(&self.source)
-                || media::is_torrent(&self.source))
-            .then_some(self.title.as_str());
+                || media::is_torrent(&self.source)
+            {
+                Some(self.title.as_str())
+            } else {
+                None
+            };
             let title = match (next.title_style, selected) {
                 (0, _) => String::new(),
                 (_, Some(name)) => name.to_owned(),
                 (style, None) => self.services.engine.bar(style),
             };
             (self.display_title, self.media_title) =
-                media::playback_header(next.seek_style, selected, |style| {
-                    self.services.engine.bar(style)
-                });
+                if next.seek_style != 0 && !self.web_video.title.is_empty() {
+                    (self.web_video.title.clone(), self.web_video.byline())
+                } else {
+                    media::playback_header(next.seek_style, selected, |style| {
+                        self.services.engine.bar(style)
+                    })
+                };
             if title.is_empty() {
                 w.set_window_title(APP_NAME)
             } else {
@@ -1345,7 +1365,7 @@ impl Player {
             (true, n) if n > 0 => self.last_input.elapsed() >= Duration::from_secs(n as u64),
             _ => self.last_input.elapsed() >= Duration::from_millis(2200),
         };
-        let hide = !self.session.opening.loading(next.load) && (self.force_hide
+        let hide = !self.web_video.expanded && !self.session.opening.loading(next.load) && (self.force_hide
             || !self.compact_audio
                 && next.play == 2
                 && self.panel == Panel::None
@@ -1385,7 +1405,7 @@ impl Player {
             self.read_menu();
         }
         self.state = next;
-        if self.panel == Panel::JumpTo {
+        if matches!(self.panel, Panel::JumpTo | Panel::Quality) {
             dirty |= self.refresh_jump(false);
         }
         if self.panel.track_kind().is_some() {
@@ -1454,7 +1474,7 @@ impl Player {
         if panel == Panel::Files && self.session.opening == Opening::Choosing {
             self.error.clear();
         }
-        if self.panel == Panel::JumpTo {
+        if matches!(self.panel, Panel::JumpTo | Panel::Quality) {
             self.destinations.clear();
         }
         self.panel = panel;
@@ -1463,7 +1483,7 @@ impl Player {
                 || (self.menu_keys.parent().is_some()
                     && matches!(panel, Panel::Playlist | Panel::DeletePlaylistFiles)),
         );
-        if panel == Panel::JumpTo {
+        if matches!(panel, Panel::JumpTo | Panel::Quality) {
             self.refresh_jump(true);
         }
     }
@@ -2093,6 +2113,10 @@ impl Player {
         self.dispatch(cmd, w, cx)
     }
     fn dispatch(&mut self, cmd: Command, w: &mut Window, cx: &mut Context<Self>) {
+        if self.panel == Panel::Quality && matches!(cmd, Command::Ui(Action::Quality)) {
+            self.show(Panel::None, w, cx);
+            return;
+        }
         if let Command::Ui(action @ (Action::Preview(_) | Action::TogglePreview)) = cmd {
             if let Some((_, old)) = self.preview.take() {
                 let _ = w.drop_image(old);
@@ -2211,6 +2235,7 @@ impl Player {
                 Action::SetVolume(v) => self.services.engine.volume(v),
                 Action::VolumeWheel(direction) => self.services.engine.volume_wheel(direction),
                 Action::TorrentLimit => self.show(Panel::TorrentLimit, w, cx),
+                Action::Quality => self.show(Panel::Quality, w, cx),
                 Action::TimeMenu => self.show(Panel::Clock, w, cx),
                 Action::ToggleRemainingTime => self.toggle_clock(ClockOption::Remaining, cx),
                 Action::ToggleMute => self.services.engine.command(909),
@@ -2382,7 +2407,7 @@ impl Player {
             Command::JumpTarget(index) => {
                 if self.jump_to(index) {
                     self.show(Panel::None, w, cx);
-                } else if self.panel == Panel::JumpTo {
+                } else if matches!(self.panel, Panel::JumpTo | Panel::Quality) {
                     self.refresh_jump(true);
                     self.show_notice("This destination is no longer available.".into());
                 }
