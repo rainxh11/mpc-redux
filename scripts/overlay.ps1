@@ -107,12 +107,35 @@ const LONGLONG resumeLead =
         [IO.File]::WriteAllText("$Source/$file", $body, [Text.UTF8Encoding]::new($true))
     }
 }
-foreach ($name in 'PlayerCaptureDialog.cpp','PlayerYtDlp.cpp','FGManager.cpp') {
+foreach ($name in 'PlayerCaptureDialog.cpp','PlayerYtDlp.cpp') {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$original/$name"))
+}
+# Keep the graph's availability check, the settings list and the aggregated
+# renderer creation on the same registration-free COM path.
+Write-OverlayFile 'mpcvr.h' ([IO.File]::ReadAllText("$root/native/mpcvr.h"))
+$graph = [IO.File]::ReadAllText("$original/FGManager.cpp")
+$video = [IO.File]::ReadAllText("$original/PPageVideo.cpp")
+$file = 'src/filters/renderer/VideoRenderers/MPCVRAllocatorPresenter.cpp'
+$presenter = [IO.File]::ReadAllText("$root/MPC-BE-1.9.3/$file")
+$create = 'HRESULT hr = m_pMPCVR.CoCreateInstance(CLSID_MPCVR, GetOwner());'
+if (!$graph.Contains('CheckFilterCLSID(clsidVR)') -or !$video.Contains('CheckFilterCLSID(CLSID_MPCVR)') -or
+    !$video.Contains('pBF.CoCreateInstance(clsid)') -or !$presenter.Contains($create)) {
+    throw 'Unexpected MPC Video Renderer activation path'
+}
+$include = "#include <clsids.h>`n#include ""mpcvr.h"""
+$graph = $graph.Replace('#include <clsids.h>', $include).Replace('CheckFilterCLSID(clsidVR)', 'canopy_check_renderer(clsidVR)')
+Write-OverlayFile 'FGManager.cpp' $graph
+$video = $video.Replace('#include <clsids.h>', $include).Replace('CheckFilterCLSID(CLSID_MPCVR)', 'canopy_check_renderer(CLSID_MPCVR)')
+$video = $video.Replace('pBF.CoCreateInstance(clsid)', 'MpcVrScope scope(clsid); pBF.CoCreateInstance(clsid)')
+Write-OverlayFile 'PPageVideo.cpp' ($video + "`nHRESULT canopy_renderer(int type) { return IsRendererAvailable(type); }`n")
+$presenter = $presenter.Replace('#include <clsids.h>', "#include <clsids.h>`n#include ""../../../apps/mplayerc/mpcvr.h""")
+$presenter = $presenter.Replace($create, "MpcVrScope scope(CLSID_MPCVR);`n`t$create")
+if ([IO.File]::ReadAllText("$Source/$file") -cne $presenter) {
+    [IO.File]::WriteAllText("$Source/$file", $presenter, [Text.UTF8Encoding]::new($true))
 }
 & "$PSScriptRoot/identity.ps1" -Root $root -App $app -Original $original
 $catalog = @(Get-ChildItem "$root/native/catalog*.cpp" -File | ForEach-Object { $_.Name })
-$adapters = @('resync.cpp','capture.cpp','shaders.cpp','file_info.cpp','track_styles.cpp','pan_scan.cpp','tuner.cpp','graph_reports.cpp','active_filters.cpp','alerts.cpp','crash_report.cpp','save_copy.cpp','open_media.cpp','navigation.cpp')
+$adapters = @('mpcvr.cpp','resync.cpp','capture.cpp','shaders.cpp','file_info.cpp','track_styles.cpp','pan_scan.cpp','tuner.cpp','graph_reports.cpp','active_filters.cpp','alerts.cpp','crash_report.cpp','save_copy.cpp','open_media.cpp','navigation.cpp')
 Write-OverlayFile 'active_filters.h' ([IO.File]::ReadAllText("$root/native/active_filters.h"))
 foreach ($name in @('host.cpp','player_keys.h','audio_processing.h','alerts.h','crash_report.h','bridge.h','bridge.cpp','jump_targets.inc','interface_style.inc','options.h','options.cpp','catalog.h','settings_dialogs.h','folder_actions.h') + $catalog + $adapters) {
     Write-OverlayFile $name ([IO.File]::ReadAllText("$root/native/$name"))
@@ -261,8 +284,6 @@ $rest = $cpp.Substring($next)
 $cpp = $cpp.Substring(0, $start) + "#include <filesystem>" + [Environment]::NewLine
 $cpp += $writer + [IO.File]::ReadAllText("$root/native/profile_export.inc") + $rest
 Write-OverlayFile 'mplayerc.cpp' $cpp
-$video = [IO.File]::ReadAllText("$original/PPageVideo.cpp")
-Write-OverlayFile 'PPageVideo.cpp' ($video + "`nHRESULT canopy_renderer(int type) { return IsRendererAvailable(type); }`n")
 # The hidden dock still provides shader data. Forward any nested edit commands.
 $editor = [IO.File]::ReadAllText("$original/ShaderEditorDlg.cpp")
 $editor = $editor.Replace('#include "ShaderNewDlg.h"', '')

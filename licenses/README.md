@@ -2,6 +2,8 @@
 
 The player embeds `catalog.json` with Rust's `include_str!`. Each entry in the sidebar refers to one or more complete texts by index. Identical texts are stored once. Reading the licenses works offline in a standalone executable.
 
+The unmodified `mpc-filters/MpcVideoRenderer64.ax` is [MPC Video Renderer 0.11.1.2636](https://github.com/Aleksoid1978/VideoRenderer/tree/0.11.1) from MPC-BE 1.9.3's MPC_components. The linked source includes its build instructions and submodule references. When updating the renderer, update the private installation directory, COM manifest, playback test and license entry together.
+
 ## Updating the catalog
 
 Use Python 3.10+, the pinned Rust toolchain with its standard documentation, both checked-in Cargo lockfiles and the source copy prepared by `scripts/native-build.ps1 -PrepareOnly`. Run these commands from the repository root.

@@ -23,6 +23,8 @@ The player can also update after it exits. From About, check for updates and cho
 
 ## Package and checks
 
+The player executable embeds MPC Video Renderer x64 and its registration-free COM manifest. When no working registered renderer is available, the player installs a private copy under `%LOCALAPPDATA%\MPC-REDUX\Filters`. You can remove this folder after closing all copies of MPC-REDUX.
+
 The only payload files are `MPC-REDUX.exe`, `MPC-BE-LICENSE.txt`, both font families’ `OFL.txt` and `fonts/JetBrainsMono/Nerd-Fonts-LICENSE.txt`. The packer checks the source and tests extraction of the zstd-compressed tar. The build then runs the compiled setup’s `--verify` mode against the expected manifest. This extracts into a disposable temporary folder and checks hashes without launching the player or creating a shortcut.
 
 ```powershell

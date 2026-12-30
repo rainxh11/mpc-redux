@@ -69,7 +69,10 @@ void catalog_av(Catalog& c) {
         [provider,frame](HWND owner) {
             CComPtr<IBaseFilter> filter;
             if (frame && frame->m_pGB) filter = FindFilter(provider, frame->m_pGB);
-            if (!filter) filter.CoCreateInstance(provider);
+            if (!filter) {
+                MpcVrScope scope(provider);
+                filter.CoCreateInstance(provider);
+            }
             return settings_dialogs::properties(owner, filter, L"Video renderer properties");
         });
     if (provider == CLSID_NULL)

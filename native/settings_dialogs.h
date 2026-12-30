@@ -1,5 +1,6 @@
 #pragma once
 #include <shobjidl.h>
+#include "mpcvr.h"
 
 extern "C" int mpc_pick_paths(HWND, LPCWSTR, LPCWSTR, int, int,
     const COMDLG_FILTERSPEC*, UINT, void*, void (*)(void*, LPCWSTR, size_t));
@@ -35,6 +36,9 @@ inline CString properties(HWND owner, CComPtr<IBaseFilter> filter, CString title
     if (FAILED(hr) || !ids.cElems || !ids.pElems) return L"No property pages are available.";
     if (!valid_owner(owner)) return L"The owning window is no longer available.";
     IUnknown* object = filter;
+    CLSID clsid = CLSID_NULL;
+    filter->GetClassID(&clsid);
+    MpcVrScope scope(clsid);
     hr = OleCreatePropertyFrame(owner, 0, 0, title, 1, &object, ids.cElems, ids.pElems, 0, 0, nullptr);
     return FAILED(hr) ? CString(L"Could not open the property pages.") : CString();
 }

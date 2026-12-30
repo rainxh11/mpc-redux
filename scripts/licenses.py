@@ -85,6 +85,7 @@ def rust_notices(crate, apache, mit):
 def native(add, toolkit, mit):
     gpl = read(NATIVE / "LICENSE.txt")
     add("MPC-BE 1.9.3", "GPL-3.0-or-later", gpl, read(NATIVE / "docs/Authors.txt"))
+    add("MPC Video Renderer 0.11.1.2636", "GPL-3.0-or-later", gpl)
     font = ROOT / "ui-design-system/FontPlan/fonts"
     add("Geist", "SIL Open Font License 1.1", read(font / "Geist/OFL.txt"))
     add("JetBrains Mono", "SIL Open Font License 1.1", read(font / "JetBrainsMono/OFL.txt"))

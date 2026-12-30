@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="MPC-REDUX.MpcVideoRenderer" version="0.11.1.2636" processorArchitecture="amd64"/>
+  <file name="MpcVideoRenderer64.ax">
+    <comClass clsid="{71F080AA-8661-4093-B15E-4F6903E77D0A}" threadingModel="Both"/>
+    <comClass clsid="{DA46D181-07D6-441D-B314-019AEB10148A}" threadingModel="Both"/>
+    <comClass clsid="{D697132B-FCA4-4401-8869-D3B39D0750DB}" threadingModel="Both"/>
+  </file>
+</assembly>

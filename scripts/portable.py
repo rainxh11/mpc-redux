@@ -59,6 +59,11 @@ def package():
                 data = archive.read(name)
                 if len(data) != item["size"] or sha256(data).hexdigest() != item["sha256"]:
                     raise ValueError(f"Setup differs from {name}. Rebuild setup before packaging.")
+                if name == "MPC-REDUX.exe":
+                    for suffix in ("ax", "manifest"):
+                        renderer = TARGET.parent / "mpc-filters" / f"MpcVideoRenderer64.{suffix}"
+                        if renderer.read_bytes() not in data:
+                            raise ValueError(f"Missing or stale embedded {renderer.name}. Rebuild the player.")
         checksums = ""
         for asset in (portable, installer):
             line = f"{digest(asset)}  {asset.name}\n"
