@@ -1,6 +1,6 @@
 [package]
 name = "canopy"
-version = "0.1.32"
+version = "0.1.33"
 edition = "2024"
 publish = false
 
@@ -8,13 +8,14 @@ publish = false
 crate-type = ["rlib", "staticlib"]
 
 [features]
-native = ["dep:windows", "dep:resvg", "image/png", "dep:reqwest", "dep:tokio", "dep:semver", "dep:mpc-subsource", "windows-sys/Win32_Security_Credentials"]
+native = ["dep:windows", "dep:resvg", "image/png", "dep:reqwest", "dep:tokio", "dep:semver", "dep:mpc-subsource", "dep:mpc-osd", "windows-sys/Win32_Security_Credentials"]
 
 [workspace]
-members = ["crates/transport", "crates/stream", "crates/preferences", "crates/typography", "crates/subsource"]
+members = ["crates/transport", "crates/stream", "crates/preferences", "crates/typography", "crates/subsource", "crates/osd"]
 resolver = "3"
 
 [dependencies]
+mpc-osd = { path = "crates/osd", optional = true }
 mpc-subsource = { path = "crates/subsource", optional = true }
 mpc-typography = { path = "crates/typography" }
 mpc-stream = { path = "crates/stream" }

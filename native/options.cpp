@@ -203,7 +203,6 @@ static const Option options[] = {
     BOOL_OPT("On-screen display", "Show messages", ShowOSD.Enable),
     BOOL_OPT("On-screen display", "Show file name", ShowOSD.FileName),
     BOOL_OPT("On-screen display", "Show seek time", ShowOSD.SeekTime),
-    TEXT_OPT("On-screen display", "Font", strOSDFont),
     INT_OPT("On-screen display", "Font size", nOSDSize, 8, 40),
     BOOL_OPT("On-screen display", "Shadow", bOSDFontShadow),
     BOOL_OPT("On-screen display", "Antialiasing", bOSDFontAA),

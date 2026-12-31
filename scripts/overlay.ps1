@@ -333,6 +333,8 @@ foreach ($method in 'ReadBool','WriteBool') {
 # A new profile starts with a consistent Canopy palette. ReadBool still
 # honors DarkDialogs=0 in existing MPC-BE and MPC-REDUX profiles.
 $cpp = $cpp.Replace('bDarkDialogs = false;', 'bDarkDialogs = true;')
+$cpp = $cpp.Replace('strOSDFont = L"Segoe UI";', 'strOSDFont = L"JetBrainsMono Nerd Font Mono";')
+$cpp = $cpp.Replace('nOSDSize = 18;', 'nOSDSize = 14;').Replace('nOSDTransparent = 100;', 'nOSDTransparent = 12;')
 $cpp = $cpp -replace '(addcmd\(ID_VIEW_FULLSCREEN_2,\s+IDS_AG_FULLSCREEN_2,\s+VK_RETURN, )FALT', '$1 0'
 $cpp = $cpp.Replace('std::vector<ACCEL> Accel(wmcmds.size());', $reserve.Replace('COMMANDS','wmcmds') + "`n    std::vector<ACCEL> Accel(wmcmds.size());")
 $dualAudio = 'profile.ReadBool(IDS_R_AUDIO, IDS_RS_DUALAUDIOOUTPUT, fDualAudioOutput);'
@@ -639,11 +641,7 @@ foreach ($name in 'MainFrm.cpp','PlayerPlaylistBar.cpp','PlayerSubresyncBar.cpp'
     }
 }
 Write-OverlayFile 'MainFrm.cpp' $main
-# Keep the original status messages below the GPUI title.
-$osd = [IO.File]::ReadAllText("$original/OSD.cpp")
-$osd = $osd.Replace('//m_MemDC.BeginPath();','rectMessages.OffsetRect(0, ScaleY(50));')
-$osd = $osd.Replace('m_MainWndRect.top + 10, rectMessages.Width()', 'm_MainWndRect.top + 10 + ScaleY(50), rectMessages.Width()')
-Write-OverlayFile 'OSD.cpp' $osd
+& "$PSScriptRoot/overlay-osd.ps1" -Original $original -Root $root
 $project = [IO.File]::ReadAllText("$original/mpc-be.vcxproj")
 $project = $project.Replace('<ClCompile Include="WindowsUserChoice.cpp" />','')
 $project = $project.Replace('<ClCompile Include="AboutDlg.cpp" />','<ClCompile Include="host.cpp" /><ClCompile Include="bridge.cpp" /><ClCompile Include="options.cpp" /><ClCompile Include="AboutDlg.cpp" />')

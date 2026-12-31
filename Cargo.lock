@@ -808,13 +808,14 @@ dependencies = [
 
 [[package]]
 name = "canopy"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "anyhow",
  "dirs",
  "gpui",
  "gpui_platform",
  "image",
+ "mpc-osd",
  "mpc-preferences",
  "mpc-stream",
  "mpc-subsource",
@@ -4058,6 +4059,15 @@ checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "mpc-osd"
+version = "0.1.0"
+dependencies = [
+ "mpc-preferences",
+ "mpc-typography",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -571,6 +571,7 @@ impl Player {
         let theme = services.prefs.read(cx).theme().clone();
         crate::alerts::set_theme(&theme);
         let playlist_theme = services.prefs.read(cx).themes().player.clone();
+        mpc_osd::set_theme(&playlist_theme, services.prefs.read(cx).appearance().reduce_transparency);
         let playlist_search = cx.new(Input::new);
         playlist_search.update(cx, |input, cx| {
             input.set_theme(&playlist_theme, cx);
@@ -622,6 +623,7 @@ impl Player {
             let theme = store.read(cx).theme().clone();
             crate::alerts::set_theme(&theme);
             let playlist_theme = store.read(cx).themes().player.clone();
+            mpc_osd::set_theme(&playlist_theme, store.read(cx).appearance().reduce_transparency);
             this.link.update(cx, |i, cx| i.set_theme(&theme, cx));
             this.playlist_search
                 .update(cx, |i, cx| i.set_theme(&playlist_theme, cx));

@@ -3,9 +3,11 @@ use gpui::{App, TextSystem, px};
 use std::{borrow::Cow, fmt::Write};
 
 const GEIST: &[u8] = include_bytes!("../../../ui-design-system/FontPlan/fonts/Geist/Geist.ttf");
-const JETBRAINS: &[u8] = include_bytes!(
+pub const JETBRAINS: &[u8] = include_bytes!(
     "../../../ui-design-system/FontPlan/fonts/JetBrainsMono/JetBrainsMonoNerdFontMono-Regular.ttf"
 );
+/// The bundled face's legacy family name (name ID 1), used by GDI.
+pub const MONO_LEGACY: &str = "JetBrainsMono NFM";
 
 fn families(names: &[String], ui_ok: bool, mono_ok: bool) -> (&'static str, &'static str) {
     let available = |name: &str| names.iter().any(|n| n == name);
@@ -16,8 +18,8 @@ fn families(names: &[String], ui_ok: bool, mono_ok: bool) -> (&'static str, &'st
     };
     let mono = if mono_ok && available(MONO) {
         MONO
-    } else if mono_ok && available("JetBrainsMono NFM") {
-        "JetBrainsMono NFM"
+    } else if mono_ok && available(MONO_LEGACY) {
+        MONO_LEGACY
     } else {
         MONO_FALLBACK
     };

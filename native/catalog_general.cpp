@@ -21,7 +21,7 @@ struct CatalogGeneral {
         f->m_wndToolBar.ScaleToolbar(); f->RecalcLayout();
         f->m_OSD.UpdateButtonImages();
     }
-    static void osdOpacity(CMainFrame* f, int v) { if (f && f->m_OSD) f->m_OSD.SetLayeredWindowAttributes(RGB(255, 0, 255), 255 - v, LWA_ALPHA | LWA_COLORKEY); }
+    static void redrawOsd(CMainFrame* f) { if (f && f->m_OSD) f->m_OSD.OnDrawWnd(); }
     static CString location(CMainFrame* f, SettingsLocation dest) {
         if (AfxGetProfile().GetSettingsLocation() == dest) return CString();
         if (!f) return CString(L"The player is unavailable.");
@@ -187,11 +187,16 @@ void catalog_general(Catalog& c)
         s.strLogoFileName = v; CatalogGeneral::logo(f); return CString();
     }).help = L"Choose an image and turn on Use external logo to show it on the Open media screen.";
     c.group = L"On-screen display";
-    c.number(L"general.osdopacity", L"OSD transparency", s.nOSDTransparent, d.nOSDTransparent, 0, 255, [&s, f](int v) { s.nOSDTransparent = v; CatalogGeneral::osdOpacity(f, v); return CString(); });
-    NUM_ROW(L"osdborder", "OSD border width", nOSDBorder, 0, 5);
-    COLOR_ROW(L"osdfontcolor", "OSD font color", clrFontABGR);
-    COLOR_ROW(L"osdgradient1", "OSD gradient start", clrGrad1ABGR);
-    COLOR_ROW(L"osdgradient2", "OSD gradient end", clrGrad2ABGR);
+    c.choice(L"general.osdmono", L"Monospace font", s.strOSDFont.CompareNoCase(L"Consolas") == 0, 0,
+        {L"JetBrains Mono", L"Consolas"}, [&s, f](int v) {
+            s.strOSDFont = v ? L"Consolas" : L"JetBrainsMono Nerd Font Mono";
+            CatalogGeneral::redrawOsd(f);
+            return CString();
+        });
+    c.number(L"general.osdopacity", L"OSD transparency", s.nOSDTransparent, d.nOSDTransparent, 0, 255, [&s, f](int v) { s.nOSDTransparent = v; CatalogGeneral::redrawOsd(f); return CString(); });
+    COLOR_ROW(L"osdfontcolor", "OSD font color", clrFontABGR).help = L"Reset to follow the player text color.";
+    COLOR_ROW(L"osdgradient1", "OSD gradient start", clrGrad1ABGR).help = L"Reset to follow the player surface color.";
+    COLOR_ROW(L"osdgradient2", "OSD gradient end", clrGrad2ABGR).help = L"Reset to follow the player surface color.";
     c.group = L"Window size";
     NUM_ROW(L"width", "Specified window width", szSpecifiedWndSize.cx, 300, 3840);
     NUM_ROW(L"height", "Specified window height", szSpecifiedWndSize.cy, 200, 2160);

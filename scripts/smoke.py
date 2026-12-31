@@ -444,7 +444,11 @@ def verify_settings(path):
     assert len([r for r in rows if r[2]=="Mouse" and int(r[4])>100]) == 28
     builtins = [r for r in rows if r[2]=="Internal filters"]
     assert len(builtins) > 30 and all(" properties" not in r[3] for r in builtins)
-    assert len([r for r in rows if r[2]=="On-screen display"]) >= 12
+    osd = {r[3] for r in rows if r[2] == "On-screen display"}
+    assert {"Show messages", "Show file name", "Show seek time", "Monospace font", "Font size",
+            "Shadow", "Antialiasing", "OSD transparency", "OSD font color",
+            "OSD gradient start", "OSD gradient end"} <= osd, osd
+    assert "OSD border width" not in osd
     assert {"Font family", "Font weight", "Font size", "Font character set", "Primary color",
             "Outline color", "Default text encoding"} <= {r[3] for r in rows if r[0]=="Subtitles"}
     return len(rows)

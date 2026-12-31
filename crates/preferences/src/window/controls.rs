@@ -47,7 +47,7 @@ impl Setting {
             Some("%)") => "%",
             _ => match self.label.as_str() {
                 "Font size" => "pt",
-                "Specified window height" | "Specified window width" | "OSD border width" => "px",
+                "Specified window height" | "Specified window width" => "px",
                 "Volume" | "Volume step" | "Fit screen margin percent" | "Normalization level" => {
                     "%"
                 }
