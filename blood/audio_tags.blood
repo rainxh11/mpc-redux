@@ -1,0 +1,677 @@
+// Bounded offset records into caller-owned buffers. No file access or allocation
+// proportional to a declared metadata size. Record: kind, key, value offset,
+// value length, encoding, auxiliary offset, auxiliary length, time, end.
+priv fn audio_tags_num(b: [u8], p: u64, n: u64, le: bool) -> u64 {
+    let x: u64 = 0
+    for i in 0..n {
+        let j = if le { n - 1 - i } else { i }
+        x = x * 256 + b[p + j].to_u64()
+    }
+    x
+}
+priv fn audio_tags_eq(b: [u8], p: u64, s: str) -> bool {
+    if p > b.len() || s.len() > b.len() - p { return false }
+    for i in 0..s.len() { if b[p+i] != s.byte(i) { return false } }
+    true
+}
+priv fn audio_tags_emit(mut out: [u64], mut count: [u64], r: [u64]) {
+    let p = count[0] * 9
+    if p <= out.len() && out.len() - p >= 9 {
+        for i in 0..9 { out[p+i] = r[i] }
+        count[0] += 1
+    }
+}
+priv fn audio_tags_id3v1(b: [u8], mut out: [u64], mut count: [u64]) {
+    if b.len() < 128 { return }
+    let p = b.len() - 128
+    if !audio_tags_eq(b,p,"TAG") { return }
+    let positions: Vec<u64> = [3,33,63,93,97]
+    let sizes: Vec<u64> = [30,30,30,4,30]
+    for i in 0..5 {
+        let len = sizes[i]
+        if i == 4 && b[p+125] == 0 && b[p+126] != 0 { len = 28 }
+        let r: Vec<u64> = [1,i+1,p+positions[i],len,0,0,0,0,0]
+        audio_tags_emit(mut out,mut count,r)
+    }
+}
+priv fn audio_tags_id3_frames(b: [u8], start: u64, end: u64, version: u8, depth: u32, mut out: [u64], mut count: [u64]) {
+    if depth > 1 { return }
+    let p = start
+    while p <= end && end - p >= 10 && count[0] < 512 {
+        if b[p] == 0 { return }
+        let id = audio_tags_num(b,p,4,false)
+        let size = audio_tags_num(b,p+4,4,false)
+        if version == 4 {
+            size = 0
+            for i in 4..8 { if b[p+i] >= 128 { return }; size = size * 128 + b[p+i].to_u64() }
+        }
+        let body = p + 10
+        if size > end - body { return }
+        // Compression, encryption, grouping and unsynchronisation need decoding.
+        if b[p+9] != 0 { p = body + size; continue }
+        if b[p] == 84 && size > 1 && !audio_tags_eq(b,p,"TXXX") {
+            let r: Vec<u64> = [2,id,body+1,size-1,b[body].to_u64(),0,0,0,0]
+            audio_tags_emit(mut out,mut count,r)
+        }
+        if audio_tags_eq(b,p,"TXXX") && size > 2 && (b[body] == 0 || b[body] == 3) {
+            let q = body+1
+            while q < body+size && b[q] != 0 { q += 1 }
+            if q < body+size {
+                let r: Vec<u64> = [5,0,q+1,body+size-q-1,b[body].to_u64(),body+1,q-body-1,0,0]
+                audio_tags_emit(mut out,mut count,r)
+            }
+        }
+        if audio_tags_eq(b,p,"TXXX") && size > 4 && (b[body] == 1 || b[body] == 2) {
+            let q = body+1
+            while q <= body+size && body+size-q >= 2 {
+                if b[q] == 0 && b[q+1] == 0 { break }
+                q += 2
+            }
+            if q <= body+size && body+size-q >= 2 {
+                let little: u64 = 0
+                if b[body] == 1 && b[body+1] == 255 && b[body+2] == 254 { little = 1 }
+                let r: Vec<u64> = [5,little,q+2,body+size-q-2,b[body].to_u64(),body+1,q-body-1,0,0]
+                audio_tags_emit(mut out,mut count,r)
+            }
+        }
+        if audio_tags_eq(b,p,"APIC") && size > 4 {
+            let q = body + 1
+            while q < body+size && b[q] != 0 { q += 1 }
+            if q+2 < body+size && b[body] <= 3 {
+                let desc = q+2
+                let v = desc
+                let unit: u64 = 1
+                if b[body] == 1 || b[body] == 2 { unit = 2 }
+                while v <= body+size && body+size-v >= unit {
+                    if b[v] == 0 && (unit == 1 || b[v+1] == 0) { break }
+                    v += unit
+                }
+                if v <= body+size && body+size-v >= unit {
+                    let r: Vec<u64> = [3,b[q+1].to_u64(),v+unit,body+size-v-unit,0,body+1,q-body-1,0,0]
+                    audio_tags_emit(mut out,mut count,r)
+                }
+            }
+        }
+        if audio_tags_eq(b,p,"CHAP") && size > 17 {
+            let q = body
+            while q < body+size && b[q] != 0 { q += 1 }
+            if q < body+size && body+size-q-1 >= 16 {
+                let x = q+1
+                let r: Vec<u64> = [4,0,0,0,0,0,0,audio_tags_num(b,x,4,false),audio_tags_num(b,x+4,4,false)]
+                let t = x+16
+                if t <= body+size && body+size-t >= 11 && audio_tags_eq(b,t,"TIT2") {
+                    let n = audio_tags_num(b,t+4,4,false)
+                    if version == 4 {
+                        n = 0
+                        for i in 4..8 { if b[t+i] >= 128 { return }; n = n*128+b[t+i].to_u64() }
+                    }
+                    if n > 0 && n <= body+size-t-10 && b[t+9] == 0 { r[2] = t+11; r[3] = n-1; r[4] = b[t+10].to_u64() }
+                }
+                audio_tags_emit(mut out,mut count,r)
+            }
+        }
+        p = body + size
+    }
+}
+// Choose a supported audio BOS before reassembling comments. The first
+// identification prefix is sufficient on the BOS page; continuation is
+// validated while the selected stream is reassembled.
+priv fn audio_tags_ogg_audio_serial(b: [u8], mut selected: [u64]) -> bool {
+    let p: u64 = 0
+    let pages: u64 = 0
+    while p <= b.len() && b.len()-p >= 27 && pages < 8192 {
+        if !audio_tags_eq(b,p,"OggS") || b[p+4] != 0 { return false }
+        let n = b[p+26].to_u64()
+        if n > b.len()-p-27 { return false }
+        let data = p+27+n
+        let size: u64 = 0
+        let first: u64 = 0
+        let complete = false
+        for i in 0..n {
+            let lace = b[p+27+i].to_u64()
+            size += lace
+            if !complete { first += lace; if lace < 255 { complete = true } }
+        }
+        if size > b.len()-data { return false }
+        if b[p+5] & 3 == 2 &&
+            ((first >= 7 && b[data] == 1 && audio_tags_eq(b,data+1,"vorbis")) ||
+             (first >= 8 && audio_tags_eq(b,data,"OpusHead"))) {
+            selected[0] = audio_tags_num(b,p+14,4,true)
+            return true
+        }
+        p = data+size
+        pages += 1
+    }
+    false
+}
+// Reassemble comments for the selected stream across interleaved pages.
+@export("redux_audio_tags_ogg_packet")
+pub fn audio_tags_ogg_packet(b: [u8], mut packet: [u8]) -> u64 {
+    let p: u64 = 0
+    let choice: Vec<u64> = [0]
+    let chosen = audio_tags_ogg_audio_serial(b,mut choice)
+    let serial: u64 = choice[0]
+    let sequence: u64 = 0
+    let seen = false
+    let partial = false
+    let discard = false
+    let used: u64 = 0
+    let pages: u64 = 0
+    while p <= b.len() && b.len()-p >= 27 && pages < 8192 {
+        if !audio_tags_eq(b,p,"OggS") || b[p+4] != 0 { return 0 }
+        let n = b[p+26].to_u64()
+        if n > b.len()-p-27 { return 0 }
+        let data = p+27+n
+        let size: u64 = 0
+        for i in 0..n { size += b[p+27+i].to_u64() }
+        if size > b.len()-data { return 0 }
+        let stream = audio_tags_num(b,p+14,4,true)
+        let seq = audio_tags_num(b,p+18,4,true)
+        if !seen && (!chosen || serial == stream) { serial = stream; seen = true; sequence = seq } else if seen && serial == stream {
+            if sequence == 4294967295 { if seq != 0 { return 0 } } else if seq != sequence+1 { return 0 }
+            sequence = seq
+        }
+        if !seen || stream != serial { p = data+size; pages += 1; continue }
+        let continuation = b[p+5] & 1 != 0
+        if continuation != partial { return 0 }
+        let q = data
+        for i in 0..n {
+            let l = b[p+27+i].to_u64()
+            if !discard {
+                if l > packet.len()-used { discard = true } else {
+                    for j in 0..l { packet[used+j] = b[q+j] }
+                    used += l
+                }
+            }
+            q += l
+            partial = l == 255
+            if l < 255 {
+                if !discard && ((used >= 7 && packet[0] == 3 && audio_tags_eq(packet,1,"vorbis")) || (used >= 8 && audio_tags_eq(packet,0,"OpusTags"))) { return used }
+                used = 0
+                discard = false
+            }
+        }
+        p = data+size
+        pages += 1
+    }
+    0
+}
+@export("redux_audio_tags_ogg_comments")
+pub fn audio_tags_ogg_comments(b: [u8], mut out: [u64]) -> u64 {
+    let count: Vec<u64> = [0]
+    if b.len() >= 7 && b[0] == 3 && audio_tags_eq(b,1,"vorbis") { audio_tags_comments(b,7,b.len(),mut out,mut count) }
+    if b.len() >= 8 && audio_tags_eq(b,0,"OpusTags") { audio_tags_comments(b,8,b.len(),mut out,mut count) }
+    count[0]
+}
+priv fn audio_tags_id3(b: [u8], mut out: [u64], mut count: [u64]) {
+    if b.len() < 10 || !audio_tags_eq(b,0,"ID3") || (b[3] != 3 && b[3] != 4) || b[5] != 0 { return }
+    let size: u64 = 0
+    for i in 6..10 { if b[i] >= 128 { return }; size = size*128+b[i].to_u64() }
+    if size > b.len()-10 { return }
+    audio_tags_id3_frames(b,10,10+size,b[3],0,mut out,mut count)
+}
+priv fn audio_tags_ape(b: [u8], mut out: [u64], mut count: [u64]) {
+    let end = b.len()
+    if end >= 128 && audio_tags_eq(b,end-128,"TAG") { end -= 128 }
+    if end < 32 || !audio_tags_eq(b,end-32,"APETAGEX") { return }
+    let size = audio_tags_num(b,end-20,4,true)
+    let items = audio_tags_num(b,end-16,4,true)
+    let version = audio_tags_num(b,end-24,4,true)
+    if size < 32 || size > end || items > 4096 || (version != 1000 && version != 2000) { return }
+    let p = end-size
+    let stop = end-32
+    // Reject the whole tag when any item is malformed or incomplete.
+    for i in 0..items {
+        if p > stop || stop-p < 8 { return }
+        let len = audio_tags_num(b,p,4,true)
+        let key = p+8
+        let q = key
+        while q < stop && b[q] != 0 { if b[q] < 32 || b[q] > 126 || b[q] == 61 { return }; q += 1 }
+        if q >= stop || q-key < 2 || q-key > 255 || len > stop-q-1 { return }
+        p = q+1+len
+    }
+    if p != stop { return }
+    p = end-size
+    for i in 0..items {
+        if p > stop || stop-p < 8 { return }
+        let len = audio_tags_num(b,p,4,true)
+        let flags = audio_tags_num(b,p+4,4,true)
+        let key = p+8
+        let q = key
+        while q < stop && b[q] != 0 { q += 1 }
+        if q >= stop || len > stop-q-1 { return }
+        if flags & 6 == 0 {
+            let kind: u64 = if audio_tags_key(b,key,q,"CUESHEET") { 8 } else { 5 }
+            let r: Vec<u64> = [kind,0,q+1,len,3,key,q-key,0,0]
+            audio_tags_emit(mut out,mut count,r)
+        } else if flags & 6 == 2 && (audio_tags_key(b,key,q,"COVER ART (FRONT)") || audio_tags_key(b,key,q,"COVER ART (BACK)")) {
+            let v = q+1
+            while v < q+1+len && b[v] != 0 { v += 1 }
+            if v < q+1+len {
+                let type: u64 = if audio_tags_key(b,key,q,"COVER ART (FRONT)") { 3 } else { 4 }
+                let r: Vec<u64> = [3,type,v+1,q+len-v,0,0,0,q+1,v-q-1]
+                audio_tags_emit(mut out,mut count,r)
+            }
+        }
+        p = q+1+len
+    }
+}
+priv fn audio_tags_comments(b: [u8], start: u64, end: u64, mut out: [u64], mut count: [u64]) {
+    if end-start < 8 { return }
+    let vendor = audio_tags_num(b,start,4,true)
+    if vendor > end-start-8 { return }
+    let p = start+4+vendor
+    let n = audio_tags_num(b,p,4,true)
+    p += 4
+    if n > 4096 { return }
+    let items = p
+    for i in 0..n {
+        if p > end || end-p < 4 { return }
+        let len = audio_tags_num(b,p,4,true)
+        p += 4
+        if len > end-p { return }
+        p += len
+    }
+    p = items
+    for i in 0..n {
+        if end-p < 4 { return }
+        let len = audio_tags_num(b,p,4,true)
+        p += 4
+        if len > end-p { return }
+        let q = p
+        while q < p+len && b[q] != 61 { q += 1 }
+        let valid = q > p && q < p+len
+        for j in p..q { if b[j] < 32 || b[j] > 125 { valid = false } }
+        if valid {
+            let kind: u64 = 5
+            if audio_tags_key(b,p,q,"METADATA_BLOCK_PICTURE") { kind = 7 }
+            if audio_tags_key(b,p,q,"CUESHEET") { kind = 8 }
+            let r: Vec<u64> = [kind,0,q+1,p+len-q-1,3,p,q-p,0,0]
+            audio_tags_emit(mut out,mut count,r)
+        }
+        p += len
+    }
+}
+priv fn audio_tags_flac_ms(offset: u64, rate: u64) -> u64 {
+    if rate == 0 || offset/rate > 9223372036854774 { return std.u64.MAX }
+    (offset/rate)*1000+(offset%rate)*1000/rate
+}
+priv fn audio_tags_flac_cue(b: [u8], body: u64, len: u64, rate: u64, total: u64, mut out: [u64], mut count: [u64]) {
+    if len < 396 || rate == 0 { return }
+    let end = body+len
+    let n = b[body+395].to_u64()
+    let p = body+396
+    let previous: u64 = 0
+    // Validate the whole table before emitting any chapters.
+    for i in 0..n {
+        if p > end || end-p < 36 { return }
+        let off = audio_tags_num(b,p,8,false)
+        if (total != 0 && off > total) || audio_tags_flac_ms(off,rate) == std.u64.MAX || (i > 0 && off < previous) { return }
+        previous = off
+        let indices = b[p+35].to_u64()
+        if indices > (end-p-36)/12 { return }
+        let next = p+36+indices*12
+        let lastindex: u64 = 0
+        let lastnumber: u8 = 0
+        for j in 0..indices {
+            let index = audio_tags_num(b,p+36+j*12,8,false)
+            let number = b[p+36+j*12+8]
+            if index > std.u64.MAX-off || (total != 0 && index > total-off) || audio_tags_flac_ms(off+index,rate) == std.u64.MAX || (j > 0 && index < lastindex) { return }
+            if j > 0 && number <= lastnumber { return }
+            if i+1 < n {
+                if next > end || end-next < 36 { return }
+                let nextoff = audio_tags_num(b,next,8,false)
+                if nextoff < off || index > nextoff-off { return }
+            }
+            lastindex = index
+            lastnumber = number
+        }
+        p = next
+    }
+    if p != end { return }
+    p = body+396
+    let prev: u64 = std.u64.MAX
+    for i in 0..n {
+        let off = audio_tags_num(b,p,8,false)
+        let indices = b[p+35].to_u64()
+        let start = off
+        for j in 0..indices {
+            if b[p+36+j*12+8] == 1 { start = off+audio_tags_num(b,p+36+j*12,8,false); break }
+        }
+        let ms = audio_tags_flac_ms(start,rate)
+        if prev != std.u64.MAX { out[prev*9+8] = ms }
+        if b[p+8] != 170 && b[p+8] != 255 && b[p+21] & 128 == 0 && (total == 0 || start < total) {
+            let r: Vec<u64> = [4,b[p+8].to_u64(),0,0,0,0,0,ms,0]
+            let before = count[0]
+            audio_tags_emit(mut out,mut count,r)
+            if count[0] > before { prev = before } else { prev = std.u64.MAX }
+            if indices > 1 {
+                for j in 0..indices {
+                    if b[p+36+j*12+8] <= 1 { continue }
+                    let offset = off+audio_tags_num(b,p+36+j*12,8,false)
+                    let indexms = audio_tags_flac_ms(offset,rate)
+                    if prev != std.u64.MAX { out[prev*9+8] = indexms }
+                    let x: Vec<u64> = [4,b[p+8].to_u64(),0,0,0,0,b[p+36+j*12+8].to_u64()+1,indexms,0]
+                    let old = count[0]
+                    audio_tags_emit(mut out,mut count,x)
+                    if count[0] > old { prev = old } else { prev = std.u64.MAX }
+                }
+            }
+        } else { prev = std.u64.MAX }
+        p += 36+indices*12
+    }
+    if prev != std.u64.MAX && total != 0 {
+        let last = audio_tags_flac_ms(total,rate)
+        if last != std.u64.MAX { out[prev*9+8] = last }
+    }
+}
+priv fn audio_tags_picture(b: [u8], body: u64, len: u64, mut out: [u64], mut count: [u64]) {
+    if len < 32 || body > b.len() || len > b.len()-body { return }
+    let mime = audio_tags_num(b,body+4,4,false)
+    if mime > len-32 { return }
+    let descpos = body+8+mime
+    let desc = audio_tags_num(b,descpos,4,false)
+    if desc > body+len-descpos-24 { return }
+    let d = descpos+4+desc+16
+    let data = audio_tags_num(b,d,4,false)
+    if data != body+len-d-4 { return }
+    let type = audio_tags_num(b,body,4,false)
+    let r: Vec<u64> = [3,type,d+4,data,0,body+8,mime,descpos+4,desc]
+    audio_tags_emit(mut out,mut count,r)
+}
+priv fn audio_tags_flac(b: [u8], start: u64, mut out: [u64], mut count: [u64]) {
+    if start > b.len() || b.len()-start < 4 || !audio_tags_eq(b,start,"fLaC") { return }
+    let p: u64 = start+4
+    let rate: u64 = 0
+    let total: u64 = 0
+    while p <= b.len() && b.len()-p >= 4 {
+        let typ = b[p] & 127
+        let last = b[p] & 128 != 0
+        let len = audio_tags_num(b,p+1,3,false)
+        let body = p+4
+        if len > b.len()-body { return }
+        if typ == 0 && len == 34 {
+            let stream = audio_tags_num(b,body+10,8,false)
+            rate = stream / 17592186044416
+            total = stream & 68719476735
+        }
+        if typ == 4 { audio_tags_comments(b,body,body+len,mut out,mut count) }
+        if typ == 5 { audio_tags_flac_cue(b,body,len,rate,total,mut out,mut count) }
+        if typ == 6 { audio_tags_picture(b,body,len,mut out,mut count) }
+        p = body+len
+        if last { return }
+    }
+}
+priv fn audio_tags_b64_value(c: u8) -> u64 {
+    if c >= 65 && c <= 90 { return (c-65).to_u64() }
+    if c >= 97 && c <= 122 { return (c-97).to_u64()+26 }
+    if c >= 48 && c <= 57 { return (c-48).to_u64()+52 }
+    if c == 43 { return 62 }
+    if c == 47 { return 63 }
+    255
+}
+// Decodes an RFC 4648 FLAC picture comment, then returns its picture record.
+@export("redux_audio_tags_picture_comment")
+pub fn audio_tags_picture_comment(b: [u8], mut decoded: [u8], mut out: [u64]) -> u64 {
+    if b.len() == 0 || b.len() % 4 != 0 || decoded.len() < b.len()/4*3 || out.len() < 9 { return 0 }
+    let n: u64 = 0
+    let p: u64 = 0
+    while p < b.len() {
+        let a = audio_tags_b64_value(b[p])
+        let c = audio_tags_b64_value(b[p+1])
+        if a == 255 || c == 255 { return 0 }
+        let v = audio_tags_b64_value(b[p+2])
+        let w = audio_tags_b64_value(b[p+3])
+        if b[p+2] == 61 {
+            if b[p+3] != 61 || p+4 != b.len() || c%16 != 0 { return 0 }
+        } else if v == 255 { return 0 }
+        if b[p+3] == 61 {
+            if p+4 != b.len() || (b[p+2] != 61 && v%4 != 0) { return 0 }
+        } else if w == 255 || b[p+2] == 61 { return 0 }
+        decoded[n] = (a*4+c/16).to_u8()
+        n += 1
+        if b[p+2] != 61 { decoded[n] = ((c%16)*16+v/4).to_u8(); n += 1 }
+        if b[p+3] != 61 { decoded[n] = ((v%4)*64+w).to_u8(); n += 1 }
+        p += 4
+    }
+    let count: Vec<u64> = [0]
+    audio_tags_picture(decoded,0,n,mut out,mut count)
+    count[0]
+}
+priv fn audio_tags_riff(b: [u8], mut out: [u64], mut count: [u64]) {
+    if b.len() < 12 || !audio_tags_eq(b,0,"RIFF") || !audio_tags_eq(b,8,"WAVE") { return }
+    let p: u64 = 12
+    while p <= b.len() && b.len()-p >= 8 {
+        let len = audio_tags_num(b,p+4,4,true)
+        let body = p+8
+        if len > b.len()-body { return }
+        if audio_tags_eq(b,p,"LIST") && len >= 4 && audio_tags_eq(b,body,"INFO") {
+            let q = body+4
+            while q <= body+len && body+len-q >= 8 {
+                let n = audio_tags_num(b,q+4,4,true)
+                if n > body+len-q-8 { break }
+                let r: Vec<u64> = [6,audio_tags_num(b,q,4,false),q+8,n,0,0,0,0,0]
+                audio_tags_emit(mut out,mut count,r)
+                q += 8+n+(n%2)
+            }
+        }
+        p = body+len+(len%2)
+    }
+}
+@export("redux_audio_tags_parse")
+pub fn audio_tags_parse(b: [u8], mut out: [u64]) -> u64 {
+    let count: Vec<u64> = [0]
+    audio_tags_id3(b,mut out,mut count)
+    audio_tags_id3v1(b,mut out,mut count)
+    audio_tags_ape(b,mut out,mut count)
+    audio_tags_flac(b,0,mut out,mut count)
+    if b.len() >= 10 && audio_tags_eq(b,0,"ID3") {
+        let size: u64 = 0
+        let valid = true
+        for i in 6..10 { if b[i] >= 128 { valid = false } else { size = size*128+b[i].to_u64() } }
+        let footer: u64 = if b[3] == 4 && b[5] & 16 != 0 { 10 } else { 0 }
+        if valid && size <= b.len()-10 && footer <= b.len()-10-size { audio_tags_flac(b,10+size+footer,mut out,mut count) }
+    }
+    audio_tags_riff(b,mut out,mut count)
+    count[0]
+}
+
+priv fn audio_tags_key(b: [u8], start: u64, end: u64, key: str) -> bool {
+    if end-start != key.len() { return false }
+    for i in 0..key.len() {
+        let c = b[start+i]
+        if c >= 97 && c <= 122 { c -= 32 }
+        if c != key.byte(i) { return false }
+    }
+    true
+}
+priv fn audio_tags_float(b: [u8], start: u64, end: u64, db: bool) -> Option<f64> {
+    if end-start > 128 { return .None }
+    let s = std.text.from_utf8_slice(b[start..end]) ?? ""
+    s = s.trim()
+    if db && (s.ends_with("dB") || s.ends_with("DB") || s.ends_with("db")) { s = s[0..s.len()-2].trim() }
+    let value = std.num.parse_f64(s) ?? 999999.0
+    if value != value || value < -100000.0 || value > 100000.0 { return .None }
+    .Some(value)
+}
+// NUL-separated alternating keys and values, maximum 512 pairs supplied by ABI.
+// R128 gains use Q7.8 relative to -23 LUFS; +5 dB maps to ReplayGain's -18 LUFS.
+@export("redux_audio_tags_replay_gain")
+pub fn audio_tags_replay_gain(b: [u8], mode: i32, preamp: i32) -> f32 {
+    if mode != 1 && mode != 2 { return 0.0 }
+    let gain: Vec<f64> = [0.0,0.0,0.0,0.0]
+    let present: Vec<u8> = [0,0,0,0]
+    let peak: Vec<f64> = [0.0,0.0]
+    let p: u64 = 0
+    let pairs: u64 = 0
+    while p < b.len() && pairs < 512 {
+        let key = p
+        while p < b.len() && b[p] != 0 { p += 1 }
+        if p == b.len() { break }
+        let ke = p
+        p += 1
+        let val = p
+        while p < b.len() && b[p] != 0 { p += 1 }
+        if p == b.len() { break }
+        let ve = p
+        p += 1
+        pairs += 1
+        let idx: u64 = 99
+        if audio_tags_key(b,key,ke,"REPLAYGAIN_TRACK_GAIN") { idx = 0 }
+        if audio_tags_key(b,key,ke,"REPLAYGAIN_ALBUM_GAIN") { idx = 1 }
+        if audio_tags_key(b,key,ke,"R128_TRACK_GAIN") { idx = 2 }
+        if audio_tags_key(b,key,ke,"R128_ALBUM_GAIN") { idx = 3 }
+        if idx < 4 && present[idx] == 0 {
+            if audio_tags_float(b,val,ve,idx < 2) is .Some(v) {
+                if idx < 2 && v >= -100.0 && v <= 100.0 { gain[idx] = v; present[idx] = 1 }
+                if idx >= 2 && v >= -32768.0 && v <= 32767.0 && v == v.to_i32().to_f64() { gain[idx] = v / 256.0 + 5.0; present[idx] = 1 }
+            }
+        }
+        let which: u64 = 99
+        if audio_tags_key(b,key,ke,"REPLAYGAIN_TRACK_PEAK") { which = 0 }
+        if audio_tags_key(b,key,ke,"REPLAYGAIN_ALBUM_PEAK") { which = 1 }
+        if which < 2 && peak[which] == 0.0 {
+            if audio_tags_float(b,val,ve,false) is .Some(v) { if v > 0.0 && v <= 100000.0 { peak[which] = v } }
+        }
+    }
+    let chosen: u64 = if mode == 1 { 0 } else { 1 }
+    if present[chosen] == 0 && present[chosen+2] == 0 && chosen == 1 { chosen = 0 }
+    let db = preamp.to_f64() / 100.0
+    if present[chosen] != 0 { db += gain[chosen] } else if present[chosen+2] != 0 { db += gain[chosen+2] }
+    if peak[chosen] > 0.0 {
+        let maximum = -20.0 * std.f64.log10(peak[chosen])
+        if db > maximum { db = maximum }
+    }
+    db.to_f32()
+}
+priv fn audio_tags_time(b: [u8], s: u64, end: u64) -> u64 {
+    // CHAPTER timestamps must be HH:MM:SS.mmm (hours may be wider).
+    let p = s
+    let hours: u64 = 0
+    let digits: u64 = 0
+    while p < end && b[p] >= 48 && b[p] <= 57 && digits < 6 { hours = hours*10+(b[p]-48).to_u64(); p += 1; digits += 1 }
+    if digits < 2 || end-p != 10 || b[p] != 58 || b[p+3] != 58 || b[p+6] != 46 { return std.u64.MAX }
+    for i in 1..10 { if i != 3 && i != 6 && (b[p+i] < 48 || b[p+i] > 57) { return std.u64.MAX } }
+    let minutes = (b[p+1]-48).to_u64()*10+(b[p+2]-48).to_u64()
+    let seconds = (b[p+4]-48).to_u64()*10+(b[p+5]-48).to_u64()
+    if minutes >= 60 || seconds >= 60 { return std.u64.MAX }
+    hours*3600000+minutes*60000+seconds*1000+(b[p+7]-48).to_u64()*100+(b[p+8]-48).to_u64()*10+(b[p+9]-48).to_u64()
+}
+@export("redux_audio_tags_chapters")
+pub fn audio_tags_chapters(b: [u8], mut out: [u64]) -> u64 {
+    let count: u64 = 0
+    let p: u64 = 0
+    while p < b.len() && count < 256 && out.len()/4 > count {
+        let key = p
+        while p < b.len() && b[p] != 0 { p += 1 }
+        if p == b.len() { break }
+        let ke = p
+        p += 1
+        let val = p
+        while p < b.len() && b[p] != 0 { p += 1 }
+        if p == b.len() { break }
+        let ve = p
+        p += 1
+        if ke-key != 10 || !audio_tags_key(b,key,key+7,"CHAPTER") { continue }
+        if b[key+7] < 48 || b[key+7] > 57 || b[key+8] < 48 || b[key+8] > 57 || b[key+9] < 48 || b[key+9] > 57 { continue }
+        let time = audio_tags_time(b,val,ve)
+        if time == std.u64.MAX { continue }
+        let title: u64 = 0
+        let titlelen: u64 = 0
+        let q: u64 = 0
+        while q < b.len() {
+            let k = q
+            while q < b.len() && b[q] != 0 { q += 1 }
+            if q == b.len() { break }
+            let e = q
+            q += 1
+            let v = q
+            while q < b.len() && b[q] != 0 { q += 1 }
+            if q == b.len() { break }
+            if e-k == 14 && audio_tags_key(b,k,k+7,"CHAPTER") && b[k+7] == b[key+7] && b[k+8] == b[key+8] && b[k+9] == b[key+9] && audio_tags_key(b,k+10,e,"NAME") { title = v; titlelen = q-v; break }
+            q += 1
+        }
+        out[count*4] = time
+        out[count*4+1] = 0
+        out[count*4+2] = title
+        out[count*4+3] = titlelen
+        count += 1
+    }
+    for i in 0..count {
+        for j in 0..count-i-1 {
+            if out[j*4] > out[(j+1)*4] {
+                for k in 0..4 { let x = out[j*4+k]; out[j*4+k] = out[(j+1)*4+k]; out[(j+1)*4+k] = x }
+            }
+        }
+    }
+    if count > 1 { for i in 0..count-1 { out[i*4+1] = out[(i+1)*4] } }
+    count
+}
+priv fn audio_tags_cue_time(b: [u8], start: u64, end: u64) -> u64 {
+    let p = start
+    let minutes: u64 = 0
+    let digits: u64 = 0
+    while p < end && b[p] >= 48 && b[p] <= 57 && digits < 6 { minutes = minutes*10+(b[p]-48).to_u64(); p += 1; digits += 1 }
+    if digits < 2 || end-p != 6 || b[p] != 58 || b[p+3] != 58 { return std.u64.MAX }
+    for i in 1..6 { if i != 3 && (b[p+i] < 48 || b[p+i] > 57) { return std.u64.MAX } }
+    let sec = (b[p+1]-48).to_u64()*10+(b[p+2]-48).to_u64()
+    let frame = (b[p+4]-48).to_u64()*10+(b[p+5]-48).to_u64()
+    if sec >= 60 || frame >= 75 { return std.u64.MAX }
+    minutes*60000+sec*1000+frame*1000/75
+}
+// Text cue sheet is constrained to one FILE; positions refer to this file.
+@export("redux_audio_tags_cue_text")
+pub fn audio_tags_cue_text(b: [u8], mut out: [u64]) -> u64 {
+    let p: u64 = 0
+    let count: u64 = 0
+    let files: u64 = 0
+    let track = false
+    let time: u64 = std.u64.MAX
+    let title: u64 = 0
+    let titlelen: u64 = 0
+    while p < b.len() {
+        let start = p
+        while p < b.len() && b[p] != 10 { p += 1 }
+        let end = p
+        if p < b.len() { p += 1 }
+        while start < end && (b[start] == 32 || b[start] == 9 || b[start] == 13) { start += 1 }
+        while end > start && (b[end-1] == 32 || b[end-1] == 9 || b[end-1] == 13) { end -= 1 }
+        if end-start >= 5 && audio_tags_key(b,start,start+4,"FILE") && b[start+4] == 32 { files += 1; if files > 1 { return 0 } }
+        if end-start >= 6 && audio_tags_key(b,start,start+5,"TRACK") && b[start+5] == 32 {
+            if track && time != std.u64.MAX {
+                if count >= 256 || out.len()/4 <= count || (count > 0 && time < out[(count-1)*4]) { return 0 }
+                if count > 0 { out[(count-1)*4+1] = time }
+                out[count*4] = time
+                out[count*4+1] = 0
+                out[count*4+2] = title
+                out[count*4+3] = titlelen
+                count += 1
+            }
+            track = end-start >= 11 && audio_tags_key(b,end-5,end,"AUDIO")
+            time = std.u64.MAX
+            title = 0
+            titlelen = 0
+        }
+        if track && end-start >= 7 && audio_tags_key(b,start,start+5,"TITLE") && b[start+5] == 32 {
+            title = start+6
+            while title < end && b[title] == 32 { title += 1 }
+            if end-title >= 2 && b[title] == 34 && b[end-1] == 34 { title += 1; end -= 1 }
+            titlelen = end-title
+        }
+        if track && end-start >= 9 && audio_tags_key(b,start,start+5,"INDEX") && b[start+5] == 32 && b[start+6] == 48 && b[start+7] == 49 && b[start+8] == 32 {
+            let v = start+9
+            while v < end && b[v] == 32 { v += 1 }
+            time = audio_tags_cue_time(b,v,end)
+        }
+    }
+    if track && time != std.u64.MAX {
+        if count >= 256 || out.len()/4 <= count || (count > 0 && time < out[(count-1)*4]) { return 0 }
+        if count > 0 { out[(count-1)*4+1] = time }
+        out[count*4] = time
+        out[count*4+1] = 0
+        out[count*4+2] = title
+        out[count*4+3] = titlelen
+        count += 1
+    }
+    count
+}

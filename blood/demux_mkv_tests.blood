@@ -1,0 +1,368 @@
+test "mkv lacing and invalid lengths" {
+    let out: Vec<u64> = Vec.filled(512, 0)
+    let plain: Vec<u8> = [129,0,0,128,1,2,3]
+    assert(demux_mkv_laces(plain, mut out) == 1 && out[0] == 4 && out[1] == 3)
+    let fixed: Vec<u8> = [129,0,0,132,1,1,2,3,4]
+    assert(demux_mkv_laces(fixed, mut out) == 2 && out[0] == 5 && out[1] == 2 && out[2] == 7 && out[3] == 2)
+    let xiph: Vec<u8> = [129,0,0,130,1,2,1,2,3,4,5]
+    assert(demux_mkv_laces(xiph, mut out) == 2 && out[0] == 6 && out[1] == 2 && out[3] == 3)
+    let ebml: Vec<u8> = [129,0,0,134,2,130,192,1,2,3,4,5,6,7,8]
+    assert(demux_mkv_laces(ebml, mut out) == 3 && out[1] == 2 && out[3] == 3 && out[5] == 3)
+    let invalid: Vec<u8> = [129,0,0,132,1,1,2,3]
+    assert(demux_mkv_laces(invalid, mut out) == 0)
+    for i in 0..plain.len() { let part = plain.slice(0, i); demux_mkv_laces(part, mut out) }
+}
+test "mkv negative block timestamp" {
+    let b: Vec<u8> = [129,255,255,128,42]
+    let tracks: Vec<u64> = [1,1,0,0,0,0,0,0,0]
+    let out: Vec<i64> = Vec.filled(9, 0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_block(b, 0, b.len(), 0, 1000000, mut tracks, 1, 0, 0, true, false, mut out, mut count))
+    assert(count[0] == 1 && out[3] == -1000 && out[4] == -1000 && out[2] == 1)
+}
+
+test "mkv opus lacing and codec delay" {
+    let b: Vec<u8> = [129,0,0,132,1,248,248]
+    let tracks: Vec<u64> = [1,5,0,48000,1,0,6500000,0,0]
+    let out: Vec<i64> = Vec.filled(18, 0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_block(b, 0, b.len(), 0, 1000000, mut tracks, 1, 0, 0, true, false, mut out, mut count))
+    assert(count[0] == 2 && out[3] == -7000 && out[5] == 20000 && out[7] == 312)
+    assert(out[12] == 13000 && out[14] == 20000 && out[16] == 0)
+}
+test "mkv aac lacing preserves fractional block duration" {
+    let b: Vec<u8> = [129,0,0,132,1,1,2]
+    let tracks: Vec<u64> = [1,8,23219954,44100,1,0,23219955,0,0]
+    let out: Vec<i64> = Vec.filled(18, 0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_block(b, 0, b.len(), 0, 1000000, mut tracks, 1, 0, 0, true, false, mut out, mut count))
+    assert(count[0] == 2 && out[3] == -23000 && out[5] == 23000 && out[7] == 1024)
+    assert(out[12] == 0 && out[14] == 23000)
+}
+test "mkv seek preroll respects shared 250ms policy" {
+    let ok: Vec<u8> = [174,154,215,129,1,131,129,17,134,139,83,95,84,69,88,84,47,85,84,70,56,86,187,132,14,230,178,128]
+    let bad: Vec<u8> = [174,154,215,129,1,131,129,17,134,139,83,95,84,69,88,84,47,85,84,70,56,86,187,132,14,230,178,129]
+    let tracks: Vec<u64> = Vec.filled(9216, 0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_tracks(ok, 0, ok.len(), mut tracks, mut count))
+    assert(count[0] == 1)
+    count[0] = 0
+    assert(!demux_mkv_tracks(bad, 0, bad.len(), mut tracks, mut count))
+}
+test "mkv pgs seek requires an independent complete display set" {
+    let good: Vec<u8> = [22,0,19,0,4,0,3,16,0,1,128,0,0,1,0,2,0,64,0,1,0,1,20,0,7,0,0,1,81,240,90,255,21,0,15,0,2,0,192,0,0,8,0,2,0,1,1,1,0,0,128,0,0]
+    assert(demux_mkv_pgs_independent(good, 0, good.len()))
+    let delta: Vec<u8> = [22,0,11,0,4,0,3,16,0,1,0,0,0,1,128,0,0]
+    assert(!demux_mkv_pgs_independent(delta, 0, delta.len()))
+    for i in 0..good.len() { assert(!demux_mkv_pgs_independent(good, 0, i)) }
+}
+test "mkv direct reads video geometry and rejects crop" {
+    let video: Vec<u8> = [176,130,2,208,186,130,2,64,84,176,130,3,0,84,186,130,2,64]
+    let out: Vec<i64> = Vec.filled(24, 0)
+    assert(demux_mkv_direct_video(video, 0, video.len(), mut out))
+    assert(out[4] == 720 && out[5] == 576 && out[8] == 16 && out[9] == 15)
+    let crop: Vec<u8> = [176,129,64,186,129,64,84,170,129,1]
+    assert(!demux_mkv_direct_video(crop, 0, crop.len(), mut out))
+}
+test "mkv direct parses chapter start and title without absolute shifting" {
+    let b: Vec<u8> = [69,185,140,182,138,145,130,3,232,128,132,133,130,72,105]
+    let out: Vec<i64> = Vec.filled(26120, 0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_direct_chapters(b, 0, b.len(), 0, mut out, mut count))
+    assert(count[0] == 1 && out[24584] == 1 && out[24585] == 13 && out[24586] == 2)
+}
+test "mkv direct EBML floats and VP8 track" {
+    let number: Vec<u8> = [63,248,0,0,0,0,0,0]
+    let nan: Vec<u8> = [127,248,0,0,0,0,0,0]
+    assert(demux_mkv_float(number, 0, number.len()) == 1.5)
+    assert(demux_mkv_float(nan, 0, nan.len()) < 0.0)
+    let track: Vec<u8> = [174,141,215,129,1,131,129,1,134,133,86,95,86,80,56]
+    let tracks: Vec<u64> = Vec.filled(9216, 0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_tracks(track, 0, track.len(), mut tracks, mut count))
+    assert(count[0] == 1 && tracks[1] == 12)
+}
+test "mkv surround frame headers and layout" {
+    let ac3: Vec<u8> = Vec.filled(1792, 0)
+    let ah: Vec<u8> = [11,119,40,25,30,64,235,248]
+    for i in 0..ah.len() { ac3[i] = ah[i] }
+    let out: Vec<u64> = [0,0,0,0,0]
+    assert(demux_mkv_surround(ac3, 13, mut out))
+    assert(out[1] == 48000 && out[2] == 1536 && out[3] == 1551 && out[4] == 448000)
+    let dts: Vec<u8> = Vec.filled(1884, 0)
+    let dh: Vec<u8> = [127,254,128,1,252,60,117,178,118,192,5,56,0,9,239,123]
+    for i in 0..dh.len() { dts[i] = dh[i] }
+    assert(demux_mkv_surround(dts, 15, mut out))
+    assert(out[1] == 48000 && out[2] == 512 && out[3] == 1551 && out[4] == 1411200)
+    assert(demux_mkv_mask_channels(out[3]) == 6)
+    dts[0] = 0
+    assert(!demux_mkv_surround(dts, 15, mut out))
+}
+test "mkv flac frame header validates format and crc" {
+    let b: Vec<u8> = [255,248,90,88,0,141,0]
+    assert(demux_mkv_flac_samples(b, 48000, 6, 16) == 4608)
+    assert(demux_mkv_flac_samples(b, 44100, 6, 16) == 0)
+    b[5] = 0
+    assert(demux_mkv_flac_samples(b, 48000, 6, 16) == 0)
+}
+test "mkv font attachment returns bounded borrowed ranges" {
+    let b: Vec<u8> = [97,167,157,70,110,136,84,101,115,116,46,116,116,102,70,96,136,102,111,110,116,47,116,116,102,70,92,132,0,1,0,0]
+    let out: Vec<u64> = Vec.filled(6, 0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_font_list(b, 0, b.len(), mut out, mut count))
+    assert(count[0] == 1 && out[1] == 8 && out[3] == 8 && out[5] == 4)
+    count[0] = 0
+    b[28] = 2
+    assert(!demux_mkv_font_list(b, 0, b.len(), mut out, mut count))
+}
+test "mkv nested chapter atom keeps depth and edition" {
+    let b: Vec<u8> = [145,129,0,182,138,145,130,3,232,128,132,133,130,72,105]
+    let out: Vec<i64> = Vec.filled(12, 0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_chapter_atom(b, 0, b.len(), 0, 1, 0, 1, mut out, mut count))
+    assert(count[0] == 2 && out[3] == 1 && out[4] == 0 && out[5] == 1)
+    assert(out[6] == 1 && out[9] == 1 && out[10] == 1 && out[11] == 1)
+}
+test "mkv block supports a three hour timestamp" {
+    let b: Vec<u8> = [129,0,0,128,42]
+    let tracks: Vec<u64> = [1,1,0,0,0,0,0,0,0]
+    let out: Vec<i64> = Vec.filled(9, 0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_block(b, 0, b.len(), 10800000, 1000000, mut tracks, 1, 0, 0, true, false, mut out, mut count))
+    assert(out[3] == 10800000000 && out[4] == 10800000000)
+}
+
+test "eight byte Matroska integer fields retain strict value limits" {
+    // Channels and bit depth are legal unsigned integers of width eight.
+    let audio: Vec<u8> = [159,136,0,0,0,0,0,0,0,2,98,100,136,0,0,0,0,0,0,0,16]
+    let desc: Vec<u64> = [0,0,0]
+    assert(demux_mkv_audio(audio,0,audio.len(),mut desc))
+    assert(desc[0] == 8000 && desc[1] == 2 && desc[2] == 16)
+    let video: Vec<u8> = [176,136,0,0,0,0,0,0,0,64,186,136,0,0,0,0,0,0,0,48]
+    let row: Vec<i64> = Vec.filled(24,0)
+    assert(demux_mkv_direct_video(video,0,video.len(),mut row))
+    assert(row[4] == 64 && row[5] == 48)
+    video[2] = 1
+    assert(!demux_mkv_direct_video(video,0,video.len(),mut row))
+    let huge_channels: Vec<u8> = [159,136,255,255,255,255,255,255,255,255]
+    assert(!demux_mkv_audio(huge_channels,0,huge_channels.len(),mut desc))
+    let too_wide: Vec<u8> = [159,137,0,0,0,0,0,0,0,0,2]
+    assert(!demux_mkv_audio(too_wide,0,too_wide.len(),mut desc))
+}
+test "aac positive discard is recorded only on final packet" {
+    let block: Vec<u8> = [129,0,0,128,42]
+    let tracks: Vec<u64> = [1,8,0,48000,2,0,21333333,0,0]
+    let out: Vec<i64> = Vec.filled(18,0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_block(block,0,block.len(),0,1000000,mut tracks,1,0,10666666,false,false,mut out,mut count))
+    assert(count[0] == 1 && out[7] == 1024 && out[8] == 512)
+    assert(!demux_mkv_block(block,0,block.len(),1,1000000,mut tracks,1,0,0,true,false,mut out,mut count))
+    let fresh: Vec<u64> = [1,8,0,48000,2,0,0,0,0]
+    count[0] = 0
+    assert(!demux_mkv_block(block,0,block.len(),0,1000000,mut fresh,1,0,21333334,false,false,mut out,mut count))
+}
+test "eight byte block durations reject oversized values before multiplication" {
+    let cluster: Vec<u8> = [231,129,0,160,145,161,133,129,0,0,0,42,155,136,0,0,0,0,59,154,202,1]
+    let tracks: Vec<u64> = [1,1,0,0,0,0,0,0,0]
+    let out: Vec<i64> = Vec.filled(9,0)
+    let count: Vec<u64> = [0]
+    assert(!demux_mkv_cluster(cluster,0,cluster.len(),1000000,mut tracks,1,mut out,mut count))
+}
+
+test "mkv extended nested chapter times and display language" {
+    let b: Vec<u8> = [145,129,0,146,132,119,53,148,0,128,138,133,130,72,105,67,124,131,101,110,103,182,138,145,130,3,232,128,132,133,130,72,105]
+    let out: Vec<i64> = Vec.filled(18, 0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_chapter_atom_extended(b,0,b.len(),100,2,0,1,mut out,mut count))
+    assert(count[0] == 2 && out[0] == -100 && out[6] == 1999900 && out[8] == 3)
+    assert(out[9] == -99 && out[13] == 1 && out[15] == std.i64.MIN)
+    let bad: Vec<u8> = [145,129,2,146,129,1]
+    count[0] = 0
+    assert(!demux_mkv_chapter_atom_extended(bad,0,bad.len(),0,0,0,0,mut out,mut count))
+}
+
+
+test "mkv opus two and a half millisecond lace uses truncated stream ticks" {
+    let b: Vec<u8> = [129,0,0,132,2,128,128,128]
+    let tracks: Vec<u64> = [1,5,0,48000,1,0,0,0,0]
+    let out: Vec<i64> = Vec.filled(27,0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_block(b,0,b.len(),0,1000000,mut tracks,1,0,0,true,false,mut out,mut count))
+    assert(count[0] == 3 && out[3] == 0 && out[5] == 2000 && out[12] == 2000 && out[14] == 2000 && out[21] == 4000 && out[23] == 2000)
+}
+test "mkv opus partial final frame preserves rounded discard duration" {
+    let b: Vec<u8> = [129,0,0,128,128]
+    let tracks: Vec<u64> = [1,5,0,48000,1,0,0,0,0]
+    let out: Vec<i64> = Vec.filled(9,0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_block(b,0,b.len(),0,1000000,mut tracks,1,0,2000000,false,false,mut out,mut count))
+    assert(out[5] == 1000 && out[8] == 96)
+}
+
+test "mkv AV1 configuration header is bounded and versioned" {
+    let good: Vec<u8> = [129,0,12,0]
+    assert(demux_mkv_av1_config(good,0,good.len()))
+    for n in 0..4 { assert(!demux_mkv_av1_config(good,0,n)) }
+    let marker: Vec<u8> = [1,0,12,0]
+    assert(!demux_mkv_av1_config(marker,0,marker.len()))
+    let profile: Vec<u8> = [129,96,12,0]
+    assert(!demux_mkv_av1_config(profile,0,profile.len()))
+    let reserved: Vec<u8> = [129,0,12,1]
+    assert(!demux_mkv_av1_config(reserved,0,reserved.len()))
+    let depth: Vec<u8> = [129,0,32,0]
+    assert(!demux_mkv_av1_config(depth,0,depth.len()))
+}
+test "mkv AV1 video track is recognized and preserves codec private" {
+    let track: Vec<u8> = [174,156,215,129,1,131,129,1,134,133,86,95,65,86,49,99,162,132,129,0,12,0,224,134,176,129,64,186,129,48]
+    let tracks: Vec<u64> = Vec.filled(9216,0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_tracks(track,0,track.len(),mut tracks,mut count))
+    assert(count[0] == 1 && tracks[1] == 17)
+    let out: Vec<i64> = Vec.filled(26120,0)
+    count[0] = 0
+    assert(demux_mkv_direct_tracks(track,0,track.len(),mut out,mut count))
+    assert(count[0] == 1 && out[8] == 17 && out[9] == 1 && out[11] == 4 && out[12] == 64 && out[13] == 48)
+}
+
+
+test "mkv mpeg sequence header requires valid timing dimensions and progressive extension" {
+    let one: Vec<u8> = [0,0,1,179,4,0,48,19,255,255,224,24]
+    let two: Vec<u8> = [0,0,1,179,4,0,48,35,255,255,224,24,0,0,1,181,20,138,0,1,0,0]
+    assert(demux_mkv_mpeg_sequence(one,0,one.len(),18,64,48,40000000))
+    assert(demux_mkv_mpeg_sequence(two,0,two.len(),19,64,48,40000000))
+    for i in 0..two.len() { assert(!demux_mkv_mpeg_sequence(two,0,i,19,64,48,40000000)) }
+    assert(!demux_mkv_mpeg_sequence(two,0,two.len(),19,128,48,40000000))
+    assert(!demux_mkv_mpeg_sequence(two,0,two.len(),19,64,48,33333333))
+    two[17] = 130
+    assert(!demux_mkv_mpeg_sequence(two,0,two.len(),19,64,48,40000000))
+}
+test "mkv mpeg frame requires picture slice and progressive picture extension" {
+    let one: Vec<u8> = [0,0,1,0,0,15,255,248,0,0,1,1,8]
+    let two: Vec<u8> = [0,0,1,0,0,15,255,248,0,0,1,181,143,255,243,65,128,0,0,1,1,8]
+    assert(demux_mkv_mpeg_picture(one,0,one.len(),18) == 1)
+    assert(demux_mkv_mpeg_picture(two,0,two.len(),19) == 1)
+    assert(demux_mkv_mpeg_picture(one,0,one.len(),19) == 0)
+    assert(demux_mkv_mpeg_picture(two,0,8,19) == 0)
+    two[5] = 0
+    assert(demux_mkv_mpeg_picture(two,0,two.len(),19) == 0)
+}
+
+test "mkv MPEG fractional default duration uses floored timebase ticks" {
+    let block: Vec<u8> = [129,0,0,128,0,0,1,0,0,15,255,248,0,0,1,1,8]
+    let tracks: Vec<u64> = [1,18,41708333,0,0,0,0,0,0]
+    let out: Vec<i64> = Vec.filled(9,0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_block(block,0,block.len(),0,1000000,mut tracks,1,0,0,true,false,mut out,mut count))
+    assert(out[5] == 41000)
+    count[0] = 0
+    assert(!demux_mkv_block(block,0,block.len(),0,1000000,mut tracks,1,42,0,false,false,mut out,mut count))
+}
+
+test "mkv HEVC fractional default duration is truncated to timebase" {
+    let block: Vec<u8> = [129,0,0,128,42]
+    let tracks: Vec<u64> = [1,9,41708333,0,0,0,0,0,0]
+    let out: Vec<i64> = Vec.filled(9,0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_block(block,0,block.len(),0,1000000,mut tracks,1,0,0,true,false,mut out,mut count))
+    assert(out[5] == 41000)
+}
+test "mkv first unlaced AAC duration is unknown unless explicitly set" {
+    let block: Vec<u8> = [129,0,0,128,42]
+    let tracks: Vec<u64> = [1,8,0,48000,1,0,21333333,0,0]
+    let out: Vec<i64> = Vec.filled(18,0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_block(block,0,block.len(),0,1000000,mut tracks,1,0,0,true,false,mut out,mut count))
+    assert(out[3] == -21000 && out[5] == 0 && out[7] == 1024)
+    assert(demux_mkv_block(block,0,block.len(),21,1000000,mut tracks,1,0,0,true,false,mut out,mut count))
+    assert(out[12] == 0 && out[14] == 21000 && out[16] == 0)
+    let explicit: Vec<u64> = [1,8,0,48000,1,0,0,0,0]
+    count[0] = 0
+    assert(demux_mkv_block(block,0,block.len(),0,1000000,mut explicit,1,17,0,false,false,mut out,mut count))
+    assert(out[5] == 17000)
+    let declared: Vec<u64> = [1,8,17000000,48000,1,0,0,0,0]
+    count[0] = 0
+    assert(demux_mkv_block(block,0,block.len(),0,1000000,mut declared,1,0,0,true,false,mut out,mut count))
+    assert(out[5] == 17000)
+}
+
+test "mkv AAC lace infers frame timing without DefaultDuration" {
+    let block: Vec<u8> = [129,0,0,132,1,1,2]
+    let tracks: Vec<u64> = [1,8,0,48000,1,0,21333333,0,0]
+    let out: Vec<i64> = Vec.filled(18,0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_block(block,0,block.len(),0,1000000,mut tracks,1,0,0,true,false,mut out,mut count))
+    assert(count[0] == 2 && out[3] == -21000 && out[5] == 21000 && out[7] == 1024)
+    assert(out[12] == 0 && out[14] == 21000 && out[16] == 0)
+}
+
+test "mkv AAC implicit four-frame lace advances rational sample time" {
+    let block: Vec<u8> = [129,0,0,132,3,1,2,3,4]
+    let tracks: Vec<u64> = [1,8,0,48000,1,0,21333333,0,0]
+    let out: Vec<i64> = Vec.filled(36,0)
+    let count: Vec<u64> = [0]
+    assert(demux_mkv_block(block,0,block.len(),0,1000000,mut tracks,1,0,0,true,false,mut out,mut count))
+    assert(count[0] == 4 && out[3] == -21000 && out[12] == 0 && out[21] == 21000 && out[30] == 43000)
+    assert(out[5] == 21000 && out[14] == 21000 && out[23] == 21000 && out[32] == 21000)
+}
+
+
+test "single AVC access unit requires complete IDR slices" {
+    let idr: Vec<u8> = [0,0,0,2,101,128]
+    assert(demux_mkv_single_avc_idr(idr,0,idr.len()))
+    for i in 0..idr.len() { assert(!demux_mkv_single_avc_idr(idr,0,i)) }
+    let predicted: Vec<u8> = [0,0,0,2,65,128]
+    assert(!demux_mkv_single_avc_idr(predicted,0,predicted.len()))
+    let mixed: Vec<u8> = [0,0,0,2,101,128,0,0,0,2,65,128]
+    assert(!demux_mkv_single_avc_idr(mixed,0,mixed.len()))
+    let forbidden: Vec<u8> = [0,0,0,2,229,128]
+    assert(!demux_mkv_single_avc_idr(forbidden,0,forbidden.len()))
+}
+
+// VPS/SPS/PPS and minimal first-slice header from the generated x265 control.
+test "mkv inband HEVC validates first access unit and bounded NALs" {
+    let packet: Vec<u8> = [0,0,0,24,64,1,12,1,255,255,2,32,0,0,3,0,144,0,0,3,0,0,3,0,60,149,152,9,0,0,0,47,66,1,1,2,32,0,0,3,0,144,0,0,3,0,0,3,0,60,160,10,8,11,159,109,150,86,105,36,202,240,22,161,34,1,54,194,0,0,3,0,2,0,0,3,0,48,16,0,0,0,7,68,1,193,114,180,98,64,0,0,0,4,40,1,175,29]
+    let refs: Vec<u64> = Vec.filled(8,0)
+    assert demux_mkv_hevc_inband(packet,0,packet.len(),4,mut refs) == 2
+    let both: Vec<u8> = []
+    for i in 0..packet.len() { both.push(packet[i]) }
+    for i in 0..packet.len() { both.push(packet[i]) }
+    assert demux_mkv_hevc_inband(both,0,packet.len(),4,mut refs) == 2
+    assert demux_mkv_hevc_followup(both,packet.len(),both.len(),4,refs)
+    // PPS payload may change while its PPS/SPS identities remain fixed.
+    both[packet.len() + 86] = 115
+    assert demux_mkv_hevc_followup(both,packet.len(),both.len(),4,refs)
+    both[packet.len() + 86] = 114
+    // Replacing the SPS or changing the referenced PPS fails closed.
+    both[packet.len() + 78] = 1
+    assert !demux_mkv_hevc_followup(both,packet.len(),both.len(),4,refs)
+    both[packet.len() + 78] = packet[78]
+    both[packet.len() + 96] = 144
+    assert !demux_mkv_hevc_followup(both,packet.len(),both.len(),4,refs)
+    assert demux_mkv_hevc_inband(packet,0,packet.len() - 1,4,mut refs) == 100
+    assert demux_mkv_hevc_inband(packet,0,packet.len(),3,mut refs) == 100
+    let bad = packet.slice(0, packet.len())
+    bad[4] = 192
+    assert demux_mkv_hevc_inband(bad,0,bad.len(),4,mut refs) == 100
+    bad[4] = 64
+    bad[85] = 80
+    assert demux_mkv_hevc_inband(bad,0,bad.len(),4,mut refs) == 100
+    bad[85] = 193
+    bad[3] = 0
+    assert demux_mkv_hevc_inband(bad,0,bad.len(),4,mut refs) == 100
+}
+
+test "mkv empty HEVC configuration and escape bounds fail closed" {
+    let cfg: Vec<u8> = [1,2,32,0,0,0,144,0,0,0,0,0,60,240,0,252,253,250,250,0,0,15,0]
+    assert demux_mkv_hevc_reorder(cfg,0,cfg.len()) == 101
+    cfg[13] = 0
+    assert demux_mkv_hevc_reorder(cfg,0,cfg.len()) == 100
+    cfg[13] = 240
+    cfg[21] = 14
+    assert demux_mkv_hevc_reorder(cfg,0,cfg.len()) == 100
+    let escaped: [u8; 5] = [0,0,3,1,2]
+    let invalid: [u8; 4] = [0,0,3,4]
+    let truncated: [u8; 3] = [0,0,3]
+    assert demux_mkv_hevc_escape_valid(escaped,0,escaped.len())
+    assert !demux_mkv_hevc_escape_valid(invalid,0,invalid.len())
+    assert !demux_mkv_hevc_escape_valid(truncated,0,truncated.len())
+}

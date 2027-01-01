@@ -1,0 +1,96 @@
+test "demux legacy rejects incomplete RoQ chunks" {
+    let b: Vec<u8> = [132, 16, 255, 255, 255, 255, 30, 0, 1, 16, 8, 0, 0, 0, 0, 0, 32, 0, 32, 0, 8, 0, 8, 0, 2, 16, 0, 0, 0, 0, 0, 0, 17, 16, 1, 0, 0, 0, 0, 0, 42]
+    let out: Vec<i64> = [0, 0, 0, 0, 0, 0, 0]
+    let meta: Vec<i64> = Vec.filled(38, 0)
+    assert(demux_legacy_direct(b, mut meta) == 1)
+    assert(meta[2] == 6 && meta[4] == 32 && meta[5] == 32 && meta[6] == 30)
+    assert(demux_legacy_parse(b, mut out) == 1)
+    assert(out[1] == 24 && out[2] == 17 && out[5] == 33333)
+    assert(demux_legacy_parse(b.view_of()[0..40], mut out) == 0)
+}
+
+
+test "demux legacy mixed bink packet order" {
+    let b: Vec<u8> = [66, 73, 75, 105, 132, 0, 0, 0, 2, 0, 0, 0, 32, 0, 0, 0, 2, 0, 0, 0, 32, 0, 0, 0, 32, 0, 0, 0, 30, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 34, 86, 0, 0, 68, 172, 0, 32, 1, 0, 0, 0, 2, 0, 0, 0, 77, 0, 0, 0, 109, 0, 0, 0, 8, 0, 0, 0, 200, 0, 0, 0, 17, 17, 17, 17, 8, 0, 0, 0, 144, 1, 0, 0, 34, 34, 34, 34, 97, 98, 99, 100, 101, 102, 103, 104, 8, 0, 0, 0, 144, 1, 0, 0, 17, 17, 17, 17, 8, 0, 0, 0, 32, 3, 0, 0, 34, 34, 34, 34, 105, 106, 107, 108, 109, 110, 111, 112]
+    let out: Vec<i64> = Vec.filled(42, 0)
+    let meta: Vec<i64> = Vec.filled(56, 0)
+    assert(demux_legacy_direct(b, mut meta) == 3)
+    assert(meta[2] == 1 && meta[15] == 36 && meta[16] == 4)
+    assert(meta[20] == 2 && meta[26] == 22050 && meta[27] == 1)
+    assert(meta[38] == 2 && meta[44] == 44100 && meta[45] == 2)
+    assert(demux_legacy_parse(b, mut out) == 6)
+    assert(out[0] == 1 && out[1] == 80 && out[2] == 8 && out[5] == 0 && out[6] == 1)
+    assert(out[7] == 2 && out[8] == 92 && out[14] == 0 && out[15] == 100)
+    assert(out[12] == 0)
+    let exact: Vec<i64> = [0]
+    assert(demux_legacy_bink_refine(b, mut out, mut exact) == 1)
+    assert(out[5] == 4535 && out[12] == 2268 && out[26] == 9070 && out[33] == 4535 && exact[0] == 66667)
+    let dct = b.clone()
+    dct[59] = 48
+    assert(demux_legacy_parse(dct, mut out) == 6)
+    assert(out[12] == 43537)
+    assert(out[21] == 1 && out[24] == 4535 && out[28] == 2 && out[31] == 2268)
+}
+
+test "demux legacy mixed flic packet construction" {
+    let b: Vec<u8> = [164, 0, 0, 0, 18, 175, 1, 0, 32, 0, 32, 0, 8, 0, 0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 170, 170, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 128, 128, 128, 16, 0, 0, 0, 250, 241, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let out: Vec<i64> = Vec.filled(14, 0)
+    let meta: Vec<i64> = Vec.filled(38, 0)
+    assert(demux_legacy_direct(b, mut meta) == 2)
+    assert(meta[2] == 4 && meta[16] == 128 && meta[20] == 5 && meta[26] == 22050)
+    assert(demux_legacy_parse(b, mut out) == 2)
+    assert(out[0] == 1 && out[1] == 144 && out[2] == 4 && out[5] == 181 && out[6] == 1)
+    assert(out[7] == 0 && out[8] == 148 && out[9] == 16 && out[12] == 181 && out[13] == 1)
+}
+
+test "demux legacy skips bounded FLIC prefix records" {
+    let b = Vec.filled<u8>(160,0)
+    b[0] = 160; b[4] = 18; b[5] = 175; b[6] = 1
+    b[8] = 32; b[10] = 32; b[12] = 8; b[16] = 40
+    b[128] = 16; b[133] = 241
+    b[144] = 16; b[148] = 250; b[149] = 241
+    let out = Vec.filled<i64>(14,0)
+    assert(demux_legacy_parse(b,mut out) == 1)
+    assert(out[0] == 0 && out[1] == 144 && out[2] == 16 && out[5] == 40000)
+    b[128] = 255
+    assert(demux_legacy_parse(b,mut out) == 0)
+}
+
+test "demux legacy accepts one FLIC ring frame" {
+    let b = Vec.filled<u8>(176,0)
+    b[0] = 176; b[4] = 18; b[5] = 175; b[6] = 1
+    b[8] = 32; b[10] = 32; b[12] = 8; b[16] = 40
+    b[128] = 16; b[133] = 241
+    b[144] = 16; b[148] = 250; b[149] = 241
+    b[160] = 16; b[164] = 250; b[165] = 241
+    let out = Vec.filled<i64>(14,0)
+    assert(demux_legacy_parse(b,mut out) == 2)
+    assert(out[1] == 144 && out[8] == 160 && out[10] == 40000)
+}
+
+test "demux legacy 15-bit direct routing requires decodable bounded RGB555 frames" {
+    let b=Vec.filled<u8>(154,0)
+    b[0]=154; b[4]=18; b[5]=175; b[6]=1; b[8]=2; b[10]=1; b[12]=15; b[16]=40
+    b[128]=26; b[132]=250; b[133]=241; b[134]=1
+    b[144]=10; b[148]=26; b[151]=124
+    let rows=Vec.filled<i64>(7,0)
+    let meta=Vec.filled<i64>(20,0)
+    assert(demux_legacy_parse(b,mut rows)==1)
+    assert(rows[1]==128 && rows[2]==26 && rows[5]==40000)
+    assert(demux_legacy_direct(b,mut meta)==1 && meta[2]==4 && meta[16]==128)
+    b[148]=99
+    assert(demux_legacy_parse(b,mut rows)==0)
+    b[12]=16
+    assert(demux_legacy_parse(b,mut rows)==1)
+    b[12]=8
+    assert(demux_legacy_parse(b,mut rows)==1)
+    b[12]=15; b[148]=26; b[144]=8; b[128]=24; b[0]=152
+    assert(demux_legacy_parse(b.view_of()[0..152],mut rows)==0)
+    b[148]=27; b[150]=0; b[151]=0
+    assert(demux_legacy_parse(b.view_of()[0..152],mut rows)==0)
+    b[12]=16
+    assert(demux_legacy_parse(b.view_of()[0..152],mut rows)==1)
+    b[12]=15
+    b[0]=154; b[128]=26; b[144]=10; b[8]=255; b[9]=255; b[10]=255; b[11]=255
+    assert(demux_legacy_parse(b,mut rows)==0)
+}

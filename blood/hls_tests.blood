@@ -1,0 +1,206 @@
+test "hls VOD map and contiguous byteranges" {
+    let source = std.bytes.of_str("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-VERSION:7\n#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-MAP:URI=\"media%20file.mp4\",BYTERANGE=\"100@0\"\n#EXTINF:1.0,\n#EXT-X-BYTERANGE:20@100\nmedia%20file.mp4\n#EXTINF:1.0,\n#EXT-X-BYTERANGE:30\nmedia%20file.mp4\n#EXT-X-ENDLIST\n")
+    let paths: Vec<u8> = Vec.filled<u8>(1024, 0)
+    let rows: Vec<u64> = Vec.filled<u64>(100, 0)
+    assert(hls_parse(source, mut paths, mut rows) == 3)
+    assert(rows[2] == 0 && rows[3] == 100 && rows[4] == 3)
+    assert(rows[7] == 100 && rows[8] == 20 && rows[9] == 1)
+    assert(rows[12] == 120 && rows[13] == 30 && rows[14] == 1)
+    assert(paths[5] == 32)
+}
+test "hls timed rows retain precise order and sequence" {
+    let source = std.bytes.of_str("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:41\n#EXT-X-START:PRECISE=YES,TIME-OFFSET=0.0\n#EXT-X-MAP:URI=\"x.mp4\",BYTERANGE=\"100@0\"\n#EXTINF:0.3333333334,\n#EXT-X-BYTERANGE:20@100\nx.mp4\n#EXTINF:1.2345678905,\n#EXT-X-BYTERANGE:30\nx.mp4\n#EXT-X-ENDLIST\n")
+    let paths: Vec<u8> = Vec.filled<u8>(1024,0)
+    let rows: Vec<u64> = Vec.filled<u64>(100,0)
+    let timing: Vec<u64> = Vec.filled<u64>(9,999)
+    assert(hls_parse_timed(source, mut paths, mut rows, mut timing) == 3)
+    assert(timing[0] == 0 && timing[1] == 0 && timing[2] == 0)
+    assert(timing[3] == 0 && timing[4] == 333333333 && timing[5] == 41)
+    assert(timing[6] == 333333333 && timing[7] == 1234567891 && timing[8] == 42)
+    let too_short: Vec<u64> = Vec.filled<u64>(8,0)
+    assert(hls_parse_timed(source, mut paths, mut rows, mut too_short) == 0)
+    assert(hls_parse(source, mut paths, mut rows) == 3)
+}
+test "hls zero start and rounded target duration" {
+    let paths: Vec<u8> = Vec.filled<u8>(1024,0)
+    let rows: Vec<u64> = Vec.filled<u64>(100,0)
+    let valid = std.bytes.of_str("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-START:TIME-OFFSET=0.000,PRECISE=NO\n#EXTINF:1.4999999999,\na.ts\n#EXT-X-ENDLIST\n")
+    assert(hls_parse(valid, mut paths, mut rows) == 1)
+    let invalid: Vec<str> = ["#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.5,\na.ts\n#EXT-X-ENDLIST\n", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-START:TIME-OFFSET=0,TIME-OFFSET=0\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST\n"]
+    for source in invalid { assert(hls_parse(std.bytes.of_str(source), mut paths, mut rows) == 0) }
+}
+test "hls blood extent span and selection guards" {
+    let row: Vec<u64> = [5,3,0,0,0]
+    let span: Vec<u64> = [0,0]
+    let extent: Vec<u64> = [0,0,0,0]
+    assert(hls_uri_span(row,8,mut span) == 1 && span[0] == 5 && span[1] == 3)
+    assert(hls_uri_span(row,7,mut span) == 0)
+    assert(hls_extent(row,100,20,mut extent) == 1 && extent[0] == 0 && extent[1] == 100 && extent[2] == 120 && extent[3] == 0)
+    row[2] = 80; row[3] = 20; row[4] = 3
+    assert(hls_extent(row,100,30,mut extent) == 1 && extent[2] == 50 && extent[3] == 1)
+    assert(hls_extent(row,99,30,mut extent) == 0)
+    assert(hls_extent(row,100,9223372036854775800,mut extent) == 0)
+    let choice: Vec<u64> = [1,3]
+    assert(hls_master_item(choice,0) == 1 && hls_master_item(choice,1) == 2 && hls_master_item(choice,3) == 0)
+    let text = std.bytes.of_str("ordinary text")
+    let binary: Vec<u8> = [0,1,2,3]
+    assert(hls_oversized(text,0,0,0) == 1 && hls_oversized(binary,0,0,0) == 0 && hls_oversized(binary,0,1,0) == 1)
+}
+test "hls repeated identical map and quoted comma preserve ranges" {
+    let source = std.bytes.of_str("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-ALLOW-CACHE:NO\n#EXT-X-DISCONTINUITY-SEQUENCE:12\n#EXT-X-MAP:URI=\"media,part.mp4\",BYTERANGE=\"100@0\"\n#EXTINF:1.0,\n#EXT-X-BYTERANGE:20@100\nmedia%2Cpart.mp4\n#EXT-X-MAP:BYTERANGE=\"100@0\",URI=\"media%2Cpart.mp4\"\n#EXT-X-BITRATE:1200\n#EXTINF:1.0,\n#EXT-X-BYTERANGE:30\nmedia,part.mp4\n#EXT-X-ENDLIST\n")
+    let paths: Vec<u8> = Vec.filled<u8>(1024,0)
+    let rows: Vec<u64> = Vec.filled<u64>(100,0)
+    assert(hls_parse(source, mut paths, mut rows) == 3)
+    assert(rows[2] == 0 && rows[3] == 100 && rows[4] == 3)
+    assert(rows[7] == 100 && rows[8] == 20 && rows[9] == 1)
+    assert(rows[12] == 120 && rows[13] == 30 && rows[14] == 1)
+    assert(paths[5] == 44)
+}
+test "hls changing maps and discontinuities remain unsupported" {
+    let paths: Vec<u8> = Vec.filled<u8>(1024,0)
+    let rows: Vec<u64> = Vec.filled<u64>(100,0)
+    let base = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"a.mp4\",BYTERANGE=\"100@0\"\n#EXTINF:1,\n#EXT-X-BYTERANGE:20@100\na.mp4\n"
+    let suffixes: Vec<str> = ["#EXT-X-MAP:URI=\"../a.mp4\",BYTERANGE=\"100@0\"\n", "#EXT-X-MAP:URI=\"a.mp4\",URI=\"a.mp4\",BYTERANGE=\"100@0\"\n", "#EXT-X-DISCONTINUITY\n", "#EXT-X-DISCONTINUITY-SEQUENCE:2\n", "#EXT-X-BITRATE:0\n", "#EXT-X-ALLOW-CACHE:MAYBE\n", "#EXT-X-MAP:URI=\"a.mp4,BYTERANGE=\"100@0\"\n"]
+    for suffix in suffixes {
+        let source = base.clone()
+        source.push(suffix)
+        source.push("#EXTINF:1,\n#EXT-X-BYTERANGE:20@120\na.mp4\n#EXT-X-ENDLIST\n")
+        assert(hls_parse(std.bytes.of_str(source), mut paths, mut rows) == 0)
+    }
+}
+test "hls reject unsafe unsupported and live" {
+    let paths: Vec<u8> = Vec.filled<u8>(1024, 0)
+    let rows: Vec<u64> = Vec.filled<u64>(100, 0)
+    let samples: Vec<str> = ["#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\n../a.ts\n#EXT-X-ENDLIST\n", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\n%2e%2e/a.ts\n#EXT-X-ENDLIST\n", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\nhttp://x/a.ts\n#EXT-X-ENDLIST\n", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\nC%3A/a.ts\n#EXT-X-ENDLIST\n", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\n%5cserver.ts\n#EXT-X-ENDLIST\n", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST\n", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\na.ts\n", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n#EXT-X-ENDLIST\n", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\n#EXT-X-BYTERANGE:4\na.ts\n#EXT-X-ENDLIST\n", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST\n"]
+    for sample in samples { assert(hls_parse(std.bytes.of_str(sample), mut paths, mut rows) == 0) }
+}
+test "hls byte range bounds and local stream prefixes" {
+    let paths: Vec<u8> = Vec.filled<u8>(1024, 0)
+    let rows: Vec<u64> = Vec.filled<u64>(100, 0)
+    let wrong = std.bytes.of_str("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\n#EXT-X-BYTERANGE:4@0\na.ts\n#EXTINF:1,\n#EXT-X-BYTERANGE:4\nb.ts\n#EXT-X-ENDLIST\n")
+    assert(hls_parse(wrong, mut paths, mut rows) == 0)
+    let overflow = std.bytes.of_str("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\n#EXT-X-BYTERANGE:2@9223372036854775807\na.ts\n#EXT-X-ENDLIST\n")
+    assert(hls_parse(overflow, mut paths, mut rows) == 0)
+    let ts: Vec<u8> = Vec.filled<u8>(377, 0)
+    ts[0] = 71; ts[188] = 71; ts[376] = 71
+    assert(hls_prefix(ts, 0) == 1 && hls_prefix(ts, 1) == 0)
+    assert(hls_stream_kind(ts, 0, 1) == 1 && hls_stream_kind(ts, 2, 0) == 0)
+    let moof: Vec<u8> = [0,0,0,8,109,111,111,102]
+    assert(hls_prefix(moof, 2) == 1 && hls_prefix(moof, 0) == 0)
+    assert(hls_stream_kind(moof, 2, 0) == 2 && hls_stream_kind(moof, 1, 0) == 0)
+    let missing_target = std.bytes.of_str("#EXTM3U\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST\n")
+    assert(hls_parse(missing_target, mut paths, mut rows) == 0)
+    let version_mismatch = std.bytes.of_str("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-VERSION:3\n#EXTINF:1,\n#EXT-X-BYTERANGE:188@0\na.ts\n#EXT-X-ENDLIST\n")
+    assert(hls_parse(version_mismatch, mut paths, mut rows) == 0)
+    let malformed_decimal = std.bytes.of_str("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1e0,\na.ts\n#EXT-X-ENDLIST\n")
+    assert(hls_parse(malformed_decimal, mut paths, mut rows) == 0)
+}
+test "hls fmp4 prefixes skip bounded padding and event boxes" {
+    let init: Vec<u8> = [0,0,0,8,102,114,101,101,0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]
+    assert(hls_prefix(init, 1) == 1 && hls_prefix(init, 2) == 0)
+    let wide: Vec<u8> = [0,0,0,8,119,105,100,101,0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0]
+    assert(hls_prefix(wide, 1) == 1)
+    let extended: Vec<u8> = [0,0,0,1,115,107,105,112,0,0,0,0,0,0,0,16,0,0,0,8,109,111,111,102]
+    assert(hls_prefix(extended, 2) == 1 && hls_prefix(extended, 1) == 0)
+    let event: Vec<u8> = [0,0,0,30,101,109,115,103,0,0,0,0,0,0,0,0,3,232,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,8,109,111,111,102]
+    assert(hls_prefix(event, 2) == 1 && hls_prefix(event, 1) == 0)
+    let short_event: Vec<u8> = [0,0,0,12,101,109,115,103,0,0,0,0,0,0,0,8,109,111,111,102]
+    assert(hls_prefix(short_event, 2) == 0)
+    let event1: Vec<u8> = Vec.filled<u8>(42,0)
+    event1[3] = 34; event1[4] = 101; event1[5] = 109; event1[6] = 115; event1[7] = 103; event1[8] = 1
+    event1[37] = 8; event1[38] = 109; event1[39] = 111; event1[40] = 111; event1[41] = 102
+    assert(hls_prefix(event1, 2) == 1)
+    let producer: Vec<u8> = Vec.filled<u8>(36,0)
+    producer[3] = 28; producer[4] = 112; producer[5] = 114; producer[6] = 102; producer[7] = 116
+    producer[31] = 8; producer[32] = 109; producer[33] = 111; producer[34] = 111; producer[35] = 102
+    assert(hls_prefix(producer, 2) == 1)
+    producer[8] = 2
+    assert(hls_prefix(producer, 2) == 0)
+    let bad: Vec<u8> = [0,0,0,1,102,114,101,101,255,255,255,255,255,255,255,255,0,0,0,8,109,111,111,102]
+    assert(hls_prefix(bad, 2) == 0)
+    let tiny: Vec<u8> = [0,0,0,4,102,114,101,101,0,0,0,8,109,111,111,102]
+    assert(hls_prefix(tiny, 2) == 0)
+    let unknown: Vec<u8> = [0,0,0,8,106,117,110,107,0,0,0,8,109,111,111,102]
+    assert(hls_prefix(unknown, 2) == 0)
+    for i in 0..extended.len() { let part = extended.slice(0,i); assert(hls_prefix(part,2) == 0) }
+}
+test "hls routing distinguishes ordinary media master and invalid" {
+    let plain = std.bytes.of_str("#EXTM3U\n#EXTINF:123,Track\nsong.mp3\n")
+    assert(hls_classify(plain, 0) == 0 && hls_classify(plain, 1) == 3)
+    let media = std.bytes.of_str("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\nx.ts\n#EXT-X-ENDLIST\n")
+    assert(hls_classify(media, 0) == 1)
+    let master = std.bytes.of_str("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\nx.m3u8\n")
+    assert(hls_classify(master, 0) == 2)
+    let invalid = std.bytes.of_str("not a playlist\n#EXT-X-KEY:bad\n")
+    assert(hls_classify(invalid, 0) == 3)
+    let bytes: Vec<u8> = [35,69,88,84,77,51,85,10,35,69,88,84,45,88,45,75,69,89,58,255]
+    assert(hls_classify(bytes, 0) == 3)
+}
+test "hls master select highest and reject unsupported rendition groups" {
+    let paths: Vec<u8> = Vec.filled<u8>(1024,0)
+    let rows: Vec<u64> = Vec.filled<u64>(320,0)
+    let result: Vec<u64> = [0,0]
+    let valid = std.bytes.of_str("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=1000,CODECS=\"avc1.42,mp4a.40.2\",RESOLUTION=320x180\nlow/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000,CLOSED-CAPTIONS=NONE\nhigh/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000\nmid/index.m3u8\n")
+    assert(hls_master(valid, mut paths, mut rows, mut result) == 1)
+    assert(result[0] == 1 && result[1] == 3)
+    let bad: Vec<str> = ["#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=12,AUDIO=\"external\"\na.m3u8\n", "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=12\n../a.m3u8\n", "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=12\nhttp://host/x\n", "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=12,BANDWIDTH=13\na.m3u8\n", "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=12,CODECS=\"unterminated\na.m3u8\n"]
+    for source in bad { assert(hls_master(std.bytes.of_str(source), mut paths, mut rows, mut result) == 0) }
+    let invalid_attrs: Vec<str> = ["#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=oops\na.m3u8\n", "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=abc\na.m3u8\n", "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,FRAME-RATE=nan\na.m3u8\n"]
+    for source in invalid_attrs { assert(hls_master(std.bytes.of_str(source), mut paths, mut rows, mut result) == 0) }
+}
+
+test "hls signed start timeline and master precedence" {
+    let master: Vec<u64> = [0,0,0,0]
+    let media: Vec<u64> = [0,0,0,0]
+    let rows: Vec<u64> = [0,0,0,0,2, 0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0]
+    let timing: Vec<u64> = [0,0,0, 0,1000000000,0, 1000000000,2000000000,1, 3000000000,1000000000,2]
+    let out: Vec<u64> = [0,0,0]
+    let source = std.bytes.of_str("#EXTM3U\n#EXT-X-START:TIME-OFFSET=-1.5,PRECISE=YES\n")
+    assert(hls_start_spec(source, mut media) == 1)
+    assert(hls_start_target(master,media,rows,timing,4,mut out) == 1 && out[0] == 1 && out[1] == 2500000000 && out[2] == 1)
+    let aligned = std.bytes.of_str("#EXTM3U\n#EXT-X-START:PRECISE=NO,TIME-OFFSET=2.5\n")
+    assert(hls_start_spec(aligned,mut master) == 1)
+    assert(hls_start_target(master,media,rows,timing,4,mut out) == 1 && out[1] == 1000000000 && out[2] == 0)
+    let before = std.bytes.of_str("#EXT-X-START:TIME-OFFSET=-999,PRECISE=YES\n")
+    assert(hls_start_spec(before,mut master) == 1)
+    assert(hls_start_target(master,media,rows,timing,4,mut out) == 1 && out[1] == 0)
+    let after = std.bytes.of_str("#EXT-X-START:TIME-OFFSET=999,PRECISE=YES\n")
+    assert(hls_start_spec(after,mut master) == 1)
+    assert(hls_start_target(master,media,rows,timing,4,mut out) == 1 && out[1] == 4000000000)
+    let invalid: Vec<str> = ["TIME-OFFSET=", "TIME-OFFSET=-", "TIME-OFFSET=+1", "TIME-OFFSET=1,PRECISE=foo", "TIME-OFFSET=1,TIME-OFFSET=2", "TIME-OFFSET=86401"]
+    for value in invalid { assert(!hls_start_attributes(value,mut master)) }
+}
+
+test "hls dot components event and map aliases" {
+    let paths: Vec<u8> = Vec.filled<u8>(2048,0)
+    let rows: Vec<u64> = Vec.filled<u64>(100,0)
+    let timing: Vec<u64> = Vec.filled<u64>(60,99)
+    let source = std.bytes.of_str("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MAP:URI=\"./init.mp4\"\n#EXTINF:1,\n./video/./one.m4s\n#EXT-X-MAP:URI=\"other.mp4\"\n#EXTINF:1,\nvideo/two.m4s\n#EXT-X-ENDLIST\n")
+    assert(hls_parse_timed(source,mut paths,mut rows,mut timing) == 4)
+    assert(rows[4] == 2 && rows[14] == 2 && timing[6] == 0 && timing[7] == 0 && timing[9] == 1000000000)
+    let same = std.bytes.of_str("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"./init.mp4\"\n#EXTINF:1,\na.m4s\n#EXT-X-MAP:URI=\"%2E/init.mp4\"\n#EXTINF:1,\nb.m4s\n#EXT-X-ENDLIST\n")
+    assert(hls_parse(same,mut paths,mut rows) == 3)
+    let unsafe: Vec<str> = ["../a.ts", "./../a.ts", "%2e%2e/a.ts", "./%2e%2e/a.ts", "/./a.ts", "./a/", "a/.", "./"]
+    for uri in unsafe {
+        let src = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n"
+        src.push(uri); src.push("\n#EXT-X-ENDLIST\n")
+        assert(hls_parse(std.bytes.of_str(src),mut paths,mut rows) == 0)
+    }
+}
+
+test "hls implicit map follows preceding media range" {
+    let paths: Vec<u8> = Vec.filled<u8>(2048,0)
+    let rows: Vec<u64> = Vec.filled<u64>(100,0)
+    let timing: Vec<u64> = Vec.filled<u64>(60,0)
+    let valid = std.bytes.of_str("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"x.mp4\",BYTERANGE=\"100@0\"\n#EXTINF:1,\n#EXT-X-BYTERANGE:20@100\n./x.mp4\n#EXT-X-MAP:BYTERANGE=\"100\",URI=\"%2E/x.mp4\"\n#EXTINF:1,\n#EXT-X-BYTERANGE:30@220\nx.mp4\n#EXT-X-ENDLIST\n")
+    assert(hls_parse_timed(valid,mut paths,mut rows,mut timing) == 4)
+    assert(rows[12] == 120 && rows[13] == 100 && rows[14] == 3)
+    assert(rows[17] == 220 && timing[9] == 1000000000)
+    let invalid: Vec<str> = [
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MAP:URI=\"x.mp4\",BYTERANGE=\"100\"\n#EXTINF:1,\nx.mp4\n#EXT-X-ENDLIST\n",
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MAP:URI=\"x.mp4\",BYTERANGE=\"100@0\"\n#EXTINF:1,\nx.mp4\n#EXT-X-MAP:URI=\"x.mp4\",BYTERANGE=\"100\"\n#EXTINF:1,\nx.mp4\n#EXT-X-ENDLIST\n",
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MAP:URI=\"x.mp4\",BYTERANGE=\"100@0\"\n#EXTINF:1,\n#EXT-X-BYTERANGE:20@100\nx.mp4\n#EXT-X-MAP:URI=\"y.mp4\",BYTERANGE=\"100\"\n#EXTINF:1,\nx.mp4\n#EXT-X-ENDLIST\n",
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MAP:URI=\"x.mp4\",BYTERANGE=\"1@0\"\n#EXTINF:1,\n#EXT-X-BYTERANGE:2@9223372036854775805\nx.mp4\n#EXT-X-MAP:URI=\"x.mp4\",BYTERANGE=\"2\"\n#EXTINF:1,\nx.mp4\n#EXT-X-ENDLIST\n"
+    ]
+    for source in invalid { assert(hls_parse(std.bytes.of_str(source),mut paths,mut rows) == 0) }
+}

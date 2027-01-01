@@ -1,0 +1,534 @@
+// Strict unencrypted ASF subset, with bounded packet and media-object assembly.
+priv fn demux_asf_le(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    let m: u64 = 1
+    for i in 0..n {
+        v += b[p + i].to_u64() * m
+        if i + 1 < n { m *= 256 }
+    }
+    v
+}
+priv fn demux_asf_guid(b: [u8], p: u64, a: u64, c: u64, d: u64, e: u64) -> bool {
+    demux_asf_le(b,p,4) == a && demux_asf_le(b,p + 4,4) == c && demux_asf_le(b,p + 8,4) == d && demux_asf_le(b,p + 12,4) == e
+}
+priv fn demux_asf_width(t: u64) -> u64 {
+    if t == 3 { return 4 }
+    t
+}
+priv fn demux_asf_video_header(b: [u8], p: u64, size: u64) -> bool {
+    if p > b.len() || size < 51 || size > b.len() - p { return false }
+    let bitmap = demux_asf_le(b,p + 11,4)
+    let width = demux_asf_le(b,p + 15,4)
+    let height = demux_asf_le(b,p + 19,4)
+    bitmap >= 40 && bitmap <= size - 11 && width > 0 && width <= 16384 && height > 0 && height <= 16384 && demux_asf_le(b,p,4) == width && demux_asf_le(b,p + 4,4) == height && demux_asf_le(b,p + 23,2) == 1 && demux_asf_le(b,p + 25,2) == 24
+}
+priv fn demux_asf_aspect_name(b: [u8], p: u64, n: u64, axis: u8) -> bool {
+    if n != 26 || p > b.len() || n > b.len() - p { return false }
+    let prefix = "AspectRatio"
+    for i in 0..prefix.len() { if b[p + i * 2] != prefix.byte(i) || b[p + i * 2 + 1] != 0 { return false } }
+    b[p + 22] == axis && b[p + 23] == 0 && b[p + 24] == 0 && b[p + 25] == 0
+}
+priv fn demux_asf_av_pair(a: u64, b: u64) -> bool {
+    let audio_a = a == 352 || a == 353
+    let video_a = a == 0x31564d57 || a == 0x32564d57
+    let audio_b = b == 352 || b == 353
+    let video_b = b == 0x31564d57 || b == 0x32564d57
+    (audio_a && video_b) || (video_a && audio_b)
+}
+// The output consists of ten u64 words for each validated fragment:
+// stream, source offset, fragment size, signed timestamp bit pattern,
+// duration in microseconds, key, complete object size, first, last, negative.
+@export("redux_demux_asf_parse")
+pub fn demux_asf_parse(b: [u8], mut out: [u64]) -> u64 {
+    if b.len() < 80 || b.len() > 268435456 || !demux_asf_guid(b,0,0x75b22630,0x11cf668e,0xaa00d9a6,0x6cce6200) { return 0 }
+    let head = demux_asf_le(b,16,8)
+    if head < 30 || head > b.len() - 50 || b[28] != 1 || b[29] != 2 { return 0 }
+    let objects = demux_asf_le(b,24,4)
+    if objects > 4096 { return 0 }
+    let ids: Vec<u64> = Vec.filled<u64>(128, 0)
+    let kinds: Vec<u64> = Vec.filled<u64>(128, 0)
+    let aligns: Vec<u64> = Vec.filled<u64>(128, 0)
+    let durations: Vec<u64> = Vec.filled<u64>(128, 0)
+    let active: Vec<u64> = Vec.filled<u64>(128, 0)
+    let seqs: Vec<u64> = Vec.filled<u64>(128, 0)
+    let totals: Vec<u64> = Vec.filled<u64>(128, 0)
+    let seen: Vec<u64> = Vec.filled<u64>(128, 0)
+    let times: Vec<u64> = Vec.filled<u64>(128, 0)
+    let keys: Vec<u64> = Vec.filled<u64>(128, 0)
+    let streams: u64 = 0
+    let packet_size: u64 = 0
+    let file_packets: u64 = 0
+    let preroll: u64 = 0
+    let have_file = false
+    let file_id: u64 = 0
+    let p: u64 = 30
+    let obj: u64 = 0
+    let markers: u64 = 0
+    while p < head {
+        if head - p < 24 { return 0 }
+        let size = demux_asf_le(b,p + 16,8)
+        if size < 24 || size > head - p { return 0 }
+        let end = p + size
+        obj += 1
+        if demux_asf_guid(b,p,0xf487cd01,0x11cfa951,0xc000e68e,0x6553200c) { markers += 1 }
+        if demux_asf_guid(b,p,0x8cabdca1,0x11cfa947,0xc000e48e,0x6553200c) {
+            if have_file || size < 104 { return 0 }
+            have_file = true
+            file_id = p + 24
+            if demux_asf_le(b,p + 40,8) != b.len() { return 0 }
+            file_packets = demux_asf_le(b,p + 56,8)
+            preroll = demux_asf_le(b,p + 80,8)
+            if preroll > 4294967295 || demux_asf_le(b,p + 88,4) & 1 != 0 { return 0 }
+            packet_size = demux_asf_le(b,p + 92,4)
+            if packet_size < 16 || packet_size > 16777216 || packet_size != demux_asf_le(b,p + 96,4) { return 0 }
+        } else if demux_asf_guid(b,p,0xb7dc0791,0x11cfa9b7,0xc000e68e,0x6553200c) {
+            if size < 78 || streams >= 127 { return 0 }
+            let flags = demux_asf_le(b,p + 72,2)
+            let id = flags & 127
+            if id == 0 || flags & 32768 != 0 || ids[id] != 0 { return 0 }
+            let type_size = demux_asf_le(b,p + 64,4)
+            let ec_size = demux_asf_le(b,p + 68,4)
+            if type_size > size - 78 || ec_size > size - 78 - type_size { return 0 }
+            if demux_asf_guid(b,p + 24,0xf8699e40,0x11cf5b4d,0x8000fda8,0x2b445c5f) {
+                if type_size < 18 { return 0 }
+                let tag = demux_asf_le(b,p + 78,2)
+                let rate = demux_asf_le(b,p + 82,4)
+                let channels = demux_asf_le(b,p + 80,2)
+                let extra = demux_asf_le(b,p + 94,2)
+                if (tag != 352 && tag != 353) || rate < 8000 || rate > 48000 || channels == 0 || channels > 2 || extra > type_size - 18 { return 0 }
+                if !demux_asf_guid(b,p + 40,0xbfc3cd50,0x11cf618f,0xaa00b28b,0x20e2b400) && !demux_asf_guid(b,p + 40,0x20fb5700,0x11cf5b55,0x8000fda8,0x2b445c5f) { return 0 }
+                if ec_size > 0 && (ec_size < 8 || b[p + 78 + type_size] > 1) { return 0 }
+                kinds[id] = 1
+                aligns[id] = demux_asf_le(b,p + 90,2)
+                let bytes_per_second = demux_asf_le(b,p + 86,4)
+                if aligns[id] < 2 || bytes_per_second == 0 { return 0 }
+                let samples = aligns[id] * rate / bytes_per_second
+                durations[id] = samples * 1000 / rate * 1000
+            } else if demux_asf_guid(b,p + 24,0xbc19efc0,0x11cf5b4d,0x8000fda8,0x2b445c5f) {
+                if type_size < 51 || ec_size != 0 || !demux_asf_guid(b,p + 40,0x20fb5700,0x11cf5b55,0x8000fda8,0x2b445c5f) { return 0 }
+                let tag = demux_asf_le(b,p + 105,4)
+                if tag != 0x31564d57 && tag != 0x32564d57 { return 0 }
+                kinds[id] = 2
+            } else { return 0 }
+            ids[id] = streams + 1
+            streams += 1
+        } else if demux_asf_guid(b,p,0x5fbf03b5,0x11cfa92e,0xc000e38e,0x6553200c) {
+            if size < 46 { return 0 }
+            let xlen = demux_asf_le(b,p + 42,4)
+            if xlen != size - 46 { return 0 }
+            let q = p + 46
+            while q < end {
+                if end - q < 24 { return 0 }
+                let n = demux_asf_le(b,q + 16,8)
+                if n < 24 || n > end - q { return 0 }
+                if !demux_asf_guid(b,q,0xc5f8cbea,0x48775baf,0x8caa6784,0xca4cfa44) && !demux_asf_guid(b,q,0x7c4346a9,0x4bfcefe0,0x3e3929b2,0x855c41de) && !demux_asf_guid(b,q,0x14e6a5cb,0x4332c672,0x69a99983,0x5a5b0652) { return 0 }
+                q += n
+            }
+        } else if !demux_asf_guid(b,p,0xd2d0a440,0x11d2e307,0xa000f097,0x50a85ec9) && !demux_asf_guid(b,p,0x86d15240,0x11d0311d,0xa000a4a3,0xf64803c9) && !demux_asf_guid(b,p,0x75b22633,0x11cf668e,0xaa00d9a6,0x6cce6200) && !demux_asf_guid(b,p,0xf487cd01,0x11cfa951,0xc000e68e,0x6553200c) { return 0 }
+        p = end
+    }
+    if p != head || (obj != objects && obj != objects + markers) || !have_file || streams == 0 || packet_size == 0 || file_packets == 0 { return 0 }
+    if !demux_asf_guid(b,head,0x75b22636,0x11cf668e,0xaa00d9a6,0x6cce6200) { return 0 }
+    for i in 0..16 { if b[file_id + i] != b[head + 24 + i] { return 0 } }
+    if b[head + 48] != 1 || b[head + 49] != 1 { return 0 }
+    let data_size = demux_asf_le(b,head + 16,8)
+    if data_size < 50 || data_size > b.len() - head || (data_size - 50) / packet_size != file_packets || (data_size - 50) % packet_size != 0 || demux_asf_le(b,head + 40,8) != file_packets { return 0 }
+    let data_end = head + data_size
+    let trail = data_end
+    while trail < b.len() {
+        if b.len() - trail < 24 { return 0 }
+        let n = demux_asf_le(b,trail + 16,8)
+        if n < 24 || n > b.len() - trail { return 0 }
+        trail += n
+    }
+    let count: u64 = 0
+    p = head + 50
+    while p < data_end {
+        let end = p + packet_size
+        let q = p
+        if b[q] & 128 != 0 {
+            if end - q < 3 || b[q] != 130 || b[q + 1] != 0 || b[q + 2] != 0 { return 0 }
+            q += 3
+        }
+        if end - q < 2 { return 0 }
+        let flags = b[q].to_u64()
+        let prop = b[q + 1].to_u64()
+        q += 2
+        let plenwidth = demux_asf_width((flags / 32) & 3)
+        let seqwidth = demux_asf_width((flags / 2) & 3)
+        let padwidth = demux_asf_width((flags / 8) & 3)
+        if plenwidth + seqwidth + padwidth + 6 > end - q { return 0 }
+        let plen = if plenwidth == 0 { packet_size } else { demux_asf_le(b,q,plenwidth) }
+        q += plenwidth + seqwidth
+        let pad = demux_asf_le(b,q,padwidth)
+        q += padwidth + 6
+        if plen != packet_size || pad >= packet_size { return 0 }
+        let payload_end = end - pad
+        if q > payload_end { return 0 }
+        let segments: u64 = 1
+        let segwidth: u64 = 0
+        if flags & 1 != 0 {
+            if q == payload_end { return 0 }
+            segments = (b[q] & 63).to_u64()
+            segwidth = demux_asf_width((b[q] / 64).to_u64())
+            q += 1
+            if segments == 0 || segwidth == 0 { return 0 }
+        }
+        let s: u64 = 0
+        while s < segments {
+            if q >= payload_end { return 0 }
+            let num = b[q].to_u64()
+            q += 1
+            let id = num & 127
+            if id == 0 || ids[id] == 0 { return 0 }
+            let sw = demux_asf_width((prop / 16) & 3)
+            let ow = demux_asf_width((prop / 4) & 3)
+            let rw = demux_asf_width(prop & 3)
+            if sw + ow + rw > payload_end - q { return 0 }
+            let seq = demux_asf_le(b,q,sw)
+            q += sw
+            let offset = demux_asf_le(b,q,ow)
+            q += ow
+            let rep = demux_asf_le(b,q,rw)
+            q += rw
+            if rep < 8 || rep != 8 || rep > payload_end - q { return 0 }
+            let total = demux_asf_le(b,q,4)
+            let stamp = demux_asf_le(b,q + 4,4)
+            q += rep
+            if segwidth > payload_end - q { return 0 }
+            let len = if segwidth == 0 { payload_end - q } else { demux_asf_le(b,q,segwidth) }
+            q += segwidth
+            if len == 0 || len > payload_end - q || total == 0 || total >= 16777216 || offset > total || len > total - offset { return 0 }
+            if kinds[id] == 1 && total != aligns[id] { return 0 }
+            let first = offset == 0
+            if first {
+                if active[id] != 0 { return 0 }
+                active[id] = 1
+                seqs[id] = seq
+                totals[id] = total
+                seen[id] = 0
+                times[id] = stamp
+                keys[id] = if kinds[id] == 1 || num & 128 != 0 { 1 } else { 0 }
+            }
+            if active[id] == 0 || seqs[id] != seq || totals[id] != total || seen[id] != offset { return 0 }
+            seen[id] += len
+            let last = seen[id] == total
+            if count >= 524288 || count >= out.len() / 10 { return 0 }
+            let o = count * 10
+            out[o] = ids[id] - 1
+            out[o + 1] = q
+            out[o + 2] = len
+            // Absolute timestamp and sign, calculated in Blood.
+            if times[id] >= preroll { out[o + 3] = (times[id] - preroll) * 1000 } else { out[o + 3] = (preroll - times[id]) * 1000 }
+            out[o + 9] = if times[id] < preroll { 1 } else { 0 }
+            out[o + 4] = durations[id]
+            out[o + 5] = keys[id]
+            out[o + 6] = total
+            out[o + 7] = if first { 1 } else { 0 }
+            out[o + 8] = if last { 1 } else { 0 }
+            count += 1
+            if last { active[id] = 0 }
+            q += len
+            s += 1
+        }
+        if q != payload_end { return 0 }
+        p = end
+    }
+    for id in 0..128 { if active[id] != 0 { return 0 } }
+    count
+}
+
+// UTF-16 values are returned as ranges; conversion/ownership belongs to Rust.
+// Header row: tag, rate or width, channels or height, bits, alignment or aspect X,
+// bit rate or aspect Y, private offset, private length, stream ID, duration,
+// origin magnitude, origin sign, metadata count. With 37 output words, the
+// second stream has a row at 18 and word 36 returns the stream count. The
+// legacy 18-word output remains valid for one stream.
+// Metadata rows: kind 1 tag (key code 1..5, or 0 for UTF-16 key), key offset,
+// key bytes, value offset, value bytes; kind 2 chapter (sign, magnitude, name offset,
+// name bytes). Chapter times are already relative to origin.
+@export("redux_demux_asf_direct")
+pub fn demux_asf_direct(b: [u8], mut info: [u64], mut fragments: [u64], mut meta: [u64]) -> u64 {
+    if info.len() < 18 { return 0 }
+    for i in 0..info.len() { info[i] = 0 }
+    let languages: Vec<u64> = Vec.filled<u64>(256,0)
+    let lang_count: u64 = 0
+    let lang_index: u64 = 0
+    let ext_id: u64 = 0
+    let has_ext = false
+    let aspect_id: u64 = 0
+    let aspect_x: u64 = 0
+    let aspect_y: u64 = 0
+    let title_offset: u64 = 0
+    let title_len: u64 = 0
+    let count = demux_asf_parse(b,mut fragments)
+    if count == 0 { return 0 }
+    let head = demux_asf_le(b,16,8)
+    let p: u64 = 30
+    let preroll: u64 = 0
+    let play: u64 = 0
+    let streams: u64 = 0
+    let tag: u64 = 0
+    while p < head {
+        let n = demux_asf_le(b,p + 16,8)
+        if demux_asf_guid(b,p,0x8cabdca1,0x11cfa947,0xc000e48e,0x6553200c) {
+            preroll = demux_asf_le(b,p + 80,8)
+            play = demux_asf_le(b,p + 64,8)
+        } else if demux_asf_guid(b,p,0xb7dc0791,0x11cfa9b7,0xc000e68e,0x6553200c) {
+            streams += 1
+            if streams > 2 || (streams == 2 && info.len() < 37) { return 0 }
+            let base = (streams - 1) * 18
+            info[base + 8] = demux_asf_le(b,p + 72,2) & 127
+            if demux_asf_guid(b,p + 24,0xf8699e40,0x11cf5b4d,0x8000fda8,0x2b445c5f) {
+                tag = demux_asf_le(b,p + 78,2)
+                let cb = demux_asf_le(b,p + 94,2)
+                if (tag == 352 && cb < 4) || (tag == 353 && cb < 6) || cb > 65536 { return 0 }
+                info[base + 1] = demux_asf_le(b,p + 82,4)
+                info[base + 2] = demux_asf_le(b,p + 80,2)
+                info[base + 3] = demux_asf_le(b,p + 92,2)
+                info[base + 4] = demux_asf_le(b,p + 90,2)
+                info[base + 5] = demux_asf_le(b,p + 86,4) * 8
+                info[base + 6] = p + 96
+                info[base + 7] = cb
+            } else if demux_asf_guid(b,p + 24,0xbc19efc0,0x11cf5b4d,0x8000fda8,0x2b445c5f) {
+                let size = demux_asf_le(b,p + 64,4)
+                let bitmap = demux_asf_le(b,p + 89,4)
+                let width = demux_asf_le(b,p + 93,4)
+                let height = demux_asf_le(b,p + 97,4)
+                if !demux_asf_video_header(b,p + 78,size) { return 0 }
+                tag = demux_asf_le(b,p + 105,4)
+                info[base + 1] = width
+                info[base + 2] = height
+                info[base + 3] = 24
+                info[base + 6] = p + 129
+                info[base + 7] = bitmap - 40
+            } else { return 0 }
+            if tag != 352 && tag != 353 && tag != 0x31564d57 && tag != 0x32564d57 { return 0 }
+            info[base + 0] = tag
+        } else if demux_asf_guid(b,p,0x5fbf03b5,0x11cfa92e,0xc000e38e,0x6553200c) {
+            let q = p + 46
+            let end = p + n
+            while q < end {
+                let inner = demux_asf_le(b,q + 16,8)
+                if demux_asf_guid(b,q,0xc5f8cbea,0x48775baf,0x8caa6784,0xca4cfa44) {
+                    if inner < 26 || aspect_id != 0 { return 0 }
+                    let entries = demux_asf_le(b,q + 24,2)
+                    if entries != 2 { return 0 }
+                    let x = q + 26
+                    for _ in 0..entries {
+                        if q + inner - x < 12 { return 0 }
+                        let lang = demux_asf_le(b,x,2)
+                        let id = demux_asf_le(b,x + 2,2)
+                        let namesize = demux_asf_le(b,x + 4,2)
+                        let typ = demux_asf_le(b,x + 6,2)
+                        let value_size = demux_asf_le(b,x + 8,4)
+                        x += 12
+                        if lang != 0 || id == 0 || id > 127 || (aspect_id != 0 && aspect_id != id) || namesize > q + inner - x || value_size != 4 || typ != 3 { return 0 }
+                        aspect_id = id
+                        let axis_x = demux_asf_aspect_name(b,x,namesize,88)
+                        let axis_y = demux_asf_aspect_name(b,x,namesize,89)
+                        x += namesize
+                        if value_size > q + inner - x { return 0 }
+                        let value = demux_asf_le(b,x,4)
+                        if value == 0 || value > 65535 { return 0 }
+                        if axis_x && aspect_x == 0 { aspect_x = value } else if axis_y && aspect_y == 0 { aspect_y = value } else { return 0 }
+                        x += value_size
+                    }
+                    if x != q + inner || aspect_x == 0 || aspect_y == 0 { return 0 }
+                } else if demux_asf_guid(b,q,0x7c4346a9,0x4bfcefe0,0x3e3929b2,0x855c41de) {
+                    if inner < 26 || lang_count != 0 { return 0 }
+                    lang_count = demux_asf_le(b,q + 24,2)
+                    if lang_count == 0 || lang_count > 128 { return 0 }
+                    let x = q + 26
+                    for i in 0..lang_count {
+                        if x >= q + inner { return 0 }
+                        let len = b[x].to_u64()
+                        x += 1
+                        if len == 0 || len % 2 != 0 || len > q + inner - x { return 0 }
+                        languages[i * 2] = x
+                        languages[i * 2 + 1] = len
+                        x += len
+                    }
+                    if x != q + inner { return 0 }
+                } else if demux_asf_guid(b,q,0x14e6a5cb,0x4332c672,0x69a99983,0x5a5b0652) {
+                    if inner < 88 || has_ext { return 0 }
+                    has_ext = true
+                    ext_id = demux_asf_le(b,q + 72,2)
+                    lang_index = demux_asf_le(b,q + 74,2)
+                    let names = demux_asf_le(b,q + 84,2)
+                    if names > 1 || demux_asf_le(b,q + 86,2) != 0 { return 0 }
+                    let x = q + 88
+                    if names == 1 {
+                        if q + inner - x < 4 { return 0 }
+                        let len = demux_asf_le(b,x + 2,2)
+                        x += 4
+                        if len % 2 != 0 || len > q + inner - x { return 0 }
+                        title_offset = x
+                        title_len = len
+                        x += len
+                    }
+                    if x != q + inner { return 0 }
+                } else { return 0 }
+                q += inner
+            }
+        }
+        p += n
+    }
+    if streams == 0 { return 0 }
+    if info.len() >= 37 { info[36] = streams }
+    if streams == 2 {
+        let a = info[0]
+        let btag = info[18]
+        if !demux_asf_av_pair(a,btag) { return 0 }
+    }
+    if aspect_id != 0 {
+        let base: u64 = if info[8] == aspect_id { 0 } else if streams == 2 && info[26] == aspect_id { 18 } else { return 0 }
+        if info[base] != 0x31564d57 && info[base] != 0x32564d57 { return 0 }
+        info[base + 4] = aspect_x
+        info[base + 5] = aspect_y
+    }
+    if has_ext {
+        let base: u64 = if ext_id == info[8] { 0 } else if streams == 2 && ext_id == info[26] { 18 } else { return 0 }
+        info[base + 16] = title_offset
+        info[base + 17] = title_len
+        if lang_count > 0 {
+            if lang_index >= lang_count { return 0 }
+            info[base + 14] = languages[lang_index * 2]
+            info[base + 15] = languages[lang_index * 2 + 1]
+            if info[base + 15] >= 4 {
+                let a = demux_asf_le(b,info[base + 14],2)
+                let c = demux_asf_le(b,info[base + 14] + 2,2)
+                if a == 102 && c == 114 { info[base + 13] = 1001 }
+                else if a == 101 && c == 110 { info[base + 13] = 1002 }
+                else if a == 97 && c == 114 { info[base + 13] = 1003 }
+                else if a == 100 && c == 101 { info[base + 13] = 1004 }
+                else if a == 101 && c == 115 { info[base + 13] = 1005 }
+                else if a == 105 && c == 116 { info[base + 13] = 1006 }
+                else if a == 112 && c == 116 { info[base + 13] = 1007 }
+                else if a == 106 && c == 97 { info[base + 13] = 1008 }
+                else if a == 122 && c == 104 { info[base + 13] = 1009 }
+                else if a == 114 && c == 117 { info[base + 13] = 1010 }
+            }
+        }
+    } else if lang_count != 0 { return 0 }
+    let first = true
+    let origin: i64 = 0
+    let endtime: i64 = 0
+    let max_start: i64 = 0
+    let seen_time: Vec<u64> = Vec.filled<u64>(2,0)
+    let last_time: Vec<i64> = Vec.filled<i64>(2,0)
+    for i in 0..count {
+        let o = i * 10
+        let stream = fragments[o]
+        if stream >= streams { return 0 }
+        if fragments[o + 7] == 1 {
+            let mag = fragments[o + 3].to_i64()
+            let ts = if fragments[o + 9] == 1 { 0 - mag } else { mag }
+            if seen_time[stream] != 0 && ts < last_time[stream] { return 0 }
+            if seen_time[stream] == 0 && (first || ts > max_start) { max_start = ts }
+            seen_time[stream] = 1
+            last_time[stream] = ts
+            if first || ts < origin { origin = ts }
+            let packet_end = ts + fragments[o + 4].to_i64()
+            if first || packet_end > endtime { endtime = packet_end }
+            first = false
+        }
+    }
+    if first { return 0 }
+    for i in 0..streams { if seen_time[i] == 0 { return 0 } }
+    let play_us = play / 10
+    let preroll_us = preroll * 1000
+    if play_us > preroll_us { info[9] = play_us - preroll_us + (max_start - origin).to_u64() } else if endtime > origin { info[9] = (endtime - origin).to_u64() } else { return 0 }
+    info[10] = if origin < 0 { (0 - origin).to_u64() } else { origin.to_u64() }
+    info[11] = if origin < 0 { 1 } else { 0 }
+    let entries: u64 = 0
+    p = 30
+    while p < head {
+        let n = demux_asf_le(b,p + 16,8)
+        let end = p + n
+        if demux_asf_guid(b,p,0x75b22633,0x11cf668e,0xaa00d9a6,0x6cce6200) {
+            if n < 34 { return 0 }
+            let q = p + 34
+            for i in 0..5 {
+                let len = demux_asf_le(b,p + 24 + i * 2,2)
+                if len % 2 != 0 || len > end - q { return 0 }
+                if len > 0 {
+                    if entries >= meta.len() / 6 || entries >= 65536 { return 0 }
+                    let m = entries * 6
+                    meta[m] = 1
+                    meta[m + 1] = i + 1
+                    meta[m + 2] = 0
+                    meta[m + 3] = 0
+                    meta[m + 4] = q
+                    meta[m + 5] = len
+                    entries += 1
+                }
+                q += len
+            }
+            if q != end { return 0 }
+        } else if demux_asf_guid(b,p,0xd2d0a440,0x11d2e307,0xa000f097,0x50a85ec9) {
+            if n < 26 { return 0 }
+            let limit = demux_asf_le(b,p + 24,2)
+            let q = p + 26
+            for _ in 0..limit {
+                if end - q < 2 { return 0 }
+                let namesize = demux_asf_le(b,q,2)
+                q += 2
+                if namesize == 0 || namesize % 2 != 0 || namesize > end - q { return 0 }
+                let name = q
+                q += namesize
+                if end - q < 4 { return 0 }
+                let typ = demux_asf_le(b,q,2)
+                let size = demux_asf_le(b,q + 2,2)
+                q += 4
+                if typ != 0 || size % 2 != 0 || size > end - q { return 0 }
+                if entries >= meta.len() / 6 || entries >= 65536 { return 0 }
+                let m = entries * 6
+                meta[m] = 1
+                meta[m + 1] = 0
+                meta[m + 2] = name
+                meta[m + 3] = namesize
+                meta[m + 4] = q
+                meta[m + 5] = size
+                entries += 1
+                q += size
+            }
+            if q != end { return 0 }
+        } else if demux_asf_guid(b,p,0xf487cd01,0x11cfa951,0xc000e68e,0x6553200c) {
+            if n < 48 { return 0 }
+            let limit = demux_asf_le(b,p + 40,4)
+            let name = demux_asf_le(b,p + 46,2)
+            let q = p + 48
+            if name > end - q || limit > 65536 { return 0 }
+            q += name
+            for _ in 0..limit {
+                if end - q < 30 { return 0 }
+                let ticks = demux_asf_le(b,q + 8,8)
+                let entry = demux_asf_le(b,q + 16,2)
+                let chars = demux_asf_le(b,q + 26,4)
+                if ticks / 10 > 9223372036854775807 || chars > 32767 || entry != 12 + chars * 2 || chars * 2 > end - q - 30 { return 0 }
+                let us = (ticks / 10).to_i64() - preroll_us.to_i64() - origin
+                if entries >= meta.len() / 6 || entries >= 65536 { return 0 }
+                let m = entries * 6
+                meta[m] = 2
+                meta[m + 1] = if us < 0 { 1 } else { 0 }
+                meta[m + 2] = if us < 0 { (0 - us).to_u64() } else { us.to_u64() }
+                meta[m + 3] = q + 30
+                meta[m + 4] = chars * 2
+                entries += 1
+                q += 30 + chars * 2
+            }
+            if q != end { return 0 }
+        }
+        p = end
+    }
+    info[12] = entries
+    count
+}
+@export("redux_demux_asf_name")
+pub fn demux_asf_name(id: u64, mut out: [u8]) -> u64 {
+    let name = if id == 352 { "wmav1" } else if id == 353 { "wmav2" } else if id == 0x31564d57 { "wmv1" } else if id == 0x32564d57 { "wmv2" } else if id == 1 { "title" } else if id == 2 { "artist" } else if id == 3 { "copyright" } else if id == 4 { "comment" } else if id == 5 { "rating" } else if id == 1001 { "fre" } else if id == 1002 { "eng" } else if id == 1003 { "ara" } else if id == 1004 { "ger" } else if id == 1005 { "spa" } else if id == 1006 { "ita" } else if id == 1007 { "por" } else if id == 1008 { "jpn" } else if id == 1009 { "chi" } else if id == 1010 { "rus" } else { "" }
+    if name.len() == 0 || name.len() > out.len() { return 0 }
+    for i in 0..name.len() { out[i] = name.byte(i) }
+    name.len()
+}

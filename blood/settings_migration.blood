@@ -1,0 +1,86 @@
+// Common ASCII list normalization for settings. kind 0 is file extensions;
+// kind 1 is ordered language tags. Output is written only into caller memory.
+priv fn settings_migration_separator(kind: i32, c: u8) -> bool {
+    if kind == 1 { return c == 44 || c == 59 || c == 32 }
+    return c == 44 || c == 59 || c == 32 || c == 9 || c == 10 || c == 12 || c == 13
+}
+priv fn settings_migration_lower(c: u8) -> u8 {
+    if c >= 65 && c <= 90 { return c + 32 }
+    return c
+}
+@export("redux_settings_migration_list")
+pub fn settings_migration_list(kind: i32, input: [u8], mut output: [u8]) -> i64 {
+    if kind != 0 && kind != 1 { return -4 }
+    if (kind == 0 && input.len() > 4096) || (kind == 1 && input.len() > 1024) { return -1 }
+    let pos: u64 = 0
+    let used: u64 = 0
+    let count: u64 = 0
+    while pos < input.len() {
+        while pos < input.len() && settings_migration_separator(kind,input[pos]) { pos += 1 }
+        if pos == input.len() { break }
+        let start = pos
+        while pos < input.len() && !settings_migration_separator(kind,input[pos]) { pos += 1 }
+        if kind == 0 && pos - start >= 2 && input[start] == 42 && input[start + 1] == 46 { start += 2 }
+        else if kind == 0 && input[start] == 46 { start += 1 }
+        let valid = if kind == 0 { settings_extension_valid(input[start..pos]) } else { settings_language_token_valid(input[start..pos]) }
+        if valid == 0 { return -2 }
+        let token_len = pos - start
+        let cursor: u64 = 0
+        let duplicate = false
+        while cursor < used {
+            let end = cursor
+            while end < used && output[end] != (if kind == 0 { 32 } else { 44 }) { end += 1 }
+            if end - cursor == token_len {
+                let same = true
+                for i in 0..token_len {
+                    if settings_migration_lower(output[cursor + i]) != settings_migration_lower(input[start + i]) { same = false }
+                }
+                if same { duplicate = true }
+            }
+            cursor = end + 1
+        }
+        if !duplicate {
+            if used + token_len + (if count == 0 { 0 } else { 1 }) > output.len() { return -4 }
+            if count > 0 {
+                output[used] = if kind == 0 { 32 } else { 44 }
+                used += 1
+            }
+            for i in 0..token_len {
+                output[used] = if kind == 0 { settings_migration_lower(input[start + i]) } else { input[start + i] }
+                used += 1
+            }
+            count += 1
+            if kind == 1 && count > 64 { return -3 }
+        }
+    }
+    if kind == 0 && count > 256 { return -3 }
+    return used.to_i64()
+}
+// Return 1 only for a non-default binding. The caller supplies the effective
+// factory shortcut, including the existing fullscreen special case.
+@export("redux_settings_migration_binding_persist")
+pub fn settings_migration_binding_persist(key: i32, factory: i32, media: i32, original_media: i32, repeat: i32, alias_len: u64) -> i32 {
+    if key != factory || media != original_media || repeat != 5 || alias_len != 0 { return 1 }
+    return 0
+}
+@export("redux_settings_migration_endpoint_valid")
+pub fn settings_migration_endpoint_valid(id: [u8]) -> i32 {
+    if id.len() > 4096 { return 0 }
+    for c in id { if c == 0 || c == 9 || c == 10 || c == 13 { return 0 } }
+    return 1
+}
+test "settings list normalization preserves first language and folds extensions" {
+    let out: [u8; 64] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    let n = settings_migration_list(0,std.bytes.of_str("*.MP4; .mkv,MP4"),mut out)
+    assert(n == 7)
+    assert(out[0] == 109 && out[3] == 32 && out[6] == 118)
+    let m = settings_migration_list(1,std.bytes.of_str("en; fr, EN pt-BR"),mut out)
+    assert(m == 11)
+    assert(out[0] == 101 && out[2] == 44 && out[6] == 112)
+    assert(settings_migration_list(0,std.bytes.of_str(".bad/path"),mut out) == -2)
+    assert(settings_migration_list(1,std.bytes.of_str("en--US"),mut out) == -2)
+    assert(settings_migration_endpoint_valid([65,0,66]) == 0)
+    assert(settings_migration_endpoint_valid([65,66]) == 1)
+    assert(settings_migration_binding_persist(5,5,14,14,5,0) == 0)
+    assert(settings_migration_binding_persist(5,5,14,14,5,1) == 1)
+}

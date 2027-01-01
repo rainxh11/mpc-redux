@@ -1,0 +1,56 @@
+// Rectangle result: x, y, width, height. Physical pixels.
+@export("redux_window_place")
+pub fn window_place(left: i32, top: i32, right: i32, bottom: i32, cx: i32, cy: i32, width: i32, height: i32, mut out: [i32]) -> u32 {
+    if (right <= left || bottom <= top || width <= 0 || height <= 0 || out.len() < 4) { return 0 }
+    let w = std.num.min(width.to_i64(), right.to_i64() - left.to_i64())
+    let h = std.num.min(height.to_i64(), bottom.to_i64() - top.to_i64())
+    out[0] = std.num.clamp(cx.to_i64() - w / 2, left.to_i64(), right.to_i64() - w).to_i32()
+    out[1] = std.num.clamp(cy.to_i64() - h / 2, top.to_i64(), bottom.to_i64() - h).to_i32()
+    out[2] = w.to_i32()
+    out[3] = h.to_i32()
+    1
+}
+@export("redux_window_tray")
+pub fn window_tray(left: i32, top: i32, right: i32, bottom: i32, ax: i32, ay: i32, rows: i32, dpi: u32, mut out: [i32]) -> u32 {
+    if (right <= left || bottom <= top || dpi == 0 || dpi > 1000 || out.len() < 4) { return 0 }
+    let w = right.to_i64() - left.to_i64()
+    let h = bottom.to_i64() - top.to_i64()
+    let d = dpi.to_i64()
+    let margin = std.num.min((8 * d + 48) / 96, std.num.min(w / 4, h / 4))
+    let l = left.to_i64() + margin
+    let t = top.to_i64() + margin
+    let r = right.to_i64() - margin
+    let b = bottom.to_i64() - margin
+    let rw = std.num.min(r - l, (336 * d + 48) / 96)
+    let rh = std.num.min(b - t, std.num.min((620 * d + 48) / 96, ((14 + 34 * std.num.clamp(rows, 1, 32)).to_i64() * d + 48) / 96))
+    let x = std.num.clamp(ax.to_i64() - rw / 2, l, r - rw)
+    let y = if (ay.to_i64() - rh >= t) { ay.to_i64() - rh } else { ay.to_i64() }
+    out[0] = x.to_i32()
+    out[1] = std.num.clamp(y, t, b - rh).to_i32()
+    out[2] = rw.to_i32()
+    out[3] = rh.to_i32()
+    1
+}
+@export("redux_window_scale")
+pub fn window_scale(width: u32, height: u32, area_width: u32, area_height: u32, id: i32, factor: i32, no_upscale: i32) -> f64 {
+    if (width == 0 || height == 0 || area_width == 0 || area_height == 0) { return 0.0 }
+    if (id == 832) { return 0.5 }
+    if (id == 833) { return 1.0 }
+    if (id == 834) { return 2.0 }
+    if (id != 968) { return 0.0 }
+    let f = if (factor == 33) { 1.0 / 3.0 } else if (factor == 67) { 2.0 / 3.0 } else { std.num.clamp(factor, 1, 100).to_f64() / 100.0 }
+    let scale = f * std.num.min(area_width.to_f64() / width.to_f64(), area_height.to_f64() / height.to_f64())
+    if (no_upscale != 0) { std.num.min(1.0, scale) } else { scale }
+}
+
+
+// DPI-aware compact height, preserving the normal client height across DPI changes.
+@export("redux_window_audio")
+pub fn window_audio(requested: i32, normal: i32, normal_dpi: u32, dpi: u32, border: i32, work_top: i32, work_bottom: i32, current_top: i32, mut out: [i32]) -> u32 {
+    if (requested < 0 || normal <= 0 || normal_dpi == 0 || dpi == 0 || work_bottom <= work_top || out.len() < 2) { return 0 }
+    let client = if (requested != 0) { (requested.to_i64() * dpi.to_i64() + 48) / 96 } else { (normal.to_i64() * dpi.to_i64() + normal_dpi.to_i64() / 2) / normal_dpi.to_i64() }
+    let height = std.num.clamp(client + border.to_i64(), 1, work_bottom.to_i64() - work_top.to_i64())
+    out[0] = std.num.clamp(current_top.to_i64(), work_top.to_i64(), work_bottom.to_i64() - height).to_i32()
+    out[1] = height.to_i32()
+    1
+}

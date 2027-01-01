@@ -1,0 +1,213 @@
+// PQ and HLG 10/12-bit YCbCr 4:2:0 to SDR BT.709/sRGB BGRA.
+// Luminance in cd/m2; planar samples are LSB aligned, P010/P012 MSB aligned.
+priv fn color_convert_pq(x: f64) -> f64 {
+    let p = std.f64.pow(std.num.clamp(x, 0.0, 1.0), 1.0 / 78.84375)
+    let numerator = std.num.max(p - 0.8359375, 0.0)
+    let denominator = std.num.max(18.8515625 - 18.6875 * p, 0.0000000001)
+    10000.0 * std.f64.pow(numerator / denominator, 1.0 / 0.1593017578125)
+}
+priv fn color_convert_hlg(x: f64) -> f64 {
+    let v = std.num.clamp(x, 0.0, 1.0)
+    if (v <= 0.5) { v * v / 3.0 } else { (std.f64.exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12.0 }
+}
+priv fn color_convert_srgb(x: f64) -> f64 {
+    let v = std.num.clamp(x, 0.0, 1.0)
+    if (v <= 0.0031308) { 12.92 * v } else { 1.055 * std.f64.pow(v, 1.0 / 2.4) - 0.055 }
+}
+priv fn color_convert_word(src: [u8], at: u64) -> u32 { src[at].to_u32() | (src[at + 1].to_u32() << 8) }
+priv fn color_convert_interp(lut: [f64], offset: u64, x: f64) -> f64 {
+    let at = std.num.clamp(x, 0.0, 1.0) * 4096.0
+    let lo = at.to_u64()
+    if (lo >= 4096) { return lut[offset + 4096] }
+    let part = at - lo.to_f64()
+    lut[offset + lo] * (1.0 - part) + lut[offset + lo + 1] * part
+}
+priv fn color_convert_byte(lut: [f64], v: f64, noise: f64) -> u8 { std.num.clamp(color_convert_interp(lut, 4097, v) * 255.0 + noise + 0.5, 0.0, 255.0).to_u8() }
+priv fn color_convert_noise(x: u32, y: u32) -> f64 {
+    let packed: u64 = 0x5D7F91B36E4CA280
+    let index = ((y % 4) * 4 + x % 4).to_u64()
+    let entry = (packed >> (index * 4)) & 15
+    (entry.to_f64() + 0.5) / 16.0 - 0.5
+}
+
+// Validate a strided AVFrame plane before C forms a borrowed slice or copies it.
+// Addresses are integers so malformed pointer ranges can be rejected without
+// dereferencing them. Negative strides start at the last physical row.
+@export("redux_color_plane_valid")
+pub fn color_plane_valid(base: u64, size: u64, row: u64, stride: i32, rows: u64, rowbytes: u64, output: u64, output_size: u64) -> u32 {
+    if base == 0 || row == 0 || rows == 0 || rowbytes == 0 || stride == 0 || stride == -2147483648 { return 0 }
+    let pitch = if stride < 0 { (0 - stride).to_u64() } else { stride.to_u64() }
+    if pitch < rowbytes || rows - 1 > std.u64.MAX / pitch { return 0 }
+    let span = (rows - 1) * pitch
+    if span > std.u64.MAX - rowbytes || row < base || row - base > size { return 0 }
+    let offset = row - base
+    if stride < 0 && span > offset { return 0 }
+    let low = offset - (if stride < 0 { span } else { 0 })
+    let len = span + rowbytes
+    if low > size || len > size - low || base > std.u64.MAX - low { return 0 }
+    let source = base + low
+    if source > std.u64.MAX - len || output > std.u64.MAX - output_size { return 0 }
+    if source < output + output_size && output < source + len { return 0 }
+    if stride < 0 && (rows > std.u64.MAX / rowbytes || rowbytes > 4294967295) { return 0 }
+    1
+}
+
+test "strided plane validation covers bounds overlap and arithmetic" {
+    assert color_plane_valid(1000, 64, 1000, 8, 3, 4, 2000, 16) == 1
+    assert color_plane_valid(1000, 64, 1016, -8, 3, 4, 2000, 16) == 1
+    assert color_plane_valid(1000, 19, 1000, 8, 3, 4, 2000, 16) == 0
+    assert color_plane_valid(1000, 64, 1008, -8, 3, 4, 2000, 16) == 0
+    assert color_plane_valid(1000, 64, 1000, 3, 3, 4, 2000, 16) == 0
+    assert color_plane_valid(1000, 64, 1000, 8, 3, 4, 1019, 1) == 0
+    assert color_plane_valid(1000, 64, 1000, 8, 3, 4, 1020, 1) == 1
+    assert color_plane_valid(1000, 64, 1000, -2147483648, 3, 4, 2000, 16) == 0
+    assert color_plane_valid(1000, 64, 1000, 8, std.u64.MAX, 4, 2000, 16) == 0
+    assert color_plane_valid(1000, 64, 1000, 8, 3, 4, std.u64.MAX, 1) == 0
+}
+
+// All slices are borrowed. Returned status is 1 for success, 0 for invalid
+// input or unsupported metadata. dst must not overlap any source plane.
+// layout: P010=0, yuv420p10le=1, P012=2, yuv420p12le=3; transfer PQ=16, HLG=18; primaries and
+// matrix: BT.709=1, BT.2020 non-constant-luminance=9; range full=0, limited=1.
+@export("redux_color_convert_frame")
+pub fn color_convert_frame(yplane: [u8], uplane: [u8], vplane: [u8], mut dst: [u8], width: u32, height: u32, ypitch: u32, upitch: u32, vpitch: u32, layout: u32, transfer: u32, primaries: u32, matrix: u32, range: u32, mastering_min: f64, mastering_max: f64, target_peak: f64, dither: u32) -> u32 {
+    if (width == 0 || height == 0 || width > 8192 || height > 8192 || width.to_u64() * height.to_u64() > 16777216) { return 0 }
+    if (layout > 3 || (transfer != 16 && transfer != 18) || (primaries != 1 && primaries != 9) || (matrix != 1 && matrix != 9) || range > 1 || dither > 1) { return 0 }
+    if (!(mastering_min >= 0.0 && mastering_min <= 10.0 && mastering_max >= 100.0 && mastering_max <= 10000.0 && target_peak >= 50.0 && target_peak <= 1000.0 && mastering_max >= target_peak && mastering_min < target_peak)) { return 0 }
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let cw = (w + 1) / 2
+    let ch = (h + 1) / 2
+    let planar = layout % 2 == 1
+    let depth12 = layout >= 2
+    let yrow = w * 2
+    let urow = cw * (if (planar) { 2 } else { 4 })
+    if (ypitch.to_u64() < yrow || upitch.to_u64() < urow || (planar && vpitch.to_u64() < cw * 2)) { return 0 }
+    if (yplane.len() < (h - 1) * ypitch.to_u64() + yrow || uplane.len() < (ch - 1) * upitch.to_u64() + urow || dst.len() != w * h * 4) { return 0 }
+    if ((!planar && (vplane.len() != 0 || vpitch != 0)) || (planar && vplane.len() < (ch - 1) * vpitch.to_u64() + cw * 2)) { return 0 }
+    let kr = if (matrix == 9) { 0.2627 } else { 0.2126 }
+    let kb = if (matrix == 9) { 0.0593 } else { 0.0722 }
+    let kg = 1.0 - kr - kb
+    let gamma = 1.2 + 0.42 * std.f64.log10(mastering_max / 1000.0)
+    let white = mastering_max / target_peak
+    // Decode and display transfer tables amortize costly powers across pixels.
+    let lut = Vec.filled<f64>(8194, 0.0)
+    for i in 0..4097 {
+        let x = i.to_f64() / 4096.0
+        lut[i] = if (transfer == 16) { color_convert_pq(x) } else { color_convert_hlg(x) }
+        lut[4097 + i] = color_convert_srgb(x)
+    }
+    for yy in 0..h {
+        for xx in 0..w {
+            let yp = yy * ypitch.to_u64() + xx * 2
+            let cp = (yy / 2) * upitch.to_u64() + (xx / 2) * (if (planar) { 2 } else { 4 })
+            let cy = color_convert_word(yplane, yp)
+            let cu = color_convert_word(uplane, cp)
+            let cv = if (planar) { color_convert_word(vplane, (yy / 2) * vpitch.to_u64() + (xx / 2) * 2) } else { color_convert_word(uplane, cp + 2) }
+            let shift: u32 = if (planar) { 0 } else if (depth12) { 4 } else { 6 }
+            let ycode = cy >> shift
+            let ucode = cu >> shift
+            let vcode = cv >> shift
+            let max_code: u32 = if (depth12) { 4095 } else { 1023 }
+            if (ycode > max_code || ucode > max_code || vcode > max_code) { return 0 }
+            let scale = if (depth12) { 4.0 } else { 1.0 }
+            let yf = if (range == 1) { (ycode.to_f64() - 64.0 * scale) / (876.0 * scale) } else { ycode.to_f64() / max_code.to_f64() }
+            let cb = if (range == 1) { (ucode.to_f64() - 512.0 * scale) / (896.0 * scale) } else { (ucode.to_f64() - 512.0 * scale) / max_code.to_f64() }
+            let cr = if (range == 1) { (vcode.to_f64() - 512.0 * scale) / (896.0 * scale) } else { (vcode.to_f64() - 512.0 * scale) / max_code.to_f64() }
+            let rp = yf + (2.0 - 2.0 * kr) * cr
+            let bp = yf + (2.0 - 2.0 * kb) * cb
+            let gp = (yf - kr * rp - kb * bp) / kg
+            let r = color_convert_interp(lut, 0, rp)
+            let g = color_convert_interp(lut, 0, gp)
+            let b = color_convert_interp(lut, 0, bp)
+            let source_y = if (primaries == 9) { 0.2627 * r + 0.6780 * g + 0.0593 * b } else { 0.2126 * r + 0.7152 * g + 0.0722 * b }
+            let ootf = if (transfer == 18 && source_y > 0.0) { mastering_max * std.f64.pow(source_y, gamma - 1.0) } else if (transfer == 18) { 0.0 } else { 1.0 }
+            let lum = source_y * ootf
+            let rel = lum / target_peak
+            let mapped = rel * (1.0 + rel / (white * white)) / (1.0 + rel)
+            let scale = if (lum > 0.0) { mapped / lum * ootf } else { 0.0 }
+            let rr = if (primaries == 9) { 1.660491 * r - 0.587641 * g - 0.072850 * b } else { r }
+            let gg = if (primaries == 9) { -0.124550 * r + 1.132900 * g - 0.008349 * b } else { g }
+            let bb = if (primaries == 9) { -0.018151 * r - 0.100579 * g + 1.118730 * b } else { b }
+            let noise = if (dither == 1) { color_convert_noise(xx.to_u32(), yy.to_u32()) } else { 0.0 }
+            let out = (yy * w + xx) * 4
+            dst[out] = color_convert_byte(lut, bb * scale, noise)
+            dst[out + 1] = color_convert_byte(lut, gg * scale, noise)
+            dst[out + 2] = color_convert_byte(lut, rr * scale, noise)
+            dst[out + 3] = 255
+        }
+    }
+    1
+}
+
+test "PQ HLG and sRGB reference points" {
+    assert std.f64.abs(color_convert_pq(0.5080784215) - 100.0) < 0.001
+    assert std.f64.abs(color_convert_pq(1.0) - 10000.0) < 0.001
+    assert std.f64.abs(color_convert_hlg(0.5) - 1.0 / 12.0) < 0.000001
+    assert std.f64.abs(color_convert_hlg(1.0) - 1.0) < 0.000001
+    assert std.f64.abs(color_convert_srgb(1.0) - 1.0) < 0.000001
+}
+
+test "ten bit limited black white and buffer failures" {
+    // 2x1 luma 64 and 940, chroma neutral, little-endian 10-bit planar.
+    let y: Vec<u8> = [64, 0, 172, 3]
+    let uv: Vec<u8> = [0, 2]
+    let out = Vec.filled<u8>(8, 0)
+    assert color_convert_frame(y, uv, uv, mut out.items.slice_mut(0, 8), 2, 1, 4, 2, 2, 1, 16, 9, 9, 1, 0.005, 1000.0, 100.0, 0) == 1
+    assert out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 255
+    assert out[4] == 255 && out[5] == 255 && out[6] == 255 && out[7] == 255
+    assert color_convert_frame(y, uv, uv, mut out.items.slice_mut(0, 8), 2, 1, 3, 2, 2, 1, 16, 9, 9, 1, 0.005, 1000.0, 100.0, 0) == 0
+    assert color_convert_frame(y, uv, uv, mut out.items.slice_mut(0, 8), 2, 1, 4, 2, 2, 1, 16, 2, 9, 1, 0.005, 1000.0, 100.0, 0) == 0
+}
+
+
+test "P010 matches planar for PQ and HLG" {
+    let planar: Vec<u8> = [64, 0, 0, 2]
+    let chroma: Vec<u8> = [0, 2]
+    let p010: Vec<u8> = [0, 16, 0, 128]
+    let interleaved: Vec<u8> = [0, 128, 0, 128]
+    let empty: Vec<u8> = []
+    let a = Vec.filled<u8>(8, 0)
+    let b = Vec.filled<u8>(8, 0)
+    let transfers: Vec<u32> = [16, 18]
+    for transfer in transfers {
+        assert color_convert_frame(planar, chroma, chroma, mut a.items.slice_mut(0, 8), 2, 1, 4, 2, 2, 1, transfer, 9, 9, 1, 0.005, 1000.0, 100.0, 1) == 1
+        assert color_convert_frame(p010, interleaved, empty, mut b.items.slice_mut(0, 8), 2, 1, 4, 4, 0, 0, transfer, 9, 9, 1, 0.005, 1000.0, 100.0, 1) == 1
+        for i in 0..8 { assert a[i] == b[i] }
+        assert a[0] == 0 && a[3] == 255 && a[4] > 0 && a[7] == 255
+    }
+}
+
+test "ordered dither is balanced and deterministic" {
+    let total: f64 = 0.0
+    for y in 0..4 { for x in 0..4 { total += color_convert_noise(x.to_u32(), y.to_u32()) } }
+    assert std.f64.abs(total) < 0.00000001
+    assert color_convert_noise(0, 0) == color_convert_noise(4, 4)
+}
+test "twelve bit planar and P012 limited and full range" {
+    let ten: Vec<u8> = [64,0,0,2,172,3]
+    let twelve: Vec<u8> = [0,1,0,8,176,14]
+    let p012: Vec<u8> = [0,16,0,128,0,235]
+    let u10: Vec<u8> = [0,2,0,2]
+    let u12: Vec<u8> = [0,8,0,8]
+    let uv12: Vec<u8> = [0,128,0,128,0,128,0,128]
+    let none: Vec<u8> = []
+    let a = Vec.filled<u8>(12,0)
+    let b = Vec.filled<u8>(12,0)
+    let c = Vec.filled<u8>(12,0)
+    let transfers: Vec<u32> = [16,18]
+    for tr in transfers {
+        assert(color_convert_frame(ten,u10,u10,mut a,3,1,6,4,4,1,tr,9,9,1,0.005,1000.0,100.0,0) == 1)
+        assert(color_convert_frame(twelve,u12,u12,mut b,3,1,6,4,4,3,tr,9,9,1,0.005,1000.0,100.0,0) == 1)
+        assert(color_convert_frame(p012,uv12,none,mut c,3,1,6,8,0,2,tr,9,9,1,0.005,1000.0,100.0,0) == 1)
+        for i in 0..12 { assert(a[i] == b[i] && b[i] == c[i]) }
+    }
+    let full: Vec<u8> = [0,0,255,15]
+    let neutral: Vec<u8> = [0,8]
+    let invalid: Vec<u8> = [0,16]
+    let result = Vec.filled<u8>(8,0)
+    assert(color_convert_frame(full,neutral,neutral,mut result,2,1,4,2,2,3,16,1,1,0,0.005,1000.0,100.0,0) == 1)
+    assert(result[0] == 0 && result[4] == 255 && result[3] == 255 && result[7] == 255)
+    assert(color_convert_frame(invalid,neutral,neutral,mut result,1,1,2,2,2,3,16,1,1,0,0.005,1000.0,100.0,0) == 0)
+}
+

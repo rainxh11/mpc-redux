@@ -1,0 +1,131 @@
+test "audio tags id3 and malformed truncations" {
+    let b: Vec<u8> = [73,68,51,3,0,0,0,0,0,14,84,73,84,50,0,0,0,4,0,0,3,79,110,101]
+    let out: Vec<u64> = Vec.filled<u64>(90,0)
+    assert(audio_tags_parse(b,mut out) == 1 && out[0] == 2 && out[2] == 21 && out[3] == 3)
+    for i in 0..b.len() { let p = b.slice(0,i); assert(audio_tags_parse(p,mut out) == 0) }
+}
+test "audio tags legacy tail and ape" {
+    let id: Vec<u8> = Vec.filled<u8>(128,0)
+    id[0]=84
+    id[1]=65
+    id[2]=71
+    id[3]=88
+    let out: Vec<u64> = Vec.filled<u64>(90,0)
+    assert(audio_tags_parse(id,mut out) == 5 && out[0] == 1 && out[2] == 3)
+    let ape: Vec<u8> = [3,0,0,0,0,0,0,0,84,105,116,108,101,0,79,110,101,65,80,69,84,65,71,69,88,208,7,0,0,49,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    assert(audio_tags_parse(ape,mut out) == 1 && out[0] == 5 && out[3] == 3)
+    for i in 0..ape.len() { let p = ape.slice(0,i); assert(audio_tags_parse(p,mut out) == 0) }
+}
+test "audio tags ogg packet" {
+    let b: Vec<u8> = [79,103,103,83,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,30,3,118,111,114,98,105,115,0,0,0,0,1,0,0,0,11,0,0,0,84,73,84,76,69,61,84,101,115,116,33]
+    let out: Vec<u64> = Vec.filled<u64>(90,0)
+    let packet: Vec<u8> = Vec.filled<u8>(100,0)
+    let n = audio_tags_ogg_packet(b,mut packet)
+    assert(n == 30)
+    let bytes = packet.slice(0,n)
+    assert(audio_tags_ogg_comments(bytes,mut out) == 1 && out[0] == 5 && out[3] == 5)
+    for i in 0..b.len() { let p = b.slice(0,i); assert(audio_tags_ogg_packet(p,mut packet) == 0) }
+}
+test "audio tags cue text tracks and invalid multi file" {
+    let cue = std.bytes.of_str("FILE \"one.flac\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"First\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Second\"\n    INDEX 01 00:01:37\n")
+    let out: Vec<u64> = Vec.filled<u64>(40,0)
+    assert(audio_tags_cue_text(cue,mut out) == 2)
+    assert(out[0] == 0 && out[1] == 1493 && out[3] == 5 && out[4] == 1493 && out[7] == 6)
+    let bad = std.bytes.of_str("FILE \"one\" WAVE\nFILE \"two\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n")
+    assert(audio_tags_cue_text(bad,mut out) == 0)
+}
+test "audio tags reassemble continued opus tags and reject lost pages" {
+    let payload: Vec<u8> = [79,112,117,115,84,97,103,115,0,0,0,0,1,0,0,0,14,1,0,0,84,73,84,76,69,61]
+    for i in 0..264 { payload.push(65) }
+    let b: Vec<u8> = [79,103,103,83,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,1,255]
+    for i in 0..255 { b.push(payload[i]) }
+    let h: Vec<u8> = [79,103,103,83,0,1,0,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,1,35]
+    for v in h { b.push(v) }
+    for i in 255..290 { b.push(payload[i]) }
+    let packet: Vec<u8> = Vec.filled<u8>(300,0)
+    let n = audio_tags_ogg_packet(b,mut packet)
+    assert(n == 290)
+    let result: Vec<u64> = Vec.filled<u64>(90,0)
+    let bytes = packet.slice(0,n)
+    assert(audio_tags_ogg_comments(bytes,mut result) == 1 && result[3] == 264)
+    b[28+255+18] = 2
+    assert(audio_tags_ogg_packet(b,mut packet) == 0)
+}
+test "audio tags replaygain selection preamp r128 and clipping" {
+    let tags = std.bytes.of_str("REPLAYGAIN_TRACK_GAIN\0-6.0 dB\0REPLAYGAIN_ALBUM_GAIN\0-3 dB\0REPLAYGAIN_ALBUM_PEAK\00.8\0R128_TRACK_GAIN\0-256\0")
+    assert(audio_tags_replay_gain(tags,0,500) == 0.0)
+    assert(audio_tags_replay_gain(tags,1,100) == -5.0)
+    let album = audio_tags_replay_gain(tags,2,500)
+    assert(album > 1.93 && album < 1.95)
+    let r128 = std.bytes.of_str("r128_track_gain\0-256\0")
+    assert(audio_tags_replay_gain(r128,1,0) == 4.0)
+    assert(audio_tags_replay_gain(r128,2,0) == 4.0)
+    let invalid = std.bytes.of_str("REPLAYGAIN_TRACK_GAIN\0NaN\0REPLAYGAIN_TRACK_PEAK\00\0")
+    assert(audio_tags_replay_gain(invalid,1,-150) == -1.5)
+}
+test "audio tags comment chapters sorted with next end" {
+    let b = std.bytes.of_str("CHAPTER002\000:00:02.500\0CHAPTER001NAME\0First\0CHAPTER001\000:00:01.250\0")
+    let out: Vec<u64> = Vec.filled<u64>(40,0)
+    assert(audio_tags_chapters(b,mut out) == 2)
+    assert(out[0] == 1250 && out[1] == 2500 && out[3] == 5 && out[4] == 2500)
+}
+test "audio tags reject invalid base64 picture" {
+    let b = std.bytes.of_str("AAAA==??")
+    let decoded: Vec<u8> = Vec.filled<u8>(12,0)
+    let out: Vec<u64> = Vec.filled<u64>(9,0)
+    assert(audio_tags_picture_comment(b,mut decoded,mut out) == 0)
+}
+test "audio tags flac comments and riff info" {
+    let b: Vec<u8> = [102,76,97,67,132,0,0,23,0,0,0,0,1,0,0,0,11,0,0,0,84,73,84,76,69,61,84,101,115,116,33]
+    let out: Vec<u64> = Vec.filled<u64>(90,0)
+    assert(audio_tags_parse(b,mut out) == 1 && out[0] == 5 && out[3] == 5)
+    let prefixed: Vec<u8> = [73,68,51,3,0,0,0,0,0,0]
+    for v in b { prefixed.push(v) }
+    assert(audio_tags_parse(prefixed,mut out) == 1 && out[2] == 36)
+    let wav: Vec<u8> = [82,73,70,70,24,0,0,0,87,65,86,69,76,73,83,84,12,0,0,0,73,78,70,79,73,78,65,77,0,0,0,0]
+    assert(audio_tags_parse(wav,mut out) == 1 && out[0] == 6)
+    for i in 0..b.len() { let p = b.slice(0,i); audio_tags_parse(p,mut out) }
+}
+
+test "FLAC picture rejects truncated description and data length" {
+    let b: Vec<u8> = Vec.filled<u8>(40,0)
+    b[0] = 102
+    b[1] = 76
+    b[2] = 97
+    b[3] = 67
+    b[4] = 134
+    b[7] = 32
+    b[19] = 4
+    let out: Vec<u64> = Vec.filled<u64>(90,0)
+    assert audio_tags_parse(b,mut out) == 0
+    for i in 0..b.len() {
+        let part = b.slice(0,i)
+        assert audio_tags_parse(part,mut out) == 0
+    }
+}
+
+test "invalid Vorbis comment key is ignored" {
+    let b: Vec<u8> = [102,76,97,67,132,0,0,21,0,0,0,0,1,0,0,0,9,0,0,0,66,65,68,1,61,84,69,83,84]
+    let out: Vec<u64> = Vec.filled<u64>(90,0)
+    assert audio_tags_parse(b,mut out) == 0
+}
+
+test "audio tags preserves id3 picture role" {
+    let b: Vec<u8> = [73,68,51,3,0,0,0,0,0,24,65,80,73,67,0,0,0,14,0,0,0,105,109,97,103,101,47,112,110,103,0,4,0,42]
+    let out: Vec<u64> = Vec.filled<u64>(90,0)
+    assert(audio_tags_parse(b,mut out) == 1 && out[0] == 3 && out[1] == 4 && out[3] == 1)
+}
+
+test "audio tags picks vorbis in multiplexed ogg" {
+    let b: Vec<u8> = [79,103,103,83,0,2,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,1,7,128,116,104,101,111,114,97]
+    let vorbis: Vec<u8> = [79,103,103,83,0,2,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,0,0,0,0,1,7,1,118,111,114,98,105,115]
+    for v in vorbis { b.push(v) }
+    let comments: Vec<u8> = [79,103,103,83,0,0,0,0,0,0,0,0,0,0,2,0,0,0,1,0,0,0,0,0,0,0,1,30,3,118,111,114,98,105,115,0,0,0,0,1,0,0,0,11,0,0,0,84,73,84,76,69,61,84,101,115,116,33]
+    for v in comments { b.push(v) }
+    let packet: Vec<u8> = Vec.filled<u8>(100,0)
+    let out: Vec<u64> = Vec.filled<u64>(90,0)
+    let n = audio_tags_ogg_packet(b,mut packet)
+    assert(n == 30)
+    let bytes = packet.slice(0,n)
+    assert(audio_tags_ogg_comments(bytes,mut out) == 1 && out[3] == 5)
+}

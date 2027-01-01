@@ -1,0 +1,80 @@
+test "library rejects private paths and folds file identity" {
+    assert library_allowed([]) == 0
+    assert library_allowed([68, 58, 92, 70, 105, 108, 109]) == 1
+    assert library_allowed([104,116,116,112,58,47,47,49,50,55,46,48,46,48,46,49]) == 0
+    assert library_equal([68,58,47,70], [100,58,92,102]) == 1
+    assert library_equal([97],[98]) == 0
+}
+test "library validates resume actions and subtitle names" {
+    assert library_position(1000, 10000) == 0
+    assert library_position(10000, 10000) == 0
+    assert library_position(1234, 10000) == 0
+    assert library_position(1234, 30001) == 1234
+    assert library_action(4, 0, 1, 1, 0) == 0
+    assert library_action(4, 1, 1, 1, 0) == 1
+    assert library_action(1, 1, 1, 1, 1) == 0
+    assert library_subtitle_match([102,105,108,109], [70,73,76,77,46,101,110,46,115,114,116]) == 1
+    assert library_subtitle_match([102,105,108,109], [102,105,108,109,50,46,115,114,116]) == 0
+}
+
+test "library public URL protection" {
+    assert library_allowed([104,116,116,112,115,58,47,47,101,120,97,109,112,108,101,46,99,111,109,47,118]) == 1
+    assert library_allowed([104,116,116,112,58,47,47,108,111,99,97,108,104,111,115,116,46,58,56,48,47,118]) == 0
+    assert library_allowed([104,116,116,112,115,58,47,47,101,120,97,109,112,108,101,46,99,111,109,47,118,63,120,61,49]) == 0
+    assert library_allowed([104,116,116,112,115,58,47,47,117,115,101,114,64,101,120,97,109,112,108,101,46,99,111,109]) == 0
+}
+
+test "library subtitle directory wildcard" {
+    assert library_glob([42,115,117,98,115], [69,110,103,108,105,115,104,83,85,66,83]) == 1
+    assert library_glob([115,117,98,32,42], [115,117,98,32,101,110]) == 1
+    assert library_glob([42,115,117,98], [115,117,98,115]) == 0
+}
+
+
+test "history lookups validate offsets and preserve byte exact Unicode" {
+    let paths = [68u8,58,92,65, 68,58,92,195,169]
+    let offsets: Vec<u64> = [0,4,9]
+    assert library_history_find(paths, offsets.view_of(), [100,58,47,97]) == 0
+    assert library_history_find(paths, offsets.view_of(), [100,58,47,195,169]) == 1
+    assert library_history_find(paths, offsets.view_of(), [120]) == -1
+    let invalid: Vec<u64> = [0,10,9]
+    assert library_history_find(paths, invalid.view_of(), [120]) == -2
+}
+
+test "native duration favorites and independent history views" {
+    assert library_position(500, 30001) == 500
+    assert library_position(29000, 30000) == 0
+    assert library_position(30001, 30001) == 0
+    assert library_position(5000, 0) == 0
+    assert library_favorite_position(1, 12345, 50000) == 12345
+    assert library_favorite_position(0, 12345, 50000) == 0
+    assert library_favorite_position(1, 50001, 50000) == -1
+    assert library_play_start(0, 0) == -1
+    assert library_play_start(1, 0) == 0
+    assert library_play_start(1, 5000) == 5000
+    assert library_view(0, 0, 20, 50, 1) == 50
+    assert library_view(1, 1, 20, 50, 1) == 20
+    assert library_view(3, 0, 20, 50, 1) == 0
+    assert library_view(2, 1, 20, 50, 1) == 0
+    assert library_view(2, 1, 20, 50, 2) == 1
+}
+
+test "ambiguous visible duplicates compare formatted seconds" {
+    let path = [68u8,58,92,65]
+    let title = [195u8,169]
+    assert library_duplicate(path,title,1501,path,title,1999) == 1
+    assert library_duplicate(path,title,1001,path,title,1000) == 0
+    assert library_duplicate(path,title,0,path,title,1000) == 1
+    assert library_duplicate(path,title,1501,path,[101],1501) == 0
+}
+
+test "title validation matches Unicode and control characters" {
+    assert library_title_valid([216,185,217,134,217,136,216,167,217,134], 1) == 1
+    assert library_title_valid([32,32], 1) == 0
+    assert library_title_valid([], 0) == 1
+    assert library_title_valid([65,10,66], 0) == 0
+    assert library_title_valid([194,133], 0) == 0
+    assert library_title_valid([255], 0) == 0
+    assert library_allowed([32,32]) == 0
+    assert library_allowed([255]) == 0
+}

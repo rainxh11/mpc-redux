@@ -1,0 +1,23 @@
+test "launch operand decisions honor switches and missing values" {
+    assert(opening_path_operand(0) == 1 && opening_path_operand(2) == 1)
+    assert(opening_path_operand(3) == 1 && opening_path_operand(15) == 1)
+    assert(opening_path_operand(4) == 0 && opening_path_operand(6) == 0 && opening_path_operand(14) == 0)
+    assert(opening_valid(1, 0) == 1 && opening_valid(1, 14) == 0 && opening_valid(0, 0) == 0)
+    assert(opening_emit_field(1, 0) == 0 && opening_emit_field(1, 1) == 1)
+    assert(opening_emit_field(0, 0) == 1)
+    assert(opening_apply_volume(-1) == -1 && opening_apply_volume(0) == 0)
+    assert(opening_apply_volume(100) == 100 && opening_apply_volume(101) == -1)
+}
+test "zero delay marker clears earlier shift but absent marker does not" {
+    let absent: i64 = -9223372036854775807 - 1
+    let old = opening_dubdelay(absent, 15, std.bytes.of_str("C:\\audio.ac3"))
+    assert(old == absent)
+    let shift = opening_dubdelay(old, 15, std.bytes.of_str("C:\\audio DELAY -250ms.ac3"))
+    assert(shift == -250 && opening_apply_delay(shift) == -250)
+    assert(opening_dubdelay(shift, 15, std.bytes.of_str("C:\\other.ac3")) == -250)
+    let zero = opening_dubdelay(shift, 15, std.bytes.of_str("C:\\audio DELAY 0ms.ac3"))
+    assert(zero == 0 && opening_apply_delay(zero) == absent && opening_apply_delay(old) == absent)
+    assert(opening_dubdelay(absent, 15, std.bytes.of_str("C:\\audio DELAYé42.ac3")) == 42)
+    assert(opening_dubdelay(absent, 15, std.bytes.of_str("C:\\audio DELAY😀42.ac3")) == 0)
+    assert(opening_group_start(0, 0) == 0 && opening_group_start(0, 1) == -1)
+}

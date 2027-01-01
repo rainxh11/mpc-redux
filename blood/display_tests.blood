@@ -1,0 +1,21 @@
+test "display rate matching accepts close harmonics and rejects unsuitable rates" {
+    assert display_score(24000,1001,24) == 23976
+    assert display_score(24000,1001,120) == 23976
+    assert display_score(24000,1001,60) == -1
+    assert display_score(25,1,50) == 0
+    assert display_score(30,1,60) == 0
+    assert display_score(0,1,60) == -1
+    assert display_score(25,0,50) == -1
+    assert display_score(25,1,1) == -1
+}
+
+test "display transitions require explicit opt in and restore on loss or switch" {
+    assert display_actions(1,1,0,1,1,0,1) == 2
+    assert display_actions(1,1,0,0,1,0,1) == 0
+    assert display_actions(1,1,0,1,0,0,1) == 0
+    assert display_actions(1,1,1,1,1,0,1) == 0
+    assert display_actions(0,0,1,0,1,1,1) == 1
+    assert display_actions(0,1,1,0,1,1,1) == 1
+    assert display_actions(1,1,1,0,1,1,0) == 1
+    assert display_actions(1,1,1,0,1,1,1) == 0
+}

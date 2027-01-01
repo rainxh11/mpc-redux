@@ -1,0 +1,172 @@
+// Encode a flattened host snapshot. Each row has kind, six fields, two
+// offset/length pairs into text, and the owning tab index. Blood decides
+// remembered-item filtering and builds the count-bearing terminal record.
+priv fn playlist_state_write_row(rows: [u64], text: [u8], index: u64, mut out: [u8], pos: u64, total: u64) -> u64 {
+    let p = index*12
+    let fields = Vec.filled<u32>(6,0)
+    for j in 0..6 { fields[j] = rows[p+1+j].to_u32() }
+    let a = rows[p+7]
+    let b = rows[p+9]
+    let count = playlist_persist_record_impl(rows[p].to_u32(),fields.view_of(),text[a..a+rows[p+8]],text[b..b+rows[p+10]],mut out[pos..total])
+    if count == 0 { return 0 }
+    pos+count
+}
+@export("redux_playlist_state_encode")
+pub fn playlist_state_encode(rows: [u64], text: [u8], remember: u32, mut out: [u8]) -> u64 {
+    if rows.len() == 0 || rows.len() % 12 != 0 || remember > 1 { return 0 }
+    let n = rows.len()/12
+    if n > 466032 { return 0 }
+    let total: u64 = 8 + 36
+    let tabs: u32 = 0
+    let items: u32 = 0
+    let attachments: u32 = 0
+    for i in 0..n {
+        let p = i*12
+        let kind = rows[p]
+        if kind < 1 || kind > 8 || kind == 6 || (i == 0 && kind != 1) || (i != 0 && kind == 1) { return 0 }
+        for j in 1..7 { if rows[p+j] > 4294967295 { return 0 } }
+        let a = rows[p+7]
+        let alen = rows[p+8]
+        let b = rows[p+9]
+        let blen = rows[p+10]
+        let include = kind == 1 || kind == 2 || playlist_persist_include(rows[p+11],remember) != 0
+        if kind == 2 { tabs += 1 }
+        if include {
+            if alen > 1048576 || blen > 1048576 || a > text.len() || alen > text.len()-a || b > text.len() || blen > text.len()-b { return 0 }
+            if kind == 3 { items += 1 }
+            if kind == 4 || kind == 5 { attachments += 1 }
+            let size = 36+alen+blen
+            if size > 16777216 || total > 16777216-size { return 0 }
+            total += size
+        }
+    }
+    if out.len() == 0 { return total }
+    if out.len() < total { return 0 }
+    let magic = "BPLST01\n"
+    for i in 0..8 { out[i] = magic.byte(i) }
+    let pos: u64 = 8
+    let i: u64 = 0
+    while i < n {
+        let p = i*12
+        let kind = rows[p]
+        if kind == 1 || kind == 2 {
+            pos = playlist_state_write_row(rows,text,i,mut out,pos,total)
+            if pos == 0 { return 0 }
+            i += 1
+        } else if kind == 3 {
+            let end = i+1
+            while end < n && rows[end*12] != 1 && rows[end*12] != 2 && rows[end*12] != 3 {
+                if rows[end*12+11] != rows[p+11] { return 0 }
+                end += 1
+            }
+            if playlist_persist_include(rows[p+11],remember) != 0 {
+                pos = playlist_state_write_row(rows,text,i,mut out,pos,total)
+                if pos == 0 { return 0 }
+                let order: Vec<u64> = [8,7,4,5]
+                for desired in order {
+                    for j in i+1..end {
+                        if rows[j*12] == desired {
+                            pos = playlist_state_write_row(rows,text,j,mut out,pos,total)
+                            if pos == 0 { return 0 }
+                        }
+                    }
+                }
+            }
+            i = end
+        } else {
+            return 0
+        }
+    }
+    let footer: Vec<u32> = [tabs,items,attachments,0,0,0]
+    let count = playlist_persist_record(6,footer.view_of(),[],[],mut out[pos..total])
+    if count != 36 || pos+count != total || playlist_persist_valid(out[0..total]) != 1 { return 0 }
+    total
+}
+
+// Return 1 for an allowed action, 0 for a disallowed action, and -1 for a
+// stale tab identity. The host performs the resulting storage mutation.
+@export("redux_playlist_state_tab_plan")
+pub fn playlist_state_tab_plan(tabs: [u32], active: u64, id: u32, action: u32, name: [u8], next_tab: u32, mut out: [u64]) -> i32 {
+    if out.len() == 0 || active >= tabs.len() { return 0 }
+    if action == 65545 {
+        for i in 0..tabs.len() {
+            if tabs[i] == id { out[0] = i; return 1 }
+        }
+        return -1
+    }
+    if tabs[active] != id { return -1 }
+    let valid = name.len() > 0
+    for b in name { if b == 59 || b == 124 || b == 13 || b == 10 { valid = false } }
+    if playlist_tab_allowed(action,active,tabs.len(),if valid { 1 } else { 0 }) == 0 { return 0 }
+    if (action == 65546 || action == 65547) && next_tab == 4294967295 { return 0 }
+    out[0] = active
+    1
+}
+
+// A validated profile can discard main-tab records without probing their
+// paths; records outside that tab are always retained.
+@export("redux_playlist_state_restore_kind")
+pub fn playlist_state_restore_kind(kind: u32, tab_index: u64, remember: u32) -> u32 {
+    if kind == 1 || kind == 2 || kind == 6 { return kind }
+    if kind == 3 || kind == 4 || kind == 5 || kind == 7 || kind == 8 {
+        if playlist_persist_include(tab_index,remember) != 0 { return kind }
+    }
+    0
+}
+
+// Select the requested stable identity after opening a new list, or its
+// first item when the previous request is absent.
+@export("redux_playlist_state_open_selection")
+pub fn playlist_state_open_selection(ids: [u32], requested: u32) -> u64 {
+    if ids.is_empty() { return 0 }
+    if requested != 0 {
+        for i in 0..ids.len() { if ids[i] == requested { return i+1 } }
+    }
+    1
+}
+
+// out: whether the current and selected identities are among removed rows.
+@export("redux_playlist_state_removed")
+pub fn playlist_state_removed(ids: [u32], removed: [u8], current: u32, selected: u32, mut out: [u64]) -> u32 {
+    if ids.len() != removed.len() || out.len() < 2 { return 0 }
+    out[0] = 0
+    out[1] = 0
+    for i in 0..ids.len() {
+        if removed[i] > 1 { return 0 }
+        if removed[i] != 0 {
+            if current != 0 && ids[i] == current { out[0] = 1 }
+            if selected != 0 && ids[i] == selected { out[1] = 1 }
+        }
+    }
+    1
+}
+
+// Return -1 for conflicting selected inputs, zero for no selection change,
+// otherwise the one-based position of the selected appended row.
+@export("redux_playlist_state_append_selection")
+pub fn playlist_state_append_selection(flags: [u8], was_empty: u32) -> i64 {
+    let selected: u64 = 0
+    for i in 0..flags.len() {
+        if flags[i] > 1 { return -1 }
+        if flags[i] != 0 {
+            if selected != 0 { return -1 }
+            selected = i+1
+        }
+    }
+    if was_empty == 0 { return 0 }
+    selected.to_i64()
+}
+
+// Offsets describe UTF-8 paths already converted by the host. Reject empty
+// paths and embedded NULs without inspecting the filesystem.
+@export("redux_playlist_state_attachments")
+pub fn playlist_state_attachments(text: [u8], offsets: [u64]) -> u32 {
+    if offsets.is_empty() || offsets[0] != 0 || offsets[offsets.len()-1] != text.len() { return 0 }
+    for i in 1..offsets.len() {
+        let a = offsets[i-1]
+        let b = offsets[i]
+        if a >= b || b > text.len() { return 0 }
+        for j in a..b { if text[j] == 0 { return 0 } }
+    }
+    1
+}

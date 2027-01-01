@@ -1,0 +1,68 @@
+// Stereo WSOLA synthesis at 48 kHz: 10 ms synthesis hop and overlap,
+// with a 2.5 ms correlation search around the nominal analysis position.
+// The caller retains input and the 480-frame overlap between calls.
+@export("redux_tempo_valid_rate")
+pub fn tempo_valid_rate(rate: f64) -> u32 {
+    if (rate != rate || rate < 0.15 || rate > 4.0) { 0 } else { 1 }
+}
+
+@export("redux_tempo_target")
+pub fn tempo_target(input_frames: u64, rate: f64) -> u64 {
+    if (tempo_valid_rate(rate) == 0) { return 0 }
+    (input_frames.to_f64() / rate).to_u64()
+}
+
+@export("redux_tempo_advance")
+pub fn tempo_advance(position: f64, rate: f64) -> f64 { position + 480.0 * rate }
+
+@export("redux_tempo_retain")
+pub fn tempo_retain(position: f64) -> u64 {
+    let frame = position.to_u64()
+    if (frame > 120) { frame - 120 } else { 0 }
+}
+
+@export("redux_tempo_hop")
+pub fn tempo_hop(input: [f32], mut tail: [f32], mut output: [f32], expected: u64, initialized: u32) -> u64 {
+    let hop: u64 = 480
+    let frames = input.len() / 2
+    if (input.len() % 2 != 0 || tail.len() < 960 || output.len() < 960 || expected + 960 > frames) { return 0 }
+    let best = expected
+    if (initialized != 0) {
+        let lo = if (expected > 120) { expected - 120 } else { 0 }
+        let hi = std.num.min(expected + 120, frames - 960)
+        let best_score: f64 = -2.0
+        let candidate = lo
+        while (candidate <= hi) {
+            let dot: f64 = 0.0
+            let a: f64 = 0.0
+            let b: f64 = 0.0
+            for i in 0..hop {
+                for channel in 0..2 {
+                    let x = tail[i * 2 + channel].to_f64()
+                    let y = input[(candidate + i) * 2 + channel].to_f64()
+                    dot += x * y
+                    a += x * x
+                    b += y * y
+                }
+            }
+            let score = if (a > 1.0e-18 && b > 1.0e-18) { dot / std.f64.sqrt(a * b) } else { 0.0 }
+            let distance = if (candidate > expected) { candidate - expected } else { expected - candidate }
+            let best_distance = if (best > expected) { best - expected } else { expected - best }
+            if (score > best_score + 1.0e-9 || (score >= best_score - 1.0e-9 && distance < best_distance)) {
+                best_score = score
+                best = candidate
+            }
+            candidate += 1
+        }
+    }
+    for i in 0..hop {
+        let mix = i.to_f32() / hop.to_f32()
+        for channel in 0..2 {
+            let index = i * 2 + channel
+            let sample = input[(best + i) * 2 + channel]
+            output[index] = if (initialized == 0) { sample } else { tail[index] * (1.0 - mix) + sample * mix }
+            tail[index] = input[(best + hop + i) * 2 + channel]
+        }
+    }
+    best + 1
+}

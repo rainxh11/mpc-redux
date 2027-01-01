@@ -1,0 +1,1557 @@
+// Text subtitle parsing and timing primitives. Inputs and outputs use UTF-8.
+pub struct SubtitlesCue {
+    pub start: i64
+    pub end: i64
+    pub text: str
+    pub style: str
+    pub actor: str
+    pub effect: str
+    pub layer: i64
+    pub rich: bool
+    pub margin_l: u64
+    pub margin_r: u64
+    pub margin_v: u64
+}
+
+priv fn subtitles_time(value: str) -> i64 {
+    let parts = value.trim().replace(",", ".").split(":")
+    if parts.len() < 2 || parts.len() > 3 { return -1 }
+    let seconds = parts[parts.len() - 1].split(".")
+    if seconds.len() != 2 { return -1 }
+    let sec = std.num.parse_i64(seconds[0]) ?? -1
+    let frac = seconds[1]
+    if frac.len() == 0 || frac.len() > 3 { return -1 }
+    let ms = std.num.parse_i64(frac) ?? -1
+    let min = std.num.parse_i64(parts[parts.len() - 2]) ?? -1
+    let hour: i64 = if parts.len() == 3 { std.num.parse_i64(parts[0]) ?? -1 } else { 0 }
+    if hour < 0 || hour > 9999 || min < 0 || min > 59 || sec < 0 || sec > 59 || ms < 0 { return -1 }
+    let scale: i64 = if frac.len() == 1 { 100 } else if frac.len() == 2 { 10 } else { 1 }
+    return ((hour * 60 + min) * 60 + sec) * 1000 + ms * scale
+}
+
+priv fn subtitles_ass_margin(value: str) -> u64 {
+    let n = std.num.parse_u64(value.trim()) ?? 0
+    return if n <= 10000 { n } else { 0 }
+}
+
+priv fn subtitles_parse(source: str) -> Vec<SubtitlesCue> {
+    let cues: Vec<SubtitlesCue> = []
+    let normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    let lines = normalized.lines()
+    let index: u64 = 0
+    while index < lines.len() {
+        let line = lines[index].trim()
+        if line.starts_with("Dialogue:") {
+            let fields = line.split(",")
+            if fields.len() >= 10 {
+                let start = subtitles_time(fields[1])
+                let end = subtitles_time(fields[2])
+                let text = fields[9].clone()
+                let j: u64 = 10
+                while j < fields.len() {
+                    text.push(",")
+                    text.push(fields[j])
+                    j += 1
+                }
+                if start >= 0 && end > start {
+                    let layer_raw = fields[0].replace("Dialogue:", "").trim()
+                    let layer = std.num.parse_i64(layer_raw) ?? 0
+                    let layer = if layer < -2147483648 || layer > 2147483647 { 0 } else { layer }
+                    cues.push(SubtitlesCue { start: start, end: end, text: text.replace("\\N", "\n").replace("\\n", "\n"), style: fields[3].trim(), actor: fields[4].trim(), effect: fields[8].trim(), layer: layer, rich: true, margin_l: subtitles_ass_margin(fields[5]), margin_r: subtitles_ass_margin(fields[6]), margin_v: subtitles_ass_margin(fields[7]) })
+                }
+            }
+        } else if line.starts_with("{") {
+            let parts = line.split("}")
+            if parts.len() >= 3 && parts[1].starts_with("{") {
+                let a = parts[0][1..parts[0].len()].clone()
+                let b = parts[1][1..parts[1].len()].clone()
+                a.push(".000")
+                b.push(".000")
+                let start = subtitles_time(a)
+                let end = subtitles_time(b)
+                if start >= 0 && end > start {
+                    let text = parts[2].clone()
+                    let k: u64 = 3
+                    while k < parts.len() { text.push("}"); text.push(parts[k]); k += 1 }
+                    cues.push(SubtitlesCue { start: start, end: end, text: text.replace("|", "\n"), style: "Default", actor: "", effect: "", layer: 0, rich: false, margin_l: 0, margin_r: 0, margin_v: 0 })
+                }
+            }
+        } else if line.contains("-->") {
+            let pair = line.split("-->")
+            if pair.len() == 2 {
+                let right = pair[1].trim().split(" ")
+                let start = subtitles_time(pair[0])
+                let end = subtitles_time(right[0])
+                let content = ""
+                index += 1
+                while index < lines.len() && !lines[index].trim().is_empty() {
+                    if !content.is_empty() { content.push("\n") }
+                    content.push(lines[index])
+                    index += 1
+                }
+                if start >= 0 && end > start { cues.push(SubtitlesCue { start: start, end: end, text: content, style: "Default", actor: "", effect: "", layer: 0, rich: false, margin_l: 0, margin_r: 0, margin_v: 0 }) }
+            }
+        } else if line.contains(",") {
+            // SubViewer uses dot-fraction timecodes separated by a comma.
+            let pair = line.split(",")
+            if pair.len() == 2 {
+                let start = subtitles_time(pair[0])
+                let end = subtitles_time(pair[1])
+                if start >= 0 && end > start {
+                    let content = ""
+                    index += 1
+                    while index < lines.len() && !lines[index].trim().is_empty() {
+                        if !content.is_empty() { content.push("\n") }
+                        content.push(lines[index].replace("[br]", "\n").replace("[BR]", "\n"))
+                        index += 1
+                    }
+                    cues.push(SubtitlesCue { start: start, end: end, text: content, style: "Default", actor: "", effect: "", layer: 0, rich: false, margin_l: 0, margin_r: 0, margin_v: 0 })
+                }
+            }
+        }
+        index += 1
+    }
+    return cues
+}
+
+// Packed records: start, end, four UTF-8 lengths, biased layer, rich flag (u64 LE),
+// followed by text, style, actor and effect. Returning the length permits a
+// sizing call and a bounded write without exposing Blood allocations.
+priv fn subtitles_pack_cues(cues: Vec<SubtitlesCue>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for cue in cues {
+        out.push_u64_le(cue.start.to_u64())
+        out.push_u64_le(cue.end.to_u64())
+        out.push_u64_le(cue.text.len())
+        out.push_u64_le(cue.style.len())
+        out.push_u64_le(cue.actor.len())
+        out.push_u64_le(cue.effect.len())
+        out.push_u64_le((cue.layer + 2147483648).to_u64())
+        out.push_u64_le(if cue.rich { 1 } else { 0 })
+        out.push_str(cue.text)
+        out.push_str(cue.style)
+        out.push_str(cue.actor)
+        out.push_str(cue.effect)
+    }
+    return out
+}
+
+priv fn subtitles_pack(source: str) -> std.bytes.Bytes {
+    return subtitles_pack_cues(subtitles_parse(source))
+}
+
+@export("redux_subtitles_parse")
+pub fn subtitles_parse_packed(source: [u8], mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(source) ?? ""
+    let packed = subtitles_pack(text)
+    let bytes = packed.view_of()
+    let n = std.num.min(bytes.len(), output.len())
+    for i in 0..n { output[i] = bytes[i] }
+    return bytes.len()
+}
+// Matroska ASS packets contain ReadOrder,Layer,Style,Name,MarginL,
+// MarginR,MarginV,Effect,Text. Plain text packets use kind 0.
+priv fn subtitles_packet(source: str, kind: i32, start: i64, end: i64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if start < 0 || end <= start { return out }
+    let text = source.clone()
+    let style = "Default"
+    let actor = ""
+    let effect = ""
+    let layer: i64 = 0
+    if kind == 1 {
+        let fields = source.split(",")
+        if fields.len() < 9 { return out }
+        style = fields[2].trim()
+        actor = fields[3].trim()
+        effect = fields[7].trim()
+        layer = std.num.parse_i64(fields[1].trim()) ?? 0
+        if layer < -2147483648 || layer > 2147483647 { return out }
+        text = fields[8].clone()
+        let i: u64 = 9
+        while i < fields.len() {
+            text.push(",")
+            text.push(fields[i])
+            i += 1
+        }
+        text = text.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
+    } else if kind != 0 { return out }
+    out.push_u64_le(start.to_u64())
+    out.push_u64_le(end.to_u64())
+    out.push_u64_le(text.len())
+    out.push_u64_le(style.len())
+    out.push_u64_le(actor.len())
+    out.push_u64_le(effect.len())
+    out.push_u64_le((layer + 2147483648).to_u64())
+    out.push_u64_le(if kind == 1 { 1 } else { 0 })
+    out.push_str(text)
+    out.push_str(style)
+    out.push_str(actor)
+    out.push_str(effect)
+    return out
+}
+
+@export("redux_subtitles_packet")
+pub fn subtitles_parse_packet(source: [u8], kind: i32, start: i64, end: i64, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(source) ?? ""
+    let packed = subtitles_packet(text, kind, start, end)
+    let bytes = packed.view_of()
+    let n = std.num.min(bytes.len(), output.len())
+    for i in 0..n { output[i] = bytes[i] }
+    return bytes.len()
+}
+@export("redux_subtitles_visible")
+pub fn subtitles_visible(start: i64, end: i64, position: i64, delay: i64) -> i32 {
+    if delay > 0 && position < -9223372036854775807 + delay - 1 { return 0 }
+    if delay < 0 && position > 9223372036854775807 + delay { return 0 }
+    let time = position - delay
+    if time >= start && time < end { return 1 }
+    return 0
+}
+
+test "parse srt vtt and ass" {
+    let cues = subtitles_parse("1\n00:00:01,200 --> 00:00:03,000\nHello 🌍\n\n00:02.500 --> 00:04.000 align:start\nWorld\n\nDialogue: 0,0:00:05.00,0:00:06.25,Main,,0,0,0,,Hello, world\\NNext")
+    assert(cues.len() == 3)
+    assert(cues[0].start == 1200 && cues[0].end == 3000 && cues[0].text == "Hello 🌍")
+    assert(cues[1].start == 2500 && cues[1].end == 4000)
+    assert(cues[2].style == "Main" && cues[2].text == "Hello, world\nNext")
+    assert(subtitles_visible(1000, 2000, 1300, 300) == 1)
+    assert(subtitles_visible(1000, 2000, 2300, 300) == 0)
+}
+
+test "overlapping cues and timing validation" {
+    let cues = subtitles_parse("WEBVTT\n\n00:01.000 --> 00:03.000\nFirst\n\n00:02.000 --> 00:04.000\nمرحبا\n\n00:60.000 --> 00:61.000\nInvalid")
+    assert(cues.len() == 2)
+    assert(subtitles_visible(cues[0].start, cues[0].end, 2500, 0) == 1)
+    assert(subtitles_visible(cues[1].start, cues[1].end, 2500, 0) == 1)
+    assert(subtitles_visible(cues[0].start, cues[0].end, 900, -100) == 1)
+    assert(subtitles_time("00:02.5") == 2500)
+    assert(subtitles_time("not a timestamp") == -1)
+}
+
+
+test "packed output keeps lengths and utf8" {
+    let b = subtitles_pack("00:01.000 --> 00:02.000\né")
+    let v = b.view_of()
+    assert(v.len() == 73)
+    assert(v[0] == 232 && v[1] == 3 && v[8] == 208 && v[9] == 7)
+    assert(v[16] == 2 && v[24] == 7 && v[64] == 195 && v[65] == 169)
+}
+
+
+test "matroska ass packet preserves text commas and style" {
+    let packet = subtitles_packet("4,1,Main,Narrator,0,0,0,,Hello, world\\NNext", 1, 100, 900)
+    let data = packet.view_of()
+    assert(data.len() == 93)
+    assert(data[16] == 17 && data[24] == 4)
+    assert(subtitles_packet("short", 1, 0, 10).len() == 0)
+    assert(subtitles_packet("text", 9, 0, 10).len() == 0)
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SubtitlesTiming {
+    pub start: i64
+    pub end: i64
+    pub original_start: i64
+    pub original_end: i64
+    pub flags: i64
+    pub layer: i64
+    pub preview_start: i64
+    pub preview_end: i64
+}
+
+// Returns failure without mutating for unsupported or invalid operations.
+priv fn subtitles_edit_timing(mut cue: SubtitlesTiming, action: i32, value: i64) -> i32 {
+    if cue.original_start < -359999999 || cue.original_end > 359999999 || cue.original_end < cue.original_start { return 0 }
+    if (action == 8 || action == 9) && (value < -359999999 || value > 359999999) { return 0 }
+    if action == 12 && (value < -2147483648 || value > 2147483647) { return 0 }
+    if action == 18 && cue.layer <= -2147483648 { return 0 }
+    if action == 19 && cue.layer >= 2147483647 { return 0 }
+    let duration = cue.original_end - cue.original_start
+    if action == 1 || action == 3 || action == 8 {
+        let target = if action == 8 { value } else { cue.original_start }
+        cue.start = target
+        if cue.flags % 4 < 2 { cue.end = cue.start + duration }
+        if action == 1 {
+            if cue.flags % 4 >= 2 { cue.start = cue.end - duration }
+            if cue.flags % 2 == 1 { cue.flags -= 1 }
+        } else if cue.flags % 2 == 0 { cue.flags += 1 }
+    } else if action == 2 || action == 4 || action == 9 {
+        let target = if action == 9 { value } else { cue.original_end }
+        cue.end = target
+        if cue.flags % 2 == 0 { cue.start = cue.end - duration }
+        if action == 2 {
+            if cue.flags % 2 == 1 { cue.end = cue.start + duration }
+            if cue.flags % 4 >= 2 { cue.flags -= 2 }
+        } else if cue.flags % 4 < 2 { cue.flags += 2 }
+    } else if action == 7 {
+        if cue.flags >= 2147483648 { cue.flags -= 2147483648 } else { cue.flags += 2147483648 }
+    } else if action == 12 { cue.layer = value
+    } else if action == 18 { cue.layer -= 1
+    } else if action == 19 { cue.layer += 1
+    } else if action == 15 {
+        cue.start = cue.original_start
+        cue.end = cue.original_end
+        cue.flags = 0
+    } else { return 0 }
+    let sep = if cue.flags >= 2147483648 { 2147483648 } else { 0 }
+    let startmod = cue.flags % 2
+    let endmod = (cue.flags / 2) % 2
+    let startadj: i64 = if startmod == 0 && cue.start != cue.original_start { 4 } else { 0 }
+    let endadj: i64 = if endmod == 0 && cue.end != cue.original_end { 8 } else { 0 }
+    cue.flags = sep + startmod + endmod * 2 + startadj + endadj
+    return 1
+}
+
+@export("redux_subtitles_edit_timing")
+pub fn subtitles_edit(mut cue: SubtitlesTiming, action: i32, value: i64) -> i32 {
+    return subtitles_edit_timing(mut cue, action, value)
+}
+
+test "timing edits preserve duration and reject overflow" {
+    let cue = SubtitlesTiming { start: 100, end: 200, original_start: 100, original_end: 200, flags: 0, layer: 0, preview_start: 100, preview_end: 200 }
+    assert(subtitles_edit_timing(mut cue, 8, 300) == 1)
+    assert(cue.start == 300 && cue.end == 400 && cue.flags == 9)
+    assert(subtitles_edit_timing(mut cue, 9, 550) == 1)
+    assert(cue.start == 300 && cue.end == 550 && cue.flags == 3)
+    assert(subtitles_edit_timing(mut cue, 1, 0) == 1)
+    assert(cue.start == 450 && cue.end == 550 && cue.flags == 6)
+    assert(subtitles_edit_timing(mut cue, 12, 2147483648) == 0)
+    assert(cue.layer == 0)
+}
+
+priv fn subtitles_pad(mut out: str, value: u64, width: u64) {
+    let s = std.text.show(value)
+    let n = s.len()
+    let i: u64 = n
+    while i < width { out.push("0"); i += 1 }
+    out.push(s)
+}
+
+priv fn subtitles_stamp(mut out: str, value: i64) {
+    let t = if value < 0 { 0 } else { value }
+    let n = t.to_u64()
+    subtitles_pad(mut out, n / 3600000, 2)
+    out.push(":")
+    subtitles_pad(mut out, (n / 60000) % 60, 2)
+    out.push(":")
+    subtitles_pad(mut out, (n / 1000) % 60, 2)
+    out.push(",")
+    subtitles_pad(mut out, n % 1000, 3)
+}
+
+priv fn subtitles_srt(text: str, index: u64, start: i64, end: i64) -> str {
+    let out = ""
+    std.text.push_u64(mut out, index)
+    out.push("\r\n")
+    subtitles_stamp(mut out, start)
+    out.push(" --> ")
+    subtitles_stamp(mut out, end)
+    out.push("\r\n")
+    out.push(text)
+    out.push("\r\n\r\n")
+    return out
+}
+
+@export("redux_subtitles_export_srt")
+pub fn subtitles_export_srt(text: [u8], index: u64, start: i64, end: i64, mut output: [u8]) -> u64 {
+    let input = std.text.from_utf8_slice(text) ?? ""
+    let content = subtitles_srt(subtitles_display_text(input), index, start, end)
+    let bytes = std.bytes.of_str(content)
+    let n = std.num.min(bytes.len(), output.len())
+    for i in 0..n { output[i] = bytes[i] }
+    return bytes.len()
+}
+
+test "srt export uses milliseconds and unicode" {
+    assert(subtitles_srt("مرحبا", 2, 1234, 3723456) == "2\r\n00:00:01,234 --> 01:02:03,456\r\nمرحبا\r\n\r\n")
+}
+
+priv fn subtitles_display_text(text: str) -> str {
+    let input = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    let braces = false
+    let tags = false
+    let i: u64 = 0
+    while i < input.len() {
+        let c = input[i]
+        if c == 123 && !tags && i + 1 < input.len() && input[i + 1] == 92 { braces = true
+        } else if c == 125 && braces { braces = false
+        } else if c == 60 && !braces { tags = true
+        } else if c == 62 && tags { tags = false
+        } else if !braces && !tags { out.push_byte(c) }
+        i += 1
+    }
+    let clean = out.to_str() ?? ""
+    return clean.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").replace("&nbsp;", " ")
+}
+
+@export("redux_subtitles_display")
+pub fn subtitles_display(source: [u8], mut output: [u8]) -> u64 {
+    let input = std.text.from_utf8_slice(source) ?? ""
+    let clean = subtitles_display_text(input)
+    let bytes = std.bytes.of_str(clean)
+    let n = std.num.min(bytes.len(), output.len())
+    for i in 0..n { output[i] = bytes[i] }
+    return bytes.len()
+}
+
+test "display strips styling controls and keeps unicode" {
+    assert(subtitles_display_text("{\\i1}مرحبا{\\i0} <b>world</b> &amp; you") == "مرحبا world & you")
+}
+
+
+
+priv fn subtitles_preview(mut cues: [SubtitlesTiming]) {
+    let group: u64 = 0
+    while group < cues.len() {
+        let end = group + 1
+        while end < cues.len() && cues[end].flags < 2147483648 { end += 1 }
+        let anchors: Vec<u64> = []
+        for i in group..end {
+            if cues[i].flags % 2 == 1 || (cues[i].flags / 4) % 2 == 1 { anchors.push(i) }
+        }
+        if anchors.len() == 0 {
+            for i in group..end {
+                cues[i].preview_start = cues[i].original_start
+                cues[i].preview_end = cues[i].original_end
+            }
+        } else if anchors.len() == 1 {
+            let anchor = cues[anchors[0]]
+            let delta = anchor.start - anchor.original_start
+            for i in group..end {
+                cues[i].preview_start = cues[i].original_start + delta
+                cues[i].preview_end = if (cues[i].flags / 2) % 2 == 1 { cues[i].end } else { cues[i].original_end + delta }
+            }
+        } else {
+            let k: u64 = 0
+            for i in group..end {
+                while k + 2 < anchors.len() && i >= anchors[k + 1] { k += 1 }
+                let a = cues[anchors[k]]
+                let b = cues[anchors[k + 1]]
+                let dx = b.original_start - a.original_start
+                if dx == 0 {
+                    cues[i].preview_start = a.original_start
+                    cues[i].preview_end = if (cues[i].flags / 2) % 2 == 1 { cues[i].end } else { a.original_start + cues[i].original_end - cues[i].original_start }
+                } else {
+                    let ratio = (b.start - a.start).to_f64() / dx.to_f64()
+                    let t = ((cues[i].original_start - a.original_start).to_f64() * ratio + a.start.to_f64()).to_i64()
+                    let duration = ((cues[i].original_end - cues[i].original_start).to_f64() * ratio).to_i64()
+                    cues[i].preview_start = t
+                    cues[i].preview_end = if (cues[i].flags / 2) % 2 == 1 { cues[i].end } else { t + duration }
+                }
+            }
+        }
+        group = end
+    }
+}
+
+@export("redux_subtitles_preview")
+pub fn subtitles_update_preview(mut cues: [SubtitlesTiming]) { subtitles_preview(mut cues) }
+
+test "two anchors interpolate and separators isolate groups" {
+    let cues = [
+        SubtitlesTiming { start: 100, end: 150, original_start: 0, original_end: 50, flags: 1, layer: 0, preview_start: 0, preview_end: 50 },
+        SubtitlesTiming { start: 100, end: 150, original_start: 100, original_end: 150, flags: 0, layer: 0, preview_start: 100, preview_end: 150 },
+        SubtitlesTiming { start: 500, end: 550, original_start: 200, original_end: 250, flags: 1, layer: 0, preview_start: 200, preview_end: 250 }
+    ]
+    subtitles_preview(mut cues)
+    assert(cues[1].preview_start == 300 && cues[1].preview_end == 400)
+    cues[2].flags = 2147483649
+    subtitles_preview(mut cues)
+    assert(cues[1].preview_start == 200 && cues[2].preview_start == 500)
+}
+
+// ASS colors are &HAABBGGRR. Return 0xAARRGGBB for the UI.
+priv fn subtitles_ass_color(raw: str) -> i64 {
+    let text = raw.trim()
+    let value: i64 = 0
+    let digits: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c != 38 && c != 72 && c != 104 {
+            let d: i64 = if c >= 48 && c <= 57 { (c - 48).to_i64() } else if c >= 65 && c <= 70 { (c - 55).to_i64() } else if c >= 97 && c <= 102 { (c - 87).to_i64() } else { return -1 }
+            if digits >= 8 { return -1 }
+            value = value * 16 + d
+            digits += 1
+        }
+    }
+    if digits == 0 { return -1 }
+    let a = (value / 16777216) % 256
+    let b = (value / 65536) % 256
+    let g = (value / 256) % 256
+    let r = value % 256
+    return a * 16777216 + r * 65536 + g * 256 + b
+}
+
+priv fn subtitles_pack_styles(source: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let lines = source.lines()
+    let ssa = false
+    for raw in lines {
+        let line = raw.trim()
+        if line == "[V4 Styles]" { ssa = true }
+        if line == "[V4+ Styles]" { ssa = false }
+        if line.starts_with("Style:") {
+            let body = line[6..line.len()].clone()
+            let fields = body.split(",")
+            if fields.len() >= 2 {
+                let name = fields[0].trim()
+                let font = fields[1].trim()
+                if !name.is_empty() && !font.is_empty() {
+                    let charset: i64 = if ssa && fields.len() >= 18 { std.num.parse_i64(fields[17].trim()) ?? 1 } else if fields.len() >= 23 { std.num.parse_i64(fields[22].trim()) ?? 1 } else { 1 }
+                    let valid = if charset < 0 || charset > 255 { 1 } else { charset }
+                    let size = if fields.len() >= 3 { std.num.parse_f64(fields[2].trim()) ?? 32.0 } else { 32.0 }
+                    let size = if size >= 0.01 && size <= 10000.0 { size } else { 32.0 }
+                    let color = if fields.len() >= 4 && ssa {
+                        let v = std.num.parse_i64(fields[3].trim()) ?? 16777215
+                        let v = if v < 0 || v > 16777215 { 16777215 } else { v }
+                        let alpha = if fields.len() >= 17 { std.num.parse_i64(fields[16].trim()) ?? 0 } else { 0 }
+                        let alpha = if alpha < 0 || alpha > 255 { 0 } else { alpha }
+                        alpha * 16777216 + (v % 256) * 65536 + ((v / 256) % 256) * 256 + (v / 65536) % 256
+                    } else if fields.len() >= 4 { subtitles_ass_color(fields[3]) } else { -1 }
+                    let color = if color < 0 { 16777215 } else { color }
+                    let weight: u64 = if fields.len() > 7 && (std.num.parse_i64(fields[7].trim()) ?? 0) != 0 { 700 } else { 400 }
+                    let italic: u64 = if fields.len() > 8 && (std.num.parse_i64(fields[8].trim()) ?? 0) != 0 { 1 } else { 0 }
+                    let underline: u64 = if !ssa && fields.len() > 9 && (std.num.parse_i64(fields[9].trim()) ?? 0) != 0 { 1 } else { 0 }
+                    let aindex: u64 = if ssa { 12 } else { 18 }
+                    let align_raw = if fields.len() > aindex { std.num.parse_u64(fields[aindex].trim()) ?? 2 } else { 2 }
+                    let align = if ssa && align_raw >= 5 && align_raw <= 7 { align_raw + 2 } else if ssa && align_raw >= 9 && align_raw <= 11 { align_raw - 5 } else { align_raw }
+                    let align = if align >= 1 && align <= 9 { align } else { 2 }
+                    let mindex: u64 = if ssa { 13 } else { 19 }
+                    let ml = if fields.len() > mindex { std.num.parse_u64(fields[mindex].trim()) ?? 20 } else { 20 }
+                    let mr = if fields.len() > mindex + 1 { std.num.parse_u64(fields[mindex + 1].trim()) ?? 20 } else { 20 }
+                    let mv = if fields.len() > mindex + 2 { std.num.parse_u64(fields[mindex + 2].trim()) ?? 20 } else { 20 }
+                    out.push_u64_le(name.len())
+                    out.push_u64_le(font.len())
+                    out.push_u64_le(valid.to_u64())
+                    out.push_u64_le((size * 1000.0).to_u64())
+                    out.push_u64_le((color % 16777216).to_u64())
+                    out.push_u64_le((255 - color / 16777216).to_u64())
+                    out.push_u64_le(weight)
+                    out.push_u64_le(italic)
+                    out.push_u64_le(underline)
+                    out.push_u64_le(align)
+                    out.push_u64_le(std.num.min(ml, 10000))
+                    out.push_u64_le(std.num.min(mr, 10000))
+                    out.push_u64_le(std.num.min(mv, 10000))
+                    out.push_str(name)
+                    out.push_str(font)
+                }
+            }
+        }
+    }
+    return out
+}
+
+@export("redux_subtitles_styles")
+pub fn subtitles_styles(source: [u8], mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(source) ?? ""
+    let packed = subtitles_pack_styles(text)
+    let bytes = packed.view_of()
+    let n = std.num.min(bytes.len(), output.len())
+    for i in 0..n { output[i] = bytes[i] }
+    return bytes.len()
+}
+
+test "ass style list includes unused fonts" {
+    let styles = subtitles_pack_styles("[V4+ Styles]\nStyle: Main,Tahoma,20,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,178\nStyle: Unused,Arial")
+    let bytes = styles.view_of()
+    assert(bytes.len() == 229)
+    assert(bytes[0] == 4 && bytes[8] == 6 && bytes[16] == 178)
+    assert(subtitles_ass_color("&H7F123456") == 2136355858)
+}
+
+
+test "subviewer timestamps and line break" {
+    let cues = subtitles_parse("[SUBTITLE]\n00:01:02.50,00:01:04.25\nFirst[br]Second\n")
+    assert(cues.len() == 1)
+    assert(cues[0].start == 62500 && cues[0].end == 64250 && cues[0].text == "First\nSecond")
+    assert(subtitles_display_text("{normal} <i>text</i>") == "{normal} text")
+}
+
+
+priv fn subtitles_ass_stamp(mut out: str, value: i64) {
+    let t = if value < 0 { 0 } else { value }
+    let n = t.to_u64()
+    subtitles_pad(mut out, n / 3600000, 1)
+    out.push(":")
+    subtitles_pad(mut out, (n / 60000) % 60, 2)
+    out.push(":")
+    subtitles_pad(mut out, (n / 1000) % 60, 2)
+    out.push(".")
+    subtitles_pad(mut out, (n / 10) % 100, 2)
+}
+
+priv fn subtitles_ass_hex(mut out: str, value: u64, width: u64) {
+    let digits = "0123456789ABCDEF"
+    let divisor: u64 = 1
+    let i: u64 = 1
+    while i < width { divisor *= 16; i += 1 }
+    while divisor > 0 {
+        let digit = (value / divisor) % 16
+        out.push(digits[digit..digit + 1])
+        divisor /= 16
+    }
+}
+
+@repr(C)
+pub struct SubtitlesAssExportStyle {
+    pub size: i64
+    pub color: i64
+    pub opacity: i64
+    pub weight: i64
+    pub italic: i64
+    pub underline: i64
+    pub alignment: i64
+    pub margin_l: i64
+    pub margin_r: i64
+    pub margin_v: i64
+    pub charset: i64
+    pub outline: i64
+    pub shadow: i64
+}
+priv fn subtitles_ass_field(mut out: str, value: i64) { out.push(","); std.text.push_i64(mut out, value) }
+
+priv fn subtitles_ass_style(name: str, face: str, style: SubtitlesAssExportStyle, format: i32, scale_x: i64, scale_y: i64) -> str {
+    if style.size < 1 || style.size > 10000 || style.color < 0 || style.color > 16777215 || style.opacity < 0 || style.opacity > 255 || style.alignment < 1 || style.alignment > 9 { return "" }
+    if scale_x < 0 || scale_x > 10000000 || scale_y < 0 || scale_y > 10000000 { return "" }
+    let out = "Style: "
+    out.push(name.replace(",", " ").replace("\n", " ").replace("\r", " "))
+    out.push(",")
+    out.push(face.replace(",", " ").replace("\n", " ").replace("\r", " "))
+    out.push(",")
+    std.text.push_i64(mut out, style.size)
+    let r = (style.color / 65536) % 256
+    let g = (style.color / 256) % 256
+    let b = style.color % 256
+    if format == 1 {
+        out.push(",")
+        std.text.push_i64(mut out, b * 65536 + g * 256 + r)
+        out.push(",65535,0,0")
+        subtitles_ass_field(mut out, if style.weight > 400 { -1 } else { 0 })
+        subtitles_ass_field(mut out, if style.italic != 0 { -1 } else { 0 })
+        subtitles_ass_field(mut out, 1)
+        subtitles_ass_field(mut out, style.outline)
+        subtitles_ass_field(mut out, style.shadow)
+        let ssa_alignment = if style.alignment <= 3 { style.alignment } else if style.alignment <= 6 { style.alignment + 5 } else { style.alignment - 2 }
+        subtitles_ass_field(mut out, ssa_alignment)
+        subtitles_ass_field(mut out, style.margin_l)
+        subtitles_ass_field(mut out, style.margin_r)
+        subtitles_ass_field(mut out, style.margin_v)
+        subtitles_ass_field(mut out, 255 - style.opacity)
+        subtitles_ass_field(mut out, style.charset)
+        out.push("\r\n")
+    } else {
+        out.push(",&H")
+        let ass = (255 - style.opacity) * 16777216 + b * 65536 + g * 256 + r
+        subtitles_ass_hex(mut out, ass.to_u64(), 8)
+        out.push(",&H000000FF,&H00000000,&H00000000")
+        subtitles_ass_field(mut out, if style.weight > 400 { -1 } else { 0 })
+        subtitles_ass_field(mut out, if style.italic != 0 { -1 } else { 0 })
+        subtitles_ass_field(mut out, if style.underline != 0 { -1 } else { 0 })
+        out.push(",0,")
+        std.text.push_i64(mut out,scale_x / 1000)
+        out.push(".")
+        subtitles_pad(mut out,(scale_x % 1000).to_u64(),3)
+        out.push(",")
+        std.text.push_i64(mut out,scale_y / 1000)
+        out.push(".")
+        subtitles_pad(mut out,(scale_y % 1000).to_u64(),3)
+        out.push(",0,0,1")
+        subtitles_ass_field(mut out, style.outline)
+        subtitles_ass_field(mut out, style.shadow)
+        subtitles_ass_field(mut out, style.alignment)
+        subtitles_ass_field(mut out, style.margin_l)
+        subtitles_ass_field(mut out, style.margin_r)
+        subtitles_ass_field(mut out, style.margin_v)
+        subtitles_ass_field(mut out, style.charset)
+        out.push("\r\n")
+    }
+    return out
+}
+
+priv struct SubtitlesAssText {
+    priv text: str
+    priv style: str
+    priv actor: str
+    priv effect: str
+    priv margin_l: u64
+    priv margin_r: u64
+    priv margin_v: u64
+}
+
+priv fn subtitles_ass_cue(parts: SubtitlesAssText, layer: i64, start: i64, end: i64, format: i32) -> str {
+    let out = "Dialogue: "
+    if format == 1 { out.push("Marked=0") } else { std.text.push_i64(mut out, layer) }
+    out.push(",")
+    subtitles_ass_stamp(mut out, start)
+    out.push(",")
+    subtitles_ass_stamp(mut out, end)
+    out.push(",")
+    out.push(parts.style.replace(",", " ").replace("\n", " ").replace("\r", " "))
+    out.push(",")
+    out.push(parts.actor.replace(",", " ").replace("\n", " ").replace("\r", " "))
+    out.push(",")
+    std.text.push_u64(mut out,parts.margin_l)
+    out.push(",")
+    std.text.push_u64(mut out,parts.margin_r)
+    out.push(",")
+    std.text.push_u64(mut out,parts.margin_v)
+    out.push(",")
+    out.push(parts.effect.replace(",", " ").replace("\n", " ").replace("\r", " "))
+    out.push(",")
+    out.push(parts.text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\\N"))
+    out.push("\r\n")
+    return out
+}
+
+priv fn subtitles_copy_output(content: str, mut output: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(content)
+    let n = std.num.min(bytes.len(), output.len())
+    for i in 0..n { output[i] = bytes[i] }
+    return bytes.len()
+}
+
+@export("redux_subtitles_ass_header")
+pub fn subtitles_ass_header(section: i32, format: i32, width: u64, height: u64, mut output: [u8]) -> u64 {
+    let content = ""
+    if section == 0 {
+        content.push(if format == 1 { "[Script Info]\r\nScriptType: v4.00\r\nPlayResX: " } else { "[Script Info]\r\nScriptType: v4.00+\r\nPlayResX: " })
+        std.text.push_u64(mut content, width)
+        content.push("\r\nPlayResY: ")
+        std.text.push_u64(mut content, height)
+        if format == 1 {
+            content.push("\r\n\r\n[V4 Styles]\r\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding\r\n")
+        } else {
+            content.push("\r\n\r\n[V4+ Styles]\r\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\r\n")
+        }
+    } else if format == 1 { content.push("\r\n[Events]\r\nFormat: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n")
+    } else { content.push("\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n") }
+    return subtitles_copy_output(content, mut output)
+}
+
+@export("redux_subtitles_ass_style")
+pub fn subtitles_ass_style_export(name: [u8], face: [u8], style: SubtitlesAssExportStyle, format: i32, mut output: [u8]) -> u64 {
+    let n = std.text.from_utf8_slice(name) ?? ""
+    let f = std.text.from_utf8_slice(face) ?? ""
+    return subtitles_copy_output(subtitles_ass_style(n, f, style, format, 100000, 100000), mut output)
+}
+
+@export("redux_subtitles_ass_cue")
+pub fn subtitles_ass_cue_export(text: [u8], style: [u8], actor: [u8], effect: [u8], layer: i64, start: i64, end: i64, format: i32, mut output: [u8]) -> u64 {
+    let t = std.text.from_utf8_slice(text) ?? ""
+    let s = std.text.from_utf8_slice(style) ?? ""
+    let a = std.text.from_utf8_slice(actor) ?? ""
+    let e = std.text.from_utf8_slice(effect) ?? ""
+    let parts = SubtitlesAssText { text: t, style: s, actor: a, effect: e, margin_l: 0, margin_r: 0, margin_v: 0 }
+    return subtitles_copy_output(subtitles_ass_cue(parts, layer, start, end, format), mut output)
+}
+
+test "ass export preserves metadata and converts color" {
+    let values = SubtitlesAssExportStyle { size: 42, color: 5649426, opacity: 128, weight: 400, italic: 0, underline: 0, alignment: 7, margin_l: 20, margin_r: 20, margin_v: 20, charset: 1, outline: 2, shadow: 3 }
+    let style = subtitles_ass_style("Main", "Tahoma", values, 2, 100000, 100000)
+    assert(style.starts_with("Style: Main,Tahoma,42,&H7F123456"))
+    let parts = SubtitlesAssText { text: "Hello\nworld", style: "Main", actor: "Speaker", effect: "", margin_l: 0, margin_r: 0, margin_v: 0 }
+    let cue = subtitles_ass_cue(parts, 2, 1234, 2345, 2)
+    assert(cue == "Dialogue: 2,0:00:01.23,0:00:02.34,Main,Speaker,0,0,0,,Hello\\Nworld\r\n")
+}
+
+priv fn subtitles_psb_stamp(mut out: str, value: i64) {
+    let t = if value < 0 { 0 } else { value }
+    let n = t.to_u64()
+    out.push("{")
+    subtitles_pad(mut out, n / 3600000, 1)
+    out.push(":")
+    subtitles_pad(mut out, (n / 60000) % 60, 2)
+    out.push(":")
+    subtitles_pad(mut out, (n / 1000) % 60, 2)
+    out.push("}")
+}
+
+priv fn subtitles_psb(text: str, start: i64, end: i64) -> str {
+    let out = ""
+    subtitles_psb_stamp(mut out, start)
+    subtitles_psb_stamp(mut out, end)
+    out.push(subtitles_display_text(text).replace("\n", "|"))
+    out.push("\r\n")
+    return out
+}
+
+@export("redux_subtitles_export_psb")
+pub fn subtitles_export_psb(text: [u8], start: i64, end: i64, mut output: [u8]) -> u64 {
+    let input = std.text.from_utf8_slice(text) ?? ""
+    return subtitles_copy_output(subtitles_psb(input, start, end), mut output)
+}
+
+test "powerdivx format round trips whole seconds" {
+    let line = subtitles_psb("Hello\nworld", 1234, 4567)
+    assert(line == "{0:00:01}{0:00:04}Hello|world\r\n")
+    let cues = subtitles_parse(line)
+    assert(cues.len() == 1 && cues[0].start == 1000 && cues[0].end == 4000 && cues[0].text == "Hello\nworld")
+}
+
+priv fn subtitles_sami(text: str, start: i64, end: i64) -> str {
+    let out = "<SYNC Start="
+    std.text.push_i64(mut out, if start < 0 { 0 } else { start })
+    out.push("><P Class=UNKNOWNCC>\r\n")
+    let clean = subtitles_display_text(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
+    out.push(clean)
+    out.push("\r\n<SYNC Start=")
+    std.text.push_i64(mut out, if end < 0 { 0 } else { end })
+    out.push("><P Class=UNKNOWNCC>&nbsp;\r\n")
+    return out
+}
+
+@export("redux_subtitles_export_sami")
+pub fn subtitles_export_sami(text: [u8], start: i64, end: i64, mut output: [u8]) -> u64 {
+    let input = std.text.from_utf8_slice(text) ?? ""
+    return subtitles_copy_output(subtitles_sami(input, start, end), mut output)
+}
+
+@export("redux_subtitles_sami_wrapper")
+pub fn subtitles_sami_wrapper(section: i32, mut output: [u8]) -> u64 {
+    let content = if section == 0 { "<SAMI>\r\n<BODY>\r\n" } else { "</BODY>\r\n</SAMI>\r\n" }
+    return subtitles_copy_output(content, mut output)
+}
+
+test "sami output escapes text and keeps timings" {
+    assert(subtitles_sami("A & B\nSecond", 1000, 2000) == "<SYNC Start=1000><P Class=UNKNOWNCC>\r\nA &amp; B<br>Second\r\n<SYNC Start=2000><P Class=UNKNOWNCC>&nbsp;\r\n")
+}
+
+// MicroDVD lowercase y tags apply to one line; uppercase persists.
+priv fn subtitles_microdvd_rich(source: str) -> str {
+    let out = ""
+    let lines = source.split("|")
+    let first = true
+    for line in lines {
+        if !first { out.push("\n") }
+        first = false
+        let restore_b = false
+        let restore_i = false
+        let restore_u = false
+        let restore_s = false
+        let offset: u64 = 0
+        while offset < line.len() {
+            let begin = line.find_from("{", offset) ?? line.len()
+            out.push(line[offset..begin])
+            if begin == line.len() { break }
+            let end = line.find_from("}", begin + 1) ?? line.len()
+            if end == line.len() { out.push(line[begin..line.len()]); break }
+            let code = line[begin + 1..end].clone()
+            let lower = std.text.ascii_lower_str(code)
+            if lower.starts_with("y:") {
+                let local = code.starts_with("y:")
+                out.push("{")
+                if lower.contains("b") { out.push("\\b1"); restore_b = local }
+                if lower.contains("i") { out.push("\\i1"); restore_i = local }
+                if lower.contains("u") { out.push("\\u1"); restore_u = local }
+                if lower.contains("s") { out.push("\\s1"); restore_s = local }
+                out.push("}")
+            } else { out.push(line[begin..end + 1]) }
+            offset = end + 1
+        }
+        if restore_b { out.push("{\\b0}") }
+        if restore_i { out.push("{\\i0}") }
+        if restore_u { out.push("{\\u0}") }
+        if restore_s { out.push("{\\s0}") }
+    }
+    return out
+}
+
+priv fn subtitles_microdvd(source: str, input_fps: f64) -> Vec<SubtitlesCue> {
+    let cues: Vec<SubtitlesCue> = []
+    let fps = input_fps
+    let pending = false
+    let pending_start: i64 = 0
+    let pending_end: i64 = 0
+    let pending_text = ""
+    for raw in source.lines() {
+        let line = raw.trim()
+        if line.starts_with("{") {
+            let fields = line.split("}")
+            if fields.len() >= 3 && fields[1].starts_with("{") {
+                let a = fields[0][1..fields[0].len()].clone()
+                let b = fields[1][1..fields[1].len()].clone()
+                let start = std.num.parse_i64(a) ?? -1
+                let missing_end = b.is_empty()
+                let end = if missing_end && start >= 0 && start <= 999999940 { start + 60 } else { std.num.parse_i64(b) ?? -1 }
+                if start == 1 && end == 1 {
+                    let declared = std.num.parse_f64(fields[2].trim()) ?? 0.0
+                    if declared >= 1.0 && declared <= 240.0 { fps = declared }
+                } else if start >= 0 && end > start && end <= 1000000000 && fps >= 1.0 && fps <= 240.0 {
+                    let text = fields[2].clone()
+                    let k: u64 = 3
+                    while k < fields.len() { text.push("}"); text.push(fields[k]); k += 1 }
+                    if pending {
+                        let stop = std.num.min(pending_end, start)
+                        if stop > pending_start { cues.push(SubtitlesCue { start: (pending_start.to_f64() * 1000.0 / fps).to_i64(), end: (stop.to_f64() * 1000.0 / fps).to_i64(), text: pending_text.clone(), style: "Default", actor: "", effect: "", layer: 0, rich: pending_text.contains("{\\"), margin_l: 0, margin_r: 0, margin_v: 0 }) }
+                        pending = false
+                    }
+                    if missing_end {
+                        pending = true
+                        pending_start = start
+                        pending_end = end
+                        pending_text = subtitles_microdvd_rich(text)
+                    } else {
+                        cues.push(SubtitlesCue { start: (start.to_f64() * 1000.0 / fps).to_i64(), end: (end.to_f64() * 1000.0 / fps).to_i64(), text: subtitles_microdvd_rich(text), style: "Default", actor: "", effect: "", layer: 0, rich: subtitles_microdvd_rich(text).contains("{\\"), margin_l: 0, margin_r: 0, margin_v: 0 })
+                    }
+                }
+            }
+        }
+    }
+    if pending { cues.push(SubtitlesCue { start: (pending_start.to_f64() * 1000.0 / fps).to_i64(), end: (pending_end.to_f64() * 1000.0 / fps).to_i64(), text: pending_text.clone(), style: "Default", actor: "", effect: "", layer: 0, rich: pending_text.contains("{\\"), margin_l: 0, margin_r: 0, margin_v: 0 }) }
+    return cues
+}
+
+@export("redux_subtitles_microdvd")
+pub fn subtitles_parse_microdvd(source: [u8], fps: f64, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(source) ?? ""
+    let packed = subtitles_pack_cues(subtitles_microdvd(text, fps))
+    let bytes = packed.view_of()
+    let n = std.num.min(bytes.len(), output.len())
+    for i in 0..n { output[i] = bytes[i] }
+    return bytes.len()
+}
+
+@export("redux_subtitles_export_microdvd")
+pub fn subtitles_export_microdvd(text: [u8], start: i64, end: i64, fps: f64, mut output: [u8]) -> u64 {
+    if fps < 1.0 || fps > 240.0 || start < 0 || end < start || end > 1000000000000 { return 0 }
+    let input = std.text.from_utf8_slice(text) ?? ""
+    let content = "{"
+    std.text.push_i64(mut content, (start.to_f64() * fps / 1000.0).to_i64())
+    content.push("}{")
+    std.text.push_i64(mut content, (end.to_f64() * fps / 1000.0).to_i64())
+    content.push("}")
+    content.push(subtitles_display_text(input).replace("\n", "|"))
+    content.push("\r\n")
+    return subtitles_copy_output(content, mut output)
+}
+
+test "microdvd uses declared or supplied fps" {
+    let cues = subtitles_microdvd("{1}{1}25.000\n{25}{75}Hello|world", 0.0)
+    assert(cues.len() == 1 && cues[0].start == 1000 && cues[0].end == 3000 && cues[0].text == "Hello\nworld")
+    assert(subtitles_microdvd("{24}{48}Hello", 0.0).len() == 0)
+    let second = subtitles_microdvd("{24}{48}Hello", 24.0)
+    assert(second.len() == 1 && second[0].start == 1000 && second[0].end == 2000)
+}
+
+priv fn subtitles_sami_time_attr(tag: str, name: str) -> i64 {
+    let pos = tag.find(name) ?? tag.len()
+    if pos == tag.len() { return -1 }
+    let i = pos + name.len()
+    while i < tag.len() && (tag.byte(i) == 32 || tag.byte(i) == 9) { i += 1 }
+    if i >= tag.len() || tag.byte(i) != 61 { return -1 }
+    i += 1
+    while i < tag.len() && (tag.byte(i) == 32 || tag.byte(i) == 9 || tag.byte(i) == 34 || tag.byte(i) == 39) { i += 1 }
+    let first = i
+    while i < tag.len() && tag.byte(i) >= 48 && tag.byte(i) <= 57 { i += 1 }
+    if first == i { return -1 }
+    let value = tag[first..i].clone()
+    return std.num.parse_i64(value) ?? -1
+}
+
+priv fn subtitles_sami_start(tag: str) -> i64 {
+    return subtitles_sami_time_attr(tag, "start")
+}
+
+// Translate SAMI inline tags to ASS overrides used by the renderer.
+priv fn subtitles_sami_rich(body: str) -> str {
+    let lower = std.text.ascii_lower_str(body)
+    let out = ""
+    let offset: u64 = 0
+    while offset < body.len() {
+        let begin = lower.find_from("<", offset) ?? body.len()
+        let chunk = body[offset..begin].clone()
+        out.push(subtitles_display_text(chunk).replace("&quot;", "\""))
+        if begin == body.len() { break }
+        let end = lower.find_from(">", begin + 1) ?? body.len()
+        if end == body.len() { break }
+        let tag = lower[begin + 1..end].trim()
+        if tag == "br" || tag == "br/" || tag == "br /" { out.push("\n")
+        } else if tag == "i" { out.push("{\\i1}")
+        } else if tag == "/i" { out.push("{\\i0}")
+        } else if tag == "b" { out.push("{\\b1}")
+        } else if tag == "/b" { out.push("{\\b0}")
+        } else if tag == "u" { out.push("{\\u1}")
+        } else if tag == "/u" { out.push("{\\u0}") }
+        offset = end + 1
+    }
+    return out.trim()
+}
+
+// SAMI language classes are ASCII CSS identifiers, compared without case.
+priv fn subtitles_sami_class(tag: str) -> str {
+    let pos = tag.find("class") ?? tag.len()
+    if pos == tag.len() || (pos > 0 && tag.byte(pos - 1) != 32 && tag.byte(pos - 1) != 9) { return "" }
+    let i = pos + 5
+    while i < tag.len() && (tag.byte(i) == 32 || tag.byte(i) == 9) { i += 1 }
+    if i >= tag.len() || tag.byte(i) != 61 { return "" }
+    i += 1
+    while i < tag.len() && (tag.byte(i) == 32 || tag.byte(i) == 9) { i += 1 }
+    if i < tag.len() && (tag.byte(i) == 34 || tag.byte(i) == 39) { i += 1 }
+    let begin = i
+    while i < tag.len() {
+        let c = tag.byte(i)
+        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 { i += 1 } else { break }
+    }
+    if begin == i { return "" }
+    return tag[begin..i].clone()
+}
+
+priv fn subtitles_sami_classes(source: str) -> Vec<str> {
+    let lower = std.text.ascii_lower_str(source)
+    let classes: Vec<str> = []
+    let offset: u64 = 0
+    while offset < lower.len() {
+        let begin = lower.find_from("<p", offset) ?? lower.len()
+        if begin == lower.len() { break }
+        let end = lower.find_from(">", begin + 2) ?? lower.len()
+        if end == lower.len() { break }
+        if begin + 2 == end || lower.byte(begin + 2) == 32 || lower.byte(begin + 2) == 9 {
+            let name = subtitles_sami_class(lower[begin + 2..end].clone())
+            if !name.is_empty() && !classes.contains(name) { classes.push(name) }
+        }
+        offset = end + 1
+    }
+    return classes
+}
+
+priv fn subtitles_sami_body(body: str, selected: str) -> str {
+    if selected.is_empty() { return body.clone() }
+    let lower = std.text.ascii_lower_str(body)
+    let result = ""
+    let offset: u64 = 0
+    while offset < lower.len() {
+        let begin = lower.find_from("<p", offset) ?? lower.len()
+        if begin == lower.len() { break }
+        let end = lower.find_from(">", begin + 2) ?? lower.len()
+        if end == lower.len() { break }
+        let next = lower.find_from("<p", end + 1) ?? lower.len()
+        if (begin + 2 == end || lower.byte(begin + 2) == 32 || lower.byte(begin + 2) == 9) && subtitles_sami_class(lower[begin + 2..end].clone()) == selected {
+            result.push(body[end + 1..next])
+        }
+        offset = next
+    }
+    return result
+}
+
+priv fn subtitles_parse_sami_selected(source: str, selected: str) -> Vec<SubtitlesCue> {
+    let cues: Vec<SubtitlesCue> = []
+    let lower = std.text.ascii_lower_str(source)
+    if !lower.contains("<sami>") { return cues }
+    let search: u64 = 0
+    let previous: i64 = -1
+    let explicit_end: i64 = -1
+    let content = ""
+    while search < source.len() {
+        let begin = lower.find_from("<sync", search) ?? source.len()
+        if begin >= source.len() { break }
+        let stop = lower.find_from(">", begin) ?? source.len()
+        if stop >= source.len() { break }
+        let tag = lower[begin..stop].clone()
+        let now = subtitles_sami_time_attr(tag, "start")
+        if now >= 0 {
+            let cue_end = if explicit_end >= 0 { explicit_end } else { now }
+            if previous >= 0 && cue_end > previous && !subtitles_display_text(content).trim().is_empty() {
+                cues.push(SubtitlesCue { start: previous, end: cue_end, text: content.clone(), style: "Default", actor: "", effect: "", layer: 0, rich: content.contains("{\\"), margin_l: 0, margin_r: 0, margin_v: 0 })
+            }
+            let next = lower.find_from("<sync", stop + 1) ?? source.len()
+            let body = source[stop + 1..next].clone()
+            content = subtitles_sami_rich(subtitles_sami_body(body, selected))
+            previous = now
+            explicit_end = subtitles_sami_time_attr(tag, "end")
+        }
+        search = stop + 1
+    }
+    let final_end = if explicit_end >= 0 { explicit_end } else { 2147483647 }
+    if previous >= 0 && previous < final_end && !subtitles_display_text(content).trim().is_empty() {
+        cues.push(SubtitlesCue { start: previous, end: final_end, text: content.clone(), style: "Default", actor: "", effect: "", layer: 0, rich: content.contains("{\\"), margin_l: 0, margin_r: 0, margin_v: 0 })
+    }
+    return cues
+}
+
+priv fn subtitles_parse_sami(source: str) -> Vec<SubtitlesCue> {
+    return subtitles_parse_sami_selected(source, "")
+}
+
+// Each record is name length, packed cue byte length, name, packed cues.
+@export("redux_subtitles_sami_tracks")
+pub fn subtitles_sami_tracks(source: [u8], mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(source) ?? { return 0 }
+    let classes = subtitles_sami_classes(text)
+    let packed = std.bytes.Bytes.new()
+    for name in classes {
+        let cues = subtitles_pack_cues(subtitles_parse_sami_selected(text, name))
+        packed.push_u64_le(name.len())
+        packed.push_u64_le(cues.len())
+        packed.push_str(name)
+        packed.push_bytes(cues.view_of())
+    }
+    let bytes = packed.view_of()
+    let n = std.num.min(bytes.len(), output.len())
+    for i in 0..n { output[i] = bytes[i] }
+    return bytes.len()
+}
+
+@export("redux_subtitles_parse_sami")
+pub fn subtitles_parse_sami_packed(source: [u8], mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(source) ?? ""
+    let packed = subtitles_pack_cues(subtitles_parse_sami(text))
+    let bytes = packed.view_of()
+    let n = std.num.min(bytes.len(), output.len())
+    for i in 0..n { output[i] = bytes[i] }
+    return bytes.len()
+}
+
+test "sami sync markers delimit cues and blank clear" {
+    let cues = subtitles_parse_sami("<SAMI><BODY><SYNC Start=1000><P Class=ENCC>Hello<br>world<SYNC Start=3000><P>&nbsp;<SYNC Start=4000><P>Next<SYNC Start=5000><P>&nbsp;</BODY></SAMI>")
+    assert(cues.len() == 2)
+    assert(cues[0].start == 1000 && cues[0].end == 3000 && cues[0].text == "Hello\nworld")
+    assert(cues[1].start == 4000 && cues[1].end == 5000 && cues[1].text == "Next")
+}
+
+priv fn subtitles_mov_word(data: [u8], offset: u64, little: bool) -> u64 {
+    if little { return data[offset].to_u64() + data[offset + 1].to_u64() * 256 }
+    return data[offset].to_u64() * 256 + data[offset + 1].to_u64()
+}
+priv fn subtitles_mov_utf8(mut out: std.bytes.Bytes, cp: u64) {
+    if cp < 128 { out.push_byte(cp.to_u8())
+    } else if cp < 2048 {
+        out.push_byte((192 + cp / 64).to_u8())
+        out.push_byte((128 + cp % 64).to_u8())
+    } else if cp < 65536 {
+        out.push_byte((224 + cp / 4096).to_u8())
+        out.push_byte((128 + (cp / 64) % 64).to_u8())
+        out.push_byte((128 + cp % 64).to_u8())
+    } else {
+        out.push_byte((240 + cp / 262144).to_u8())
+        out.push_byte((128 + (cp / 4096) % 64).to_u8())
+        out.push_byte((128 + (cp / 64) % 64).to_u8())
+        out.push_byte((128 + cp % 64).to_u8())
+    }
+}
+priv fn subtitles_mov_decode(data: [u8]) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    if data.len() >= 2 && ((data[0] == 254 && data[1] == 255) || (data[0] == 255 && data[1] == 254)) {
+        if data.len() % 2 != 0 { return .None }
+        let little = data[0] == 255
+        let i: u64 = 2
+        while i < data.len() {
+            let word = subtitles_mov_word(data, i, little)
+            i += 2
+            let cp = word
+            if word >= 55296 && word <= 56319 {
+                if i + 1 >= data.len() { return .None }
+                let low = subtitles_mov_word(data, i, little)
+                if low < 56320 || low > 57343 { return .None }
+                cp = 65536 + (word - 55296) * 1024 + low - 56320
+                i += 2
+            } else if word >= 56320 && word <= 57343 { return .None }
+            subtitles_mov_utf8(mut out, cp)
+        }
+    } else {
+        let start: u64 = if data.len() >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { 3 } else { 0 }
+        for i in start..data.len() { out.push_byte(data[i]) }
+    }
+    let text = out.to_str() ?? ""
+    if out.len() > 0 && text.is_empty() { return .None }
+    return .Some(text)
+}
+
+// ISO/IEC 14496-17 tx3g samples begin with a big-endian text byte length.
+// The following atoms are styling metadata and must never appear as text.
+@export("redux_subtitles_mov_text")
+pub fn subtitles_mov_text(source: [u8], start: i64, end: i64, mut output: [u8]) -> u64 {
+    if source.len() < 2 || start < 0 || end < start { return 0 }
+    let n = source[0].to_u64() * 256 + source[1].to_u64()
+    if n > source.len() - 2 { return 0 }
+    if end == start && (n != 0 || start == 9223372036854775807) { return 0 }
+    let effective_end = if end == start { start + 1 } else { end }
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..n { bytes.push_byte(source[i + 2]) }
+    let .Some(text) = subtitles_mov_decode(bytes.view_of()) else { return 0 }
+    let visible_chars: u64 = 0
+    for c in text.chars() { visible_chars += if c > 65535 { 2 } else { 1 } }
+    let rich = false
+    let prefix = ""
+    let at = n + 2
+    while at < source.len() {
+        if source.len() - at < 8 { return 0 }
+        let atom_len = source[at].to_u64() * 16777216 + source[at + 1].to_u64() * 65536 + source[at + 2].to_u64() * 256 + source[at + 3].to_u64()
+        if atom_len < 8 || atom_len > source.len() - at { return 0 }
+        if source[at + 4] == 115 && source[at + 5] == 116 && source[at + 6] == 121 && source[at + 7] == 108 {
+            if atom_len < 10 { return 0 }
+            let entries = source[at + 8].to_u64() * 256 + source[at + 9].to_u64()
+            if entries > (atom_len - 10) / 12 { return 0 }
+            if entries == 1 {
+                let p = at + 10
+                let a = source[p].to_u64() * 256 + source[p + 1].to_u64()
+                let b = source[p + 2].to_u64() * 256 + source[p + 3].to_u64()
+                if a == 0 && b >= visible_chars {
+                    let flags = source[p + 6].to_u64()
+                    let font = source[p + 7].to_u64()
+                    prefix.push("{\\b")
+                    std.text.push_u64(mut prefix, flags % 2)
+                    prefix.push("\\i")
+                    std.text.push_u64(mut prefix, (flags / 2) % 2)
+                    prefix.push("\\u")
+                    std.text.push_u64(mut prefix, (flags / 4) % 2)
+                    if font > 0 { prefix.push("\\fs"); std.text.push_u64(mut prefix, font) }
+                    prefix.push("\\c&H")
+                    let rgb = source[p + 10].to_u64() * 65536 + source[p + 9].to_u64() * 256 + source[p + 8].to_u64()
+                    subtitles_ass_hex(mut prefix, rgb, 6)
+                    prefix.push("&\\alpha&H")
+                    subtitles_ass_hex(mut prefix, 255 - source[p + 11].to_u64(), 2)
+                    prefix.push("&}")
+                    rich = true
+                }
+            }
+        }
+        at += atom_len
+    }
+    prefix.push(text)
+    let cues: Vec<SubtitlesCue> = [SubtitlesCue { start: start, end: effective_end, text: prefix, style: "Default", actor: "", effect: "", layer: 0, rich: rich, margin_l: 0, margin_r: 0, margin_v: 0 }]
+    let packed = subtitles_pack_cues(cues)
+    let view = packed.view_of()
+    let count = std.num.min(view.len(), output.len())
+    for i in 0..count { output[i] = view[i] }
+    return view.len()
+}
+
+@overflow(wrap)
+priv fn subtitles_hash_bytes(data: [u8], initial: u64) -> u64 {
+    let hash = initial
+    for b in data { hash = (hash ^ b.to_u64()) * 1099511628211 }
+    return hash
+}
+
+@export("redux_subtitles_hash")
+pub fn subtitles_hash(data: [u8], initial: u64) -> u64 { return subtitles_hash_bytes(data, initial) }
+
+test "mov text validates sample length and ignores atoms" {
+    let sample: Vec<u8> = [0, 2, 104, 105, 0, 0, 0, 8, 102, 114, 101, 101]
+    let out: Vec<u8> = Vec.filled(80, 0)
+    let n = subtitles_mov_text(sample.view_of(), 100, 200, mut out.items.slice_mut(0, 80))
+    assert(n == 73 && out[16] == 2 && out[64] == 104 && out[65] == 105)
+    let short: Vec<u8> = [0, 3, 104, 105]
+    assert(subtitles_mov_text(short.view_of(), 100, 200, mut out.items.slice_mut(0, 80)) == 0)
+}
+
+test "mov text supports utf16 and full-sample style atoms" {
+    let input: Vec<u8> = [0, 6, 254, 255, 0, 65, 0, 66, 0, 0, 0, 22, 115, 116, 121, 108, 0, 1, 0, 0, 0, 2, 0, 1, 3, 24, 255, 0, 0, 128]
+    let out = Vec.filled<u8>(256, 0)
+    let n = subtitles_mov_text(input.view_of(), 100, 200, mut out.items.slice_mut(0, 256))
+    assert(n > 64 && out[56] == 1)
+    let invalid: Vec<u8> = [0, 4, 254, 255, 216, 0]
+    assert(subtitles_mov_text(invalid.view_of(), 100, 200, mut out.items.slice_mut(0, 256)) == 0)
+}
+
+// ASS script resolution defaults to 384x288 when it is absent or invalid.
+@export("redux_subtitles_ass_resolution")
+pub fn subtitles_ass_resolution(data: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(data) ?? ""
+    let width: u64 = 384
+    let height: u64 = 288
+    for raw in text.lines() {
+        let line = raw.trim()
+        let lower = std.text.ascii_lower_str(line)
+        if lower.starts_with("playresx:") || lower.starts_with("playresy:") {
+            let parts = lower.split(":")
+            if parts.len() == 2 {
+                let value = std.num.parse_u64(parts[1].trim()) ?? 0
+                if value > 0 && value <= 8192 {
+                    if lower.starts_with("playresx:") { width = value } else { height = value }
+                }
+            }
+        }
+    }
+    return width * 4294967296 + height
+}
+
+test "ass script resolution reads case insensitive metadata" {
+    let text = "[Script Info]\nPlayResX: 1920\nplayresy: 1080\n"
+    let bytes = std.bytes.of_str(text)
+    assert(subtitles_ass_resolution(bytes.view_of()) == 1920 * 4294967296 + 1080)
+}
+
+@repr(C)
+pub struct SubtitlesAssOptions {
+    pub alignment: i64
+    pub pos_x: i64
+    pub pos_y: i64
+    pub has_pos: i64
+    pub size_milli: i64
+    pub color: i64
+    pub opacity: i64
+    pub weight: i64
+    pub italic: i64
+    pub underline: i64
+    pub margin_l: i64
+    pub margin_r: i64
+    pub margin_v: i64
+    pub face_len: i64
+}
+
+// Apply initial ASS override blocks to the cue's base style. Mid-cue changes
+// are intentionally not applied to earlier text.
+@export("redux_subtitles_ass_options")
+pub fn subtitles_ass_options(data: [u8], mut opt: SubtitlesAssOptions, mut face: [u8]) -> i32 {
+    let input = std.text.from_utf8_slice(data) ?? ""
+    let index: u64 = 0
+    while index < input.len() && input.byte(index) == 123 {
+        let end = input.find_from("}", index + 1) ?? input.len()
+        if end == input.len() { return 0 }
+        let block = input[index + 1..end].clone()
+        let tags = block.split("\\")
+        for tag in tags {
+            if tag.starts_with("pos(") && tag.ends_with(")") && tag.len() >= 6 {
+                let body = tag[4..tag.len() - 1].clone()
+                let coords = body.split(",")
+                if coords.len() == 2 {
+                    let x = std.num.parse_f64(coords[0].trim()) ?? -1000001.0
+                    let y = std.num.parse_f64(coords[1].trim()) ?? -1000001.0
+                    if x >= -1000000.0 && x <= 1000000.0 && y >= -1000000.0 && y <= 1000000.0 {
+                        opt.pos_x = x.to_i64()
+                        opt.pos_y = y.to_i64()
+                        opt.has_pos = 1
+                    }
+                }
+            } else if tag.starts_with("an") && tag.len() > 2 {
+                let value = tag[2..tag.len()].clone()
+                let n = std.num.parse_i64(value) ?? 0
+                if n >= 1 && n <= 9 { opt.alignment = n }
+            } else if tag.starts_with("fs") && tag.len() > 2 {
+                let value = tag[2..tag.len()].clone()
+                let n = std.num.parse_f64(value) ?? 0.0
+                if n >= 0.01 && n <= 10000.0 { opt.size_milli = (n * 1000.0).to_i64() }
+            } else if tag.starts_with("fn") && tag.len() > 2 {
+                let name = tag[2..tag.len()].clone()
+                let bytes = std.bytes.of_str(name)
+                if bytes.len() <= face.len() {
+                    for k in 0..bytes.len() { face[k] = bytes[k] }
+                    opt.face_len = bytes.len().to_i64()
+                }
+            } else if (tag.starts_with("1c") && tag.len() > 2) || (tag.starts_with("c") && tag.len() > 1) {
+                let from: u64 = if tag.starts_with("1c") { 2 } else { 1 }
+                let value = tag[from..tag.len()].clone()
+                let n = subtitles_ass_color(value)
+                if n >= 0 { opt.color = n % 16777216 }
+            } else if (tag.starts_with("alpha") && tag.len() > 5) || (tag.starts_with("1a") && tag.len() > 2) {
+                let from: u64 = if tag.starts_with("alpha") { 5 } else { 2 }
+                let value = tag[from..tag.len()].clone()
+                let n = subtitles_ass_color(value)
+                if n >= 0 { opt.opacity = 255 - (n / 65536) % 256 }
+            } else if tag.starts_with("b") && tag.len() > 1 {
+                let value = tag[1..tag.len()].clone()
+                let n = std.num.parse_i64(value) ?? -1
+                if n >= 0 && n <= 1000 { opt.weight = if n == 1 { 700 } else if n == 0 { 400 } else { n } }
+            } else if tag.starts_with("i") && tag.len() > 1 {
+                let value = tag[1..tag.len()].clone()
+                let n = std.num.parse_i64(value) ?? -1
+                if n == 0 || n == 1 { opt.italic = n }
+            } else if tag.starts_with("u") && tag.len() > 1 {
+                let value = tag[1..tag.len()].clone()
+                let n = std.num.parse_i64(value) ?? -1
+                if n == 0 || n == 1 { opt.underline = n }
+            }
+        }
+        index = end + 1
+    }
+    return 1
+}
+
+// Returns signed x/y, width, height and scaled font height for GDI glyph rasterization.
+@export("redux_subtitles_ass_layout")
+pub fn subtitles_ass_layout(opt: SubtitlesAssOptions, width: i64, height: i64, script_w: i64, script_h: i64, text_w: i64, text_h: i64, mut out: [i64]) -> i32 {
+    if out.len() < 5 || width <= 0 || height <= 0 || width > 8192 || height > 8192 || script_w <= 0 || script_h <= 0 || script_w > 8192 || script_h > 8192 || text_w < 0 || text_h < 0 || opt.alignment < 1 || opt.alignment > 9 || opt.size_milli <= 0 || opt.size_milli > 10000000 { return 0 }
+    let col = (opt.alignment - 1) % 3
+    let row = (opt.alignment - 1) / 3
+    let anchor_x: i64 = if opt.has_pos != 0 { opt.pos_x * width / script_w } else if col == 0 { opt.margin_l * width / script_w } else if col == 1 { width / 2 } else { width - opt.margin_r * width / script_w }
+    let anchor_y: i64 = if opt.has_pos != 0 { opt.pos_y * height / script_h } else if row == 0 { height - opt.margin_v * height / script_h } else if row == 1 { height / 2 } else { opt.margin_v * height / script_h }
+    out[0] = if col == 0 { anchor_x } else if col == 1 { anchor_x - text_w / 2 } else { anchor_x - text_w }
+    out[1] = if row == 0 { anchor_y - text_h } else if row == 1 { anchor_y - text_h / 2 } else { anchor_y }
+    out[2] = text_w
+    out[3] = text_h
+    out[4] = std.num.clamp(opt.size_milli * height / (script_h * 1000), 1, 512)
+    return 1
+}
+
+test "ass positioning overrides style and scales play resolution" {
+    let options = SubtitlesAssOptions { alignment: 2, pos_x: 0, pos_y: 0, has_pos: 0, size_milli: 18000, color: 16777215, opacity: 255, weight: 400, italic: 0, underline: 0, margin_l: 20, margin_r: 20, margin_v: 20, face_len: 0 }
+    let face = Vec.filled<u8>(64, 0)
+    let input = std.bytes.of_str("{\\an7\\pos(100,50)\\fs20\\c&H0000FF&\\b1\\i1\\fnTahoma}Hello")
+    assert(subtitles_ass_options(input.view_of(), mut options, mut face.items.slice_mut(0, 64)) == 1)
+    assert(options.alignment == 7 && options.has_pos == 1 && options.pos_x == 100 && options.pos_y == 50)
+    assert(options.color == 16711680 && options.size_milli == 20000 && options.weight == 700 && options.italic == 1 && options.face_len == 6)
+    let out = Vec.filled<i64>(5, 0)
+    assert(subtitles_ass_layout(options, 800, 600, 400, 300, 200, 80, mut out.items.slice_mut(0, 5)) == 1)
+    assert(out[0] == 200 && out[1] == 100 && out[4] == 40)
+}
+
+// tx3g empty samples clear prior visible text at the sample timestamp.
+@export("redux_subtitles_clear_at")
+pub fn subtitles_clear_at(mut cue: SubtitlesTiming, time: i64) -> i32 {
+    if time < cue.preview_start || time >= cue.preview_end { return 0 }
+    cue.end = time
+    cue.original_end = time
+    cue.preview_end = time
+    return 1
+}
+
+test "timed text clear truncates only active cues" {
+    let cue = SubtitlesTiming { start: 100, end: 500, original_start: 100, original_end: 500, flags: 0, layer: 0, preview_start: 100, preview_end: 500 }
+    assert(subtitles_clear_at(mut cue, 300) == 1 && cue.preview_end == 300)
+    assert(subtitles_clear_at(mut cue, 500) == 0 && cue.preview_end == 300)
+}
+
+// Preserve IDX declaration order and language labels; VobSub validates the
+// packet-bearing tracks. Packed entries contain index, UTF-8 byte count, name.
+@export("redux_subtitles_idx_tracks")
+pub fn subtitles_idx_tracks(data: [u8], mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(data) ?? { return std.u64.MAX }
+    let out = std.bytes.Bytes.new()
+    let seen: Vec<u64> = []
+    let timestamps = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("timestamp:") { timestamps = true }
+        if line.starts_with("id:") {
+            let pieces = line.split(",")
+            if pieces.len() < 2 { return std.u64.MAX }
+            let language = pieces[0][3..pieces[0].len()].trim()
+            let field = pieces[1].trim()
+            if !field.starts_with("index:") { return std.u64.MAX }
+            let value = field[6..field.len()].trim()
+            let index = std.num.parse_u64(value) ?? std.u64.MAX
+            if index > 31 { return std.u64.MAX }
+            if !seen.contains(index) {
+                seen.push(index)
+                let name = if language.is_empty() { "Undetermined" } else { language }
+                out.push_u64_le(index)
+                out.push_u64_le(name.len())
+                out.push_str(name)
+            }
+        }
+    }
+    if seen.len() == 0 && timestamps {
+        out.push_u64_le(0)
+        out.push_u64_le(12)
+        out.push_str("Undetermined")
+    }
+    let bytes = out.view_of()
+    let n = std.num.min(bytes.len(), output.len())
+    for i in 0..n { output[i] = bytes[i] }
+    return bytes.len()
+}
+
+test "idx language labels retain sparse track indexes" {
+    let text = std.bytes.of_str("id: en, index: 2\ntimestamp: 00:00:01:000, filepos: 0\nid: fr, index: 7\n")
+    let output = Vec.filled<u8>(64, 0)
+    let n = subtitles_idx_tracks(text.view_of(), mut output.items.slice_mut(0,64))
+    assert(n == 36 && output[0] == 2 && output[8] == 2 && output[16] == 101)
+    assert(output[18] == 7 && output[26] == 2 && output[34] == 102)
+}
+
+// -1 means no IDX preference; 0/1 represent the explicit display filter.
+@export("redux_subtitles_idx_forced")
+pub fn subtitles_idx_forced(data: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(data) ?? { return -1 }
+    let state: i32 = -1
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("forced subs:") {
+            let value = line[12..line.len()].trim()
+            if value == "ON" { state = 1 } else if value == "OFF" { state = 0 }
+        }
+    }
+    return state
+}
+
+test "idx forced preference is distinguishable from absence" {
+    let on = std.bytes.of_str("forced subs: ON\n")
+    let off = std.bytes.of_str("forced subs: OFF\n")
+    let unset = std.bytes.of_str("size: 720x480\n")
+    assert(subtitles_idx_forced(on.view_of()) == 1)
+    assert(subtitles_idx_forced(off.view_of()) == 0)
+    assert(subtitles_idx_forced(unset.view_of()) == -1)
+}
+
+
+test "microdvd missing end is bounded by next cue" {
+    let cues = subtitles_microdvd("{10}{}First\n{20}{30}Next\n{40}{}Last", 10.0)
+    assert(cues.len() == 3)
+    assert(cues[0].start == 1000 && cues[0].end == 2000)
+    assert(cues[2].start == 4000 && cues[2].end == 10000)
+}
+
+test "sami final cue and mixed case line breaks" {
+    let cues = subtitles_parse_sami("<SaMi><SYNC Start=100><P>é<Br />世界</BODY></SAMI>")
+    assert(cues.len() == 1 && cues[0].start == 100 && cues[0].end == 2147483647)
+    assert(cues[0].text == "é\n世界")
+    assert(subtitles_parse_sami("<SYNC Start=1><P>not sami").len() == 0)
+}
+
+// Recognized formats are dispatched before generic parsers; malformed files
+// must not silently turn into unrelated subtitle formats.
+@export("redux_subtitles_cue_format")
+pub fn subtitles_cue_format(data: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(data) ?? { return 0 }
+    let lower = std.text.ascii_lower_str(text)
+    if lower.contains("<sami>") { return 1 }
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        if !line.starts_with("{") { return 0 }
+        let parts = line.split("}")
+        if parts.len() < 3 || !parts[1].starts_with("{") { return 0 }
+        let start = std.num.parse_i64(parts[0][1..parts[0].len()]) ?? -1
+        let end_text = parts[1][1..parts[1].len()].clone()
+        let end = if end_text.is_empty() { 0 } else { std.num.parse_i64(end_text) ?? -1 }
+        if start >= 0 && end >= 0 { return 2 }
+        return 0
+    }
+    return 0
+}
+
+test "subtitle dispatch recognizes formats without guessing" {
+    let sami = std.bytes.of_str("<SaMi><sync start=oops>00:00:01.000 --> 00:00:02.000")
+    let micro = std.bytes.of_str("{10}{}hello")
+    let other = std.bytes.of_str("{00:00:01}{00:00:02}text")
+    assert(subtitles_cue_format(sami.view_of()) == 1)
+    assert(subtitles_cue_format(micro.view_of()) == 2)
+    assert(subtitles_cue_format(other.view_of()) == 0)
+}
+
+
+test "sami inline emphasis retains styling" {
+    let cues = subtitles_parse_sami("<SAMI><SYNC Start=10><P><I>hé</i> <B>bold</b><SYNC Start=20><P>&nbsp;</SAMI>")
+    assert(cues.len() == 1 && cues[0].rich)
+    assert(cues[0].text == "{\\i1}hé{\\i0} {\\b1}bold{\\b0}")
+}
+
+
+test "microdvd line scoped emphasis" {
+    let cues = subtitles_microdvd("{10}{20}{y:i}hé|plain\n{20}{30}{Y:b}bold|still", 10.0)
+    assert(cues.len() == 2 && cues[0].rich && cues[1].rich)
+    assert(cues[0].text == "{\\i1}hé{\\i0}\nplain")
+    assert(cues[1].text == "{\\b1}bold\nstill")
+}
+
+
+test "sami language classes remain separate and case insensitive" {
+    let source = "<SAMI><SYNC Start=100><P Class=ENCC>Hello<P class='frcc'>Salut<SYNC Start=200><P class=encc>&nbsp;<P CLASS=FRCC>Suite</SAMI>"
+    let classes = subtitles_sami_classes(source)
+    assert(classes.len() == 2 && classes[0] == "encc" && classes[1] == "frcc")
+    let en = subtitles_parse_sami_selected(source, "encc")
+    let fr = subtitles_parse_sami_selected(source, "frcc")
+    assert(en.len() == 1 && en[0].text == "Hello" && en[0].end == 200)
+    assert(fr.len() == 2 && fr[0].text == "Salut" && fr[1].text == "Suite")
+}
+
+
+test "sami explicit end can overlap the next sync" {
+    let cues = subtitles_parse_sami("<SAMI><SYNC Start=100 END=400><P>First<SYNC Start=200><P>Next</SAMI>")
+    assert(cues.len() == 2 && cues[0].end == 400 && cues[1].start == 200)
+}

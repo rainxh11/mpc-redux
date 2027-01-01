@@ -1,0 +1,191 @@
+// Derived from MPC Video Renderer 0.11.1 shaders (GPL-3.0-or-later).
+// Upstream renderer sources: (C) 2018-2026 and 2019-2026; see Authors.txt.
+// Blood returns the shader code to the D3D resource host.
+priv fn mpcvr_shader_source() -> str {
+    """
+// MPC Video Renderer 0.11.1: 4:2:0 PQ/HLG conversion and metadata spline.
+Texture2D<float4> ytex : register(t0);
+Texture2D<float4> utex : register(t1);
+Texture2D<float4> vtex : register(t2);
+SamplerState samp : register(s0);
+cbuffer Params : register(b0) { float4 dim; float4 opts; };
+static const float3x3 convert_matrix_2020_to_709 = float3x3(1.660491,-0.587641,-0.072850,-0.124550,1.132900,-0.008349,-0.018151,-0.100579,1.118730);
+static const float ST2084_m1 =  2610.0f / (4096.0f * 4.0f);
+static const float ST2084_m2 = (2523.0f / 4096.0f) * 128.0f;
+static const float ST2084_c1 =  3424.0f / 4096.0f;
+static const float ST2084_c2 = (2413.0f / 4096.0f) * 32.0f;
+static const float ST2084_c3 = (2392.0f / 4096.0f) * 32.0f;
+
+#pragma warning(disable: 3571)
+
+inline float4 ST2084ToLinear(float4 rgb, float factor)
+{
+    rgb = pow(rgb, 1.0 / ST2084_m2);
+    rgb = max(rgb - ST2084_c1, 0.0) / (ST2084_c2 - ST2084_c3 * rgb);
+    rgb = pow(rgb, 1.0 / ST2084_m1);
+    rgb *= factor;
+    return rgb;
+}
+
+inline float4 LinearToST2084(float4 rgb, float divider)
+{
+    rgb /= divider;
+    rgb = pow(rgb, ST2084_m1);
+    rgb = (ST2084_c1 + ST2084_c2 * rgb) / (1.0f + ST2084_c3 * rgb);
+    rgb = pow(rgb, ST2084_m2);
+    return rgb;
+}
+
+inline float3 hable(float3 x)
+{
+    const float A = 0.15, B = 0.50, C = 0.10, D = 0.20, E = 0.02, F = 0.30;
+
+    return ((x * (A * x + (C * B)) + (D * E)) / (x * (A * x + B) + (D * F))) - E / F;
+}
+
+float3 ToneMappingHable(const float3 rgb)
+{
+    static const float3 HABLE_DIV = hable(4.8);
+
+    return hable(rgb) / HABLE_DIV;
+}
+
+// A curve and color model for the HDR to SDR conversion, used only by the Metadata
+// method.  It is kept out of hdr_tone_mapping.hlsl so that the shaders for the Fixed method
+// contain none of it and are unchanged.
+//
+// BT.2020 linear light, nits in and nits out, content peak P onto display peak D.  ToneMappingHable
+// knows nothing about how bright the content is, so it compresses a 400 nit scene as hard as a 4000
+// nit one; this does not.
+//
+//   the gray curve  the Hermite spline of BT.2390 in PQ, knee at 1.5 * PQ(D) - 0.5 so it follows
+//                   the display and not the content, flat at max(P, 4000 nits)
+//   color           the curve is given a saturation weighted mix of luminance and largest channel,
+//                   mixed towards a per channel curve in LMS so very bright colors drift in hue
+//                   and turn paler instead of clipping
+//
+// Saturation is taken on PQ encoded values rather than linear light.  In linear light nearly every
+// pixel of real content carrying any tint reads as almost fully saturated, so weighting by it
+// compresses colored mid tones about twice as hard as it should; on a real 4K frame that was a 13%
+// shortfall against an 8% one.  A test chart cannot tell the two apart, because chart colors read
+// as saturated on either scale, which is why this was not visible in the patch fit.
+//
+// Requires st2084.hlsl and hdr_tone_mapping.hlsl before it.
+static const float kSplineFlatAt = 4000.0f;
+static const float kSplineLmsShare = 0.2003f;
+static const float kSplineLmsPower = 2.73f;
+static const float3x3 kSplineRgbToLms = float3x3(
+	0.412109375f, 0.523925781f, 0.063964844f,
+	0.166748047f, 0.720458984f, 0.112792969f,
+	0.024169922f, 0.075439453f, 0.900390625f);
+static const float3x3 kSplineLmsToRgb = float3x3(
+	 3.436606694f, -2.506452119f,  0.069845424f,
+	-0.791329556f,  1.983600452f, -0.192270896f,
+	-0.025949900f, -0.098913715f,  1.124863614f);
+
+inline float SplineCurve(float nits, float knee, float width, float endVal, float top)
+{
+	const float e = LinearToST2084(nits, 10000.0f).x;
+	if (e <= knee)
+		return nits;
+	const float t = saturate((e - knee) / width);
+	const float t2 = t * t;
+	const float t3 = t2 * t;
+	const float h = (2.0f * t3 - 3.0f * t2 + 1.0f) * knee + (t3 - 2.0f * t2 + t) * width + (-2.0f * t3 + 3.0f * t2) * endVal;
+	return ST2084ToLinear(min(h, top), 10000.0f).x;
+}
+
+// toDisplay converts BT.2020 to the primaries being shown.  It is needed because how far a color
+// overshoots has to be judged on the channels the display will actually get, not on BT.2020: a
+// saturated color that fits in BT.2020 can still be well outside BT.709, and judging it before the
+// conversion leaves it to be clipped a channel at a time afterwards.
+float3 ToneMappingSpline(float3 nits, float D, float P, float3x3 toDisplay)
+{
+	const float M = max(nits.r, max(nits.g, nits.b));
+	if (M <= 0.000001f || P <= D)
+		return nits;
+
+	const float top = LinearToST2084(D, 10000.0f).x;
+	const float knee = max(1.5f * top - 0.5f, 0.0f);
+	const float width = LinearToST2084(max(P, kSplineFlatAt), 10000.0f).x - knee;
+	float endVal = top;
+	if (P < kSplineFlatAt) {
+		// the value at the content peak is linear in the end value, so it can be solved for
+		const float t = (LinearToST2084(P, 10000.0f).x - knee) / width;
+		const float t2 = t * t;
+		const float t3 = t2 * t;
+		endVal = (top - (2.0f * t3 - 3.0f * t2 + 1.0f) * knee - (t3 - 2.0f * t2 + t) * width) / (-2.0f * t3 + 3.0f * t2);
+	}
+
+	const float Y = 0.2627f * nits.r + 0.6780f * nits.g + 0.0593f * nits.b;
+	if (Y <= 0.000001f)
+		return nits;
+	const float3 e = LinearToST2084(float4(nits, 0.0f), 10000.0f).rgb;
+	const float eMax = max(e.r, max(e.g, e.b));
+	const float s = (eMax > 0.000001f) ? saturate(1.0f - min(e.r, min(e.g, e.b)) / eMax) : 0.0f;
+	const float N = Y * pow(max(M / Y, 1.0f), s);
+	const float3 S = nits * (SplineCurve(N, knee, width, endVal, top) / N);
+
+	const float3 lms = max(mul(kSplineRgbToLms, nits), 0.0f);
+	const float3 PC = max(mul(kSplineLmsToRgb, float3(
+		SplineCurve(lms.x, knee, width, endVal, top),
+		SplineCurve(lms.y, knee, width, endVal, top),
+		SplineCurve(lms.z, knee, width, endVal, top))), 0.0f);
+
+	const float3 Sd = mul(toDisplay, S);
+	const float rho = max(max(Sd.r, max(Sd.g, Sd.b)) / D, 1.0f);
+	const float mu = kSplineLmsShare + (1.0f - kSplineLmsShare) * (1.0f - pow(rho, -kSplineLmsPower));
+	const float3 c = max(lerp(S, PC, mu), 0.0f);
+
+	const float3 d = mul(toDisplay, c);
+	const float m = max(d.r, max(d.g, d.b));
+	return (m > D) ? c * (D / m) : c;
+}
+
+// rgb is scaled so that 1.0 is the display's white; contentNits carries the content peak, and is 0
+// when there is nothing usable, which falls back to the fixed curve.
+float3 ToneMappingSdr(float3 rgb, float luminanceScale, float contentNits, float3x3 toDisplay)
+{
+	if (contentNits <= 0.0f)
+		return ToneMappingHable(rgb);
+	const float D = 10000.0f / max(luminanceScale, 0.0001f);
+	return ToneMappingSpline(rgb * D, D, contentNits, toDisplay) / D;
+}
+
+
+float3 mpcvr_hlg(float3 value) {
+    float3 x=(value<=0.5) ? value*value*4.0 : exp((value-0.55991073)/0.17883277)+0.28466892;
+    x/=12.0;
+    return x * (1000.0 * pow(dot(float3(0.2627,0.6780,0.0593),x),0.2));
+}
+float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD) : SV_Target {
+    float layout=opts.x, siting=opts.y, range=opts.z;
+    float dx=1.0/dim.x, dy=1.0/dim.y;
+    float2 adjust=float2((siting == 2) ? 0.0 : 0.5*dx, (siting == 3) ? 0.5*dy : 0.0);
+    float norm = (layout == 1 || layout == 3) ? 65535.0 : ((layout == 0) ? 65535.0/64.0 : 65535.0/16.0);
+    float y = ytex.Sample(samp,uv).r * norm;
+    float2 chroma=utex.Sample(samp,uv+adjust).rg * norm;
+    if (layout == 1 || layout == 3) chroma.y=vtex.Sample(samp,uv+adjust).r * norm;
+    float scale=(layout >= 2) ? 4.0 : 1.0;
+    float maximum=(layout >= 2) ? 4095.0 : 1023.0;
+    float Y=(range == 1) ? (y-64.0*scale)/(876.0*scale) : y/maximum;
+    float2 C=(range == 1) ? (chroma-512.0*scale)/(896.0*scale) : (chroma-512.0*scale)/maximum;
+    float3 p=float3(Y+1.4746*C.y,0,Y+1.8814*C.x);
+    p.g=(Y-0.2627*p.r-0.0593*p.b)/0.6780;
+    float3 linrgb=(opts.w == 18.0) ? mpcvr_hlg(saturate(p))/dim.z : ST2084ToLinear(float4(saturate(p),1),10000.0/dim.z).rgb;
+    linrgb=ToneMappingSdr(linrgb,10000.0/dim.z,dim.w,convert_matrix_2020_to_709);
+    float3 rgb=mul(convert_matrix_2020_to_709,linrgb);
+    return float4(pow(saturate(rgb),1.0/2.2),1.0);
+}
+"""
+}
+@export("redux_mpcvr_shader")
+pub fn mpcvr_shader(mut out: [u8]) -> u64 {
+    let source = mpcvr_shader_source()
+    if (out.len() >= source.len()) { for i in 0..source.len() { out[i] = source.byte(i) } }
+    source.len()
+}
+test "mpcvr shader source is available to host" {
+    let out = Vec.filled<u8>(1, 0)
+    assert mpcvr_shader(mut out.items.slice_mut(0,1)) > 1000
+}

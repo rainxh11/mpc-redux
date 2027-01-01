@@ -1,0 +1,159 @@
+// Bounded playback clock policy inspired by MPC-BE SyncClock and AudioSyncClock
+// (GPL-3.0-or-later). No wall-clock or audio device access occurs here.
+// State: initialized, now, device position, frequency, discontinuities,
+// accepted, played, dropped, previous corrected position, transport position,
+// end timestamp, rate20.
+priv fn play_clock_anchor(mut state: [u64], now: i64, device: u64, frequency: u64, epoch: u64, accepted: u64, played: u64, dropped: u64, position: i64, end: i64, rate: i64) {
+    state[0] = 1
+    state[1] = now.to_u64()
+    state[2] = device
+    state[3] = frequency
+    state[4] = epoch
+    state[5] = accepted
+    state[6] = played
+    state[7] = dropped
+    state[8] = position.to_u64()
+    state[9] = position.to_u64()
+    state[10] = end.to_u64()
+    state[11] = rate.to_u64()
+}
+
+@export("redux_play_clock_reset")
+pub fn play_clock_reset(mut state: [u64]) -> u32 {
+    if (state.len() < 12) { return 0 }
+    for i in 0..12 { state[i] = 0 }
+    1
+}
+
+// Returns a signed, bounded adjustment in media milliseconds. Input clock
+// counters belong to ClockSnapshot; queue units are output frames at 48 kHz.
+@export("redux_play_clock_update")
+pub fn play_clock_update(mut state: [u64], position: i64, now: i64, rate: i64, device: u64, frequency: u64, accepted: u64, played: u64, dropped: u64, queued: u64, epoch: u64, end: i64, playing: u32) -> i64 {
+    if (state.len() < 12) { return 0 }
+    if (position < 0 || position > 1000000000000 || now < 0 || now > 1000000000000 || end < 0 || end > 1000000000000 || rate < 3 || rate > 80 || frequency == 0 || frequency > 1000000000000 || queued > 48000 || played > accepted || dropped > accepted - played || queued != accepted - played - dropped) {
+        state[0] = 0
+        return 0
+    }
+    if (playing == 0 || queued == 0) { state[0] = 0; return 0 }
+    if (state[0] == 0) {
+        play_clock_anchor(mut state, now, device, frequency, epoch, accepted, played, dropped, position, end, rate)
+        return 0
+    }
+    if (now.to_u64() < state[1] || device < state[2] || frequency != state[3] || epoch != state[4] || accepted < state[5] || played < state[6] || dropped != state[7] || position.to_u64() < state[9] || end.to_u64() < state[10] || rate.to_u64() != state[11] || (end.to_u64() > state[10] && accepted == state[5])) {
+        play_clock_anchor(mut state, now, device, frequency, epoch, accepted, played, dropped, position, end, rate)
+        return 0
+    }
+    let elapsed = now.to_u64() - state[1]
+    if (elapsed == 0) { return 0 }
+    let device_delta = device - state[2]
+    // Clock resets, long service pauses and implausible device jumps re-anchor.
+    let threshold = if (elapsed <= 2000) { elapsed + 100 } else { 2100 }
+    let max_ticks = frequency / 1000 * threshold + frequency % 1000 * threshold / 1000
+    let expected_media = elapsed * rate.to_u64() / 20
+    let media_delta = position.to_u64() - state[9]
+    if (elapsed > 2000 || device_delta > max_ticks || media_delta > expected_media + 250) {
+        play_clock_anchor(mut state, now, device, frequency, epoch, accepted, played, dropped, position, end, rate)
+        return 0
+    }
+    // A stalled sink or unchanged played-frame count cannot establish drift.
+    if (device_delta == 0 || played == state[6]) {
+        play_clock_anchor(mut state, now, device, frequency, epoch, accepted, played, dropped, position, end, rate)
+        return 0
+    }
+    // queued * rate / 960 = media milliseconds at 48kHz / rate20 units.
+    let pending = queued * rate.to_u64() / 960
+    let audio_position = if (end.to_u64() >= pending) { end.to_u64() - pending } else { 0 }
+    let error = audio_position.to_i64() - position
+    if (error > 2000 || error < -2000) {
+        play_clock_anchor(mut state, now, device, frequency, epoch, accepted, played, dropped, position, end, rate)
+        return 0
+    }
+    let limit = std.num.min(10, std.num.max(1, elapsed / 10)).to_i64()
+    let correction = std.num.clamp(error, -limit, limit)
+    // Never recommend moving a previously corrected position backwards.
+    if (position.to_u64() < state[8]) { correction = std.num.max(0, correction) }
+    else {
+        let max_back = position.to_u64() - state[8]
+        if (correction < 0 && (-correction).to_u64() > max_back) { correction = -max_back.to_i64() }
+    }
+    let corrected = position + correction
+    play_clock_anchor(mut state, now, device, frequency, epoch, accepted, played, dropped, position, end, rate)
+    state[8] = corrected.to_u64()
+    correction
+}
+
+// Retry state: next deadline in monotonic ms and consecutive failed attempts.
+// No retry before its existing deadline, exponential 250 ms to 8 s maximum.
+@export("redux_play_clock_retry_reset")
+pub fn play_clock_retry_reset(mut state: [i64]) -> u32 {
+    if (state.len() < 2) { return 0 }
+    state[0] = 0
+    state[1] = 0
+    1
+}
+@export("redux_play_clock_retry_ready")
+pub fn play_clock_retry_ready(state: [i64], now: i64) -> u32 {
+    if (state.len() < 2 || now < 0 || now > 1000000000000 || state[0] < 0 || state[1] < 0 || state[1] > 6) { return 0 }
+    if (now >= state[0]) { 1 } else { 0 }
+}
+@export("redux_play_clock_retry_failed")
+pub fn play_clock_retry_failed(mut state: [i64], now: i64) -> i64 {
+    if (state.len() < 2 || now < 0 || now > 1000000000000 || state[0] < 0 || state[1] < 0 || state[1] > 6) { return -1 }
+    if (now < state[0]) { return state[0] }
+    let delay = if (state[1] == 0) { 250 } else if (state[1] == 1) { 500 } else if (state[1] == 2) { 1000 } else if (state[1] == 3) { 2000 } else if (state[1] == 4) { 4000 } else { 8000 }
+    state[0] = now + delay
+    state[1] = std.num.min(6, state[1] + 1)
+    state[0]
+}
+
+test "play clock follows queued media with bounded corrections" {
+    let s = Vec.filled<u64>(12, 0)
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 1000, 0, 20, 0, 48000, 12000, 0, 0, 12000, 0, 1300, 1) == 0
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 1100, 100, 20, 4800, 48000, 12000, 4800, 0, 7200, 0, 1300, 1) == 10
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 1200, 200, 20, 9600, 48000, 12000, 9600, 0, 2400, 0, 1300, 1) == 10
+}
+
+test "play clock stalls pause underrun and discontinuities re-anchor" {
+    let s = Vec.filled<u64>(12, 0)
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 1000, 0, 20, 0, 48000, 12000, 0, 0, 12000, 0, 1300, 1) == 0
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 1100, 100, 20, 0, 48000, 12000, 0, 0, 12000, 0, 1300, 1) == 0
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 1200, 200, 20, 4800, 48000, 12000, 4800, 0, 7200, 1, 1300, 1) == 0
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 1200, 300, 20, 4800, 48000, 12000, 4800, 0, 7200, 1, 1300, 0) == 0
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 1300, 400, 20, 12000, 48000, 12000, 12000, 0, 0, 1, 1300, 1) == 0
+    assert s[0] == 0
+}
+
+test "play clock negative drift respects previous output and seek reset" {
+    let s = Vec.filled<u64>(12, 0)
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 1000, 0, 20, 0, 48000, 9600, 0, 0, 9600, 0, 1230, 1) == 0
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 1150, 100, 20, 4800, 48000, 9600, 4800, 0, 4800, 0, 1230, 1) == -10
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 200, 200, 20, 9600, 48000, 15000, 9000, 0, 6000, 1, 400, 1) == 0
+    assert s[8] == 200
+}
+
+test "play clock rejects impossible samples and extreme jumps" {
+    let s = Vec.filled<u64>(12, 0)
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 100, 0, 20, 0, 0, 100, 0, 0, 100, 0, 200, 1) == 0
+    assert s[0] == 0
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 100, 0, 20, 0, 48000, 100, 0, 0, 100, 0, 200, 1) == 0
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 200, 100, 20, 50000, 48000, 100, 10, 0, 90, 0, 200, 1) == 0
+    assert play_clock_update(mut s.items.slice_mut(0, 12), 200, 200, 20, 50001, 48000, 100, 10, 0, 91, 0, 200, 1) == 0
+    assert s[0] == 0
+}
+
+test "play clock retry backoff caps and success resets" {
+    let s = Vec.filled<i64>(2, 0)
+    assert play_clock_retry_ready(s.view_of(), 0) == 1
+    assert play_clock_retry_failed(mut s.items.slice_mut(0, 2), 0) == 250
+    assert play_clock_retry_ready(s.view_of(), 249) == 0
+    assert play_clock_retry_failed(mut s.items.slice_mut(0, 2), 249) == 250
+    assert play_clock_retry_failed(mut s.items.slice_mut(0, 2), 250) == 750
+    assert play_clock_retry_failed(mut s.items.slice_mut(0, 2), 750) == 1750
+    assert play_clock_retry_failed(mut s.items.slice_mut(0, 2), 1750) == 3750
+    assert play_clock_retry_failed(mut s.items.slice_mut(0, 2), 3750) == 7750
+    assert play_clock_retry_failed(mut s.items.slice_mut(0, 2), 7750) == 15750
+    assert play_clock_retry_failed(mut s.items.slice_mut(0, 2), 15750) == 23750
+    assert play_clock_retry_reset(mut s.items.slice_mut(0, 2)) == 1
+    assert play_clock_retry_ready(s.view_of(), 0) == 1
+}
+

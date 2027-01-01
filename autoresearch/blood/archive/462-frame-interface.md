@@ -1,0 +1,11 @@
+# Action 462 raw video frame interface
+
+`Decoder::set_raw_video_enabled(bool)` opts in. After each `next_frame()` returning `Frame::Video`, `Decoder::take_raw_video_frame() -> Option<RawVideoFrame>` transfers the matching owned raw frame. It is `None` when disabled, unavailable, invalid, over the bound, or the output is a synthetic deinterlaced second field. Calling `next_frame`, seeking, or disabling clears any untaken frame. `Frame::Video` remains unchanged. Enabling does not promise every format; consumers must fall back to BGRA on `None`.
+
+`RawVideoFrame` has `width: u32`, `height: u32`, `pixel_format: String` (FFmpeg canonical name), `bit_depth: u8`, `planes: Vec<RawVideoPlane>`, `color_range: i32`, `color_matrix: i32`, `color_transfer: i32`, `color_primaries: i32` (FFmpeg enum values), `mastering: Option<RawMasteringDisplay>`, `content_light: Option<RawContentLight>`, `timestamp_ms: i64`, `duration_ms: i64`, `timestamp_known: bool`, `interlaced: bool`, `top_field_first: bool`, `hardware_downloaded: bool`. A `RawVideoPlane` has owned `data: Vec<u8>`, `row_bytes: u32`, `height: u32`; it is tightly packed in display row order with positive pitch `row_bytes`. Mastering contains exact FFmpeg rational primaries/white point and luminance with their presence flags; content light has `max_cll` and `max_fall`. Supported formats and bounds are documented in the final action report. No copy is performed while disabled.
+
+If software deinterlacing is active on an interlaced frame, the raw snapshot is unavailable for both output fields because the raw samples no longer match the compatibility output. Metadata and timestamps describe the original decoded frame.
+
+Chroma siting: `RawVideoFrame::chroma_location: i32` carries FFmpeg AVChromaLocation values; 0 means unspecified after frame-to-codec fallback. Added for 461 coordination; implementation and tests in progress.
+
+Dolby Vision gating: `RawVideoFrame::dolby_vision: bool` is true if the current AVFrame has DOVI_RPU_BUFFER or DOVI_METADATA, or codec/stream configuration advertises DOVI_CONF. Treat true as unsupported by the regular HDR10 renderer, regardless of transfer/matrix. False means no such FFmpeg signal was observed, not a proof that arbitrary content is not Dolby Vision. Implementation in progress.

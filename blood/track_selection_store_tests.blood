@@ -1,0 +1,30 @@
+test "track store reads legacy bytes and rejects corruption" {
+    let bytes: Vec<u8> = [82,68,88,84,82,75,48,49,1,0,0,0,1,0,0,0,115,1,0]
+    let rows = Vec.filled<i64>(16,0)
+    assert track_store_read(bytes,mut rows) == 1
+    assert rows[0] == 16 && rows[1] == 1 && rows[2] == 1 && rows[9] == 0
+    let pool: Vec<u8> = [115]
+    let desc: Vec<i64> = [0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    let out = Vec.filled<u8>(19,0)
+    assert track_store_write(pool,desc,mut out) == 19
+    for i in 0..19 { assert out[i] == bytes[i] }
+    bytes[18] = 4
+    assert track_store_read(bytes,mut rows) == -1
+}
+test "track external restore chooses only unique eligible paths" {
+    assert track_external_score(1,1,0,1) == 1
+    assert track_external_score(1,1,0,0) == 0
+    assert track_external_score(1,1,1,0) == 1
+    assert track_external_score(0,1,1,1) == 0
+    assert track_external_action(0,0,1) == 1
+    assert track_external_action(-1,1,0) == 2
+    assert track_external_action(-1,1,1) == 0
+    assert track_external_action(-1,0,0) == 0
+}
+test "track restore rejects replaced source and graph" {
+    assert track_restore_current(1,4,4,8,8,1) == 1
+    assert track_restore_current(1,5,4,8,8,1) == 0
+    assert track_restore_current(1,4,4,9,8,1) == 0
+    assert track_restore_current(1,4,4,8,8,0) == 0
+    assert track_restore_current(0,4,4,8,8,1) == 0
+}

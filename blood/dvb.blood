@@ -1,0 +1,383 @@
+// DVB PSI/SI section primitives. Offsets refer to the caller's section buffer.
+priv fn dvb_be16(b: [u8], p: u64) -> u64 {
+    b[p].to_u64() * 256 + b[p + 1].to_u64()
+}
+
+// Stateful reassembly for one PID. State fields: buffered bytes, last payload
+// continuity counter (16 means unknown). Output contains length-prefixed
+// sections. The host owns buffers and keeps separate state for each PID.
+priv fn dvb_feed(b: [u8], start: u64, end: u64, mut buf: [u8], mut st: [u64], mut out: [u8], mut used: [u64], fresh: bool) -> u32 {
+    let p = start
+    while p < end {
+        if st[0] == 0 && (!fresh || b[p] == 255) { return 1 }
+        if st[0] >= buf.len() { st[0] = 0; return 0 }
+        buf[st[0]] = b[p]
+        st[0] += 1
+        p += 1
+        if st[0] >= 3 {
+            let n = 3 + (buf[1] & 15).to_u64() * 256 + buf[2].to_u64()
+            if n < 3 || n > 4096 { st[0] = 0; return 0 }
+            if st[0] == n {
+                if used[0] + n + 2 > out.len() { st[0] = 0; return 0 }
+                out[used[0]] = (n / 256).to_u8()
+                out[used[0] + 1] = (n % 256).to_u8()
+                for i in 0..n { out[used[0] + 2 + i] = buf[i] }
+                used[0] += n + 2
+                st[0] = 0
+                if !fresh { return 1 }
+            }
+        }
+    }
+    1
+}
+
+@export("redux_dvb_packet")
+pub fn dvb_packet(b: [u8], mut buf: [u8], mut st: [u64], mut out: [u8], mut used: [u64]) -> u32 {
+    if b.len() != 188 || buf.len() < 4096 || st.len() < 2 || used.len() < 1 || b[0] != 71 { return 0 }
+    used[0] = 0
+    if b[1] & 128 != 0 || b[3] & 192 != 0 { st[0] = 0; st[1] = 16; return 0 }
+    let mode = (b[3] / 16) & 3
+    if mode == 0 { st[0] = 0; st[1] = 16; return 0 }
+    let p: u64 = 4
+    if mode == 2 || mode == 3 {
+        let n = b[4].to_u64()
+        if n > 183 || (mode == 3 && n >= 183) { st[0] = 0; st[1] = 16; return 0 }
+        if n > 0 && b[5] & 128 != 0 { st[0] = 0; st[1] = 16 }
+        p = 5 + n
+    }
+    if mode == 2 { return 1 }
+    let cc = (b[3] & 15).to_u64()
+    if st[1] == cc { return 1 }
+    if st[1] < 16 && (st[1] + 1) % 16 != cc { st[0] = 0 }
+    st[1] = cc
+    if b[1] & 64 != 0 {
+        if p >= 188 { st[0] = 0; return 0 }
+        let pointer = b[p].to_u64()
+        p += 1
+        if pointer > 188 - p { st[0] = 0; return 0 }
+        if st[0] > 0 && dvb_feed(b, p, p + pointer, mut buf, mut st, mut out, mut used, false) == 0 { return 0 }
+        st[0] = 0
+        p += pointer
+        return dvb_feed(b, p, 188, mut buf, mut st, mut out, mut used, true)
+    }
+    if st[0] == 0 { return 1 }
+    dvb_feed(b, p, 188, mut buf, mut st, mut out, mut used, false)
+}
+
+// Long-form section, current version, exact length and MPEG-2 CRC-32.
+@export("redux_dvb_section_valid")
+pub fn dvb_section_valid(b: [u8]) -> u32 {
+    if b.len() < 12 || b[1] & 128 == 0 || b[5] & 1 == 0 { return 0 }
+    let n = (b[1] & 15).to_u64() * 256 + b[2].to_u64()
+    if n > 4093 || n + 3 != b.len() { return 0 }
+    let crc: u64 = 4294967295
+    for byte in b {
+        crc = crc ^ (byte.to_u64() * 16777216)
+        for _ in 0..8 {
+            if crc & 2147483648 != 0 { crc = ((crc * 2) ^ 79764919) & 4294967295 }
+            else { crc = (crc * 2) & 4294967295 }
+        }
+    }
+    if crc != 0 { return 0 }
+    1
+}
+
+// Table kind: PAT=1, PMT=2, SDT actual=3, SDT other=4,
+// EIT actual=5, EIT other=6. Includes table id, extension, version,
+// section number, transport stream id and original network id.
+@export("redux_dvb_table")
+pub fn dvb_table(b: [u8], pid: u32, mut out: [u64]) -> u32 {
+    if out.len() < 6 || dvb_section_valid(b) == 0 || b[6] > b[7] { return 0 }
+    let t = b[0]
+    let kind: u32 = if pid == 0 && t == 0 { 1 }
+        else if pid != 0 && pid != 17 && pid != 18 && t == 2 { 2 }
+        else if pid == 17 && t == 66 { 3 }
+        else if pid == 17 && t == 70 { 4 }
+        else if pid == 18 && (t == 78 || (t >= 80 && t <= 95)) { 5 }
+        else if pid == 18 && (t == 79 || (t >= 96 && t <= 111)) { 6 }
+        else { 0 }
+    if kind == 0 { return 0 }
+    if kind == 1 && (b.len() < 16 || (b.len() - 12) % 4 != 0) { return 0 }
+    if kind == 2 && b.len() < 16 { return 0 }
+    if (kind == 3 || kind == 4) && b.len() < 15 { return 0 }
+    if (kind == 5 || kind == 6) && b.len() < 18 { return 0 }
+    out[0] = t.to_u64()
+    out[1] = dvb_be16(b,3)
+    out[2] = ((b[5] / 2) & 31).to_u64()
+    out[3] = b[6].to_u64()
+    out[4] = if kind == 3 || kind == 4 { out[1] } else if kind == 5 || kind == 6 { dvb_be16(b,8) } else { 0 }
+    out[5] = if kind == 3 || kind == 4 { dvb_be16(b,8) } else if kind == 5 || kind == 6 { dvb_be16(b,10) } else { 0 }
+    kind
+}
+
+// Character-set selector for the platform text conversion adapter.
+// Output is code page (1200 means big endian UTF-16) and payload offset.
+@export("redux_dvb_text_encoding")
+pub fn dvb_text_encoding(b: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 2 || b.len() == 0 { return 0 }
+    let c = b[0]
+    if c == 21 { out[0] = 65001; out[1] = 1; return 1 }
+    if c == 17 { out[0] = 1200; out[1] = 1; return 1 }
+    if c >= 1 && c <= 11 { out[0] = 28594 + c.to_u64(); out[1] = 1; return 1 }
+    if c == 16 && b.len() >= 3 && b[1] == 0 && b[2] >= 1 && b[2] <= 15 {
+        out[0] = 28590 + b[2].to_u64(); out[1] = 3; return 1
+    }
+    if c < 32 { return 0 }
+    out[0] = 28591
+    out[1] = 0
+    1
+}
+
+// PAT entry at p: service id and PMT PID. Network entry (id zero) is valid.
+@export("redux_dvb_pat_entry")
+pub fn dvb_pat_entry(b: [u8], p: u64, mut out: [u64]) -> u64 {
+    if out.len() < 2 || b.len() < 12 || b[0] != 0 || p < 8 || p > b.len() - 4 || b.len() - 4 - p < 4 { return 0 }
+    out[0] = dvb_be16(b, p)
+    out[1] = ((b[p + 2] & 31).to_u64() * 256) + b[p + 3].to_u64()
+    p + 4
+}
+
+// PMT fixed header: service id, PCR PID, first elementary-stream offset.
+@export("redux_dvb_pmt_header")
+pub fn dvb_pmt_header(b: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 3 || b.len() < 16 || b[0] != 2 { return 0 }
+    let n = (b[10] & 15).to_u64() * 256 + b[11].to_u64()
+    if n > b.len() - 16 { return 0 }
+    out[0] = dvb_be16(b, 3)
+    out[1] = (b[8] & 31).to_u64() * 256 + b[9].to_u64()
+    out[2] = 12 + n
+    1
+}
+
+priv fn dvb_bcd(b: u8, max: u64) -> i64 {
+    let hi = b.to_u64() / 16
+    let lo = b.to_u64() % 16
+    if hi > 9 || lo > 9 || hi * 10 + lo > max { return -1 }
+    (hi * 10 + lo).to_i64()
+}
+
+// SDT service at p. Output: id, encrypted, service type, provider offset/length,
+// name offset/length. Caller checks the enclosing section CRC before iteration.
+@export("redux_dvb_service")
+pub fn dvb_service(b: [u8], p: u64, mut out: [u64]) -> u64 {
+    if out.len() < 7 || b.len() < 15 || (b[0] != 66 && b[0] != 70) || p < 11 || p > b.len() - 4 || b.len() - 4 - p < 5 { return 0 }
+    let end = p + 5 + ((b[p + 3] & 15).to_u64() * 256) + b[p + 4].to_u64()
+    if end > b.len() - 4 { return 0 }
+    out[0] = dvb_be16(b, p)
+    out[1] = if b[p + 3] & 16 != 0 { 1 } else { 0 }
+    for i in 2..7 { out[i] = 0 }
+    let q = p + 5
+    while q < end {
+        if end - q < 2 { return 0 }
+        let n = b[q + 1].to_u64()
+        if n > end - q - 2 { return 0 }
+        if b[q] == 72 && n >= 3 {
+            let provider = b[q + 3].to_u64()
+            if provider + 3 > n { return 0 }
+            let namepos = q + 4 + provider
+            let name = b[namepos].to_u64()
+            if provider + name + 3 > n { return 0 }
+            out[2] = b[q + 2].to_u64()
+            out[3] = q + 4
+            out[4] = provider
+            out[5] = namepos + 1
+            out[6] = name
+        }
+        q += n + 2
+    }
+    end
+}
+
+// PMT elementary stream at p. Kind 1 audio, 2 DVB subtitle, 0 other.
+// Language offset is zero when the descriptors carry no language.
+@export("redux_dvb_stream")
+pub fn dvb_stream(b: [u8], p: u64, mut out: [u64]) -> u64 {
+    if out.len() < 4 || b.len() < 16 || b[0] != 2 || p < 12 || p > b.len() - 4 || b.len() - 4 - p < 5 { return 0 }
+    let end = p + 5 + ((b[p + 3] & 15).to_u64() * 256) + b[p + 4].to_u64()
+    if end > b.len() - 4 { return 0 }
+    let typ = b[p]
+    out[0] = ((b[p + 1] & 31).to_u64() * 256) + b[p + 2].to_u64()
+    out[1] = typ.to_u64()
+    out[2] = if typ == 3 || typ == 4 || typ == 15 || typ == 17 || typ == 129 || typ == 135 { 1 } else { 0 }
+    out[3] = 0
+    let q = p + 5
+    while q < end {
+        if end - q < 2 { return 0 }
+        let n = b[q + 1].to_u64()
+        if n > end - q - 2 { return 0 }
+        if b[q] == 10 && n >= 4 { out[3] = q + 2 }
+        if b[q] == 89 && n >= 8 { out[2] = 2; out[3] = q + 2 }
+        if (b[q] == 106 || b[q] == 122) && typ == 6 { out[2] = 1 }
+        q += n + 2
+    }
+    end
+}
+
+// Return the Nth ISO 639 audio or subtitling language in an ES descriptor loop.
+// Output: language byte offset and, for subtitles, type/composition/ancillary IDs.
+@export("redux_dvb_stream_language")
+pub fn dvb_stream_language(b: [u8], p: u64, kind: u32, index: u64, mut out: [u64]) -> u32 {
+    if out.len() < 4 || p > b.len() || b.len() - p < 5 { return 0 }
+    let n = (b[p + 3] & 15).to_u64() * 256 + b[p + 4].to_u64()
+    if n > b.len() - p - 5 { return 0 }
+    let end = p + 5 + n
+    let q = p + 5
+    let seen: u64 = 0
+    while q < end {
+        if end - q < 2 { return 0 }
+        let size = b[q + 1].to_u64()
+        if size > end - q - 2 { return 0 }
+        let stride: u64 = if kind == 1 && b[q] == 10 { 4 } else if kind == 2 && b[q] == 89 { 8 } else { 0 }
+        if stride > 0 {
+            if size % stride != 0 { return 0 }
+            let r = q + 2
+            while r < q + 2 + size {
+                if seen == index {
+                    out[0] = r
+                    out[1] = if kind == 2 { b[r + 3].to_u64() } else { 0 }
+                    out[2] = if kind == 2 { dvb_be16(b, r + 4) } else { 0 }
+                    out[3] = if kind == 2 { dvb_be16(b, r + 6) } else { 0 }
+                    return 1
+                }
+                seen += 1
+                r += stride
+            }
+        }
+        q += 2 + size
+    }
+    0
+}
+
+// EIT event at byte offset p. Returns next offset or zero if malformed.
+// Output: event id, Unix UTC seconds (signed bit pattern), duration seconds,
+// language offset, name offset/length, description offset/length.
+@export("redux_dvb_event")
+pub fn dvb_event(b: [u8], p: u64, mut out: [u64]) -> u64 {
+    if out.len() < 8 || b.len() < 18 || p < 14 || p > b.len() - 4 || b.len() - 4 - p < 12 { return 0 }
+    if b[0] < 78 || b[0] > 111 { return 0 }
+    let end = p + 12 + ((b[p + 10] & 15).to_u64() * 256) + b[p + 11].to_u64()
+    if end > b.len() - 4 { return 0 }
+    let hh = dvb_bcd(b[p + 4], 23)
+    let mm = dvb_bcd(b[p + 5], 59)
+    let ss = dvb_bcd(b[p + 6], 59)
+    let dh = dvb_bcd(b[p + 7], 99)
+    let dm = dvb_bcd(b[p + 8], 59)
+    let ds = dvb_bcd(b[p + 9], 59)
+    if hh < 0 || mm < 0 || ss < 0 || dh < 0 || dm < 0 || ds < 0 { return 0 }
+    out[0] = dvb_be16(b, p)
+    let epoch = (dvb_be16(b, p + 2).to_i64() - 40587) * 86400 + hh * 3600 + mm * 60 + ss
+    // Valid DVB dates may precede Unix epoch; conversion retains signed bits.
+    out[1] = if epoch < 0 { 18446744073709551615 - (0 - epoch).to_u64() + 1 } else { epoch.to_u64() }
+    out[2] = (dh * 3600 + dm * 60 + ds).to_u64()
+    for i in 3..8 { out[i] = 0 }
+    let q = p + 12
+    while q < end {
+        if end - q < 2 { return 0 }
+        let n = b[q + 1].to_u64()
+        if n > end - q - 2 { return 0 }
+        if b[q] == 77 && n >= 5 && out[3] == 0 {
+            let name = b[q + 5].to_u64()
+            if name + 5 > n { return 0 }
+            let d = q + 6 + name
+            let desc = b[d].to_u64()
+            if name + desc + 5 > n { return 0 }
+            out[3] = q + 2
+            out[4] = q + 6
+            out[5] = name
+            out[6] = d + 1
+            out[7] = desc
+        }
+        q += 2 + n
+    }
+    end
+}
+
+test "EIT event UTC BCD duration and language offsets" {
+    let b: Vec<u8> = [78,176,0,0,1,193,0,0,0,1,0,1,0,78,0,42,158,139,18,52,86,1,35,69,240,14,77,12,101,110,103,3,78,101,119,4,84,101,115,116,0,0,0,0]
+    let out: Vec<u64> = [0,0,0,0,0,0,0,0]
+    assert(dvb_event(b, 14, mut out) == 40)
+    assert(out[0] == 42)
+    assert(out[1] == 45296)
+    assert(out[2] == 5025)
+    assert(out[3] == 28 && out[4] == 32 && out[5] == 3 && out[6] == 36 && out[7] == 4)
+}
+
+test "reject truncated descriptors invalid BCD and invalid section CRC" {
+    let b: Vec<u8> = [78,176,0,0,1,193,0,0,0,1,0,1,0,78,0,42,158,139,42,52,86,1,35,69,240,0,0,0,0,0]
+    let out: Vec<u64> = [0,0,0,0,0,0,0,0]
+    assert(dvb_event(b, 14, mut out) == 0)
+    assert(dvb_section_valid(b) == 0)
+}
+
+test "SDT service and PMT subtitle language" {
+    let s: Vec<u8> = [66,176,0,0,1,193,0,0,0,1,255,0,42,3,240,12,72,10,1,2,84,86,5,78,101,119,115,49,0,0,0,0]
+    let so: Vec<u64> = [0,0,0,0,0,0,0]
+    assert(dvb_service(s, 11, mut so) == 28)
+    assert(so[0] == 42 && so[2] == 1 && so[4] == 2 && so[6] == 5)
+    let m: Vec<u8> = [2,176,0,0,1,193,0,0,225,0,240,0,6,225,4,240,10,89,8,101,110,103,16,0,1,0,2,0,0,0,0]
+    let mo: Vec<u64> = [0,0,0,0]
+    assert(dvb_stream(m, 12, mut mo) == 27)
+    assert(mo[0] == 260 && mo[2] == 2 && mo[3] == 19)
+}
+
+test "PAT MPEG CRC accepts intact and rejects corrupt table" {
+    let pat: Vec<u8> = [0,176,13,0,1,193,0,0,0,1,225,0,232,249,94,125]
+    assert(dvb_section_valid(pat) == 1)
+    let h: Vec<u64> = [0,0,0,0,0,0]
+    assert(dvb_table(pat,0,mut h) == 1 && h[1] == 1)
+    assert(dvb_table(pat,17,mut h) == 0)
+    pat[9] = 2
+    assert(dvb_section_valid(pat) == 0)
+}
+
+test "DVB text character set selector" {
+    let out: Vec<u64> = [0,0]
+    assert(dvb_text_encoding([21,65],mut out) == 1 && out[0] == 65001 && out[1] == 1)
+    assert(dvb_text_encoding([16,0,5,65],mut out) == 1 && out[0] == 28595 && out[1] == 3)
+    assert(dvb_text_encoding([65],mut out) == 1 && out[0] == 28591 && out[1] == 0)
+    assert(dvb_text_encoding([16],mut out) == 0)
+}
+
+test "packet assembly across packets and continuity loss" {
+    let pat: Vec<u8> = [0,176,13,0,1,193,0,0,0,1,225,0,232,249,94,125]
+    let b: Vec<u8> = Vec.filled(188, 255)
+    b[0] = 71
+    b[1] = 64
+    b[2] = 0
+    b[3] = 48
+    b[4] = 176
+    b[5] = 0
+    b[181] = 0
+    for i in 0..6 { b[182 + i] = pat[i] }
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let st: Vec<u64> = [0,16]
+    let out: Vec<u8> = Vec.filled(8192, 0)
+    let used: Vec<u64> = [0]
+    assert(dvb_packet(b, mut buf, mut st, mut out, mut used) == 1)
+    assert(st[0] == 6 && used[0] == 0)
+    b[1] = 0
+    b[3] = 17
+    for i in 0..10 { b[4 + i] = pat[6 + i] }
+    assert(dvb_packet(b, mut buf, mut st, mut out, mut used) == 1)
+    assert(used[0] == 18 && out[1] == 16 && dvb_section_valid(out[2..18]) == 1)
+    b[1] = 64
+    b[3] = 50
+    b[4] = 176
+    b[181] = 0
+    for i in 0..6 { b[182 + i] = pat[i] }
+    assert(dvb_packet(b, mut buf, mut st, mut out, mut used) == 1)
+    b[1] = 0
+    b[3] = 20
+    assert(dvb_packet(b, mut buf, mut st, mut out, mut used) == 1)
+    assert(used[0] == 0 && st[0] == 0)
+}
+
+test "multiple subtitle languages and page identifiers" {
+    let m: Vec<u8> = [2,176,0,0,1,193,0,0,225,0,240,0,6,225,4,240,18,89,16,101,110,103,16,0,1,0,2,102,114,97,32,0,3,0,4,0,0,0,0]
+    let out: Vec<u64> = [0,0,0,0]
+    assert(dvb_stream_language(m,12,2,0,mut out) == 1)
+    assert(out[0] == 19 && out[1] == 16 && out[2] == 1 && out[3] == 2)
+    assert(dvb_stream_language(m,12,2,1,mut out) == 1)
+    assert(out[0] == 27 && out[1] == 32 && out[2] == 3 && out[3] == 4)
+    assert(dvb_stream_language(m,12,2,2,mut out) == 0)
+}

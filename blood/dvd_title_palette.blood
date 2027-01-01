@@ -1,0 +1,104 @@
+// Decode the title-domain VTS_PGCIT palette, not a menu language unit.
+priv fn dvd_title_palette_be16(d: [u8], p: u64) -> u64 {
+    return d[p].to_u64() * 256 + d[p + 1].to_u64()
+}
+priv fn dvd_title_palette_be32(d: [u8], p: u64) -> u64 {
+    return dvd_title_palette_be16(d, p) * 65536 + dvd_title_palette_be16(d, p + 2)
+}
+priv fn dvd_title_palette_clip(v: i64) -> u8 {
+    return if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u8() }
+}
+priv fn dvd_title_palette_hex(mut out: std.bytes.Bytes, v: u8) {
+    let digits: Vec<u8> = [48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102]
+    out.push_byte(digits[(v / 16).to_u64()])
+    out.push_byte(digits[(v % 16).to_u64()])
+}
+
+// `pgc` is the 1-based VTS_PGCIT index. Return a VobSub IDX-style header,
+// or MAX for invalid input. No title/menu command or protection data is used.
+@export("redux_dvd_title_palette_header")
+pub fn dvd_title_palette_header(d: [u8], pgc: u32, mut output: [u8]) -> u64 {
+    let signature: Vec<u8> = [68,86,68,86,73,68,69,79,45,86,84,83]
+    if d.len() < 514 || d.len() > 16777216 || pgc == 0 { return std.u64.MAX }
+    for i in 0..12 { if d[i] != signature[i] { return std.u64.MAX } }
+    let format = (d[512].to_u64() >> 4) % 4
+    if format > 1 { return std.u64.MAX }
+    let size = (d[513].to_u64() >> 2) % 4
+    let width: u64 = if size == 0 { 720 } else if size == 1 { 704 } else { 352 }
+    let full_height: u64 = if format == 0 { 480 } else { 576 }
+    let height = if size == 3 { full_height / 2 } else { full_height }
+    let sector = dvd_title_palette_be32(d, 204)
+    if sector == 0 || sector > d.len() / 2048 { return std.u64.MAX }
+    let table = sector * 2048
+    if table > d.len() || d.len() - table < 8 { return std.u64.MAX }
+    let last = dvd_title_palette_be32(d, table + 4)
+    if last < 7 || last >= d.len() - table { return std.u64.MAX }
+    let count = dvd_title_palette_be16(d, table)
+    if count == 0 || pgc.to_u64() > count || count > (last - 7) / 8 { return std.u64.MAX }
+    let records_end = 8 + count * 8
+    let selected = dvd_title_palette_be32(d, table + 8 + (pgc.to_u64() - 1) * 8 + 4)
+    if selected < records_end || selected > last || last + 1 - selected < 236 { return std.u64.MAX }
+    for i in 0..count {
+        if i + 1 == pgc.to_u64() { continue }
+        let other = dvd_title_palette_be32(d, table + 8 + i * 8 + 4)
+        if other < records_end || other > last || last + 1 - other < 236 { return std.u64.MAX }
+        if other == selected || (other < selected && selected - other < 236) || (other > selected && other - selected < 236) { return std.u64.MAX }
+    }
+    let pos = table + selected
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("size: ")
+    bytes.push_u64(width)
+    bytes.push_str("x")
+    bytes.push_u64(height)
+    bytes.push_str("\npalette: ")
+    for i in 0..16 {
+        let p = pos + 164 + i * 4
+        if d[p] != 0 { return std.u64.MAX }
+        let yy = d[p + 1].to_i64() - 16
+        let cr = d[p + 2].to_i64() - 128
+        let cb = d[p + 3].to_i64() - 128
+        let red = dvd_title_palette_clip((298 * yy + 409 * cr + 128) / 256)
+        let green = dvd_title_palette_clip((298 * yy - 100 * cb - 208 * cr + 128) / 256)
+        let blue = dvd_title_palette_clip((298 * yy + 516 * cb + 128) / 256)
+        if i != 0 { bytes.push_str(", ") }
+        dvd_title_palette_hex(mut bytes, red)
+        dvd_title_palette_hex(mut bytes, green)
+        dvd_title_palette_hex(mut bytes, blue)
+    }
+    bytes.push_str("\n")
+    let v = bytes.view_of()
+    for i in 0..std.num.min(v.len(), output.len()) { output[i] = v[i] }
+    return v.len()
+}
+
+test "title palette reads selected pgc and rejects invalid ranges" {
+    let data = Vec.filled<u8>(4096, 0)
+    let signature = std.bytes.of_str("DVDVIDEO-VTS")
+    for i in 0..12 { data[i] = signature[i] }
+    data[207] = 1
+    data[512] = 16
+    data[2049] = 2
+    data[2054] = 2
+    data[2055] = 255
+    data[2063] = 24
+    data[2070] = 1
+    data[2071] = 16
+    let p: u64 = 2048 + 24
+    for i in 0..16 { data[p + 164 + i * 4 + 1] = 16; data[p + 164 + i * 4 + 2] = 128; data[p + 164 + i * 4 + 3] = 128 }
+    data[p + 165] = 170; data[p + 166] = 16; data[p + 167] = 166
+    let q: u64 = 2048 + 272
+    for i in 0..16 { data[q + 164 + i * 4 + 1] = 16; data[q + 164 + i * 4 + 2] = 128; data[q + 164 + i * 4 + 3] = 128 }
+    data[q + 165] = 210; data[q + 166] = 146; data[q + 167] = 16
+    let out = Vec.filled<u8>(200, 0)
+    let n = dvd_title_palette_header(data.view_of(), 1, mut out.items.slice_mut(0, 200))
+    assert(n > 0 && n < 200)
+    assert(out[0] == 115 && out[6] == 55 && out[10] == 53 && out[23] == 48 && out[25] == 102)
+    let one = out.slice(0, n)
+    assert(dvd_title_palette_header(data.view_of(), 2, mut out.items.slice_mut(0, 200)) == n)
+    assert(one[23] != out[23])
+    assert(dvd_title_palette_header(data.view_of(), 0, mut out.items.slice_mut(0, 200)) == std.u64.MAX)
+    assert(dvd_title_palette_header(data.view_of(), 3, mut out.items.slice_mut(0, 200)) == std.u64.MAX)
+    data[p + 164] = 1
+    assert(dvd_title_palette_header(data.view_of(), 1, mut out.items.slice_mut(0, 200)) == std.u64.MAX)
+    assert(dvd_title_palette_header(data.view_of()[0..2200], 2, mut out.items.slice_mut(0, 200)) == std.u64.MAX)
+}

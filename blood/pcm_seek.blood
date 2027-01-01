@@ -1,0 +1,96 @@
+// PCM packet windows already point to immutable, validated local input. Plan
+// a sample-aligned restart and let the adapter perform bounded I/O/conversion.
+// facts: indexed, FFmpeg demuxer, streams, audio stream, video, origin,
+// native PCM route, sample rate, timebase numerator and denominator, alignment.
+@export("redux_pcm_seek_eligible")
+pub fn pcm_seek_eligible(f: [i64]) -> i32 {
+    if f.len() < 11 || f[0] != 1 || f[1] != 0 || f[2] != 1 || f[3] != 0 || f[4] != 0 || f[5] != 0 || f[6] != 1 { return 0 }
+    if f[7] < 1 || f[7] > 768000 || f[8] != 1 || f[9] != f[7] || f[10] < 1 || f[10] > 512 { return 0 }
+    1
+}
+
+// Returns an indexed packet ordinal, or packet count at EOF. On success out is
+// [frames to drop from first packet, absolute output frame at restart,
+// total output frames]. Restart is aligned to the input/output rational phase
+// and retains up to 2048 earlier source frames for the SWR filter history.
+@export("redux_pcm_seek_plan")
+pub fn pcm_seek_plan(rows: [i64], rate: i32, align: i32, ms: i64, mut out: [i64]) -> i64 {
+    if rows.len() == 0 || rows.len()%10 != 0 || rows.len()/10 > 524288 || out.len() < 3 || rate < 1 || rate > 768000 || align < 1 || align > 512 || ms < 0 || ms > std.i64.MAX/48 { return -1 }
+    let hz = rate.to_i64()
+    let frame_bytes = align.to_i64()
+    let total: i64 = 0
+    let end: i64 = -1
+    for i in 0..rows.len()/10 {
+        let n=i*10
+        let size=rows[n+2]
+        let pos=rows[n+9]
+        if rows[n] != 0 || rows[n+1] == 0 || size < 1 || size > 67108864 || size%frame_bytes != 0 || pos < 0 || pos > std.i64.MAX-size || (end >= 0 && pos != end) || rows[n+6] != 1 || rows[n+7] != 0 || rows[n+8] != 0 { return -1 }
+        let count=size/frame_bytes
+        if total > (std.i64.MAX-hz/2)/1000000 { return -1 }
+        if rows[n+3] != (total*1000000+hz/2)/hz || rows[n+4] != rows[n+3] || rows[n+5] != (count*1000000+hz/2)/hz { return -1 }
+        end=pos+size
+        total+=count
+    }
+    let gcd=hz
+    let x:i64=48000
+    while x != 0 { let t=gcd%x; gcd=x; x=t }
+    let inp=hz/gcd
+    let output=48000/gcd
+    if total/inp > std.i64.MAX/output-1 { return -1 }
+    let output_total=(total/inp)*output+((total%inp)*output+inp-1)/inp
+    let target=ms*48
+    if target >= output_total {
+        out[0]=0; out[1]=output_total; out[2]=output_total
+        return (rows.len()/10).to_i64()
+    }
+    let source_target=(target/output)*inp+(target%output)*inp/output
+    let anchor=if source_target>2048 { ((source_target-2048)/inp)*inp } else {0}
+    let first:i64=0
+    for i in 0..rows.len()/10 {
+        let count=rows[i*10+2]/frame_bytes
+        if anchor >= first && anchor < first+count {
+            out[0]=anchor-first
+            out[1]=(anchor/inp)*output
+            out[2]=output_total
+            return i.to_i64()
+        }
+        first+=count
+    }
+    -1
+}
+
+test "PCM seek checks routing and preserves input output phases" {
+    let f: Vec<i64>=[1,0,1,0,0,0,1,44100,1,44100,4]
+    assert pcm_seek_eligible(f)==1
+    f[4]=1
+    assert pcm_seek_eligible(f)==0
+    let rows: Vec<i64>=[0,1,176400,0,0,1000000,1,0,0,200, 0,2,176400,1000000,1000000,1000000,1,0,0,176600]
+    let out: Vec<i64>=[-1,-1,-1]
+    assert pcm_seek_plan(rows,44100,4,1000,mut out)==0
+    assert out[0]==42042 && out[1]==45760 && out[2]==96000
+    assert pcm_seek_plan(rows,44100,4,2000,mut out)==2 && out[0]==0 && out[1]==96000
+    rows[13]+=1
+    assert pcm_seek_plan(rows,44100,4,1,mut out)==-1
+    rows[13]-=1
+    rows[19]+=1
+    assert pcm_seek_plan(rows,44100,4,1,mut out)==-1
+    rows[19]-=1
+    rows[2]+=1
+    assert pcm_seek_plan(rows,44100,4,1,mut out)==-1
+    assert pcm_seek_plan(rows,44100,4,std.i64.MAX,mut out)==-1
+}
+
+test "PCM phase grid supports low and high rates without rounding drift" {
+    let rates: Vec<i32>=[8000,32000,48000,88200,96000]
+    let periods: Vec<i64>=[1,2,1,147,2]
+    for k in 0..rates.len() {
+        let hz=rates[k].to_i64()
+        let rows: Vec<i64>=[0,1,hz*4,0,0,1000000,1,0,0,12, 0,2,hz*4,1000000,1000000,1000000,1,0,0,12+hz*4]
+        let out: Vec<i64>=[0,0,0]
+        assert pcm_seek_plan(rows,rates[k],4,1,mut out)==0
+        assert out[0]==0 && out[1]==0 && out[2]==96000
+        assert pcm_seek_plan(rows,rates[k],4,1000,mut out)==0
+        assert out[0]%periods[k]==0 && out[1]<=48000 && out[2]==96000
+        assert pcm_seek_plan(rows,rates[k],4,3000,mut out)==2 && out[2]==96000
+    }
+}

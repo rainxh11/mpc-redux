@@ -815,6 +815,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "mpc-blood-ui",
  "mpc-osd",
  "mpc-preferences",
  "mpc-stream",
@@ -4059,6 +4060,23 @@ checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "mpc-blood-ui"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "image",
+ "memmap2",
+ "miniz_oxide 0.9.1",
+ "mpc-stream",
+ "reqwest",
+ "tempfile",
+ "tokio",
+ "ttf-parser",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

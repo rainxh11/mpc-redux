@@ -1,0 +1,45 @@
+// Persisted native View menu behavior; no window or device calls.
+@export("redux_settings_menu_view")
+pub fn settings_menu_view(id: i32, caption: i32, bars: i32, mut result: [i32]) -> i32 {
+    if caption < 0 || caption > 3 || bars < 0 || bars > 31 || result.len() < 2 { return 0 }
+    let next_caption = caption
+    let next_bars = bars
+    if id == 817 { next_caption = (caption + 1) % 4 }
+    else if id >= 818 && id <= 822 { next_bars = bars ^ (1 << (id - 818)) }
+    else if id == 827 {
+        next_caption = 3
+        next_bars = 0
+    }
+    else if id == 828 {
+        next_caption = 2
+        next_bars = 3
+    }
+    else if id == 829 {
+        next_caption = 0
+        next_bars = 19
+    }
+    else { return 0 }
+    result[0] = next_caption
+    result[1] = next_bars
+    return 1
+}
+@export("redux_settings_menu_flip")
+pub fn settings_menu_flip(value: i32) -> i32 {
+    if value == 0 { return 1 }
+    if value == 1 { return 0 }
+    return -1
+}
+test "view menu cycles toggles and native presets" {
+    let values: [i32; 2] = [0,0]
+    assert(settings_menu_view(817,0,19,mut values) == 1)
+    assert(values[0] == 1 && values[1] == 19)
+    assert(settings_menu_view(817,3,19,mut values) == 1 && values[0] == 0)
+    assert(settings_menu_view(818,0,19,mut values) == 1 && values[1] == 18)
+    assert(settings_menu_view(822,0,19,mut values) == 1 && values[1] == 3)
+    assert(settings_menu_view(827,0,19,mut values) == 1 && values[0] == 3 && values[1] == 0)
+    assert(settings_menu_view(828,3,0,mut values) == 1 && values[0] == 2 && values[1] == 3)
+    assert(settings_menu_view(829,2,3,mut values) == 1 && values[0] == 0 && values[1] == 19)
+    assert(settings_menu_view(826,0,19,mut values) == 0)
+    assert(settings_menu_view(817,4,19,mut values) == 0)
+    assert(settings_menu_flip(0) == 1 && settings_menu_flip(1) == 0 && settings_menu_flip(2) == -1)
+}

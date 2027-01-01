@@ -1,0 +1,40 @@
+test "Annex B AVC config and packet conversion preserve NAL bytes" {
+    let config: Vec<u8> = [0,0,0,1,103,66,0,30,170,0,0,1,104,187]
+    let out: Vec<u8> = Vec.filled(128,0)
+    let n = mux_mkv_annexb_config(config,mut out)
+    let expected: Vec<u8> = [1,66,0,30,255,225,0,5,103,66,0,30,170,1,0,2,104,187]
+    // Actual record includes both length-prefixed parameter sets.
+    assert(n == expected.len() + 1)
+    for i in 0..expected.len() { assert(out[i] == expected[i]) }
+    let copied: Vec<u8> = Vec.filled(128,0)
+    assert(mux_mkv_annexb_config(expected,mut copied) == expected.len() + 1)
+    for i in 0..expected.len() { assert(copied[i] == expected[i]) }
+    let packet: Vec<u8> = [0,0,0,1,101,17,34,0,0,1,6,55]
+    let m = mux_mkv_annexb_packet(packet,mut out)
+    let expected_packet: Vec<u8> = [0,0,0,3,101,17,34,0,0,0,2,6,55]
+    assert(m == expected_packet.len() + 1)
+    for i in 0..expected_packet.len() { assert(out[i] == expected_packet[i]) }
+    let bad: Vec<u8> = [0,0,0,1,0]
+    assert(mux_mkv_annexb_packet(bad,mut out) == 0)
+}
+
+test "Annex B AVC SPS extension remains in codec private data" {
+    let src: Vec<u8> = [0,0,0,1,103,100,0,30,172,0,0,0,1,104,187,0,0,0,1,109,128]
+    let config: Vec<u8> = Vec.filled(128,0)
+    let n = mux_mkv_annexb_config(src,mut config)
+    assert(n > 1)
+    let roundtrip: Vec<u8> = Vec.filled(128,0)
+    let info: Vec<u64> = [0]
+    let m = mux_dsm_avcc_config(config[0..n - 1],mut roundtrip,mut info)
+    assert(m == src.len() + 1 && info[0] == 4)
+    for i in 0..src.len() { assert(roundtrip[i] == src[i]) }
+}
+
+test "Annex B AVC configuration can come from the first access unit" {
+    let packet: Vec<u8> = [0,0,0,1,103,66,0,30,170,0,0,0,1,104,187,0,0,0,1,101,1,2]
+    let out: Vec<u8> = Vec.filled(128,0)
+    let n = mux_mkv_annexb_packet_config(packet,mut out)
+    assert(n == 19 && out[0] == 1 && out[1] == 66 && out[5] == 225)
+    let no_pps: Vec<u8> = [0,0,0,1,103,66,0,30,170,0,0,0,1,101,1,2]
+    assert(mux_mkv_annexb_packet_config(no_pps,mut out) == 0)
+}

@@ -1,0 +1,95 @@
+// Normalize semicolon-separated, already UTF-8-trimmed sidecar folders.
+// ASCII path policy and case-insensitive deduplication live here; the host
+// performs only Unicode whitespace/control handling and supplies buffers.
+priv fn settings_execution_slash(c: u8) -> bool { return c == 47 || c == 92 }
+priv fn settings_execution_lower(c: u8) -> u8 {
+    if c >= 65 && c <= 90 { return c + 32 }
+    return c
+}
+@export("redux_settings_execution_folders")
+pub fn settings_execution_folders(input: [u8], mut output: [u8], mut temp: [u8]) -> i64 {
+    if input.len() > 4096 { return -1 }
+    let pos: u64 = 0
+    let used: u64 = 0
+    let count: u64 = 0
+    while pos < input.len() {
+        let start = pos
+        while pos < input.len() && input[pos] != 59 { pos += 1 }
+        let end = pos
+        pos += 1
+        if start == end { continue }
+        if settings_execution_slash(input[start]) { return -2 }
+        let previous_slash = false
+        for i in start..end {
+            let slash = settings_execution_slash(input[i])
+            if input[i] == 58 || (slash && previous_slash) { return -2 }
+            previous_slash = slash
+        }
+        while end > start && settings_execution_slash(input[end - 1]) { end -= 1 }
+        if end == start { return -2 }
+        let part = start
+        let size: u64 = 0
+        while part < end {
+            let finish = part
+            while finish < end && !settings_execution_slash(input[finish]) { finish += 1 }
+            if settings_folder_component_valid(input[part..finish], if finish == end { 1 } else { 0 }) == 0 { return -3 }
+            if !(finish - part == 1 && input[part] == 46) {
+                if size != 0 {
+                    if size >= temp.len() { return -5 }
+                    temp[size] = 47
+                    size += 1
+                }
+                for i in part..finish {
+                    if size >= temp.len() { return -5 }
+                    temp[size] = input[i]
+                    size += 1
+                }
+            }
+            part = finish + 1
+        }
+        if size == 0 {
+            if temp.len() == 0 { return -5 }
+            temp[0] = 46
+            size = 1
+        }
+        let cursor: u64 = 0
+        let duplicate = false
+        while cursor < used {
+            let finish = cursor
+            while finish < used && output[finish] != 59 { finish += 1 }
+            if finish - cursor == size {
+                let same = true
+                for i in 0..size {
+                    if settings_execution_lower(output[cursor + i]) != settings_execution_lower(temp[i]) { same = false }
+                }
+                if same { duplicate = true }
+            }
+            cursor = finish + 1
+        }
+        if !duplicate {
+            if used + size + (if count == 0 { 0 } else { 1 }) > output.len() { return -5 }
+            if count > 0 {
+                output[used] = 59
+                used += 1
+            }
+            for i in 0..size {
+                output[used] = temp[i]
+                used += 1
+            }
+            count += 1
+            if count > 64 { return -4 }
+        }
+    }
+    return used.to_i64()
+}
+test "folder paths normalize and reject unsafe components" {
+    let output: [u8; 80] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    let temp: [u8; 80] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    let n = settings_execution_folders(std.bytes.of_str(".;Audio;audio;subs/./*sub"),mut output,mut temp)
+    assert(n == 17)
+    assert(output[0] == 46 && output[1] == 59 && output[7] == 59 && output[12] == 47)
+    assert(settings_execution_folders(std.bytes.of_str("../x"),mut output,mut temp) == -3)
+    assert(settings_execution_folders(std.bytes.of_str("C:/x"),mut output,mut temp) == -2)
+    assert(settings_execution_folders(std.bytes.of_str("a//b"),mut output,mut temp) == -2)
+    assert(settings_execution_folders(std.bytes.of_str("*foo/x"),mut output,mut temp) == -3)
+}

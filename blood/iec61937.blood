@@ -1,0 +1,542 @@
+// IEC 61937 for independent AC-3, E-AC-3 and 16-bit big-endian DTS core.
+// Codec IDs: 1 AC-3, 2 E-AC-3, 3 DTS. Format IDs: 0 PCM fallback,
+// 1 Dolby-AC3 S/PDIF (also DTS core), 2 HDMI Dolby Digital Plus.
+@export("redux_iec61937_format")
+pub fn iec61937_format(codec: u32, rate: u32, enabled: u32, supported: u32) -> u32 {
+    if enabled == 0 || supported == 0 { return 0 }
+    if codec == 1 || codec == 3 {
+        if rate == 48000 || rate == 44100 || rate == 32000 { return 1 }
+    }
+    if codec == 2 && rate == 48000 { return 2 }
+    0
+}
+
+// info = [frame size bytes, sample rate, samples, EAC3 blocks]. Accept one
+// complete frame and only layouts whose timing and transport are supported.
+@export("redux_iec61937_inspect")
+pub fn iec61937_inspect(codec: u32, packet: [u8], mut info: [u32]) -> u32 {
+    if info.len() < 4 || packet.len() < 10 { return 0 }
+    if codec == 1 {
+        if packet[0] != 0x0b || packet[1] != 0x77 || (packet[5] >> 3) > 8 { return 0 }
+        let code = (packet[4] & 0x3f).to_u64()
+        if code >= 38 { return 0 }
+        let rates: [u32; 19] = [32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640]
+        let bitrate = rates[code / 2]
+        let selector = packet[4] >> 6
+        let rate: u32 = 0
+        let size: u32 = 0
+        if selector == 0 { rate = 48000; size = 4 * bitrate }
+        else if selector == 1 { rate = 44100; size = 2 * (320 * bitrate / 147 + (code % 2).to_u32()) }
+        else if selector == 2 { rate = 32000; size = 6 * bitrate }
+        else { return 0 }
+        if packet.len() != size.to_u64() { return 0 }
+        info[0] = size; info[1] = rate; info[2] = 1536; info[3] = 6
+        return 1
+    }
+    if codec == 2 {
+        if packet[0] != 0x0b || packet[1] != 0x77 { return 0 }
+        let bsid = packet[5] >> 3
+        if bsid < 11 || bsid > 16 || (packet[2] >> 6) != 0 || ((packet[2] >> 3) & 7) != 0 { return 0 }
+        let size = ((((packet[2] & 7).to_u32() << 8) | packet[3].to_u32()) + 1) * 2
+        if packet.len() != size.to_u64() || (packet[4] >> 6) != 0 { return 0 }
+        let blocks: [u32; 4] = [1,2,3,6]
+        let count = blocks[((packet[4] >> 4) & 3).to_u64()]
+        info[0] = size; info[1] = 48000; info[2] = count * 256; info[3] = count
+        return 1
+    }
+    if codec == 3 {
+        if packet[0] != 0x7f || packet[1] != 0xfe || packet[2] != 0x80 || packet[3] != 0x01 { return 0 }
+        let size = (((packet[5] & 3).to_u32() << 12) | (packet[6].to_u32() << 4) | ((packet[7] >> 4).to_u32())) + 1
+        let samples = ((((packet[4] & 1).to_u32() << 6) | ((packet[5] >> 2).to_u32())) + 1) * 32
+        let rates: [u32; 16] = [0,8000,16000,32000,0,0,11025,22050,44100,0,0,12000,24000,48000,96000,192000]
+        let rate = rates[((packet[8] >> 2) & 15).to_u64()]
+        if packet.len() != size.to_u64() || size < 96 || (samples != 512 && samples != 1024 && samples != 2048) || iec61937_format(codec, rate, 1, 1) == 0 { return 0 }
+        // The inspected frame must also fit its IEC burst, including padding.
+        if size > 8191 || size.to_u64() + (size % 2).to_u64() + 8 > samples.to_u64() * 4 { return 0 }
+        info[0] = size; info[1] = rate; info[2] = samples; info[3] = 0
+        return 1
+    }
+    0
+}
+
+// state [codec, pending bytes, EAC3 independent blocks, rate], buffer is
+// caller-owned and >=24568 bytes. output is caller-owned >=24576 bytes.
+// Returns >0 burst length, 0 awaiting more EAC3 blocks, -1 invalid input or
+// inconsistent state; no state is changed on rejected input.
+@export("redux_iec61937_push")
+pub fn iec61937_push(codec: u32, packet: [u8], mut state: [u32], mut pending: [u8], mut output: [u8]) -> i64 {
+    if state.len() < 4 || pending.len() < 24568 || output.len() < 24576 { return -1 }
+    let info = Vec.filled<u32>(4, 0)
+    if iec61937_inspect(codec, packet, mut info.items.slice_mut(0, 4)) == 0 { return -1 }
+    if state[1] > 24568 || state[2] > 6 || (state[1] != 0 && (state[0] != codec || state[3] != info[1])) { return -1 }
+    if codec != 2 && state[1] != 0 { return -1 }
+    let old = state[1].to_u64()
+    if packet.len() > 24568 - old { return -1 }
+    let total = old + packet.len()
+    let blocks = state[2] + info[3]
+    if codec == 2 && blocks > 6 { return -1 }
+    let burst: u64 = if codec == 1 { 6144 } else if codec == 2 { 24576 } else { info[2].to_u64() * 4 }
+    let ready = codec != 2 || blocks == 6
+    if ready && (total + (total % 2) + 8 > burst || total > 8191 && codec != 2) { return -1 }
+    for i in 0..packet.len() { pending[old + i] = packet[i] }
+    if !ready {
+        state[0] = codec; state[1] = total.to_u32(); state[2] = blocks; state[3] = info[1]
+        return 0
+    }
+    for i in 0..burst { output[i] = 0 }
+    output[0] = 0x72; output[1] = 0xf8; output[2] = 0x1f; output[3] = 0x4e
+    let kind: u8 = if codec == 1 { 1 } else if codec == 2 { 0x15 } else if info[2] == 512 { 0x0b } else if info[2] == 1024 { 0x0c } else { 0x0d }
+    output[4] = kind
+    if codec == 1 { output[5] = packet[5] & 7 }
+    let payload = if codec == 2 { total } else { total * 8 }
+    output[6] = (payload & 255).to_u8(); output[7] = ((payload >> 8) & 255).to_u8()
+    let i: u64 = 0
+    while i + 1 < total {
+        output[8 + i] = pending[i + 1]
+        output[9 + i] = pending[i]
+        i += 2
+    }
+    if i < total { output[9 + i] = pending[i] }
+    state[0] = 0; state[1] = 0; state[2] = 0; state[3] = 0
+    burst.to_i64()
+}
+
+test "receiver selection is explicit and conservative" {
+    assert iec61937_format(1, 48000, 1, 1) == 1
+    assert iec61937_format(3, 44100, 1, 1) == 1
+    assert iec61937_format(2, 48000, 1, 1) == 2
+    assert iec61937_format(2, 44100, 1, 1) == 0
+    assert iec61937_format(1, 48000, 0, 1) == 0
+    assert iec61937_format(1, 48000, 1, 0) == 0
+}
+test "invalid packets and insufficient buffers fail without state changes" {
+    let state = Vec.filled<u32>(4, 0)
+    let pending = Vec.filled<u8>(24568, 0)
+    let output = Vec.filled<u8>(24576, 0)
+    assert iec61937_push(1, [0,0,0,0,0,0,0,0,0,0], mut state.items.slice_mut(0, 4), mut pending.items.slice_mut(0, 24568), mut output.items.slice_mut(0, 24576)) == -1
+    assert state[0] == 0 && state[1] == 0
+    assert iec61937_push(1, [], mut state.items.slice_mut(0, 4), mut pending.items.slice_mut(0, 100), mut output.items.slice_mut(0, 24576)) == -1
+}
+
+test "six EAC3 blocks aggregate transactionally" {
+    let state = Vec.filled<u32>(4, 0)
+    let pending = Vec.filled<u8>(24568, 0)
+    let out = Vec.filled<u8>(24576, 0)
+    let frame: [u8; 10] = [0x0b, 0x77, 0, 4, 0, 88, 0, 0, 0, 0]
+    for i in 0..5 {
+        assert iec61937_push(2, frame, mut state.items.slice_mut(0, 4), mut pending.items.slice_mut(0, 24568), mut out.items.slice_mut(0, 24576)) == 0
+        assert state[1] == (i.to_u32() + 1) * 10
+    }
+    assert iec61937_push(1, frame, mut state.items.slice_mut(0, 4), mut pending.items.slice_mut(0, 24568), mut out.items.slice_mut(0, 24576)) == -1
+    assert state[1] == 50 && state[2] == 5
+    assert iec61937_push(2, frame, mut state.items.slice_mut(0, 4), mut pending.items.slice_mut(0, 24568), mut out.items.slice_mut(0, 24576)) == 24576
+    assert out[0] == 0x72 && out[1] == 0xf8 && out[4] == 0x15 && out[6] == 60
+    assert out[8] == 0x77 && out[9] == 0x0b
+    assert state[0] == 0 && state[1] == 0 && state[2] == 0
+}
+test "DTS core type and frame length derive from header" {
+    let frame = Vec.filled<u8>(96, 0)
+    frame[0] = 0x7f; frame[1] = 0xfe; frame[2] = 0x80; frame[3] = 1
+    frame[5] = 0x3c; frame[6] = 5; frame[7] = 0xf0; frame[8] = 0x34
+    let info = Vec.filled<u32>(4, 0)
+    assert iec61937_inspect(3, frame.items.slice_mut(0, 96), mut info.items.slice_mut(0, 4)) == 1
+    assert info[0] == 96 && info[1] == 48000 && info[2] == 512
+    let state = Vec.filled<u32>(4, 0)
+    let pending = Vec.filled<u8>(24568, 0)
+    let out = Vec.filled<u8>(24576, 0)
+    assert iec61937_push(3, frame.items.slice_mut(0, 96), mut state.items.slice_mut(0, 4), mut pending.items.slice_mut(0, 24568), mut out.items.slice_mut(0, 24576)) == 2048
+    assert out[4] == 0x0b && out[6] == 0 && out[7] == 3
+    frame[5] = 0x7c
+    assert iec61937_push(3, frame.items.slice_mut(0, 96), mut state.items.slice_mut(0, 4), mut pending.items.slice_mut(0, 24568), mut out.items.slice_mut(0, 24576)) == 4096
+    assert out[4] == 0x0c
+    frame[5] = 0xfc
+    assert iec61937_push(3, frame.items.slice_mut(0, 96), mut state.items.slice_mut(0, 4), mut pending.items.slice_mut(0, 24568), mut out.items.slice_mut(0, 24576)) == 8192
+    assert out[4] == 0x0d
+}
+// Exclusive output accepts only a whole IEC burst per device buffer. This
+// avoids splitting a burst or synthesizing non-IEC padding.
+@export("redux_iec61937_buffer_supported")
+pub fn iec61937_buffer_supported(expected: u32, actual: u32) -> u32 {
+    if expected != 0 && expected == actual { 1 } else { 0 }
+}
+@export("redux_iec61937_submit_ready")
+pub fn iec61937_submit_ready(padding: u32, capacity: u32) -> u32 {
+    if capacity != 0 && padding == 0 { 1 } else { 0 }
+}
+test "exclusive buffer and backpressure policy" {
+    assert iec61937_buffer_supported(1536, 1536) == 1
+    assert iec61937_buffer_supported(1536, 2048) == 0
+    assert iec61937_buffer_supported(0, 0) == 0
+    assert iec61937_submit_ready(0, 1536) == 1
+    assert iec61937_submit_ready(1, 1536) == 0
+    assert iec61937_submit_ready(0, 0) == 0
+}
+@export("redux_iec61937_period")
+pub fn iec61937_period(frames: u64, rate: u64) -> u64 {
+    if frames == 0 || rate == 0 || rate > 768000 || frames > (std.u64.MAX - rate + 1) / 10000000 { return 0 }
+    (frames * 10000000 + rate - 1) / rate
+}
+test "carrier burst durations are checked" {
+    assert iec61937_period(1536, 48000) == 320000
+    assert iec61937_period(6144, 192000) == 320000
+    assert iec61937_period(0, 48000) == 0
+    assert iec61937_period(std.u64.MAX, 48000) == 0
+}
+// Encoded output policy. Selection: 0 reuse, 1 open, 2 replace, 3 reject.
+@export("redux_iec61937_sink_select")
+pub fn iec61937_sink_select(has_sink: u32, same_format: u32, queued: u64) -> u32 {
+    if has_sink == 0 { return 1 }
+    if same_format != 0 { return 0 }
+    if queued == 0 { return 2 }
+    3
+}
+@export("redux_iec61937_sink_admit")
+pub fn iec61937_sink_admit(paused: u32, waiting_burst: u32) -> u32 {
+    if paused != 0 || waiting_burst != 0 { 0 } else { 1 }
+}
+// Convert source frames to 48 kHz time units, retaining fractional remainder.
+@export("redux_iec61937_sink_units")
+pub fn iec61937_sink_units(samples: u64, rate: u64, mut remainder: [u64]) -> u64 {
+    if remainder.len() < 1 || rate == 0 || rate > 192000 || remainder[0] >= rate || samples > (std.u64.MAX - remainder[0]) / 48000 { return std.u64.MAX }
+    let value = samples * 48000 + remainder[0]
+    remainder[0] = value % rate
+    value / rate
+}
+// Device padding is a snapshot, rounded up so the scheduler does not run early.
+@export("redux_iec61937_sink_padding")
+pub fn iec61937_sink_padding(frames: u64, carrier_rate: u64) -> u64 {
+    if carrier_rate == 0 || carrier_rate > 192000 || frames > (std.u64.MAX - carrier_rate + 1) / 48000 { return std.u64.MAX }
+    (frames * 48000 + carrier_rate - 1) / carrier_rate
+}
+test "sink admission and format switches preserve queued work" {
+    assert iec61937_sink_select(0, 0, 0) == 1
+    assert iec61937_sink_select(1, 1, 400) == 0
+    assert iec61937_sink_select(1, 0, 400) == 3
+    assert iec61937_sink_select(1, 0, 0) == 2
+    assert iec61937_sink_admit(1, 0) == 0
+    assert iec61937_sink_admit(0, 1) == 0
+    assert iec61937_sink_admit(0, 0) == 1
+}
+test "encoded clock carries fractions and bounds padding" {
+    let remainder = Vec.filled<u64>(1, 0)
+    let total: u64 = 0
+    for i in 0..147 { total += iec61937_sink_units(1536, 44100, mut remainder.items.slice_mut(0, 1)) }
+    assert total == 245760 && remainder[0] == 0
+    assert iec61937_sink_padding(6144, 192000) == 1536
+    assert iec61937_sink_padding(1, 192000) == 1
+    assert iec61937_sink_padding(std.u64.MAX, 48000) == std.u64.MAX
+}
+// Passthrough bypasses PCM gain, mute and rate processing. It is allowed only
+// when those controls are neutral; all unrepresented effects remain the
+// caller's responsibility.
+@export("redux_iec61937_passthrough_allowed")
+pub fn iec61937_passthrough_allowed(codec: u32, enabled: u32, rate20: i64, muted: u32, volume: i64) -> u32 {
+    if (codec == 1 || codec == 2 || codec == 3) && enabled == 1 && rate20 == 20 && muted == 0 && volume == 100 { 1 } else { 0 }
+}
+// Only the exact queue-full message guarantees that no new packet was used.
+@export("redux_iec61937_retryable")
+pub fn iec61937_retryable(message: [u8]) -> u32 {
+    let expected = std.bytes.of_str("encoded output queue is full; retry packet")
+    if message.len() != expected.len() { return 0 }
+    for i in 0..message.len() { if message[i] != expected[i] { return 0 } }
+    1
+}
+// state = [rate, DTS samples per packet, count, total source samples, failed].
+// A failure is sticky; callers must scan every selected indexed packet and
+// establish successful end of stream themselves.
+@export("redux_iec61937_preflight")
+pub fn iec61937_preflight(codec: u32, packet: [u8], mut state: [u64]) -> u32 {
+    if state.len() < 5 || state[4] != 0 { return 0 }
+    let info = Vec.filled<u32>(4, 0)
+    if iec61937_inspect(codec, packet, mut info.items.slice_mut(0, 4)) == 0 || (codec == 2 && info[2] != 1536) {
+        state[4] = 1
+        return 0
+    }
+    if state[2] != 0 && (state[0] != info[1].to_u64() || (codec == 3 && state[1] != info[2].to_u64())) {
+        state[4] = 1
+        return 0
+    }
+    if state[2] == std.u64.MAX || info[2].to_u64() > std.u64.MAX - state[3] {
+        state[4] = 1
+        return 0
+    }
+    state[0] = info[1].to_u64()
+    state[1] = info[2].to_u64()
+    state[2] += 1
+    state[3] += info[2].to_u64()
+    1
+}
+@export("redux_iec61937_preflight_complete")
+pub fn iec61937_preflight_complete(state: [u64]) -> u32 {
+    if state.len() >= 5 && state[4] == 0 && state[2] != 0 { 1 } else { 0 }
+}
+test "passthrough requires neutral playback controls" {
+    for codec in 1..=3 {
+        assert iec61937_passthrough_allowed(codec.to_u32(), 1, 20, 0, 100) == 1
+        assert iec61937_passthrough_allowed(codec.to_u32(), 0, 20, 0, 100) == 0
+        assert iec61937_passthrough_allowed(codec.to_u32(), 1, 19, 0, 100) == 0
+        assert iec61937_passthrough_allowed(codec.to_u32(), 1, 21, 0, 100) == 0
+        assert iec61937_passthrough_allowed(codec.to_u32(), 1, 20, 1, 100) == 0
+        assert iec61937_passthrough_allowed(codec.to_u32(), 1, 20, 0, 99) == 0
+        assert iec61937_passthrough_allowed(codec.to_u32(), 1, 20, 0, 101) == 0
+    }
+    assert iec61937_passthrough_allowed(0, 1, 20, 0, 100) == 0
+}
+test "only exact backpressure is retryable" {
+    assert iec61937_retryable(std.bytes.of_str("encoded output queue is full; retry packet").view_of()) == 1
+    assert iec61937_retryable(std.bytes.of_str("encoded output queue is full; retry packet!").view_of()) == 0
+    assert iec61937_retryable(std.bytes.of_str("exclusive bitstream output unavailable; use PCM").view_of()) == 0
+}
+test "indexed preflight fails closed on incomplete EAC3 and mixed rate" {
+    let complete: [u8; 10] = [0x0b,0x77,0,4,0x30,88,0,0,0,0]
+    let partial: [u8; 10] = [0x0b,0x77,0,4,0,88,0,0,0,0]
+    let state = Vec.filled<u64>(5, 0)
+    assert iec61937_preflight(2, complete, mut state.items.slice_mut(0, 5)) == 1
+    assert state[0] == 48000 && state[2] == 1 && state[3] == 1536
+    assert iec61937_preflight(2, partial, mut state.items.slice_mut(0, 5)) == 0
+    assert iec61937_preflight(2, complete, mut state.items.slice_mut(0, 5)) == 0
+    assert state[2] == 1 && state[4] == 1
+}
+// Batch admission: 0 fallback, 1 pending, 2 complete. Samples are 48kHz
+// stereo PCM; timestamps are relative milliseconds from the first frame.
+@export("redux_iec61937_batch_action")
+pub fn iec61937_batch_action(prior: u32, first: u32, samples: u32, pcm_len: u64, frames: u32, elapsed: i64) -> u32 {
+    if samples != 256 && samples != 512 && samples != 768 && samples != 1536 { return 0 }
+    if prior >= 1536 || frames >= 6 || pcm_len != samples.to_u64() * 2 { return 0 }
+    if frames == 0 && (prior != 0 || first != 0 || elapsed != 0) { return 0 }
+    if frames != 0 && (first != samples || prior != samples * frames) { return 0 }
+    let expected = ((prior.to_u64() + 24) / 48).to_i64()
+    if elapsed < expected - 1 || elapsed > expected + 1 { return 0 }
+    if samples > 1536 - prior { return 0 }
+    if prior + samples == 1536 { 2 } else { 1 }
+}
+// Optional EAC3 scan: state[1] holds group samples in low 16 bits and
+// the first frame's samples in high bits. Reject mixed frame durations.
+@export("redux_iec61937_preflight_batches")
+pub fn iec61937_preflight_batches(packet: [u8], mut state: [u64]) -> u32 {
+    if state.len() < 5 || state[4] != 0 { return 0 }
+    let info = Vec.filled<u32>(4, 0)
+    if iec61937_inspect(2, packet, mut info.items.slice_mut(0, 4)) == 0 {
+        state[4] = 1
+        return 0
+    }
+    let samples = info[2].to_u64()
+    let group = state[1] & 65535
+    let first = state[1] >> 16
+    if (state[2] != 0 && state[0] != info[1].to_u64()) || (group != 0 && first != samples) || group + samples > 1536 || state[2] == std.u64.MAX || samples > std.u64.MAX - state[3] {
+        state[4] = 1
+        return 0
+    }
+    if group >= 1536 || (group == 0 && first != 0) { state[4] = 1; return 0 }
+    if group != 0 {
+        if first == 0 || first > 1536 { state[4] = 1; return 0 }
+        if group % first != 0 { state[4] = 1; return 0 }
+    }
+    let next = group + samples
+    state[0] = info[1].to_u64()
+    state[1] = if next == 1536 { 0 } else { next | (samples << 16) }
+    state[2] += 1
+    state[3] += samples
+    1
+}
+@export("redux_iec61937_preflight_batches_complete")
+pub fn iec61937_preflight_batches_complete(state: [u64]) -> u32 {
+    if state.len() >= 5 && state[4] == 0 && state[2] != 0 && state[1] == 0 { 1 } else { 0 }
+}
+test "EAC3 batch guards duration continuity and PCM pairing" {
+    assert iec61937_batch_action(0, 0, 256, 512, 0, 0) == 1
+    assert iec61937_batch_action(1280, 256, 256, 512, 5, 27) == 2
+    assert iec61937_batch_action(256, 256, 512, 1024, 1, 5) == 0
+    assert iec61937_batch_action(256, 256, 256, 511, 1, 5) == 0
+    assert iec61937_batch_action(256, 256, 256, 512, 1, 9) == 0
+    assert iec61937_batch_action(512, 256, 256, 512, 1, 11) == 0
+}
+test "optional EAC3 scan requires complete uniform groups" {
+    let short: [u8; 10] = [0x0b,0x77,0,4,0,88,0,0,0,0]
+    let other: [u8; 10] = [0x0b,0x77,0,4,0x10,88,0,0,0,0]
+    let s = Vec.filled<u64>(5, 0)
+    for i in 0..5 { assert iec61937_preflight_batches(short, mut s.items.slice_mut(0, 5)) == 1 }
+    assert iec61937_preflight_batches_complete(s.items.slice_mut(0, 5)) == 0
+    assert iec61937_preflight_batches(short, mut s.items.slice_mut(0, 5)) == 1
+    assert iec61937_preflight_batches_complete(s.items.slice_mut(0, 5)) == 1
+    assert s[2] == 6 && s[3] == 1536
+    assert iec61937_preflight_batches(short, mut s.items.slice_mut(0, 5)) == 1
+    assert iec61937_preflight_batches(other, mut s.items.slice_mut(0, 5)) == 0
+    assert iec61937_preflight_batches_complete(s.items.slice_mut(0, 5)) == 0
+}
+
+// Error outcome: 1 retry, 2 return PCM, 3 quarantine. Uncertainty wins even
+// if an error happens to use the exact backpressure text.
+@export("redux_iec61937_delivery_action")
+pub fn iec61937_delivery_action(message: [u8], uncertain: u32) -> u32 {
+    if uncertain != 0 { return 3 }
+    if iec61937_retryable(message) == 1 { return 1 }
+    2
+}
+test "delivery uncertainty always prevents replay" {
+    let busy = std.bytes.of_str("encoded output queue is full; retry packet")
+    let bad = std.bytes.of_str("device rejected frame")
+    assert iec61937_delivery_action(busy.view_of(), 0) == 1
+    assert iec61937_delivery_action(bad.view_of(), 0) == 2
+    assert iec61937_delivery_action(busy.view_of(), 1) == 3
+    assert iec61937_delivery_action(bad.view_of(), 1) == 3
+}
+
+// A codec packet and its PCM must represent the same 48 kHz time span.
+// Only floor/ceil rounding is acceptable; resampler delay is not pairing.
+@export("redux_iec61937_pair_frames")
+pub fn iec61937_pair_frames(samples: u32, rate: u32, frames: u64) -> u32 {
+    if samples == 0 || rate == 0 || rate > 192000 { return 0 }
+    let numerator = samples.to_u64() * 48000
+    let lower = numerator / rate.to_u64()
+    if frames == lower { return 1 }
+    if numerator % rate.to_u64() != 0 && frames == lower + 1 { return 1 }
+    0
+}
+// A row may be paired once per decoder timeline. A seek resets the caller's
+// row token; the caller still owns timestamps, packet bytes and PCM.
+@export("redux_iec61937_pair_once")
+pub fn iec61937_pair_once(previous: u64, current: u64) -> u32 {
+    if previous == std.u64.MAX || current > previous { 1 } else { 0 }
+}
+test "packet PCM matching rejects delay and repeated rows" {
+    assert iec61937_pair_frames(1536, 48000, 1536) == 1
+    assert iec61937_pair_frames(1536, 48000, 1535) == 0
+    assert iec61937_pair_frames(1536, 44100, 1671) == 1
+    assert iec61937_pair_frames(1536, 44100, 1672) == 1
+    assert iec61937_pair_frames(1536, 44100, 1655) == 0
+    assert iec61937_pair_frames(0, 48000, 0) == 0
+    assert iec61937_pair_frames(1, 0, 0) == 0
+    assert iec61937_pair_once(std.u64.MAX, 2) == 1
+    assert iec61937_pair_once(2, 2) == 0
+    assert iec61937_pair_once(2, 3) == 1
+    assert iec61937_pair_once(3, 2) == 0
+}
+
+// Carrier and whole-burst duration. Output is [bytes, carrier Hz, source
+// samples per whole burst]; caller provides a buffer of at least three u32s.
+@export("redux_iec61937_burst_spec")
+pub fn iec61937_burst_spec(codec: u32, rate: u32, packet_samples: u32, mut out: [u32]) -> u32 {
+    if out.len() < 3 || iec61937_format(codec, rate, 1, 1) == 0 { return 0 }
+    if codec == 1 {
+        if packet_samples != 1536 { return 0 }
+        out[0] = 6144; out[1] = rate; out[2] = 1536
+        return 1
+    }
+    if codec == 2 {
+        if packet_samples != 256 && packet_samples != 512 && packet_samples != 768 && packet_samples != 1536 { return 0 }
+        out[0] = 24576; out[1] = 192000; out[2] = 1536
+        return 1
+    }
+    if codec == 3 && (packet_samples == 512 || packet_samples == 1024 || packet_samples == 2048) {
+        out[0] = packet_samples * 4; out[1] = rate; out[2] = packet_samples
+        return 1
+    }
+    0
+}
+// Decision 0 reuse, 1 open, 2 replace, 3 retry once prior audio drains,
+// 4 reject incomplete source group. An incomplete group cannot drain itself.
+@export("redux_iec61937_sink_transition")
+pub fn iec61937_sink_transition(has: u32, same: u32, queued: u64, partial: u32) -> u32 {
+    if has == 0 { return 1 }
+    if same != 0 { return 0 }
+    if partial != 0 { return 4 }
+    if queued != 0 { return 3 }
+    2
+}
+@export("redux_iec61937_stream_match")
+pub fn iec61937_stream_match(old_codec: u32, old_rate: u32, old_size: u64, codec: u32, rate: u32, size: u64) -> u32 {
+    if old_codec == codec && old_rate == rate && old_size == size { 1 } else { 0 }
+}
+@export("redux_iec61937_single_allowed")
+pub fn iec61937_single_allowed(codec: u32) -> u32 {
+    if codec == 1 || codec == 3 { 1 } else { 0 }
+}
+// A prepared burst may not silently replace a retained partial group.
+@export("redux_iec61937_prepared_allowed")
+pub fn iec61937_prepared_allowed(partial: u64, pending: u32) -> u32 {
+    if partial == 0 && pending == 0 { 1 } else { 0 }
+}
+// WAVEFORMAT fields [tag, carrier Hz, channels, bits, align, cbSize, mask].
+@export("redux_iec61937_wave_layout")
+pub fn iec61937_wave_layout(format: u32, rate: u32, mut out: [u32]) -> u32 {
+    if out.len() < 7 { return 0 }
+    if format == 1 && (rate == 32000 || rate == 44100 || rate == 48000) {
+        out[0] = 0x92; out[1] = rate; out[2] = 2; out[3] = 16; out[4] = 4; out[5] = 0; out[6] = 3
+        return 1
+    }
+    if format == 2 && rate == 48000 {
+        out[0] = 0xfffe; out[1] = 192000; out[2] = 2; out[3] = 16; out[4] = 4; out[5] = 22; out[6] = 3
+        return 1
+    }
+    0
+}
+test "format transitions retry without discarding a complete queued burst" {
+    assert iec61937_sink_transition(0, 0, 0, 0) == 1
+    assert iec61937_sink_transition(1, 1, 100, 1) == 0
+    assert iec61937_sink_transition(1, 0, 100, 0) == 3
+    assert iec61937_sink_transition(1, 0, 100, 1) == 4
+    assert iec61937_sink_transition(1, 0, 0, 0) == 2
+    assert iec61937_stream_match(1, 48000, 6144, 1, 48000, 6144) == 1
+    assert iec61937_stream_match(1, 48000, 6144, 3, 48000, 6144) == 0
+    assert iec61937_prepared_allowed(1, 0) == 0
+}
+test "burst clock and carrier match supported IEC formats" {
+    let a = Vec.filled<u32>(7, 0)
+    assert iec61937_burst_spec(1, 48000, 1536, mut a.items.slice_mut(0, 3)) == 1
+    assert a[0] == 6144 && a[1] == 48000 && a[2] == 1536
+    assert iec61937_burst_spec(2, 48000, 256, mut a.items.slice_mut(0, 3)) == 1
+    assert a[0] == 24576 && a[1] == 192000 && a[2] == 1536
+    assert iec61937_burst_spec(3, 44100, 1024, mut a.items.slice_mut(0, 3)) == 1
+    assert a[0] == 4096 && a[1] == 44100 && a[2] == 1024
+    assert iec61937_burst_spec(3, 44100, 256, mut a.items.slice_mut(0, 3)) == 0
+    assert iec61937_wave_layout(2, 48000, mut a.items.slice_mut(0, 7)) == 1
+    assert a[0] == 0xfffe && a[1] == 192000 && a[5] == 22
+    assert iec61937_wave_layout(2, 44100, mut a.items.slice_mut(0, 7)) == 0
+}
+
+@export("redux_iec61937_carrier")
+pub fn iec61937_carrier(codec: u32, rate: u32) -> u32 {
+    if iec61937_format(codec, rate, 1, 1) == 0 { return 0 }
+    if codec == 2 { 192000 } else { rate }
+}
+
+// Buffer sizes required by iec61937_push (pending, output).
+@export("redux_iec61937_storage")
+pub fn iec61937_storage(which: u32) -> u32 {
+    if which == 0 { 24568 } else if which == 1 { 24576 } else { 0 }
+}
+
+// Preserve fractional time on device/burst changes at a constant source rate.
+@export("redux_iec61937_remainder_carry")
+pub fn iec61937_remainder_carry(old_rate: u32, new_rate: u32) -> u32 {
+    if old_rate != 0 && old_rate == new_rate { 1 } else { 0 }
+}
+@export("redux_iec61937_preflight_burst_samples")
+pub fn iec61937_preflight_burst_samples(batches: u32, state: [u64]) -> u32 {
+    if state.len() < 5 || state[2] == 0 || state[4] != 0 { return 0 }
+    if batches != 0 { return 1536 }
+    if state[1] > 4294967295 { return 0 }
+    state[1].to_u32()
+}
+test "fractional clock carries only across equal source rates" {
+    assert iec61937_remainder_carry(44100, 44100) == 1
+    assert iec61937_remainder_carry(44100, 48000) == 0
+    assert iec61937_remainder_carry(0, 48000) == 0
+}
+
+// Validate complete frame, expected source rate and receiver compatibility as
+// a single decision before Rust performs any device I/O.
+@export("redux_iec61937_packet_admit")
+pub fn iec61937_packet_admit(codec: u32, expected_rate: u32, packet: [u8], mut info: [u32]) -> u32 {
+    if iec61937_inspect(codec, packet, mut info) == 0 { return 0 }
+    if info[1] != expected_rate || iec61937_format(codec, expected_rate, 1, 1) == 0 { return 0 }
+    1
+}
+test "packet admission rejects wrong rates and invalid frames" {
+    let frame: [u8; 10] = [0x0b,0x77,0,4,0x30,88,0,0,0,0]
+    let info = Vec.filled<u32>(4, 0)
+    assert iec61937_packet_admit(2, 48000, frame, mut info.items.slice_mut(0, 4)) == 1
+    assert iec61937_packet_admit(2, 44100, frame, mut info.items.slice_mut(0, 4)) == 0
+    assert iec61937_packet_admit(1, 48000, frame, mut info.items.slice_mut(0, 4)) == 0
+}

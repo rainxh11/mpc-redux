@@ -1,0 +1,94 @@
+test "direct sniffing checks both halves of RIFF headers" {
+    let riff: Vec<u8> = [82,73,70,70,1,2,3,4,65,86,73,32]
+    let wav: Vec<u8> = [82,73,70,70,1,2,3,4,87,65,86,69]
+    let dsm: Vec<u8> = [68,83,77,83]
+    let mp4: Vec<u8> = [0,0,0,8,102,116,121,112]
+    assert(direct_kind(riff) == 4)
+    assert(direct_kind(wav) == 7)
+    assert(direct_kind(dsm) == 18)
+    assert(direct_kind(mp4) == 1)
+    assert(direct_kind([0,0,0]) == 0)
+}
+
+test "direct ID3 sniffing preserves lossless and MPEG routing" {
+    assert(direct_kind([73,68,51,4,0,0,0,0,0,0,119,118,112,107]) == 9)
+    assert(direct_kind([73,68,51,4,0,0,0,0,0,0,102,76,97,67]) == 9)
+    assert(direct_kind([73,68,51,4,0,0,0,0,0,0,255,251,144,0]) == 8)
+    assert(direct_kind([73,68,51,4,0,0,0,0,128,0,119,118,112,107]) == 8)
+}
+
+test "direct stream opening validates selection and time base before playback" {
+    let streams: Vec<i64> = [
+        2,1,0,0,0,0,0,0,0,0,48000,2,3,16,4,0,0,0,0,0,0,0,0,0,1,
+        2,1,0,0,0,0,0,0,0,0,48000,2,3,16,4,0,0,0,1,48000,0,0,1,0,2
+    ]
+    let packets: Vec<i64> = [0,1,16,1200000,1200000,40000,1,0,0,0,1,1,16,1240000,1240000,40000,1,0,0,16]
+    let result: Vec<i64> = [0,0,0,0,0]
+    assert(direct_plan(streams,packets,1200000,std.i64.MIN,mut result) == 1)
+    assert(result[0] == -1 && result[1] == 1 && result[2] == -1)
+    assert(result[3] == 1200000 && result[4] == 80000)
+    assert(direct_plan(streams,packets,1200000,70000,mut result) == 1)
+    assert(result[4] == 70000)
+    streams[43] = 0
+    assert(direct_plan(streams,packets,1200000,0,mut result) == 0)
+    streams[43] = 1
+    packets[10] = 2
+    assert(direct_plan(streams,packets,0,0,mut result) == 0)
+    assert(direct_sample_time(1024,48000) == 21333)
+    assert(direct_sample_time(44100,44100) == 1000000)
+    assert(direct_sample_time(10,0) == -1)
+}
+
+test "untimed video follows display order at the exact rational rate" {
+    let stream: Vec<i64> = [1,1,0,0,64,32,30000,1001,0,0,0,0,0,0,0,0,0,0,1,1200000,0,0,1,0,0]
+    let missing = std.i64.MIN
+    let packets: Vec<i64> = [0,1,16,missing,missing,33367,1,0,0,0,0,1,16,missing,missing,33367,0,0,0,16]
+    let result: Vec<i64> = [0,0,0,0,0,0]
+    assert(direct_plan(stream,packets,0,missing,mut result) == 1)
+    assert(result[4] == 66733 && result[5] == 1)
+    assert(direct_frame_time(30000,30000,1001,1000) == 1001000)
+    assert(direct_frame_time(524288,2147483647,2147483647,1000000) == 524288000000)
+    assert(direct_frame_time(524288,1,2147483647,1000000) == -1)
+    stream[6] = 0
+    assert(direct_plan(stream,packets,0,missing,mut result) == 0)
+    packets[3] = 900
+    assert(direct_plan(stream,packets,0,missing,mut result) == 1)
+    assert(result[4] == 34267 && result[5] == 0)
+    assert(direct_kind([0,0,0,0,68,175]) == 14)
+}
+
+test "CD XA read skips each header and trailer" {
+    let span: Vec<i64> = [0,0]
+    assert(decode_xa_read(2323,5000,mut span) == 1)
+    assert(span[0] == 2347 && span[1] == 1)
+    assert(decode_xa_read(2324,5000,mut span) == 1)
+    assert(span[0] == 2376 && span[1] == 2324)
+    assert(decode_xa_read(2324*5000,5000,mut span) == 0)
+}
+
+test "authored duration and repeat use the whole title" {
+    assert(graph_title_position(80,1000,2000) == 1080)
+    assert(graph_title_position(1250,1000,2000) == 2000)
+    assert(graph_title_target(990,40,2000) == 1030)
+    assert(graph_title_target(1000,-40,2000) == 960)
+    assert(graph_title_target(2000,0,2000) == 1999)
+    assert(graph_title_target(2001,0,2000) == -1)
+    assert(graph_title_end(1,3,1,1,0) == 2)
+    assert(graph_title_end(1,3,0,0,0) == 1)
+    assert(graph_title_end(3,3,0,0,1) == 3)
+}
+
+test "local file windows retain 64 bit offsets without wrap" {
+    assert(direct_local_storage(1,1024) == 2)
+    assert(direct_local_storage(2,1024) == 2)
+    assert(direct_local_storage(7,1024) == splitter_storage(7,1024))
+    assert(direct_local_storage(1,0) == 0)
+    assert(direct_local_storage(2,68719476737) == 2)
+    assert(direct_local_storage(2,1099511627777) == 0)
+    assert(direct_local_window(4294967312,4294967296,16) == 1)
+    assert(direct_local_window(4294967312,4294967296,17) == 0)
+    assert(direct_local_window(std.u64.MAX,std.u64.MAX,1) == 0)
+    assert(direct_local_window(5,5,0) == 0)
+    assert(direct_packet_span(68719476736,4294967297,67108864) == 1)
+    assert(direct_packet_span(68719476736,4294967297,67108865) == 0)
+}

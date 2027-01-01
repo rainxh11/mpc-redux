@@ -1,0 +1,39 @@
+test "wave pcm header and conversion" {
+    let codec: Vec<u8> = [112,99,109,95,115,49,54,98,101]
+    let params: Vec<u64> = [48000,2,16,4,0]
+    let info = Vec.filled<u64>(12,0)
+    assert(mux_wave_format(codec,params,mut info) == 1 && info[0] == 4 && info[1] == 1)
+    let header = Vec.filled<u8>(128,0)
+    assert(mux_wave_header(info,4,mut header) == 44)
+    assert(header[0] == 82 && header[4] == 40 && header[36] == 100 && header[40] == 4)
+    let samples: Vec<u8> = [18,52,86,120]
+    let converted = Vec.filled<u8>(4,0)
+    assert(mux_wave_convert(info,samples,mut converted) == 1 && converted[0] == 52 && converted[1] == 18 && converted[2] == 120 && converted[3] == 86)
+}
+test "wave rf64 sizes and frame trim" {
+    let codec: Vec<u8> = [112,99,109,95,102,51,50,108,101]
+    let params: Vec<u64> = [48000,2,32,8,3]
+    let info = Vec.filled<u64>(12,0)
+    assert(mux_wave_format(codec,params,mut info) == 1 && info[4] == 1 && info[6] == 1)
+    let trim = Vec.filled<u64>(2,0)
+    assert(mux_wave_trim(info,80,2,3,mut trim) == 1 && trim[0] == 16 && trim[1] == 40)
+    assert(mux_wave_trim(info,80,8,3,mut trim) == 0)
+    let header = Vec.filled<u8>(128,0)
+    assert(mux_wave_header(info,4294967296,mut header) == 116)
+    assert(header[0] == 82 && header[1] == 70 && header[2] == 54 && header[3] == 52 && header[12] == 100)
+}
+test "wave timestamp continuity rejects gaps" {
+    assert(mux_wave_contiguous(48000,480,0,10000) == 1)
+    assert(mux_wave_contiguous(48000,480,-1000,9002) == 1)
+    assert(mux_wave_contiguous(48000,480,0,10003) == 0)
+    assert(mux_wave_contiguous(1,18446744073709551615,0,0) == 0)
+}
+test "small forced rf64 has correct sizes" {
+    let codec: Vec<u8> = [112,99,109,95,117,56]
+    let p: Vec<u64> = [8000,1,8,1,0]
+    let info = Vec.filled<u64>(12,0)
+    let header = Vec.filled<u8>(128,0)
+    assert(mux_wave_format(codec,p,mut info) == 1)
+    assert(mux_wave_header_rf64(info,3,mut header) == 80)
+    assert(header[0] == 82 && header[1] == 70 && header[20] == 76 && header[28] == 3 && header[36] == 3 && header[72] == 100)
+}

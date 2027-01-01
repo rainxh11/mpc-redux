@@ -1,0 +1,248 @@
+// Software fallback for unmodified MPC stock effects, operating in BGRA8.
+// GPU path uses a linear clamp sampler and one BGRA8 UNORM surface per pass.
+priv fn shaders_software_byte(x: f64) -> u8 { std.num.clamp(x + 0.5, 0.0, 255.0).to_u8() }
+priv fn shaders_software_at(src: [u8], width: u32, height: u32, x: i64, y: i64, channel: u64) -> f64 {
+    let xx = std.num.clamp(x, 0, width.to_i64() - 1).to_u64()
+    let yy = std.num.clamp(y, 0, height.to_i64() - 1).to_u64()
+    src[(yy * width.to_u64() + xx) * 4 + channel].to_f64()
+}
+priv fn shaders_software_linear(src: [u8], width: u32, height: u32, x: f64, y: f64, channel: u64) -> f64 {
+    let x0 = std.f64.floor(x).to_i64()
+    let y0 = std.f64.floor(y).to_i64()
+    let fx = x - x0.to_f64()
+    let fy = y - y0.to_f64()
+    let a = shaders_software_at(src, width, height, x0, y0, channel)
+    let b = shaders_software_at(src, width, height, x0 + 1, y0, channel)
+    let c = shaders_software_at(src, width, height, x0, y0 + 1, channel)
+    let d = shaders_software_at(src, width, height, x0 + 1, y0 + 1, channel)
+    (a * (1.0 - fx) + b * fx) * (1.0 - fy) + (c * (1.0 - fx) + d * fx) * fy
+}
+priv fn shaders_software_spatial(effect: u32, src: [u8], mut dst: [u8], width: u32, height: u32) {
+    for y in 0..height.to_u64() {
+        for x in 0..width.to_u64() {
+            let pos = (y * width.to_u64() + x) * 4
+            let xx = x.to_i64()
+            let yy = y.to_i64()
+            if (effect == 9) {
+                for c in 0..4 {
+                    let v = (src[pos + c].to_f64() * 2.0 + shaders_software_at(src, width, height, xx, yy - 1, c) + shaders_software_at(src, width, height, xx, yy + 1, c)) / 4.0
+                    dst[pos + c] = shaders_software_byte(v)
+                }
+            } else if (effect == 10) {
+                for c in 0..4 {
+                    let sum: f64 = 0.0
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            if (i != 1 || j != 1) {
+                                let dx = (j.to_f64() - 1.0) * 1.6
+                                let dy = (i.to_f64() - 1.0) * 1.6
+                                sum += shaders_software_linear(src, width, height, x.to_f64() + dx, y.to_f64() + dy, c)
+                            }
+                        }
+                    }
+                    dst[pos + c] = shaders_software_byte(2.0 * src[pos + c].to_f64() - 0.125 * sum)
+                }
+            } else if (effect == 11) {
+                let sum: f64 = 0.0
+                for c in 0..3 {
+                    sum += -shaders_software_at(src, width, height, xx - 1, yy - 1, c) - shaders_software_at(src, width, height, xx, yy - 1, c) - shaders_software_at(src, width, height, xx - 1, yy, c) + shaders_software_at(src, width, height, xx + 1, yy, c) + shaders_software_at(src, width, height, xx, yy + 1, c) + shaders_software_at(src, width, height, xx + 1, yy + 1, c)
+                }
+                let value = shaders_software_byte(sum / 3.0 + 127.5)
+                for c in 0..4 { dst[pos + c] = value }
+            } else if (effect == 17 || effect == 19 || effect == 20) {
+                // HLSL float deltas in the complex shaders take the red
+                // component; Edge sharpen uses a four-channel vector length.
+                let metric: f64 = 0.0
+                let first: u64 = if (effect == 17) { 0 } else { 2 }
+                let last: u64 = if (effect == 17) { 4 } else { 3 }
+                for c in first..last {
+                    let c1 = shaders_software_at(src, width, height, xx - 1, yy - 1, c)
+                    let c2 = shaders_software_at(src, width, height, xx, yy - 1, c)
+                    let c3 = shaders_software_at(src, width, height, xx + 1, yy - 1, c)
+                    let c4 = shaders_software_at(src, width, height, xx - 1, yy, c)
+                    let c5 = shaders_software_at(src, width, height, xx + 1, yy, c)
+                    let c6 = shaders_software_at(src, width, height, xx - 1, yy + 1, c)
+                    let c7 = shaders_software_at(src, width, height, xx, yy + 1, c)
+                    let c8 = shaders_software_at(src, width, height, xx + 1, yy + 1, c)
+                    if (effect == 17) {
+                        let d1 = c6 + c4 + c1 - c3 - c5 - c8
+                        let d2 = c4 + c1 + c2 - c5 - c8 - c7
+                        let d3 = c1 + c2 + c3 - c8 - c7 - c6
+                        let d4 = c2 + c3 + c5 - c7 - c6 - c4
+                        let v = std.f64.abs(d1) + std.f64.abs(d2) + std.f64.abs(d3) + std.f64.abs(d4)
+                        metric += v * v
+                    } else {
+                        let dx = c3 + 2.0 * c5 + c8 - c1 - 2.0 * c4 - c6
+                        let dy = c6 + 2.0 * c7 + c8 - c1 - 2.0 * c2 - c3
+                        metric = dx * dx + dy * dy
+                    }
+                }
+                let threshold = if (effect == 17) { 306.0 } else if (effect == 19) { 76.5 } else { 51.0 }
+                let edge = metric > threshold * threshold
+                for c in 0..4 {
+                    let original = src[pos + c].to_f64()
+                    let neighbors: f64 = 0.0
+                    let gaussian: f64 = 0.0
+                    for i in 0..3 { for j in 0..3 {
+                        if (i != 1 || j != 1) {
+                            let dx = j.to_i64() - 1
+                            let dy = i.to_i64() - 1
+                            let sample = shaders_software_at(src, width, height, xx + dx, yy + dy, c)
+                            neighbors += sample
+                            if (!edge && effect == 19) { gaussian += sample * (if (dx == 0 || dy == 0) { 2.0 } else { 1.0 }) }
+                            if (!edge && effect == 20) { gaussian += shaders_software_linear(src, width, height, x.to_f64() + dx.to_f64() * 0.6, y.to_f64() + dy.to_f64() * 0.6, c) * (if (dx == 0 || dy == 0) { 2.0 } else { 1.0 }) }
+                        }
+                    } }
+                    let blurred = (gaussian + 4.0 * original) / 16.0
+                    let value = if (edge) { 2.0 * original - neighbors * 0.125 } else if (effect == 17) { original } else if (effect == 19) { 2.0 * original - blurred } else { 3.0 * original - 2.0 * blurred }
+                    dst[pos + c] = shaders_software_byte(value)
+                }
+            } else if (effect == 18) {
+                for c in 0..4 {
+                    let sum = src[pos + c].to_f64()
+                    for tap in 1..17 {
+                        let radius = tap.to_f64() * 0.1
+                        for i in 0..3 { for j in 0..3 {
+                            if (i != 1 || j != 1) { sum += shaders_software_linear(src, width, height, x.to_f64() + (j.to_f64() - 1.0) * radius, y.to_f64() + (i.to_f64() - 1.0) * radius, c) * 0.125 }
+                        } }
+                    }
+                    dst[pos + c] = shaders_software_byte(sum / 16.0)
+                }
+            } else if (effect == 13) {
+                let norm2: f64 = 0.0
+                for c in 0..4 {
+                    let v = src[pos + c].to_f64() * 4.0 - shaders_software_at(src, width, height, xx, yy - 4, c) - shaders_software_at(src, width, height, xx - 4, yy, c) - shaders_software_at(src, width, height, xx + 4, yy, c) - shaders_software_at(src, width, height, xx, yy + 4, c)
+                    norm2 += v * v
+                }
+                let color: u8 = if (norm2 < 65025.0) { 0 } else { 255 }
+                dst[pos] = color
+                dst[pos + 1] = color
+                dst[pos + 2] = color
+                dst[pos + 3] = 0
+            }
+        }
+    }
+}
+// 1-4 existing stock IDs; 5 Gamma; 6 DX11 Threshold; 7 DX9 Threshold;
+// 8 limited-to-full SD; 9 Blend; 10 Sharpen; 11 Emboss; 12 Letterbox;
+// 13 Contour; 14 Nightvision; 15 BT.601 to BT.709 [HD]; 16 Procamp;
+// 17 Edge sharpen; 18 Denoise; 19 Sharpen complex; 20 Sharpen complex 2.
+// Every ID is checked before changing pixels.
+@export("redux_shaders_apply_frame")
+pub fn shaders_apply_frame(effects: [u32], mut pixels: [u8], width: u32, height: u32) -> u32 {
+    if (width == 0 || height == 0 || width > 16384 || height > 16384 || width.to_u64() * height.to_u64() * 4 > 67108864 || pixels.len() != width.to_u64() * height.to_u64() * 4 || effects.len() > 1024) { return 0 }
+    let spatial = false
+    for id in effects {
+        if (id < 1 || id > 20) { return 0 }
+        if (id == 9 || id == 10 || id == 11 || id == 13 || id >= 17) { spatial = true }
+    }
+    let scratch = Vec.filled<u8>(if (spatial) { pixels.len() } else { 0 }, 0)
+    for id in effects {
+        if (id <= 4) { shaders_apply_inner(id, mut pixels) } else if (id == 8) {
+            if (width <= 1024 && height <= 576) { shaders_apply_inner(4, mut pixels) }
+        } else if (id == 5) {
+            for p in 0..(pixels.len() / 4) { for c in 0..4 {
+                let v = pixels[p * 4 + c].to_f64() / 255.0
+                pixels[p * 4 + c] = shaders_software_byte(std.f64.pow(v, 1.0 / 1.3) * 255.0)
+            } }
+        } else if (id == 6 || id == 7) {
+            for p in 0..(pixels.len() / 4) {
+                let o = p * 4
+                let luma = 0.2126 * pixels[o + 2].to_f64() + 0.7152 * pixels[o + 1].to_f64() + 0.0722 * pixels[o].to_f64()
+                let above = if (id == 6) { luma >= 127.5 } else { luma > 127.5 }
+                let v: u8 = if (above) { 255 } else { 0 }
+                for c in 0..4 { pixels[o + c] = v }
+            }
+        } else if (id == 14) {
+            for p in 0..(pixels.len() / 4) {
+                let o = p * 4
+                let c = 0.2 * pixels[o + 2].to_f64() + 0.6 * pixels[o + 1].to_f64() + 0.1 * pixels[o].to_f64() + 0.1 * pixels[o + 3].to_f64()
+                pixels[o] = 0
+                pixels[o + 1] = shaders_software_byte(c)
+                pixels[o + 2] = 0
+                pixels[o + 3] = 0
+            }
+        } else if (id == 15 || id == 16) {
+            if (id == 16 || width > 1024 || height > 576) {
+                for p in 0..(pixels.len() / 4) {
+                    let o = p * 4
+                    let r = pixels[o + 2].to_f64()
+                    let g = pixels[o + 1].to_f64()
+                    let b = pixels[o].to_f64()
+                    let y = 0.299 * r + 0.587 * g + 0.114 * b
+                    let cb = if (id == 15) { -0.168736 * r - 0.331264 * g + 0.5 * b } else { -0.147 * r - 0.289 * g + 0.437 * b }
+                    let cr = if (id == 15) { 0.5 * r - 0.418688 * g - 0.081312 * b } else { 0.615 * r - 0.515 * g - 0.100 * b }
+                    let rr = if (id == 15) { y + 1.5748 * cr } else { y + 1.140 * cr }
+                    let gg = if (id == 15) { y - 0.187324 * cb - 0.468124 * cr } else { y - 0.394 * cb - 0.581 * cr }
+                    let bb = if (id == 15) { y + 1.8556 * cb } else { y + 2.028 * cb }
+                    pixels[o] = shaders_software_byte(bb)
+                    pixels[o + 1] = shaders_software_byte(gg)
+                    pixels[o + 2] = shaders_software_byte(rr)
+                    pixels[o + 3] = 0
+                }
+            }
+        } else if (id == 12) {
+            let border = (1.0 - width.to_f64() / height.to_f64() * 9.0 / 16.0) / 2.0
+            for y in 0..height.to_u64() {
+                let coord = (y.to_f64() + 0.5) / height.to_f64()
+                if (coord < border || coord > 1.0 - border) {
+                    for x in 0..width.to_u64() { for c in 0..4 { pixels[(y * width.to_u64() + x) * 4 + c] = 0 } }
+                }
+            }
+        } else {
+            for i in 0..pixels.len() { scratch[i] = pixels[i] }
+            shaders_software_spatial(id, scratch.view_of(), mut pixels, width, height)
+        }
+    }
+    1
+}
+
+test "software fallback rejects unknown IDs before mutation" {
+    let data: Vec<u8> = [10, 20, 30, 255]
+    let bad: Vec<u32> = [1, 99]
+    assert shaders_apply_frame(bad, mut data.items.slice_mut(0, 4), 1, 1) == 0
+    assert data[0] == 10 && data[1] == 20 && data[2] == 30 && data[3] == 255
+    let gamma: Vec<u32> = [5]
+    assert shaders_apply_frame(gamma, mut data.items.slice_mut(0, 4), 1, 1) == 1
+    assert data[0] > 10 && data[1] > 20 && data[2] > 30 && data[3] == 255
+}
+
+test "software stock pixel edges and uniform image" {
+    let data: Vec<u8> = [10, 20, 30, 255, 100, 110, 120, 255]
+    let blend: Vec<u32> = [9]
+    assert shaders_apply_frame(blend, mut data.items.slice_mut(0, 8), 1, 2) == 1
+    assert data[0] == 33 && data[4] == 78 && data[3] == 255 && data[7] == 255
+    let flat: Vec<u8> = [10, 20, 30, 200]
+    let sharpen: Vec<u32> = [10]
+    assert shaders_apply_frame(sharpen, mut flat.items.slice_mut(0, 4), 1, 1) == 1
+    assert flat[0] == 10 && flat[1] == 20 && flat[2] == 30 && flat[3] == 200
+    let emboss: Vec<u32> = [11]
+    assert shaders_apply_frame(emboss, mut flat.items.slice_mut(0, 4), 1, 1) == 1
+    assert flat[0] == 128 && flat[1] == 128 && flat[2] == 128 && flat[3] == 128
+    let contour: Vec<u32> = [13]
+    assert shaders_apply_frame(contour, mut flat.items.slice_mut(0, 4), 1, 1) == 1
+    assert flat[0] == 0 && flat[1] == 0 && flat[2] == 0 && flat[3] == 0
+}
+
+
+test "nightvision alpha and matrix dimension behavior" {
+    let px: Vec<u8> = [10, 20, 30, 100]
+    let night: Vec<u32> = [14]
+    assert shaders_apply_frame(night, mut px.items.slice_mut(0, 4), 1, 1) == 1
+    assert px[0] == 0 && px[1] == 29 && px[2] == 0 && px[3] == 0
+    let original: Vec<u8> = [15, 25, 35, 200]
+    let hd: Vec<u32> = [15]
+    assert shaders_apply_frame(hd, mut original.items.slice_mut(0, 4), 1, 1) == 1
+    assert original[0] == 15 && original[1] == 25 && original[2] == 35 && original[3] == 200
+}
+
+
+test "advanced sharpen and denoise preserve predictable uniform pixels" {
+    let px: Vec<u8> = [32, 64, 96, 128]
+    let edge: Vec<u32> = [17, 19, 20]
+    assert shaders_apply_frame(edge, mut px.items.slice_mut(0, 4), 1, 1) == 1
+    assert px[0] == 32 && px[1] == 64 && px[2] == 96 && px[3] == 128
+    let noise: Vec<u32> = [18]
+    assert shaders_apply_frame(noise, mut px.items.slice_mut(0, 4), 1, 1) == 1
+    assert px[0] == 34 && px[1] == 68 && px[2] == 102 && px[3] == 136
+}

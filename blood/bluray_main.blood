@@ -1,0 +1,67 @@
+// MPC-BE rejects a main playlist when it repeats an identical primary clip
+// and primary stream count. Pairs are stable clip identities and counts.
+@export("redux_bluray_repeated_item")
+pub fn bluray_repeated_item(items:[u64]) -> u32 {
+    if items.len()%2!=0 {return 1}
+    let seen=Map.new<u64,bool>()
+    let a:u64=0
+    while a<items.len() {
+        let id=items[a]
+        let count=items[a+1]
+        if id==0 || count>=65536 || id>(std.u64.MAX-count)/65536 {return 1}
+        let key=id*65536+count
+        if seen.contains(key) {return 1}
+        seen.insert(key,true)
+        a+=2
+    }
+    return 0
+}
+
+// Candidate rows: duration in 45-kHz ticks, MPLS bytes, maximum STN video
+// height, eligibility. Candidates arrive in deterministic playlist order.
+// Returns a one-based index; zero means no eligible candidate.
+@export("redux_bluray_main_choice")
+pub fn bluray_main_choice(rows:[u64])->u64 {
+    if rows.len()%4!=0 {return 0}
+    let best:u64=0
+    let duration:u64=0
+    let size:u64=0
+    let height:u64=0
+    let i:u64=0
+    while i<rows.len() {
+        let d=rows[i]
+        let bytes=rows[i+1]
+        let h=rows[i+2]
+        if rows[i+3]!=0 && d>0 {
+            if best==0 || (d>duration && h>=height) || (d==duration && bytes>size) || (d<duration && d>=duration/2 && h>height) {
+                best=i/4+1
+                duration=d
+                size=bytes
+                height=h
+            }
+        }
+        i+=4
+    }
+    return best
+}
+
+// STN video format's high nibble, using the same heights as MPC-BE.
+// Unknown or invalid records have height zero.
+@export("redux_bluray_video_height")
+pub fn bluray_video_height(data:[u8],item:u32,index:u32)->u64 {
+    if disc_mpls_track(data,item,index,0)!=1 {return 0}
+    let coding=disc_mpls_track(data,item,index,2)
+    if coding!=1 && coding!=2 && coding!=27 && coding!=32 && coding!=36 && coding!=234 {return 0}
+    let encoded=disc_mpls_track_entry(data,item,index)
+    if encoded==0 {return 0}
+    let entry=encoded-1
+    let attr=entry+1+data[entry].to_u64()
+    if data[attr]<2 {return 0}
+    let fmt=data[attr+2]/16
+    if fmt==1 || fmt==3 {return 480}
+    if fmt==2 || fmt==7 {return 576}
+    if fmt==5 {return 720}
+    if fmt==4 || fmt==6 {return 1080}
+    if fmt==8 {return 2160}
+    return 0
+}

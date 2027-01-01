@@ -1,5 +1,9 @@
-param([int]$Jobs = 4, [switch]$RustOnly)
+param([int]$Jobs = 4, [switch]$RustOnly, [ValidateSet('Native','Blood')][string]$Backend = 'Native')
 $ErrorActionPreference = 'Stop'
+if ($Backend -eq 'Blood') {
+    & "$PSScriptRoot/build-blood.ps1" -Jobs $Jobs -RustOnly:$RustOnly
+    return
+}
 Push-Location (Split-Path -Parent $PSScriptRoot)
 $wrapper = $env:RUSTC_WRAPPER
 $env:RUSTC_WRAPPER = ''

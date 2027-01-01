@@ -1,0 +1,29 @@
+test "launch volume and delayed audio consume their own operands" {
+    let s = OpeningState { flags: 0, mode: 0, close: 0, new_instance: 0, pending: 0, valid: 0, start: 0 }
+    opening_initial(mut s)
+    assert(opening_step(mut s, std.bytes.of_str("")) == 0)
+    assert(opening_step(mut s, std.bytes.of_str("/volume")) == 0)
+    assert(opening_volume(-1, s.pending, std.bytes.of_str("75tail")) == 75)
+    assert(opening_step(mut s, std.bytes.of_str("75tail")) == 0)
+    assert(opening_step(mut s, std.bytes.of_str("/dubdelay")) == 0)
+    assert(opening_dubdelay(0, s.pending, std.bytes.of_str("C:\\音声 DELAY -250ms.ac3")) == -250)
+    assert(opening_step(mut s, std.bytes.of_str("C:\\音声 DELAY -250ms.ac3")) == 2)
+    assert(opening_step(mut s, std.bytes.of_str("C:\\映像.mkv")) == 1)
+    assert(s.valid == 1 && s.pending == 0)
+    assert(opening_dubdelay(42, 15, std.bytes.of_str("audio delay 20.ac3")) == 42)
+    assert(opening_dubdelay(42, 15, std.bytes.of_str("audio DELAY")) == 0)
+    assert(opening_dubdelay(42, 2, std.bytes.of_str("audio DELAY 20")) == 42)
+}
+test "launch malformed volume and stdin fail closed" {
+    let s = OpeningState { flags: 0, mode: 0, close: 0, new_instance: 0, pending: 0, valid: 0, start: 0 }
+    opening_initial(mut s)
+    assert(opening_step(mut s, std.bytes.of_str("/volume")) == 0)
+    assert(opening_step(mut s, std.bytes.of_str("101")) == -1)
+    assert(s.valid == 0)
+    opening_initial(mut s)
+    assert(opening_step(mut s, std.bytes.of_str("-")) == -1)
+    opening_initial(mut s)
+    assert(opening_step(mut s, std.bytes.of_str("/volume")) == 0)
+    assert(opening_step(mut s, std.bytes.of_str("")) == 0)
+    assert(s.valid == 1 && s.pending == 0)
+}

@@ -1,0 +1,143 @@
+// Destination-to-source mapping for right-angle rotations and flips.
+// Layout follows MPC-BE MainFrm.cpp MoveVideoWindow (GPL-3.0-or-later).
+@export("redux_video_coordinate")
+pub fn video_coordinate(x: u32, y: u32, width: u32, height: u32, rotation: u32, flip_x: u32, flip_y: u32) -> u64 {
+    if (width == 0 || height == 0) { return 0 }
+    let rw = if (rotation == 90 || rotation == 270) { height } else { width }
+    let rh = if (rotation == 90 || rotation == 270) { width } else { height }
+    if (x >= rw || y >= rh) { return 0 }
+    let fx = if (flip_x != 0) { rw - 1 - x } else { x }
+    let fy = if (flip_y != 0) { rh - 1 - y } else { y }
+    let sx = if (rotation == 90) { fy } else if (rotation == 180) { width - 1 - fx } else if (rotation == 270) { width - 1 - fy } else { fx }
+    let sy = if (rotation == 90) { height - 1 - fx } else if (rotation == 180) { height - 1 - fy } else if (rotation == 270) { fx } else { fy }
+    (sy.to_u64() << 32) | sx.to_u64()
+}
+
+// The viewport fit and pan/scan follow CMainFrame::MoveVideoWindow.
+@export("redux_video_layout")
+pub fn video_layout(width: u32, height: u32, vw: u32, vh: u32, pixel_aspect: f64, rotation: u32, fill: u32, zoom_x: f64, zoom_y: f64, pos_x: f64, pos_y: f64, mut result: [i32]) -> u32 {
+    if (width == 0 || height == 0 || vw == 0 || vh == 0 || result.len() < 4 || pixel_aspect <= 0.0 || zoom_x <= 0.0 || zoom_y <= 0.0) { return 0 }
+    let aspect = width.to_f64() * pixel_aspect / height.to_f64()
+    if (rotation == 90 || rotation == 270) { aspect = 1.0 / aspect }
+    let w = vw.to_f64()
+    let h = vh.to_f64()
+    if ((w / h > aspect) != (fill != 0)) { w = h * aspect } else { h = w / aspect }
+    let shift_x = vw.to_f64() * (pos_x * 2.0 - 1.0)
+    let shift_y = vh.to_f64() * (pos_y * 2.0 - 1.0)
+    let left = std.f64.round(((shift_x - w) * zoom_x + vw.to_f64()) / 2.0).to_i32()
+    let top = std.f64.round(((shift_y - h) * zoom_y + vh.to_f64()) / 2.0).to_i32()
+    let right = std.f64.round(((shift_x + w) * zoom_x + vw.to_f64()) / 2.0).to_i32()
+    let bottom = std.f64.round(((shift_y + h) * zoom_y + vh.to_f64()) / 2.0).to_i32()
+    result[0] = left
+    result[1] = top
+    result[2] = right - left
+    result[3] = bottom - top
+    1
+}
+
+priv fn video_byte(x: f32) -> u8 { std.num.clamp(x + 0.5, 0.0, 255.0).to_u8() }
+
+// Color uses an RGB/YIQ transform; the identity path preserves bytes exactly.
+@export("redux_video_render")
+pub fn video_render(src: [u8], mut dst: [u8], width: u32, height: u32, cx: u32, cy: u32, cw: u32, ch: u32, rotation: u32, flip_x: u32, flip_y: u32, brightness: f32, contrast: f32, saturation: f32, hue: f32) -> u32 {
+    if (width == 0 || height == 0 || cw == 0 || ch == 0 || cx > width || cy > height || cw > width - cx || ch > height - cy) { return 0 }
+    if (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) { return 0 }
+    if (src.len() != width.to_u64() * height.to_u64() * 4 || dst.len() != cw.to_u64() * ch.to_u64() * 4) { return 0 }
+    // Common identity path avoids per-pixel coordinate and color calculations.
+    if (rotation == 0 && flip_x == 0 && flip_y == 0 && brightness == 0.0 && contrast == 1.0 && saturation == 1.0 && hue == 0.0) {
+        let row_bytes = cw.to_u64() * 4
+        let src_stride = width.to_u64() * 4
+        for y in 0..ch.to_u64() {
+            let si = (cy.to_u64() + y) * src_stride + cx.to_u64() * 4
+            let di = y * row_bytes
+            for x in 0..row_bytes { dst[di + x] = src[si + x] }
+        }
+        return 1
+    }
+    let ow = if (rotation == 90 || rotation == 270) { ch } else { cw }
+    let oh = if (rotation == 90 || rotation == 270) { cw } else { ch }
+    let cs = std.f32.cos(hue)
+    let sn = std.f32.sin(hue)
+    for y in 0..oh.to_u64() {
+        for x in 0..ow.to_u64() {
+            let p = video_coordinate(x.to_u32(), y.to_u32(), cw, ch, rotation, flip_x, flip_y)
+            let sx = (p & 4294967295) + cx.to_u64()
+            let sy = (p >> 32) + cy.to_u64()
+            let si = (sy * width.to_u64() + sx) * 4
+            let di = (y * ow.to_u64() + x) * 4
+            if (brightness == 0.0 && contrast == 1.0 && saturation == 1.0 && hue == 0.0) {
+                dst[di] = src[si]
+                dst[di + 1] = src[si + 1]
+                dst[di + 2] = src[si + 2]
+            } else {
+                let r = src[si + 2].to_f32()
+                let g = src[si + 1].to_f32()
+                let b = src[si].to_f32()
+                let luma = (0.299 * r + 0.587 * g + 0.114 * b - 127.5) * contrast + 127.5 + brightness * 255.0
+                let i = (0.596 * r - 0.274 * g - 0.322 * b) * saturation
+                let q = (0.211 * r - 0.523 * g + 0.312 * b) * saturation
+                let ii = i * cs - q * sn
+                let qq = i * sn + q * cs
+                dst[di + 2] = video_byte(luma + 0.956 * ii + 0.621 * qq)
+                dst[di + 1] = video_byte(luma - 0.272 * ii - 0.647 * qq)
+                dst[di] = video_byte(luma - 1.106 * ii + 1.703 * qq)
+            }
+            dst[di + 3] = src[si + 3]
+        }
+    }
+    1
+}
+
+// pixels, B sum, G sum, R sum, minimum luma, maximum luma.
+@export("redux_video_stats")
+pub fn video_stats(src: [u8], mut stats: [u64]) -> u32 {
+    if (src.len() % 4 != 0 || stats.len() < 6) { return 0 }
+    for i in 0..6 { stats[i] = 0 }
+    if (src.len() == 0) { return 1 }
+    stats[4] = 255
+    for p in 0..(src.len() / 4) {
+        let b = src[p * 4].to_u64()
+        let g = src[p * 4 + 1].to_u64()
+        let r = src[p * 4 + 2].to_u64()
+        let y = (299 * r + 587 * g + 114 * b + 500) / 1000
+        stats[1] += b
+        stats[2] += g
+        stats[3] += r
+        stats[4] = std.num.min(stats[4], y)
+        stats[5] = std.num.max(stats[5], y)
+    }
+    stats[0] = src.len() / 4
+    1
+}
+
+test "video rotation mapping" {
+    assert video_coordinate(0, 0, 2, 3, 90, 0, 0) == 8589934592
+    assert video_coordinate(1, 2, 2, 3, 180, 0, 0) == 0
+}
+
+test "video crop rotate and alpha" {
+    let src: Vec<u8> = [1, 0, 0, 10, 2, 0, 0, 20, 3, 0, 0, 30, 4, 0, 0, 40]
+    let dst = Vec.filled<u8>(16, 0)
+    assert video_render(src.view_of(), mut dst.items.slice_mut(0, 16), 2, 2, 0, 0, 2, 2, 90, 0, 0, 0.0, 1.0, 1.0, 0.0) == 1
+    assert dst[0] == 3 && dst[4] == 1 && dst[8] == 4 && dst[12] == 2
+    assert dst[3] == 30 && dst[15] == 20
+}
+
+test "video layout and statistics" {
+    let rect = Vec.filled<i32>(4, 0)
+    assert video_layout(1920, 1080, 1000, 1000, 1.0, 0, 0, 1.0, 1.0, 0.5, 0.5, mut rect.items.slice_mut(0, 4)) == 1
+    assert rect[0] == 0 && rect[1] == 219 && rect[2] == 1000 && rect[3] == 562
+    let stats = Vec.filled<u64>(6, 0)
+    assert video_stats([0, 0, 0, 255, 255, 255, 255, 255], mut stats.items.slice_mut(0, 6)) == 1
+    assert stats[0] == 2 && stats[1] == 255 && stats[4] == 0 && stats[5] == 255
+}
+
+
+
+test "video identity fast path copies cropped BGRA byte for byte" {
+    let src: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+    let dst = Vec.filled<u8>(8, 0)
+    assert video_render(src.view_of(), mut dst.items.slice_mut(0, 8), 3, 2, 1, 0, 1, 2, 0, 0, 0, 0.0, 1.0, 1.0, 0.0) == 1
+    assert dst[0] == 5 && dst[1] == 6 && dst[2] == 7 && dst[3] == 8
+    assert dst[4] == 17 && dst[5] == 18 && dst[6] == 19 && dst[7] == 20
+}

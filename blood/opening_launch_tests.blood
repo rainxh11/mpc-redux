@@ -1,0 +1,34 @@
+test "launch state handles switches, start, close, new and monitor argument" {
+    let s = OpeningState { flags: 0, mode: 0, close: 0, new_instance: 0, pending: 0, valid: 0, start: 0 }
+    opening_initial(mut s)
+    assert(opening_step(mut s, std.bytes.of_str("/monitor")) == 0)
+    assert(opening_step(mut s, std.bytes.of_str("2")) == 0)
+    assert(opening_step(mut s, std.bytes.of_str("/DuB")) == 0)
+    assert(opening_step(mut s, std.bytes.of_str("C:\\sound.ac3")) == 2)
+    assert(opening_step(mut s, std.bytes.of_str("/start")) == 0)
+    assert(opening_step(mut s, std.bytes.of_str("+123ms")) == 0)
+    assert(s.start == 1230000)
+    assert(opening_step(mut s, std.bytes.of_str("/play")) == 0)
+    assert(opening_step(mut s, std.bytes.of_str("/add")) == 0)
+    assert(opening_step(mut s, std.bytes.of_str("-new")) == 0)
+    assert(opening_step(mut s, std.bytes.of_str("/close")) == 0)
+    assert(opening_step(mut s, std.bytes.of_str("C:\\映像.mkv")) == 1)
+    assert(s.mode == 2 && s.flags == 2 && s.close == 1 && s.new_instance == 1 && s.valid == 1)
+}
+test "launch paths block device and unsupported schemes without blocking playlists" {
+    assert(opening_path(std.bytes.of_str("https://host/media.m3u8")) == 1)
+    assert(opening_path(std.bytes.of_str("C:\\media\\local.m3u")) == 1)
+    assert(opening_path(std.bytes.of_str("\\\\server\\media\\file.mkv")) == 1)
+    assert(opening_path(std.bytes.of_str("\\\\.\\PhysicalDrive0")) == 0)
+    assert(opening_path(std.bytes.of_str("ftp://host/file")) == 0)
+    assert(opening_path(std.bytes.of_str("https://")) == 0)
+    assert(opening_path(std.bytes.of_str("https:///bad")) == 0)
+    assert(opening_path(std.bytes.of_str("javascript:alert")) == 0)
+    assert(opening_path(std.bytes.of_str("magnet:?xt=urn:btih:abc")) == 1)
+    assert(opening_path(std.bytes.of_str("\\\\?\\C:\\media\\clip.mkv")) == 1)
+    assert(opening_path(std.bytes.of_str("\\\\?\\GLOBALROOT\\Device")) == 0)
+    assert(opening_path(std.bytes.of_str("name\nunsafe")) == 0)
+    assert(opening_start(std.bytes.of_str("-999999999999")) == -2147483648)
+    assert(opening_start(std.bytes.of_str("999999999999")) == 2147483647)
+}
+

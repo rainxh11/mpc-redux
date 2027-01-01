@@ -1,0 +1,949 @@
+// Bounded Ogg packetization derived from MPC-BE OggFile and OggSplitter.
+// Unsupported logical-stream layouts fail closed for the FFmpeg fallback.
+priv fn demux_ogg_le(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    let m: u64 = 1
+    for i in 0..n { v += b[p+i].to_u64() * m; if i + 1 < n { m *= 256 } }
+    v
+}
+priv fn demux_ogg_be(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64=0
+    for i in 0..n { v=v*256+b[p+i].to_u64() }
+    v
+}
+// An Ogg FLAC metadata packet contains exactly one FLAC metadata block.
+priv fn demux_ogg_flac_meta(b: [u8], start: u64, len: u64, remaining: u64) -> bool {
+    if remaining == 0 || start > b.len() || len > b.len()-start || len < 4 { return false }
+    let typ=b[start] & 127
+    if typ == 0 || typ == 127 || demux_ogg_be(b,start+1,3) != len-4 { return false }
+    ((b[start] & 128) != 0) == (remaining == 1)
+}
+priv fn demux_ogg_flac_duration(b: [u8], p: u64, len: u64) -> u64 {
+    if len < 6 || b[p] != 255 || b[p+1] & 254 != 248 || b[p+3] & 1 != 0 { return 0 }
+    let code=b[p+2].to_u64()/16
+    if code == 0 { return 0 }
+    let first=b[p+4]
+    let n: u64=0
+    let mask: u8=128
+    while n < 8 && first & mask != 0 { n+=1; mask=mask/2 }
+    if n == 0 { n=1 } else if n == 1 || n > 7 { return 0 }
+    if n > len-4 { return 0 }
+    let q=p+4+n
+    for i in 1..n { if b[p+4+i] & 192 != 128 { return 0 } }
+    if code == 1 { return 192 }
+    if code <= 5 { return 576 * (1 << (code-2)) }
+    if code == 6 { if q >= p+len { return 0 }; return b[q].to_u64()+1 }
+    if code == 7 { if p+len-q < 2 { return 0 }; return demux_ogg_be(b,q,2)+1 }
+    256 * (1 << (code-8))
+}
+priv fn demux_ogg_time(samples: i64) -> i64 {
+    if samples < 0 { return -((-samples * 1000000 + 24000) / 48000) }
+    (samples * 1000000 + 24000) / 48000
+}
+priv fn demux_ogg_duration(b: [u8], p: u64, len: u64) -> u64 {
+    if len == 0 { return 0 }
+    let toc = b[p].to_u64()
+    let config = toc / 8
+    let frame: u64 = 0
+    if config >= 16 { frame = 120 * (1 << (config % 4)) }
+    else if config >= 12 { frame = 480 * (1 << (config % 2)) }
+    else if config % 4 == 3 { frame = 2880 }
+    else { frame = 480 * (1 << (config % 4)) }
+    let code = toc % 4
+    let count: u64 = 1
+    if code == 1 || code == 2 { count = 2 }
+    if code == 3 { if len < 2 { return 0 }; count = b[p+1].to_u64() % 64 }
+    if count == 0 || frame * count > 5760 { return 0 }
+    frame * count
+}
+// Ogg CRC uses the non-reflected polynomial, with the checksum bytes zeroed.
+@overflow(wrap)
+priv fn demux_ogg_crc(b: [u8], start: u64, end: u64) -> u32 {
+    let crc: u32 = 0
+    for i in start..end {
+        let byte: u32 = if i >= start + 22 && i < start + 26 { 0 } else { b[i].to_u32() }
+        crc = crc ^ (byte << 24)
+        for j in 0..8 { crc = if crc & 2147483648 != 0 { (crc << 1) ^ 79764919 } else { crc << 1 } }
+    }
+    crc
+}
+priv fn demux_ogg_bit(b: [u8], bit: u64) -> u64 { (b[bit / 8].to_u64() >> (bit % 8)) & 1 }
+priv fn demux_ogg_bits(b: [u8], bit: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v += demux_ogg_bit(b,bit+i) << i }
+    v
+}
+// The same backwards mode-table search used by FFmpeg's Vorbis packet parser.
+// Refuse ambiguous malformed candidates and unsupported 64-mode headers.
+priv fn demux_ogg_vorbis_modes(b: [u8], start: u64, len: u64, mut state: [i64], base: u64) -> bool {
+    if len < 8 || b[start] != 5 || b[start+1] != 118 || b[start+2] != 111 || b[start+3] != 114 || b[start+4] != 98 || b[start+5] != 105 || b[start+6] != 115 { return false }
+    let end = (start+len)*8
+    while end > (start+7)*8 && demux_ogg_bit(b,end-1) == 0 { end -= 1 }
+    if end <= (start+7)*8 { return false }
+    let frame = end-1
+    let modes: u64 = 0
+    let bits: u64 = 0
+    let modeflags: u64 = 0
+    for n in 1..64 {
+        if frame < (start+7)*8 + 6 + n*41 { break }
+        let begin = frame - n*41
+        let loc = begin
+        let valid = true
+        let f: u64 = 0
+        for j in 0..n {
+            let at = loc+j*41
+            if demux_ogg_bits(b,at+1,16) != 0 || demux_ogg_bits(b,at+17,16) != 0 || demux_ogg_bits(b,at+33,8) > 63 { valid = false }
+            if demux_ogg_bit(b,at) != 0 { f = f | (1 << j) }
+        }
+        if !valid { break }
+        if demux_ogg_bits(b,begin-6,6) == n-1 { modes=n; modeflags=f }
+    }
+    if modes == 0 { return false }
+    let z = modes-1
+    while z > 0 { bits += 1; z = z / 2 }
+    state[base+15]=modes.to_i64()
+    state[base+16]=bits.to_i64()
+    state[base+17]=(modeflags & 4294967295).to_i64()
+    state[base+18]=(modeflags >> 32).to_i64()
+    state[base+19]=if modeflags & 1 != 0 { state[base+14] } else { state[base+13] }
+    true
+}
+// Opus links may differ in pre-skip, but not in decoder configuration.
+priv fn demux_ogg_link_header_matches(b: [u8], a: u64, old: u64, len: u64, codec: i64) -> bool {
+    if a > b.len() || old > b.len() || len > b.len()-a || len > b.len()-old { return false }
+    if codec != 1 && codec != 2 { return false }
+    for i in 0..len { if !(codec == 1 && (i == 10 || i == 11)) && b[a+i] != b[old+i] { return false } }
+    true
+}
+priv fn demux_ogg_vorbis_join_skip(previous: i64, current: i64) -> i64 {
+    if previous < 64 || current < 64 || previous > 8192 || current > 8192 { return 0 }
+    (previous+current)/4
+}
+// First non-final audio page fixes the original sample origin. A negative
+// result is preroll, as in Ogg streams remuxed after a head cut.
+priv fn demux_ogg_initial_shift(end: i64, samples: i64, codec: i64, chain: bool) -> i64 {
+    if codec != 1 && codec != 2 { return std.i64.MIN }
+    let shift=end-samples
+    if shift > 8192 || (chain && shift < -8192) || (codec == 1 && shift > 0) { return std.i64.MIN }
+    shift
+}
+// Bit zero is the key flag; bit one requests a fresh audio decoder.
+// Mixed groups are accepted only for a Theora video stream with a
+// codec whose packet timing is handled by this reader.
+priv fn demux_ogg_compatible_codecs(a: i64, b: i64) -> bool {
+    if a == 0 || b == 0 || a == b { return true }
+    if a == 3 { return b == 1 || b == 2 || b == 4 }
+    if b == 3 { return a == 1 || a == 2 || a == 4 }
+    false
+}
+priv fn demux_ogg_packet_flags(codec: i64, chain: bool, first: bool, byte: u8) -> i64 {
+    let flags: i64=if codec == 3 && byte & 64 != 0 { 0 } else { 1 }
+    if chain && first && codec == 1 { flags+=2 }
+    flags
+}
+// Distribute an Opus EOS trim across the packets completed on that page.
+// Bit 4 is internal until packet coordinates are reconciled across links.
+priv fn demux_ogg_trim_page(mut out: [i64], page_first: u64, count: u64, end: i64, base: i64, trim: i64) -> bool {
+    if count > out.len()/9 || page_first >= count || trim < 0 { return false }
+    let remaining=trim
+    let j=count
+    while remaining > 0 && j > page_first {
+        j-=1
+        let r=j*9
+        let duration=out[r+4]
+        if duration <= 0 { return false }
+        if remaining >= duration {
+            remaining-=duration
+            out[r+6]=duration
+            out[r+4]=1
+            out[r+3]=base+end
+            out[r+8]+=4
+        } else {
+            out[r+6]=remaining
+            out[r+4]-=remaining
+            remaining=0
+        }
+    }
+    if remaining != 0 { return false }
+    let skipped: i64=0
+    for j in page_first..count {
+        let r=j*9
+        if out[r+8] & 4 != 0 { out[r+3]+=skipped; skipped+=1 }
+    }
+    true
+}
+priv fn demux_ogg_rescale(samples: i64, rate: i64) -> i64 {
+    if samples < 0 { return -((-samples * 1000000 + rate/2) / rate) }
+    (samples * 1000000 + rate/2) / rate
+}
+// State slots: serial, sequence, ended, header count, codec, pre-skip,
+// local samples, chain base, scratch start, input start, pending size,
+// contiguous, sample rate, small/large blocks, mode count/bits/flags,
+// previous block, audio packet count, reserved, previous rate/codec.
+// Records: input offset or -1, scratch offset, size, PTS, duration, skip,
+// discard, libav stream ordinal, flags (key=1, decoder restart=2). Times are microseconds.
+@export("redux_demux_ogg_parse")
+pub fn demux_ogg_parse(b: [u8], mut payload: [u8], mut out: [i64], mut count: [u64]) -> u32 {
+    demux_ogg_parse_impl(b,mut payload,mut out,mut count,0)
+}
+@export("redux_demux_ogg_parse_direct")
+pub fn demux_ogg_parse_direct(b: [u8], mut payload: [u8], mut out: [i64], mut count: [u64]) -> u32 {
+    demux_ogg_parse_impl(b,mut payload,mut out,mut count,1)
+}
+priv fn demux_ogg_parse_impl(b: [u8], mut payload: [u8], mut out: [i64], mut count: [u64], direct: u32) -> u32 {
+    if b.len() < 27 || b.len() > 268435456 || count.len() < 1 { return 0 }
+    count[0] = 0
+    if count.len() > 1 { count[1]=0 }
+    let st = Vec.filled<i64>(24576, 0)
+    let first = Vec.filled<u64>(1024, 0)
+    let last = Vec.filled<u64>(1024, 0)
+    let identity_start=Vec.filled<u64>(1024,0)
+    let identity_len=Vec.filled<u64>(1024,0)
+    let setup_start=Vec.filled<u64>(1024,0)
+    let setup_len=Vec.filled<u64>(1024,0)
+    let old_block=Vec.filled<i64>(1024,0)
+    let fragpos = Vec.new<u64>()
+    let fraglen = Vec.new<u64>()
+    let fragnext = Vec.new<u64>()
+    let streams: u64 = 0
+    let chain = false
+    let head_cut = false
+    let chain_bos: u64 = 0
+    let ended: u64 = 0
+    let p: u64 = 0
+    let used: u64 = 0
+    while p < b.len() {
+        if b.len()-p < 27 || b[p] != 79 || b[p+1] != 103 || b[p+2] != 103 || b[p+3] != 83 || b[p+4] != 0 { return 0 }
+        let flags = b[p+5].to_u64()
+        if flags > 7 { return 0 }
+        let n = b[p+26].to_u64()
+        if b.len()-p < 27+n { return 0 }
+        let body = p+27+n
+        let page_end = body
+        for i in 0..n { page_end += b[p+27+i].to_u64() }
+        if page_end > b.len() || demux_ogg_crc(b,p,page_end).to_u64() != demux_ogg_le(b,p+22,4) { return 0 }
+        let serial = demux_ogg_le(b,p+14,4).to_i64()
+        let seq = demux_ogg_le(b,p+18,4)
+        if ended == streams && streams > 0 {
+            if direct != 0 && head_cut { return 0 }
+            if flags & 2 == 0 || streams != 1 { return 0 }
+            chain = true
+            chain_bos = 0
+            ended = 0
+        }
+        let id: u64 = 1024
+        for j in 0..streams { if st[j*24] == serial && st[j*24+2] == 0 { id=j; break } }
+        if id == 1024 {
+            if flags & 2 == 0 || seq != 0 { return 0 }
+            if chain {
+                if chain_bos >= streams { return 0 }
+                id=chain_bos
+                chain_bos += 1
+                let k=id*24
+                if st[k+2] != 1 { return 0 }
+                let end=st[k+7]+st[k+6]
+                let oldrate=st[k+12]
+                let oldcodec=st[k+4]
+                old_block[id]=st[k+19]
+                for j in 0..24 { st[k+j]=0 }
+                st[k+7]=end
+                st[k+22]=oldrate
+                st[k+23]=oldcodec
+            } else {
+                if streams >= 1024 { return 0 }
+                id=streams
+                streams += 1
+            }
+            st[id*24]=serial
+        } else if flags & 2 != 0 { return 0 }
+        let k=id*24
+        if chain && chain_bos < streams && flags & 2 == 0 { return 0 }
+        if st[k+1] != seq.to_i64() || seq == 4294967295 || st[k+2] != 0 { return 0 }
+        st[k+1]=(seq+1).to_i64()
+        if ((flags & 1) != 0) != (st[k+10] > 0) { return 0 }
+        let pos=body
+        let page_first=count[0]
+        for i in 0..n {
+            let size=b[p+27+i].to_u64()
+            if size > payload.len()-used || st[k+10].to_u64()+size > 67108864 { return 0 }
+            if st[k+10] == 0 { st[k+8]=used.to_i64(); st[k+9]=pos.to_i64(); st[k+11]=1 }
+            else if st[k+9]+st[k+10] != pos.to_i64() { st[k+11]=0 }
+            if fragpos.len() >= 1048576 { return 0 }
+            let frag=fragpos.len()+1
+            fragpos.push(used)
+            fraglen.push(size)
+            fragnext.push(0)
+            if first[id] == 0 { first[id]=frag } else { fragnext[last[id]-1]=frag }
+            last[id]=frag
+            for j in 0..size { payload[used+j]=b[pos+j] }
+            used += size
+            pos += size
+            st[k+10] += size.to_i64()
+            if size < 255 {
+                let start=st[k+8].to_u64()
+                let len=st[k+10].to_u64()
+                if len == 0 { return 0 }
+                let fragment=first[id]
+                let cursor=start
+                let separated=false
+                while fragment != 0 {
+                    if fragpos[fragment-1] != cursor { separated=true }
+                    cursor=fragpos[fragment-1]+fraglen[fragment-1]
+                    fragment=fragnext[fragment-1]
+                }
+                if separated {
+                    if len > payload.len()-used { return 0 }
+                    let dest=used
+                    fragment=first[id]
+                    while fragment != 0 {
+                        let from=fragpos[fragment-1]
+                        let flen=fraglen[fragment-1]
+                        for j in 0..flen { payload[used+j]=payload[from+j] }
+                        used += flen
+                        fragment=fragnext[fragment-1]
+                    }
+                    st[k+8]=dest.to_i64()
+                    st[k+11]=0
+                    start=dest
+                }
+                first[id]=0
+                last[id]=0
+                if st[k+3] == 0 {
+                    if len >= 19 && payload[start] == 79 && payload[start+1] == 112 && payload[start+2] == 117 && payload[start+3] == 115 && payload[start+4] == 72 && payload[start+5] == 101 && payload[start+6] == 97 && payload[start+7] == 100 && payload[start+8] <= 15 && payload[start+9] != 0 {
+                        st[k+4]=1
+                        st[k+5]=(payload[start+10].to_u64()+256*payload[start+11].to_u64()).to_i64()
+                        st[k+6]=-st[k+5]
+                        if chain && direct == 0 { st[k+7] += st[k+5] }
+                        st[k+12]=48000
+                    } else if len >= 30 && payload[start] == 1 && payload[start+1] == 118 && payload[start+2] == 111 && payload[start+3] == 114 && payload[start+4] == 98 && payload[start+5] == 105 && payload[start+6] == 115 && payload[start+11] != 0 && payload[start+29] & 1 != 0 {
+                        let rate=demux_ogg_le(payload,start+12,4)
+                        let small=payload[start+28].to_u64() % 16
+                        let large=payload[start+28].to_u64() / 16
+                        if rate == 0 || rate > 1000000 || small < 6 || large < small || large > 13 { return 0 }
+                        st[k+4]=2
+                        st[k+12]=rate.to_i64()
+                        st[k+13]=(1 << small).to_i64()
+                        st[k+14]=(1 << large).to_i64()
+                    } else if len >= 42 && payload[start] == 128 && payload[start+1] == 116 && payload[start+2] == 104 && payload[start+3] == 101 && payload[start+4] == 111 && payload[start+5] == 114 && payload[start+6] == 97 {
+                        if payload[start+7] != 3 || payload[start+8] != 2 || payload[start+9] != 1 { return 0 }
+                        let fps=demux_ogg_be(payload,start+22,4)
+                        let den=demux_ogg_be(payload,start+26,4)
+                        let shift=(demux_ogg_be(payload,start+40,2) >> 5) & 31
+                        if fps == 0 || fps > 1000000 || den == 0 || den > 1000000 || shift > 30 { return 0 }
+                        st[k+4]=3
+                        st[k+12]=fps.to_i64()
+                        st[k+13]=den.to_i64()
+                        st[k+14]=shift.to_i64()
+                    } else if len == 51 && payload[start] == 127 && payload[start+1] == 70 && payload[start+2] == 76 && payload[start+3] == 65 && payload[start+4] == 67 && payload[start+9] == 102 && payload[start+10] == 76 && payload[start+11] == 97 && payload[start+12] == 67 {
+                        if payload[start+5] != 1 || payload[start+6] != 0 || payload[start+13] != 0 || demux_ogg_be(payload,start+14,3) != 34 { return 0 }
+                        let packed=demux_ogg_be(payload,start+27,8)
+                        let rate=packed >> 44
+                        let headers=demux_ogg_be(payload,start+7,2)
+                        if rate == 0 || rate > 1000000 || headers == 0 { return 0 }
+                        st[k+4]=4
+                        st[k+12]=rate.to_i64()
+                        st[k+15]=headers.to_i64()
+                    } else if len >= 80 && payload[start] == 83 && payload[start+1] == 112 && payload[start+2] == 101 && payload[start+3] == 101 && payload[start+4] == 120 && payload[start+5] == 32 && payload[start+6] == 32 && payload[start+7] == 32 {
+                        let rate=demux_ogg_le(payload,start+36,4)
+                        let size=demux_ogg_le(payload,start+56,4)
+                        let fpp=demux_ogg_le(payload,start+64,4)
+                        let channels=demux_ogg_le(payload,start+48,4)
+                        if rate == 0 || rate > 1000000 || channels == 0 || channels > 2 || demux_ogg_le(payload,start+32,4) < 80 || demux_ogg_le(payload,start+32,4) > len || size == 0 || size > 4096 || fpp == 0 || fpp > 10 || demux_ogg_le(payload,start+68,4) != 0 { return 0 }
+                        st[k+4]=5
+                        st[k+12]=rate.to_i64()
+                        st[k+13]=(size*fpp).to_i64()
+                    } else { return 0 }
+                    if chain {
+                        if st[k+22] != st[k+12] || st[k+23] != st[k+4] || (st[k+4] != 1 && st[k+4] != 2) || identity_len[id] != len { return 0 }
+                        if !demux_ogg_link_header_matches(payload,start,identity_start[id],len,st[k+4]) { return 0 }
+                    } else {
+                        identity_start[id]=start
+                        identity_len[id]=len
+                    }
+                    for x in 0..streams {
+                        let other=st[x*24+4]
+                        if x != id && !demux_ogg_compatible_codecs(other,st[k+4]) { return 0 }
+                    }
+                    st[k+3]=1
+                } else if st[k+3] == 1 {
+                    if st[k+4] == 1 {
+                        if len < 8 || payload[start] != 79 || payload[start+1] != 112 || payload[start+2] != 117 || payload[start+3] != 115 || payload[start+4] != 84 || payload[start+5] != 97 || payload[start+6] != 103 || payload[start+7] != 115 { return 0 }
+                        st[k+3]=3
+                    } else if st[k+4] == 3 {
+                        if len < 7 || payload[start] != 129 || payload[start+1] != 116 || payload[start+2] != 104 || payload[start+3] != 101 || payload[start+4] != 111 || payload[start+5] != 114 || payload[start+6] != 97 { return 0 }
+                        st[k+3]=2
+                    } else if st[k+4] == 4 {
+                        if !demux_ogg_flac_meta(payload,start,len,st[k+15].to_u64()) { return 0 }
+                        st[k+15]-=1
+                        if st[k+15] == 0 { st[k+3]=3 }
+                    } else if st[k+4] == 5 {
+                        st[k+3]=3
+                    } else {
+                        if len < 7 || payload[start] != 3 || payload[start+1] != 118 || payload[start+2] != 111 || payload[start+3] != 114 || payload[start+4] != 98 || payload[start+5] != 105 || payload[start+6] != 115 { return 0 }
+                        st[k+3]=2
+                    }
+                } else if st[k+3] == 2 {
+                    if st[k+4] == 3 {
+                        if len < 7 || payload[start] != 130 || payload[start+1] != 116 || payload[start+2] != 104 || payload[start+3] != 101 || payload[start+4] != 111 || payload[start+5] != 114 || payload[start+6] != 97 { return 0 }
+                    } else {
+                        if !demux_ogg_vorbis_modes(payload,start,len,mut st,k) { return 0 }
+                        if chain {
+                            if setup_len[id] != len { return 0 }
+                            for j in 0..len { if payload[start+j] != payload[setup_start[id]+j] { return 0 } }
+                        } else { setup_start[id]=start; setup_len[id]=len }
+                    }
+                    st[k+3]=3
+                } else {
+                    let dur: u64 = 0
+                    if st[k+4] == 1 { dur=demux_ogg_duration(payload,start,len) }
+                    else if st[k+4] == 3 { if payload[start] & 128 != 0 { return 0 }; dur=1 }
+                    else if st[k+4] == 4 { dur=demux_ogg_flac_duration(payload,start,len) }
+                    else if st[k+4] == 5 { dur=st[k+13].to_u64() }
+                    else {
+                        if payload[start] & 1 != 0 { return 0 }
+                        let mode=(payload[start].to_u64() >> 1) & ((1 << st[k+16].to_u64())-1)
+                        if mode >= st[k+15].to_u64() { return 0 }
+                        let flag=if mode < 32 { (st[k+17].to_u64() >> mode) & 1 } else { (st[k+18].to_u64() >> (mode-32)) & 1 }
+                        let cur=if flag == 0 { st[k+13] } else { st[k+14] }
+                        let prev=st[k+19]
+                        if flag != 0 { prev=if (payload[start].to_u64() >> (1+st[k+16].to_u64())) & 1 == 0 { st[k+13] } else { st[k+14] } }
+                        dur=((cur+prev)/4).to_u64()
+                        st[k+19]=cur
+                    }
+                    if dur == 0 || count[0] >= 524288 || out.len()/9 <= count[0] { return 0 }
+                    let o=count[0]*9
+                    out[o]=if st[k+11] != 0 { st[k+9] } else { -1 }
+                    out[o+1]=st[k+8]
+                    out[o+2]=st[k+10]
+                    out[o+3]=st[k+7]+st[k+6]
+                    out[o+4]=dur.to_i64()
+                    out[o+5]=if st[k+20] == 0 { st[k+5] } else { 0 }
+                    // At a compatible Vorbis link, decode the first packet to
+                    // replace the overlap state and discard its cross-link output.
+                    if direct != 0 && chain && st[k+4] == 2 && st[k+20] == 0 {
+                        let skip=demux_ogg_vorbis_join_skip(old_block[id],st[k+19])
+                        if skip == 0 { return 0 }
+                        out[o+5]=skip
+                    }
+                    out[o+6]=0
+                    out[o+7]=id.to_i64()
+                    out[o+8]=demux_ogg_packet_flags(st[k+4],chain,st[k+20] == 0,payload[start])
+                    st[k+6] += dur.to_i64()
+                    st[k+20] += 1
+                    count[0] += 1
+                }
+                st[k+10]=0
+            }
+        }
+        let granule=demux_ogg_le(b,p+6,7)
+        let high=b[p+13].to_u64()
+        if count[0] > page_first {
+            if high != 0 || granule > 1000000000000 { return 0 }
+            let end=if st[k+4] == 3 { ((granule >> st[k+14].to_u64())+(granule & ((1 << st[k+14].to_u64())-1))).to_i64() } else { granule.to_i64()-st[k+5] }
+            if st[k+4] == 5 && st[k+20] == (count[0]-page_first).to_i64() {
+                let shift=end-st[k+6]
+                if shift < -8192 || shift > 8192 { return 0 }
+                st[k+6]+=shift
+                for j in page_first..count[0] { out[j*9+3]+=shift }
+            }
+            if flags & 4 == 0 && (st[k+4] == 1 || st[k+4] == 2) && st[k+20] == (count[0]-page_first).to_i64() {
+                let shift=demux_ogg_initial_shift(end,st[k+6],st[k+4],chain)
+                if shift == std.i64.MIN { return 0 }
+                let is_cut=if st[k+4] == 1 { shift < 0 } else { shift < -out[page_first*9+4] }
+                if is_cut {
+                    if chain && direct != 0 { return 0 }
+                    head_cut=true
+                }
+                if !chain && st[k+4] == 1 && shift < 0 && count.len() > 1 {
+                    let origin=(-demux_ogg_rescale(shift,st[k+12])).to_u64()
+                    if origin > count[1] { count[1]=origin }
+                }
+                st[k+6] += shift
+                for j in page_first..count[0] {
+                    if !(chain && direct == 0 && st[k+21] == 0 && j == page_first) { out[j*9+3] += shift }
+                }
+            }
+            // Match libavformat's observable timestamp reset in parse mode;
+            // direct mode retains the accumulated physical-link timeline.
+            if chain && direct == 0 && st[k+21] == 0 && flags & 4 == 0 {
+                let base=st[k+7]
+                for j in page_first+1..count[0] { out[j*9+3]-=base }
+                st[k+7]=0
+            }
+            if flags & 4 != 0 {
+                let trim=st[k+6]-end+if chain && direct == 0 && st[k+4] == 2 && st[k+21] == 0 { st[k+7] } else { 0 }
+                let o=(count[0]-1)*9
+                if trim < 0 { return 0 }
+                if trim >= out[o+4] {
+                    // A valid Opus EOS granule can discard whole packets at
+                    // the end of its page, then part of the previous packet.
+                    if st[k+4] != 1 { return 0 }
+                    if !demux_ogg_trim_page(mut out,page_first,count[0],end,st[k+7],trim) { return 0 }
+                    // libavformat assigns each entirely discarded packet one
+                    // timestamp tick before reporting the next physical link.
+                    if direct == 0 { for j in page_first..count[0] { if out[j*9+8] & 4 != 0 { st[k+7]+=1 } } }
+                } else {
+                    out[o+4] -= trim
+                    out[o+6]=trim
+                }
+                st[k+6]=end
+            } else if end != st[k+6] { return 0 }
+            if chain { st[k+21]=1 }
+            for j in page_first..count[0] {
+                let o=j*9
+                if st[k+4] == 3 {
+                    out[o+3]=demux_ogg_rescale(out[o+3]*st[k+13],st[k+12])
+                    out[o+4]=demux_ogg_rescale(out[o+4]*st[k+13],st[k+12])
+                } else {
+                    out[o+3]=demux_ogg_rescale(out[o+3],st[k+12])
+                    out[o+4]=demux_ogg_rescale(out[o+4],st[k+12])
+                }
+            }
+            // A pre-skip increase of one sample can put the first packet of
+            // a new Opus link one timestamp tick before the previous packet.
+            // Keep packet coordinates monotone with at most one-sample rounding.
+            if direct != 0 && chain && st[k+4] == 1 && st[k+21] == 1 && st[k+20] == (count[0]-page_first).to_i64() && page_first > 0 {
+                let first=page_first*9+3
+                // Fully discarded packets on the preceding link need no
+                // presentation time after the next link's decoder preroll.
+                let before=page_first
+                while before > 0 && out[(before-1)*9+8] & 4 != 0 { before-=1 }
+                if before < page_first {
+                    if before > 0 && out[first] < out[(before-1)*9+3] {
+                        if out[(before-1)*9+3]-out[first] > (1000000+st[k+12]-1)/st[k+12] { return 0 }
+                        out[first]=out[(before-1)*9+3]
+                    }
+                    for j in before..page_first { out[j*9+3]=out[first] }
+                }
+                let prev=out[(page_first-1)*9+3]
+                if out[first] < prev {
+                    if prev-out[first] > (1000000+st[k+12]-1)/st[k+12] { return 0 }
+                    out[first]=prev
+                }
+            }
+        }
+        if flags & 4 != 0 { if count[0] == page_first || st[k+10] != 0 || st[k+3] != 3 || st[k+20] == 0 { return 0 }; st[k+2]=1; ended += 1 }
+        p=page_end
+    }
+    if ended != streams || streams == 0 || count[0] == 0 || (chain && chain_bos != streams) { return 0 }
+    for j in 0..count[0] { if out[j*9+8] & 4 != 0 { out[j*9+8]-=4 } }
+    1
+}
+
+// Count packet terminators and payload bytes before Rust allocates output.
+@export("redux_demux_ogg_sizes")
+pub fn demux_ogg_sizes(b: [u8], mut result: [u64]) -> u32 {
+    if b.len() < 27 || b.len() > 268435456 || result.len() < 2 { return 0 }
+    let p: u64 = 0
+    let packets: u64 = 0
+    let bytes: u64 = 0
+    while p < b.len() {
+        if b.len()-p < 27 || b[p] != 79 || b[p+1] != 103 || b[p+2] != 103 || b[p+3] != 83 || b[p+4] != 0 { return 0 }
+        let n=b[p+26].to_u64()
+        if b.len()-p < 27+n { return 0 }
+        let body=p+27+n
+        let size: u64=0
+        for i in 0..n { let v=b[p+27+i].to_u64(); size+=v; if v < 255 { packets+=1 } }
+        if size > b.len()-body { return 0 }
+        bytes+=size
+        p=body+size
+    }
+    if packets == 0 { return 0 }
+    result[0]=packets
+    result[1]=bytes
+    1
+}
+// The caller first packetizes the whole file. Collect exactly one logical
+// track's first headers, and reject chains and multiplexes. meta: codec,
+// rate, channels, playable samples, pre-skip, three header sizes, extra size.
+@export("redux_demux_ogg_format")
+pub fn demux_ogg_format(b: [u8], mut raw: [u8], mut meta: [u64]) -> u32 {
+    if b.len() < 27 || meta.len() < 10 { return 0 }
+    for i in 0..10 { meta[i]=0 }
+    let p: u64=0
+    let serial: u64=0
+    let used: u64=0
+    let headers: u64=0
+    let packet_len: u64=0
+    let ended=false
+    while p < b.len() {
+        if b.len()-p < 27 || b[p] != 79 || b[p+1] != 103 || b[p+2] != 103 || b[p+3] != 83 || b[p+4] != 0 { return 0 }
+        let flags=b[p+5].to_u64()
+        let s=demux_ogg_le(b,p+14,4)
+        if p == 0 { if flags & 2 == 0 { return 0 }; serial=s }
+        else if s != serial || flags & 2 != 0 || ended { return 0 }
+        let n=b[p+26].to_u64()
+        if b.len()-p < 27+n { return 0 }
+        let body=p+27+n
+        let pos=body
+        for i in 0..n {
+            let len=b[p+27+i].to_u64()
+            if len > b.len()-pos { return 0 }
+            if headers < 3 {
+                if used > raw.len() || len > raw.len()-used { return 0 }
+                for j in 0..len { raw[used+j]=b[pos+j] }
+                used+=len
+                packet_len+=len
+            }
+            pos+=len
+            if len < 255 && headers < 3 {
+                if headers == 0 {
+                    if packet_len >= 19 && raw[0] == 79 && raw[1] == 112 && raw[2] == 117 && raw[3] == 115 && raw[4] == 72 && raw[5] == 101 && raw[6] == 97 && raw[7] == 100 {
+                        let channels=raw[9].to_u64()
+                        let family=raw[18].to_u64()
+                        if channels == 0 || (family == 0 && channels > 2) { return 0 }
+                        if family != 0 {
+                            if packet_len < 21+channels { return 0 }
+                            let streams=raw[19].to_u64()
+                            let coupled=raw[20].to_u64()
+                            if streams == 0 || coupled > streams || streams+coupled > 255 { return 0 }
+                            for c in 0..channels { let m=raw[21+c].to_u64(); if m != 255 && m >= streams+coupled { return 0 } }
+                        }
+                        meta[0]=1
+                        meta[1]=48000
+                        meta[2]=channels
+                        meta[4]=raw[10].to_u64()+raw[11].to_u64()*256
+                    } else if packet_len >= 30 && raw[0] == 1 && raw[1] == 118 && raw[2] == 111 && raw[3] == 114 && raw[4] == 98 && raw[5] == 105 && raw[6] == 115 {
+                        if demux_ogg_le(raw,7,4) != 0 { return 0 }
+                        meta[0]=2
+                        meta[1]=demux_ogg_le(raw,12,4)
+                        meta[2]=raw[11].to_u64()
+                    } else { return 0 }
+                }
+                meta[5+headers]=packet_len
+                headers+=1
+                packet_len=0
+                if meta[0] == 1 && headers == 2 { headers=3 }
+            }
+        }
+        if flags & 4 != 0 {
+            let granule=demux_ogg_le(b,p+6,7)
+            if b[p+13] != 0 || granule < meta[4] { return 0 }
+            meta[3]=granule-meta[4]
+            ended=true
+        }
+        p=pos
+    }
+    if !ended || headers != 3 || meta[1] == 0 || meta[2] == 0 || meta[5] == 0 { return 0 }
+    if meta[0] == 1 { meta[8]=meta[5] }
+    else {
+        if meta[6] < 16 || meta[7] == 0 { return 0 }
+        let off=meta[5]
+        if raw[off] != 3 || raw[off+1] != 118 || raw[off+2] != 111 || raw[off+3] != 114 || raw[off+4] != 98 || raw[off+5] != 105 || raw[off+6] != 115 { return 0 }
+        let vendor=demux_ogg_le(raw,off+7,4)
+        if vendor > meta[6]-16 { return 0 }
+        let q=off+11+vendor
+        let remain=off+meta[6]-q
+        if remain < 5 { return 0 }
+        let comments=demux_ogg_le(raw,q,4)
+        let at=q+4
+        if comments > meta[6]/4 { return 0 }
+        for i in 0..comments {
+            if at > off+meta[6] || off+meta[6]-at < 4 { return 0 }
+            let n=demux_ogg_le(raw,at,4)
+            at+=4
+            if n > off+meta[6]-at { return 0 }
+            at+=n
+        }
+        if at >= off+meta[6] || raw[at] & 1 == 0 { return 0 }
+        meta[9]=16+vendor
+        meta[8]=1+meta[5]/255+1+meta[9]/255+1+meta[5]+meta[9]+meta[7]
+    }
+    1
+}
+// Assemble FFmpeg's codec extradata: OpusHead or Xiph-laced Vorbis headers.
+@export("redux_demux_ogg_extradata")
+pub fn demux_ogg_extradata(raw: [u8], meta: [u64], mut extra: [u8]) -> u32 {
+    if meta.len() < 10 || extra.len() != meta[8] { return 0 }
+    let total=meta[5]+meta[6]+meta[7]
+    if total > raw.len() { return 0 }
+    let pos: u64=0
+    if meta[0] == 1 {
+        if extra.len() != meta[5] { return 0 }
+        for i in 0..meta[5] { extra[i]=raw[i] }
+        return 1
+    }
+    if meta[0] != 2 || meta[5] == 0 || meta[6] < 16 || meta[7] == 0 || meta[9] < 16 || meta[9] > meta[6] { return 0 }
+    extra[pos]=2
+    pos+=1
+    for h in 0..2 {
+        let remain=if h == 0 { meta[5] } else { meta[9] }
+        while remain >= 255 { if pos >= extra.len() { return 0 }; extra[pos]=255; pos+=1; remain-=255 }
+        if pos >= extra.len() { return 0 }
+        extra[pos]=remain.to_u8()
+        pos+=1
+    }
+    if meta[5]+meta[9]+meta[7] > extra.len()-pos { return 0 }
+    for i in 0..meta[5] { extra[pos+i]=raw[i] }
+    pos+=meta[5]
+    // FFmpeg retains the vendor but removes comments from codec extradata.
+    let prefix=meta[9]-5
+    for i in 0..prefix { extra[pos+i]=raw[meta[5]+i] }
+    pos+=prefix
+    for i in 0..4 { extra[pos+i]=0 }
+    pos+=4
+    extra[pos]=1
+    pos+=1
+    let setup=meta[5]+meta[6]
+    for i in 0..meta[7] { extra[pos+i]=raw[setup+i] }
+    pos+=meta[7]
+    if pos != extra.len() { return 0 }
+    1
+}
+
+// Upper bound for the first three packets, without allocating file-sized buffers.
+@export("redux_demux_ogg_header_size")
+pub fn demux_ogg_header_size(b: [u8], mut out: [u64]) -> u32 {
+    if b.len() < 27 || out.len() < 1 { return 0 }
+    let serial=demux_ogg_le(b,14,4)
+    let p: u64=0
+    let complete: u64=0
+    let bytes: u64=0
+    while p < b.len() && complete < 3 {
+        if b.len()-p < 27 || b[p] != 79 || b[p+1] != 103 || b[p+2] != 103 || b[p+3] != 83 || b[p+4] != 0 || demux_ogg_le(b,p+14,4) != serial { return 0 }
+        let n=b[p+26].to_u64()
+        if b.len()-p < 27+n { return 0 }
+        let body=p+27+n
+        let pagebytes: u64=0
+        for i in 0..n {
+            let size=b[p+27+i].to_u64()
+            pagebytes+=size
+            if complete < 3 { bytes+=size; if size < 255 { complete+=1 } }
+        }
+        if pagebytes > b.len()-body { return 0 }
+        p=body+pagebytes
+    }
+    if complete < 3 || bytes == 0 || bytes > 16777216 { return 0 }
+    out[0]=bytes
+    1
+}
+
+// Make a partially collected header contiguous after another serial has
+// appended its own header. The previous range always precedes `used`.
+priv fn demux_ogg_relocate_header(mut raw: [u8], mut states: [u64], t: u64, mut used: [u64]) -> bool {
+    let length=states[t+1]
+    let previous=states[t+2]
+    if used[0] > raw.len() || previous > used[0] || length > used[0]-previous || length > raw.len()-used[0] { return false }
+    for i in 0..length { raw[used[0]+i]=raw[previous+i] }
+    states[t+2]=used[0]
+    used[0]+=length
+    true
+}
+
+// Metadata for a fully packetized unchained group. Twenty u64 words per stream:
+// codec, rate, channels, width, height, fps numerator/denominator, SAR numerator/denominator,
+// pre-skip, serial, three (offset,size) pairs, extra size, duration in us, bit depth.
+@export("redux_demux_ogg_streams")
+pub fn demux_ogg_streams(b: [u8], mut raw: [u8], mut out: [u64]) -> u32 {
+    if b.len() < 27 || out.len() < 20483 { return 0 }
+    let streams: u64=0
+    let p: u64=0
+    let used: u64=0
+    let ended: u64=0
+    let chained=false
+    let samples: u64=0
+    let link_skip: u64=0
+    let states=Vec.filled<u64>(4096,0)
+    for i in 0..out.len() { out[i]=0 }
+    while p < b.len() {
+        if b.len()-p < 27 || b[p] != 79 || b[p+1] != 103 || b[p+2] != 103 || b[p+3] != 83 { return 0 }
+        let flags=b[p+5].to_u64()
+        let serial=demux_ogg_le(b,p+14,4)
+        let newlink=false
+        if streams > 0 && ended == streams {
+            if streams != 1 || (out[3] != 1 && out[3] != 2) || flags & 2 == 0 { return 0 }
+            chained=true
+            newlink=true
+            ended=0
+            states[0]=0
+            states[1]=0
+            out[13]=serial
+        }
+        let id: u64=1024
+        for j in 0..streams { if out[3+j*20+10] == serial { id=j; break } }
+        if id == 1024 {
+            if flags & 2 == 0 || streams == 1024 { return 0 }
+            id=streams
+            streams+=1
+            out[3+id*20+10]=serial
+        } else if flags & 2 != 0 && !newlink { return 0 }
+        let k=3+id*20
+        let t=id*4
+        let n=b[p+26].to_u64()
+        if b.len()-p < 27+n { return 0 }
+        let body=p+27+n
+        let pos=body
+        let before=states[t+1]
+        for j in 0..n {
+            let size=b[p+27+j].to_u64()
+            if size > b.len()-pos { return 0 }
+            let need=if out[k] == 4 { 1+states[t+3] } else if out[k] == 1 || out[k] == 5 { 2 } else { 3 }
+            if states[t] < need {
+                if states[t+1] == 0 { states[t+2]=used }
+                else if states[t+2]+states[t+1] != used {
+                    // Another logical stream used the shared scratch buffer
+                    // while this header packet was continued. Re-home the
+                    // partial packet before appending the next fragment.
+                    let cursor: Vec<u64> = [used]
+                    if !demux_ogg_relocate_header(mut raw,mut states,t,mut cursor) { return 0 }
+                    used=cursor[0]
+                }
+                if size > raw.len()-used { return 0 }
+                for i in 0..size { raw[used+i]=b[pos+i] }
+                used+=size
+                states[t+1]+=size
+            }
+            pos+=size
+            if size < 255 {
+                if states[t] < need {
+                    let h=states[t]
+                    let start=states[t+2]
+                    let len=states[t+1]
+                    if len == 0 { return 0 }
+                    if !chained && h < 3 { out[k+11+h*2]=start; out[k+12+h*2]=len }
+                    if h == 0 {
+                        if len >= 19 && raw[start] == 79 && raw[start+1] == 112 && raw[start+2] == 117 && raw[start+3] == 115 && raw[start+4] == 72 && raw[start+5] == 101 && raw[start+6] == 97 && raw[start+7] == 100 {
+                            let channels=raw[start+9].to_u64()
+                            let family=raw[start+18].to_u64()
+                            if channels == 0 || (family == 0 && channels > 2) { return 0 }
+                            if family != 0 {
+                                if len < 21+channels { return 0 }
+                                let sub=raw[start+19].to_u64()
+                                let coupled=raw[start+20].to_u64()
+                                if sub == 0 || coupled > sub || sub+coupled > 255 { return 0 }
+                                for j in 0..channels { let m=raw[start+21+j].to_u64(); if m != 255 && m >= sub+coupled { return 0 } }
+                            }
+                            link_skip=demux_ogg_le(raw,start+10,2)
+                            if chained {
+                                if len != out[k+12] { return 0 }
+                                for q in 0..len { if q != 10 && q != 11 && raw[start+q] != raw[out[k+11]+q] { return 0 } }
+                            } else { out[k+9]=link_skip }
+                            out[k]=1; out[k+1]=48000; out[k+2]=channels
+                        } else if len >= 30 && raw[start] == 1 && raw[start+1] == 118 && raw[start+2] == 111 && raw[start+3] == 114 && raw[start+4] == 98 && raw[start+5] == 105 && raw[start+6] == 115 {
+                            if chained {
+                                if out[k] != 2 || len != out[k+12] { return 0 }
+                                for q in 0..len { if raw[start+q] != raw[out[k+11]+q] { return 0 } }
+                            }
+                            out[k]=2; out[k+1]=demux_ogg_le(raw,start+12,4); out[k+2]=raw[start+11].to_u64()
+                        } else if len >= 42 && raw[start] == 128 && raw[start+1] == 116 && raw[start+2] == 104 && raw[start+3] == 101 && raw[start+4] == 111 && raw[start+5] == 114 && raw[start+6] == 97 {
+                            out[k]=3; out[k+3]=demux_ogg_be(raw,start+14,3); out[k+4]=demux_ogg_be(raw,start+17,3)
+                            out[k+5]=demux_ogg_be(raw,start+22,4); out[k+6]=demux_ogg_be(raw,start+26,4)
+                            out[k+7]=demux_ogg_be(raw,start+30,3); out[k+8]=demux_ogg_be(raw,start+33,3)
+                            states[t+3]=(demux_ogg_be(raw,start+40,2) >> 5) & 31
+                            if out[k+3] == 0 || out[k+4] == 0 || out[k+5] == 0 || out[k+6] == 0 { return 0 }
+                        } else if len == 51 && raw[start] == 127 && raw[start+1] == 70 && raw[start+2] == 76 && raw[start+3] == 65 && raw[start+4] == 67 {
+                            let v=demux_ogg_be(raw,start+27,8)
+                            out[k]=4; out[k+1]=v >> 44; out[k+2]=((v >> 41) & 7)+1; out[k+19]=((v >> 36) & 31)+1
+                            states[t+3]=demux_ogg_be(raw,start+7,2)
+                        } else if len >= 80 && raw[start] == 83 && raw[start+1] == 112 && raw[start+2] == 101 && raw[start+3] == 101 && raw[start+4] == 120 {
+                            out[k]=5; out[k+1]=demux_ogg_le(raw,start+36,4); out[k+2]=demux_ogg_le(raw,start+48,4)
+                            states[t+3]=demux_ogg_le(raw,start+56,4)*demux_ogg_le(raw,start+64,4)
+                        } else { return 0 }
+                        if out[k] != 3 && (out[k+1] == 0 || out[k+2] == 0) { return 0 }
+                    }
+                    if chained && out[k] == 2 && h == 2 {
+                        if len != out[k+16] { return 0 }
+                        for q in 0..len { if raw[start+q] != raw[out[k+15]+q] { return 0 } }
+                    }
+                    states[t]+=1
+                    states[t+1]=0
+                } else { states[t+1]+=1 }
+            }
+        }
+        if out[k] == 5 && before == 0 && states[t] == 2 && states[t+1] > 0 {
+            if b[p+13] != 0 { return 0 }
+            let gran=demux_ogg_le(b,p+6,7)
+            let samples=states[t+1]*states[t+3]
+            if gran > samples || samples-gran > 8192 { return 0 }
+            let origin=((samples-gran)*1000000+out[k+1]/2)/out[k+1]
+            if origin > out[2] { out[2]=origin }
+        }
+        if flags & 4 != 0 {
+            if b[p+13] != 0 { return 0 }
+            let gran=demux_ogg_le(b,p+6,7)
+            if gran > 1000000000000 { return 0 }
+            let ticks=gran
+            let rate=out[k+1]
+            if out[k] == 3 { let shift=states[t+3]; ticks=(gran >> shift)+(gran & ((1 << shift)-1)); rate=out[k+5]; ticks*=out[k+6] }
+            if out[k] == 5 { ticks=states[t+1]*states[t+3] }
+            if rate == 0 || ticks > 9000000000000 { return 0 }
+            out[k+18]=((ticks*1000000+rate/2)/rate)
+            if out[k] == 1 || out[k] == 2 {
+                let skip=if out[k] == 1 { link_skip } else { 0 }
+                if gran < skip || samples > 1000000000000-(gran-skip) { return 0 }
+                samples+=gran-skip
+                if chained { out[k+18]=(samples*1000000+rate/2)/rate }
+            }
+            ended+=1
+        }
+        p=pos
+    }
+    if streams == 0 { return 0 }
+    for i in 0..streams {
+        let k=3+i*20
+        let t=i*4
+        let typ=out[k]
+        if typ == 1 { if states[t] != 2 { return 0 }; out[k+17]=out[k+12] }
+        else if typ == 2 {
+            if states[t] != 3 || out[k+14] < 16 || out[k+16] == 0 { return 0 }
+            let c=out[k+13]
+            let vendor=demux_ogg_le(raw,c+7,4)
+            if vendor > out[k+14]-16 { return 0 }
+            let compact=16+vendor
+            out[k+17]=1+out[k+12]/255+1+compact/255+1+out[k+12]+compact+out[k+16]
+        } else if typ == 3 {
+            if states[t] != 3 || out[k+12] > 65535 || out[k+14] > 65535 || out[k+16] > 65535 { return 0 }
+            out[k+17]=6+out[k+12]+out[k+14]+out[k+16]
+        } else if typ == 4 { if states[t+3] == 0 || states[t] != 1+states[t+3] { return 0 }; out[k+17]=34 }
+        else if typ == 5 { if states[t] != 2 { return 0 }; out[k+17]=out[k+12] }
+        else { return 0 }
+        if out[k+17] > 16777216 || out[k+18] == 0 { return 0 }
+        if out[k+18] > out[1] { out[1]=out[k+18] }
+    }
+    out[0]=streams
+    1
+}
+@export("redux_demux_ogg_stream_extra")
+pub fn demux_ogg_stream_extra(raw: [u8], info: [u64], mut extra: [u8]) -> u32 {
+    if info.len() < 20 || extra.len() != info[17] { return 0 }
+    for h in 0..3 { let off=info[11+h*2]; let len=info[12+h*2]; if off > raw.len() || len > raw.len()-off { return 0 } }
+    let typ=info[0]
+    let off=info[11]
+    if typ == 1 || typ == 5 { if extra.len() != info[12] { return 0 }; for i in 0..extra.len() { extra[i]=raw[off+i] }; return 1 }
+    if typ == 4 { if info[12] != 51 || extra.len() != 34 { return 0 }; for i in 0..34 { extra[i]=raw[off+17+i] }; return 1 }
+    let pos: u64=0
+    if typ == 3 {
+        for h in 0..3 {
+            let size=info[12+h*2]
+            if size > 65535 || pos+2+size > extra.len() { return 0 }
+            extra[pos]=(size / 256).to_u8(); extra[pos+1]=(size % 256).to_u8(); pos+=2
+            let start=info[11+h*2]
+            for i in 0..size { extra[pos+i]=raw[start+i] }
+            pos+=size
+        }
+        return if pos == extra.len() { 1 } else { 0 }
+    }
+    if typ != 2 || info[14] < 16 { return 0 }
+    let comment=info[13]
+    let vendor=demux_ogg_le(raw,comment+7,4)
+    if vendor > info[14]-16 { return 0 }
+    let compact=vendor+16
+    extra[pos]=2; pos+=1
+    for h in 0..2 {
+        let n=if h == 0 { info[12] } else { compact }
+        while n >= 255 { if pos >= extra.len() { return 0 }; extra[pos]=255; pos+=1; n-=255 }
+        if pos >= extra.len() { return 0 }; extra[pos]=n.to_u8(); pos+=1
+    }
+    if info[12]+compact+info[16] > extra.len()-pos { return 0 }
+    for i in 0..info[12] { extra[pos+i]=raw[info[11]+i] }
+    pos+=info[12]
+    for i in 0..compact-5 { extra[pos+i]=raw[comment+i] }
+    pos+=compact-5
+    for i in 0..4 { extra[pos+i]=0 }
+    pos+=4; extra[pos]=1; pos+=1
+    for i in 0..info[16] { extra[pos+i]=raw[info[15]+i] }
+    pos+=info[16]
+    if pos != extra.len() { return 0 }
+    1
+}
+

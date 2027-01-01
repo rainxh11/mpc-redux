@@ -1,0 +1,182 @@
+priv fn transport_test_state() -> TransportState {
+    let s = TransportState {
+        generation: 0
+        load: 0
+        error: 0
+        play: 0
+        position: 0
+        duration: 0
+        clock: 0
+        remainder: 0
+        rate: 0
+        ended: 0
+        repeat_forever: 0
+        repeat_a: 0
+        repeat_b: 0
+        volume: 0
+        muted: 0
+        delay: 0
+        audio: 0
+        subtitle: 0
+        video: 0
+        serial: 0
+        queued: 0
+        dropped: 0
+    }
+    s.rate = 20
+    s.repeat_a = -1
+    s.repeat_b = -1
+    s.volume = 100
+    s.audio = -1
+    s.subtitle = -1
+    s.video = -1
+    return s
+}
+
+test "transport clock stale events and end" {
+    let s = transport_test_state()
+    let g = transport_open(mut s)
+    assert transport_ready(mut s, g + 1, 1000, 10) == 0
+    assert transport_ready(mut s, g, 1000, 10) == 1
+    assert transport_action(mut s, 0, 10) == 1
+    transport_tick(mut s, 510)
+    assert s.position == 500
+    assert transport_action(mut s, 1, 510) == 1
+    transport_tick(mut s, 900)
+    assert s.position == 500
+    assert transport_rate(mut s, 30, 900) == 1
+    assert transport_action(mut s, 0, 900) == 1
+    transport_tick(mut s, 1100)
+    assert s.position == 800
+    transport_tick(mut s, 1500)
+    assert s.position == 1000
+    assert s.ended == 1
+    assert transport_action(mut s, 0, 1500) == 1
+    assert s.position == 0
+    assert transport_seek(mut s, 1001, 1500) == 0
+    assert transport_seek(mut s, -1, 1500) == 0
+    assert transport_seek(mut s, 10, 1499) == 0
+}
+
+test "transport repeat schedule controls" {
+    let s = transport_test_state()
+    let g = transport_open(mut s)
+    assert transport_ready(mut s, g, 1000, 0) == 1
+    assert transport_repeat(mut s, 200, 400, 0) == 1
+    assert transport_action(mut s, 0, 0) == 1
+    transport_tick(mut s, 850)
+    assert s.position == 250
+    let serial = s.serial
+    assert transport_schedule(mut s, serial - 1, 250, 850, 10) == -1
+    assert transport_schedule(mut s, serial, 200, 850, 10) == 0
+    assert transport_schedule(mut s, serial, 300, 850, 10) == 2
+    assert s.dropped == 1
+    assert s.queued == 1
+    assert transport_command(mut s, 909, 850) == 1
+    assert s.muted == 1
+    assert transport_control(mut s, 0, 101) == 0
+    assert transport_repeat(mut s, 500, 400, 0) == 0
+    assert transport_command(mut s, 123456, 850) == 0
+    transport_close(mut s)
+    assert transport_ready(mut s, g, 1000, 0) == 0
+}
+
+
+test "transport commands failure and discontinuity" {
+    let s = transport_test_state()
+    assert transport_action(mut s, 0, 0) == 0
+    let old = transport_open(mut s)
+    let g = transport_open(mut s)
+    assert transport_fail(mut s, old, 9) == 0
+    assert transport_fail(mut s, g, 0) == 0
+    assert transport_ready(mut s, g, -1, 0) == 0
+    assert transport_ready(mut s, g, 30000, 100) == 1
+    assert transport_rate(mut s, 0, 100) == 0
+    assert transport_rate(mut s, 401, 100) == 0
+    assert transport_command(mut s, 887, 100) == 1
+    assert transport_command(mut s, 902, 1100) == 1
+    assert s.position == 6000
+    let serial = s.serial
+    assert transport_step(mut s, -40, 1100) == 1
+    assert s.position == 5960
+    assert s.play == 1
+    assert s.serial != serial
+    transport_tick(mut s, 1099)
+    assert s.clock == 1100
+    assert transport_command(mut s, 890, 1100) == 1
+    assert s.position == 0
+    assert transport_command(mut s, 890, 1100) == 1
+    transport_close(mut s)
+    let n = transport_open(mut s)
+    assert transport_fail(mut s, n, 42) == 1
+    assert s.error == 42
+    assert s.load == 3
+    assert transport_ready(mut s, n, 100, 0) == 0
+}
+
+test "transport native repeat marks and command rates" {
+    let s = transport_test_state()
+    let g = transport_open(mut s)
+    assert transport_ready(mut s, g, 10000, 0) == 1
+    assert transport_command(mut s, 1201, 0) == 0
+    assert transport_command(mut s, 895, 0) == 1
+    assert s.rate == 24
+    assert transport_command(mut s, 894, 0) == 1
+    assert s.rate == 20
+    assert transport_action(mut s, 0, 0) == 1
+    transport_tick(mut s, 1000)
+    assert transport_command(mut s, 1202, 1000) == 1
+    transport_tick(mut s, 2000)
+    let old = s.serial
+    assert transport_command(mut s, 1203, 2000) == 1
+    assert s.position == 1000
+    assert s.serial != old
+    assert s.repeat_a == 1000
+    assert s.repeat_b == 2000
+    assert transport_seek(mut s, 500, 2000) == 1
+    assert s.repeat_a == -1
+    assert s.repeat_b == -1
+    assert transport_seek(mut s, 2000, 2000) == 1
+    assert transport_command(mut s, 1203, 2000) == 1
+    assert s.repeat_a == -1
+    assert s.repeat_b == 2000
+    assert s.position == 0
+    assert transport_command(mut s, 1201, 2000) == 1
+    assert s.repeat_b == -1
+    assert transport_command(mut s, 890, 2000) == 1
+    assert transport_seek(mut s, 500, 2000) == 1
+    assert s.play == 1
+}
+
+test "transport routes chapters and keyframes" {
+    let s = transport_test_state()
+    let g = transport_open(mut s)
+    assert transport_ready(mut s, g, 30000, 0) == 1
+    assert transport_seek(mut s, 15000, 0) == 1
+    assert transport_route(mut s, [0, 10000, 20000], 2, 0) == 1
+    assert s.position == 10000
+    assert transport_route(mut s, [0, 10000, 20000], 3, 0) == 1
+    assert s.position == 20000
+    assert transport_route(mut s, [0, 5000, 18000, 24000], 0, 0) == 1
+    assert s.position == 18000
+    assert transport_route(mut s, [0, 5000, 18000, 24000], 1, 0) == 1
+    assert s.position == 24000
+    assert transport_route(mut s, [0, 10000, 5000], 2, 0) == 0
+    assert s.position == 24000
+}
+
+test "device reference stays monotone and never changes seek generation" {
+    let s = transport_test_state()
+    transport_init(mut s)
+    let generation = transport_open(mut s)
+    assert(transport_ready(mut s, generation, 3000, 0) == 1)
+    assert(transport_action(mut s, 0, 0) == 1)
+    let serial = s.serial
+    transport_tick(mut s, 100)
+    transport_correct(mut s, -10, 97)
+    assert(s.position == 97)
+    transport_correct(mut s, 6, 97)
+    assert(s.position == 103 && s.serial == serial)
+    transport_correct(mut s, 999, 103)
+    assert(s.position == 103)
+}

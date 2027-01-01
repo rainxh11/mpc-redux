@@ -1,0 +1,67 @@
+// Classify the exact tagged record shape of the isolated settings profile.
+// Unknown tags and malformed field counts remain opaque to the caller.
+@export("redux_settings_profile_record")
+pub fn settings_profile_record(line: [u8]) -> i32 {
+    if line.len() < 2 || line[1] != 9 { return 0 }
+    let fields: u64 = 1
+    for c in line { if c == 9 { fields += 1 } }
+    match line[0] {
+        111 => if fields == 3 { 1 } else { 0 },
+        98 => if fields == 6 { 2 } else { 0 },
+        115 => if fields == 3 { 3 } else { 0 },
+        109 => if fields == 2 { 4 } else { 0 },
+        101 => if fields == 2 { 5 } else { 0 },
+        103 => if fields == 2 { 6 } else { 0 },
+        102 => if fields == 3 { 7 } else { 0 },
+        108 => if fields == 2 { 8 } else { 0 },
+        _ => 0,
+    }
+}
+@export("redux_settings_profile_alias_valid")
+pub fn settings_profile_alias_valid(alias: [u8]) -> i32 {
+    if alias.len() > 125 { return 0 }
+    for c in alias { if c > 127 || c == 9 || c == 10 || c == 13 { return 0 } }
+    return 1
+}
+// -1 reject; 0 preserve fullscreen's special binding; 1 apply key.
+@export("redux_settings_profile_binding_key")
+pub fn settings_profile_binding_key(id: i32, fullscreen: i32, key: i32) -> i32 {
+    if id == fullscreen { return 0 }
+    if settings_valid_binding(key) == 0 { return -1 }
+    return 1
+}
+// Quote a UTF-8 byte sequence for the existing exported settings format.
+@export("redux_settings_profile_quote")
+pub fn settings_profile_quote(text: [u8], mut output: [u8]) -> i64 {
+    if output.len() < 2 { return -1 }
+    let used: u64 = 0
+    output[used] = 34
+    used += 1
+    for c in text {
+        let escaped = c == 34 || c == 92 || c == 10 || c == 13
+        if used + (if escaped { 2 } else { 1 }) + 1 > output.len() { return -1 }
+        if escaped {
+            output[used] = 92
+            used += 1
+        }
+        output[used] = if c == 10 { 110 } else if c == 13 { 114 } else { c }
+        used += 1
+    }
+    output[used] = 34
+    used += 1
+    return used.to_i64()
+}
+test "profile records, aliases and quoting fail closed" {
+    assert(settings_profile_record([111,9,75,9,48]) == 1)
+    assert(settings_profile_record([98,9,49,9,50,9,51,9,52,9]) == 2)
+    assert(settings_profile_record([111,9,75]) == 0)
+    assert(settings_profile_record([111,111,9,48]) == 0)
+    assert(settings_profile_record([102,9,48,9,109,107,118]) == 7)
+    assert(settings_profile_alias_valid([97,98]) == 1)
+    assert(settings_profile_alias_valid([97,9,98]) == 0)
+    assert(settings_profile_alias_valid([195,169]) == 0)
+    assert(settings_profile_binding_key(831,831,-1) == 0)
+    let output: [u8; 10] = [0,0,0,0,0,0,0,0,0,0]
+    assert(settings_profile_quote([65,34,92,10],mut output) == 9)
+    assert(output[0] == 34 && output[1] == 65 && output[2] == 92 && output[3] == 34 && output[8] == 34)
+}

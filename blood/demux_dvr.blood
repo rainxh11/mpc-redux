@@ -1,0 +1,421 @@
+// Strict unencrypted DHAV records; caller-owned state and output arrays.
+priv fn demux_dvr_le(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    let m: u64 = 1
+    for i in 0..n { v += b[p + i].to_u64() * m; m *= 256 }
+    v
+}
+// Record fields: type, payload offset/length, timestamp, next offset,
+// width, height, video codec, fps, channels, audio codec, sample rate, date.
+priv fn demux_dvr_header(b: [u8], p: u64, mut o: [u64]) -> u32 {
+    if p > b.len() || b.len() - p < 32 || o.len() < 13 { return 0 }
+    if b[p] != 68 || b[p + 1] != 72 || b[p + 2] != 65 || b[p + 3] != 86 { return 0 }
+    let typ = b[p + 4].to_u64()
+    if typ != 240 && typ != 252 && typ != 253 { return 0 }
+    // Only one unsplit camera channel is supported.
+    if b[p + 6] != 0 || b[p + 7] != 0 { return 0 }
+    let size = demux_dvr_le(b,p + 12,4)
+    let ext = b[p + 22].to_u64()
+    if size > b.len() - p || size <= 32 + ext { return 0 }
+    let end = p + size
+    if b[end - 8] != 100 || b[end - 7] != 104 || b[end - 6] != 97 || b[end - 5] != 118 || demux_dvr_le(b,end - 4,4) != size { return 0 }
+    for i in 0..13 { o[i] = 0 }
+    o[0] = typ; o[1] = p + 24 + ext; o[2] = size - 32 - ext
+    o[3] = demux_dvr_le(b,p + 20,2); o[4] = end; o[12] = demux_dvr_le(b,p + 16,4)
+    let q = p + 24
+    let limit = q + ext
+    let rates: Vec<u64> = [8000,4000,8000,11025,16000,20000,22050,32000,44100,48000,96000,192000,64000]
+    while q < limit {
+        let id = b[q].to_u64()
+        let n: u64 = if id == 128 || id == 129 || id == 131 || id == 132 || id == 133 || id == 139 || id == 148 || id == 150 || id == 160 || id == 178 || id == 180 { 4 } else if id == 130 || id == 136 || id == 140 || id == 145 || id == 146 || id == 147 || id == 149 || id == 154 || id == 155 || id == 179 { 8 } else { return 0 }
+        if n > limit - q { return 0 }
+        if id == 128 { o[5] = b[q + 2].to_u64() * 8; o[6] = b[q + 3].to_u64() * 8 }
+        else if id == 129 { o[7] = b[q + 2].to_u64(); o[8] = b[q + 3].to_u64() }
+        else if id == 130 { o[5] = demux_dvr_le(b,q + 4,2); o[6] = demux_dvr_le(b,q + 6,2) }
+        else if id == 131 || id == 140 {
+            let shift: u64 = if id == 140 { 1 } else { 0 }
+            let rate = b[q + 3 + shift].to_u64()
+            if rate >= rates.len() { return 0 }
+            o[9] = b[q + 1 + shift].to_u64(); o[10] = b[q + 2 + shift].to_u64(); o[11] = rates[rate]
+        }
+        q += n
+    }
+    1
+}
+// Require SPS, PPS and IDR in the first Annex-B video access unit.
+priv fn demux_dvr_h264_key(b: [u8], p: u64, n: u64) -> bool {
+    let sps = false
+    let pps = false
+    let idr = false
+    let i: u64 = 0
+    while i + 4 <= n {
+        if b[p + i] == 0 && b[p + i + 1] == 0 && b[p + i + 2] == 1 {
+            let typ = b[p + i + 3] & 31
+            if typ == 7 { sps = true } else if typ == 8 { pps = true } else if typ == 5 { idr = true }
+        }
+        i += 1
+    }
+    sps && pps && idr
+}
+// Reject B slices: the recording provides a single timestamp, so assigning
+// identical DTS would be unsafe for reordered video. Also require a slice.
+priv fn demux_dvr_h264_slices(b: [u8], p: u64, n: u64) -> bool {
+    let found = false
+    let i: u64 = 0
+    while i + 5 <= n {
+        if b[p + i] == 0 && b[p + i + 1] == 0 && b[p + i + 2] == 1 {
+            let typ = b[p + i + 3] & 31
+            if typ == 1 || typ == 5 {
+                let start = p + i + 4
+                let end = p + n
+                // Do not interpret an emulation-prevention byte as slice bits.
+                let j: u64 = 0
+                while j < 16 && start + j + 2 < end {
+                    if b[start + j] == 0 && b[start + j + 1] == 0 && b[start + j + 2] == 3 { return false }
+                    j += 1
+                }
+                let bit: u64 = 0
+                let part: u64 = 0
+                let slice: u64 = 0
+                while part < 2 {
+                    let zeros: u64 = 0
+                    while start + bit / 8 < end && ((b[start + bit / 8].to_u64() / demux_dvr_power(7 - bit % 8)) & 1) == 0 {
+                        zeros += 1; bit += 1
+                        if zeros > 24 { return false }
+                    }
+                    if start + bit / 8 >= end { return false }
+                    bit += 1
+                    let val = demux_dvr_power(zeros) - 1
+                    for j in 0..zeros {
+                        if start + bit / 8 >= end { return false }
+                        if (b[start + bit / 8].to_u64() / demux_dvr_power(7 - bit % 8)) & 1 != 0 { val += demux_dvr_power(zeros - 1 - j) }
+                        bit += 1
+                    }
+                    if part == 1 { slice = val }
+                    part += 1
+                }
+                if slice > 9 || slice % 5 == 1 { return false }
+                found = true
+            }
+        }
+        i += 1
+    }
+    found
+}
+priv fn demux_dvr_power(n: u64) -> u64 {
+    let v: u64 = 1
+    for i in 0..n { v *= 2 }
+    v
+}
+priv fn demux_dvr_h264_idr(b: [u8], p: u64, n: u64) -> bool {
+    let i: u64 = 0
+    while i + 4 <= n {
+        if b[p + i] == 0 && b[p + i + 1] == 0 && b[p + i + 2] == 1 && b[p + i + 3] & 31 == 5 { return true }
+        i += 1
+    }
+    false
+}
+// Accept only HEVC IDR access units, so every picture is independently
+// decodable and the single DHAV timestamp needs no reordering.
+priv fn demux_dvr_hevc_idr(b: [u8], p: u64, n: u64, first: bool) -> bool {
+    let vps = false
+    let sps = false
+    let pps = false
+    let picture = false
+    let i: u64 = 0
+    while i + 5 <= n {
+        if b[p + i] == 0 && b[p + i + 1] == 0 && b[p + i + 2] == 1 {
+            let a = b[p + i + 3].to_u64()
+            let c = b[p + i + 4].to_u64()
+            if a & 128 != 0 || c & 7 == 0 { return false }
+            let typ = (a / 2) & 63
+            if typ == 32 { vps = true } else if typ == 33 { sps = true } else if typ == 34 { pps = true }
+            if typ < 32 {
+                if typ != 19 && typ != 20 { return false }
+                picture = true
+            }
+        }
+        i += 1
+    }
+    picture && (!first || (vps && sps && pps))
+}
+// State fields: cursor, fps, video pts and previous raw pts, audio pts and
+// previous raw pts, flags, sample rate, channels, audio codec, width, height.
+@export("redux_demux_dvr_start")
+pub fn demux_dvr_start(b: [u8], mut s: [u64], mut meta: [u64]) -> u32 {
+    if b.len() > 268435456 || s.len() < 12 || meta.len() < 8 { return 0 }
+    let h: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0,0]
+    let pos: u64 = 0
+    let v = false
+    let a = false
+    let fps: u64 = 0
+    let vcodec: u64 = 0
+    let width: u64 = 0
+    let height: u64 = 0
+    let rate: u64 = 0
+    let channels: u64 = 0
+    let acodec: u64 = 0
+    let count: u64 = 0
+    let lastv: u64 = 0
+    let lasta: u64 = 0
+    let vt: u64 = 0
+    let at: u64 = 0
+    let duration: u64 = 0
+    while pos < b.len() {
+        if count >= 524288 || demux_dvr_header(b,pos,mut h) == 0 || h[2] > 67108864 { return 0 }
+        if h[0] == 253 || h[0] == 252 {
+            if !v {
+                if count != 0 || h[0] != 253 || (h[7] != 2 && h[7] != 4 && h[7] != 8 && h[7] != 12) || h[5] == 0 || h[6] == 0 || h[5] > 8192 || h[6] > 8192 || h[8] == 0 || h[8] > 120 { return 0 }
+                if h[7] == 12 {
+                    if !demux_dvr_hevc_idr(b,h[1],h[2],true) { return 0 }
+                } else if !demux_dvr_h264_key(b,h[1],h[2]) { return 0 }
+                width = h[5]; height = h[6]; fps = h[8]; vcodec = h[7]; lastv = h[3]; v = true
+            } else {
+                if (h[5] != 0 && h[5] != width) || (h[6] != 0 && h[6] != height) || (h[8] != 0 && h[8] != fps) { return 0 }
+                if vcodec == 12 { if h[7] != 0 && h[7] != 12 { return 0 } }
+                else if h[7] != 0 && h[7] != 2 && h[7] != 4 && h[7] != 8 { return 0 }
+                let delta = (h[3] + 65536 - lastv) % 65536
+                if delta > 10000 { return 0 }
+                vt += delta * 1000; lastv = h[3]
+            }
+            if vcodec == 12 {
+                if h[0] != 253 || !demux_dvr_hevc_idr(b,h[1],h[2],false) { return 0 }
+            } else if !demux_dvr_h264_slices(b,h[1],h[2]) || demux_dvr_h264_idr(b,h[1],h[2]) != (h[0] == 253) { return 0 }
+            let end = vt + (1000000 + fps / 2) / fps
+            if end > duration { duration = end }
+        } else {
+            if !v { return 0 }
+            if !a {
+                if h[9] == 0 || h[9] > 2 || (h[10] != 10 && h[10] != 22 && h[10] != 14) || h[11] == 0 { return 0 }
+                channels = h[9]; acodec = h[10]; rate = h[11]; lasta = h[3]; a = true
+            } else {
+                if (h[9] != 0 && h[9] != channels) || (h[10] != 0 && h[10] != acodec) || (h[11] != 0 && h[11] != rate) { return 0 }
+                let delta = (h[3] + 65536 - lasta) % 65536
+                if delta > 10000 { return 0 }
+                at += delta * 1000; lasta = h[3]
+            }
+            if h[2] % channels != 0 { return 0 }
+            let end = at + ((h[2] / channels) * 1000000 + rate / 2) / rate
+            if end > duration { duration = end }
+        }
+        count += 1; pos = h[4]
+    }
+    if !v || count == 0 { return 0 }
+    for i in 0..12 { s[i] = 0 }
+    s[1] = fps; s[7] = rate; s[8] = channels; s[9] = acodec; s[10] = vcodec; s[11] = height
+    meta[0] = width; meta[1] = height; meta[2] = fps; meta[3] = if a { 1 } else { 0 }
+    meta[4] = channels; meta[5] = rate; meta[6] = acodec; meta[7] = duration
+    1
+}
+// out: stream, payload offset/size, pts, duration, key flag.
+@export("redux_demux_dvr_next")
+pub fn demux_dvr_next(b: [u8], mut s: [u64], mut out: [u64]) -> u32 {
+    if s.len() < 12 || out.len() < 6 || s[1] == 0 { return 0 }
+    if s[0] == b.len() { return 2 }
+    let h: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0,0]
+    if demux_dvr_header(b,s[0],mut h) == 0 { return 0 }
+    let audio = h[0] == 240
+    let flag: u64 = if audio { 2 } else { 1 }
+    let prev: u64 = if audio { 5 } else { 3 }
+    let time: u64 = if audio { 4 } else { 2 }
+    if s[6] & flag != 0 { s[time] += ((h[3] + 65536 - s[prev]) % 65536) * 1000 }
+    else { s[6] = s[6] | flag }
+    s[prev] = h[3]
+    if audio && (s[7] == 0 || s[8] == 0) { return 0 }
+    out[0] = if audio { 1 } else { 0 }; out[1] = h[1]; out[2] = h[2]; out[3] = s[time]
+    out[4] = if audio { ((h[2] / s[8]) * 1000000 + s[7] / 2) / s[7] } else { (1000000 + s[1] / 2) / s[1] }
+    out[5] = if audio || h[0] == 253 { 1 } else { 0 }
+    s[0] = h[4]
+    1
+}
+
+// CCTV: 8192-byte container header and fixed 128-byte little-endian records.
+// Header fields come directly from MPC-BE's packed CCTVHeader structure.
+priv fn demux_dvr_cctv_header(b: [u8], p: u64, mut o: [u64]) -> u32 {
+    if o.len() < 8 || p > b.len() || b.len() - p < 128 { return 0 }
+    if b[p] != 108 || b[p + 1] != 105 || b[p + 2] != 117 || b[p + 3] != 32 || b[p + 124] != 32 || b[p + 125] != 117 || b[p + 126] != 105 || b[p + 127] != 108 { return 0 }
+    let size = demux_dvr_le(b,p + 60,4)
+    if size == 0 || size > 67108864 || size > b.len() - p - 128 || demux_dvr_le(b,p + 56,4) != 0 { return 0 }
+    o[0] = demux_dvr_le(b,p + 4,4)
+    o[1] = demux_dvr_le(b,p + 8,4); o[2] = demux_dvr_le(b,p + 12,4); o[3] = demux_dvr_le(b,p + 16,4)
+    o[4] = demux_dvr_le(b,p + 36,4); o[5] = demux_dvr_le(b,p + 52,4)
+    o[6] = p + 128; o[7] = size
+    1
+}
+@export("redux_demux_dvr_cctv_start")
+pub fn demux_dvr_cctv_start(b: [u8], mut s: [u64], mut meta: [u64]) -> u32 {
+    if b.len() < 8320 || b.len() > 268435456 || s.len() < 12 || meta.len() < 8 { return 0 }
+    if b[0] != 108 || b[1] != 117 || b[2] != 111 || b[3] != 32 || b[8188] != 32 || b[8189] != 111 || b[8190] != 117 || b[8191] != 108 { return 0 }
+    let h: Vec<u64> = [0,0,0,0,0,0,0,0]
+    let p: u64 = 8192
+    let count: u64 = 0
+    let id: u64 = 0
+    let width: u64 = 0
+    let height: u64 = 0
+    let fps: u64 = 0
+    let first: u64 = 0
+    let previous: u64 = 0
+    while p < b.len() {
+        if count >= 524288 || demux_dvr_cctv_header(b,p,mut h) == 0 { return 0 }
+        if count == 0 {
+            if h[1] == 0 || h[1] > 8192 || h[2] == 0 || h[2] > 8192 || h[3] == 0 || h[3] > 120 || h[4] != 1 || !demux_dvr_h264_key(b,h[6],h[7]) { return 0 }
+            id = h[0]; width = h[1]; height = h[2]; fps = h[3]; first = h[5]
+        } else if h[0] != id || h[1] != width || h[2] != height || h[3] != fps || h[5] <= previous { return 0 }
+        if h[4] > 1 || !demux_dvr_h264_slices(b,h[6],h[7]) || demux_dvr_h264_idr(b,h[6],h[7]) != (h[4] == 1) { return 0 }
+        previous = h[5]; p = h[6] + h[7]; count += 1
+    }
+    if count == 0 { return 0 }
+    for i in 0..12 { s[i] = 0 }
+    s[0] = 8192; s[1] = first; s[2] = fps
+    meta[0] = width; meta[1] = height; meta[2] = fps; meta[3] = ((previous - first + 1) * 1000000 + fps / 2) / fps
+    1
+}
+@export("redux_demux_dvr_cctv_next")
+pub fn demux_dvr_cctv_next(b: [u8], mut s: [u64], mut out: [u64]) -> u32 {
+    if s.len() < 12 || out.len() < 6 || s[2] == 0 { return 0 }
+    if s[0] == b.len() { return 2 }
+    let h: Vec<u64> = [0,0,0,0,0,0,0,0]
+    if demux_dvr_cctv_header(b,s[0],mut h) == 0 || h[5] < s[1] { return 0 }
+    out[0] = 0; out[1] = h[6]; out[2] = h[7]
+    out[3] = ((h[5] - s[1]) * 1000000 + s[2] / 2) / s[2]
+    out[4] = (1000000 + s[2] / 2) / s[2]
+    out[5] = h[4]
+    s[0] = h[6] + h[7]
+    1
+}
+
+// HXVS record: type, payload position/length, milliseconds, key and end.
+priv fn demux_dvr_hxvs_header(b: [u8], p: u64, end: u64, mut o: [u64]) -> u32 {
+    if o.len() < 6 || end > b.len() || p > end || end - p < 16 { return 0 }
+    if b[p] != 72 || b[p + 1] != 88 || (b[p + 2] != 86 && b[p + 2] != 65) || b[p + 3] != 70 { return 0 }
+    let audio = b[p + 2] == 65
+    let size = demux_dvr_le(b,p + 4,4)
+    if size == 0 || size > 67108864 || size > end - p - 16 || (audio && size <= 4) { return 0 }
+    o[0] = if audio { 1 } else { 0 }
+    o[1] = p + 16 + (if audio { 4 } else { 0 })
+    o[2] = size - (if audio { 4 } else { 0 })
+    o[3] = demux_dvr_le(b,p + 8,4)
+    o[4] = demux_dvr_le(b,p + 12,4)
+    o[5] = p + 16 + size
+    1
+}
+// Audio can occur between fragments of the current video access unit.
+@export("redux_demux_dvr_hxvs_start")
+pub fn demux_dvr_hxvs_start(b: [u8], mut s: [u64], mut meta: [u64]) -> u32 {
+    if b.len() < 48 || b.len() > 268435456 || s.len() < 12 || meta.len() < 8 { return 0 }
+    if b[0] != 72 || b[1] != 88 || b[2] != 86 || b[3] != 83 { return 0 }
+    let end = b.len()
+    if b.len() >= 200048 {
+        let tail = b.len() - 200016
+        if b[tail] == 72 && b[tail + 1] == 88 && b[tail + 2] == 70 && b[tail + 3] == 73 { end = tail }
+    }
+    let h: Vec<u64> = [0,0,0,0,0,0]
+    let p: u64 = 16
+    let video = false
+    let audio = false
+    let video_raw: u64 = 0
+    let audio_raw: u64 = 0
+    let video_time: u64 = 0
+    let audio_time: u64 = 0
+    let frame_ms: u64 = 0
+    let frames: u64 = 0
+    let count: u64 = 0
+    let duration: u64 = 0
+    while p < end {
+        if count >= 524288 || demux_dvr_hxvs_header(b,p,end,mut h) == 0 { return 0 }
+        if h[0] == 0 {
+            let raw = h[3]
+            let key = h[4]
+            if key > 1 { return 0 }
+            if !video { if p != 16 || key != 1 { return 0 }; video_raw = raw; video = true }
+            else {
+                let delta = (raw + 4294967296 - video_raw) % 4294967296
+                if delta == 0 || delta > 10000 { return 0 }
+                if frame_ms == 0 { frame_ms = delta } else if frame_ms != delta { return 0 }
+                video_time += delta * 1000; video_raw = raw
+            }
+            let payload: Vec<u8> = []
+            let more = true
+            while more {
+                if h[0] == 0 {
+                    if h[3] != raw { more = false }
+                    else {
+                        if h[4] != key || h[2] > 67108864 - payload.len() { return 0 }
+                        for i in 0..h[2] { payload.push(b[h[1] + i]) }
+                    }
+                } else {
+                    if !audio { audio_raw = h[3]; audio = true }
+                    else {
+                        let delta = (h[3] + 4294967296 - audio_raw) % 4294967296
+                        if delta > 10000 { return 0 }
+                        audio_time += delta * 1000; audio_raw = h[3]
+                    }
+                    let last = audio_time + h[2] * 125
+                    if last > duration { duration = last }
+                }
+                if more {
+                    p = h[5]; count += 1
+                    if p == end { more = false }
+                    else if count >= 524288 || demux_dvr_hxvs_header(b,p,end,mut h) == 0 { return 0 }
+                }
+            }
+            if payload.len() == 0 || !demux_dvr_h264_slices(payload,0,payload.len()) || demux_dvr_h264_idr(payload,0,payload.len()) != (key == 1) { return 0 }
+            if frames == 0 && !demux_dvr_h264_key(payload,0,payload.len()) { return 0 }
+            frames += 1
+        } else {
+            if !video { return 0 }
+            if !audio { audio_raw = h[3]; audio = true }
+            else {
+                let delta = (h[3] + 4294967296 - audio_raw) % 4294967296
+                if delta > 10000 { return 0 }
+                audio_time += delta * 1000; audio_raw = h[3]
+            }
+            let last = audio_time + h[2] * 125
+            if last > duration { duration = last }
+            p = h[5]; count += 1
+        }
+    }
+    if !video || frames < 2 || frame_ms == 0 { return 0 }
+    let last = video_time + frame_ms * 1000
+    if last > duration { duration = last }
+    for i in 0..12 { s[i] = 0 }
+    s[0] = 16; s[6] = frame_ms; s[7] = end
+    meta[0] = frame_ms; meta[1] = if audio { 1 } else { 0 }; meta[2] = duration
+    1
+}
+// Emit one validated payload segment. out[6] marks the final segment of a
+// video access unit; audio records always form one packet.
+@export("redux_demux_dvr_hxvs_next")
+pub fn demux_dvr_hxvs_next(b: [u8], mut s: [u64], mut out: [u64]) -> u32 {
+    if s.len() < 12 || out.len() < 7 || s[6] == 0 || s[7] > b.len() { return 0 }
+    if s[0] == s[7] { return 2 }
+    let h: Vec<u64> = [0,0,0,0,0,0]
+    if demux_dvr_hxvs_header(b,s[0],s[7],mut h) == 0 { return 0 }
+    let stream = h[0]
+    let raw = h[3]
+    let flag: u64 = if stream == 0 { 1 } else { 2 }
+    let prev: u64 = if stream == 0 { 1 } else { 3 }
+    let time: u64 = if stream == 0 { 2 } else { 4 }
+    if s[5] & flag == 0 { s[5] = s[5] | flag }
+    else if stream == 1 || raw != s[prev] { s[time] += ((raw + 4294967296 - s[prev]) % 4294967296) * 1000 }
+    s[prev] = raw
+    let key = h[4]
+    let offset = h[1]
+    let size = h[2]
+    s[0] = h[5]
+    let last = true
+    if stream == 0 && s[0] < s[7] {
+        let look = s[0]
+        let scanned: u64 = 0
+        while look < s[7] {
+            if scanned >= 524288 || demux_dvr_hxvs_header(b,look,s[7],mut h) == 0 { return 0 }
+            if h[0] == 0 { if h[3] == raw { last = false }; break }
+            look = h[5]
+            scanned += 1
+        }
+    }
+    out[0] = stream; out[1] = offset; out[2] = size; out[3] = s[time]
+    out[4] = if stream == 0 { s[6] * 1000 } else { size * 125 }
+    out[5] = if stream == 0 { key } else { 1 }; out[6] = if last { 1 } else { 0 }
+    1
+}

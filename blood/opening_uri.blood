@@ -1,0 +1,80 @@
+// Parse file: URLs locally; do not invoke ShellExecute or a URL handler.
+// Returns zero for malformed/unsupported input or an undersized output buffer.
+@export("redux_opening_file_uri_kind")
+pub fn opening_file_uri_kind(input: [u8]) -> i32 {
+    if input.len() >= 5 && opening_eq(input[0..5], std.bytes.of_str("file:")) { return 1 }
+    return 0
+}
+priv fn opening_hex(c: u8) -> i32 {
+    if c >= 48 && c <= 57 { return (c - 48).to_i32() }
+    if c >= 65 && c <= 70 { return (c - 65).to_i32() + 10 }
+    if c >= 97 && c <= 102 { return (c - 97).to_i32() + 10 }
+    return -1
+}
+@export("redux_opening_file_uri")
+pub fn opening_file_uri(input: [u8], mut out: [u8]) -> u64 {
+    if input.len() < 8 || input.len() > 32768 || opening_file_uri_kind(input) == 0 || input[5] != 47 { return 0 }
+    let host_start: u64 = if input[6] == 47 { 7 } else { 5 }
+    let host_end = host_start
+    while host_end < input.len() && input[host_end] != 47 {
+        let c = input[host_end]
+        if c <= 32 || c == 127 || c == 37 || c == 64 || c == 63 || c == 35 || c == 92 || c == 91 || c == 93 { return 0 }
+        host_end += 1
+    }
+    if host_end == input.len() { return 0 }
+    let host = input[host_start..host_end]
+    let drive_host = host.len() == 2 && ((host[0] >= 65 && host[0] <= 90) || (host[0] >= 97 && host[0] <= 122)) && host[1] == 58
+    let local = host.len() == 0 || drive_host || opening_eq(host, std.bytes.of_str("localhost"))
+    if !drive_host { for c in host { if c == 58 { return 0 } } }
+    if !local && (opening_eq(host, std.bytes.of_str(".")) || opening_eq(host, std.bytes.of_str(".."))) { return 0 }
+    let decoded = Vec.filled(input.len(), 0u8)
+    let n: u64 = 0
+    let i = host_end
+    while i < input.len() {
+        let c = input[i]
+        if c == 63 || c == 35 { return 0 }
+        if c == 37 {
+            if i + 2 >= input.len() { return 0 }
+            let hi = opening_hex(input[i + 1])
+            let lo = opening_hex(input[i + 2])
+            if hi < 0 || lo < 0 { return 0 }
+            c = (hi * 16 + lo).to_u8()
+            i += 2
+        }
+        if c < 32 || c == 127 || c == 63 || c == 34 || c == 60 || c == 62 || c == 124 || c == 42 { return 0 }
+        if c == 47 { c = 92 }
+        decoded[n] = c
+        n += 1
+        i += 1
+    }
+    if n == 0 { return 0 }
+    let used: u64 = 0
+    if local {
+        // Only absolute drive paths are accepted; drive-relative paths are not.
+        if drive_host {
+            if n + 2 > out.len() { return 0 }
+            out[used] = host[0]; used += 1
+            out[used] = 58; used += 1
+            for j in 0..n { out[used] = decoded[j]; used += 1 }
+        } else {
+            if n < 4 || decoded[0] != 92 || !((decoded[1] >= 65 && decoded[1] <= 90) || (decoded[1] >= 97 && decoded[1] <= 122)) || decoded[2] != 58 || decoded[3] != 92 { return 0 }
+            if n - 1 > out.len() { return 0 }
+            for j in 1..n { out[used] = decoded[j]; used += 1 }
+        }
+    } else {
+        // UNC requires an actual server and nonempty share; disallow devices.
+        if n < 2 || decoded[0] != 92 || decoded[1] == 92 { return 0 }
+        if decoded[1] == 46 && (n == 2 || decoded[2] == 92 || (decoded[2] == 46 && (n == 3 || decoded[3] == 92))) { return 0 }
+        if host.len() + n + 2 > out.len() { return 0 }
+        out[used] = 92; used += 1
+        out[used] = 92; used += 1
+        for c in host { out[used] = c; used += 1 }
+        for j in 0..n { out[used] = decoded[j]; used += 1 }
+    }
+    let result = out[0..used]
+    let _valid = std.text.from_utf8_slice(result) ?? ""
+    if _valid.is_empty() || opening_path(result) == 0 { return 0 }
+    return used
+}
+
+

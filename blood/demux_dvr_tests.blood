@@ -1,0 +1,76 @@
+test "demux_dvr rejects short and malformed records" {
+    let state: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0]
+    let meta: Vec<u64> = [0,0,0,0,0,0,0,0]
+    let empty: Vec<u8> = []
+    assert(demux_dvr_start(empty, mut state, mut meta) == 0)
+    let header: Vec<u8> = [68,72,65,86,253,0,0,0,0,0,0,0,32,0,0,0,0,0,0,0,0,0,0,0,100,104,97,118,32,0,0,0]
+    assert(demux_dvr_start(header, mut state, mut meta) == 0)
+}
+
+test "demux_dvr checks initial H264 access unit" {
+    let key: Vec<u8> = [0,0,1,103,1,0,0,0,1,104,2,0,0,1,101,3]
+    let bad: Vec<u8> = [0,0,1,103,1,0,0,1,104]
+    assert(demux_dvr_h264_key(key,0,key.len()))
+    assert(!demux_dvr_h264_key(bad,0,bad.len()))
+}
+
+test "demux_dvr rejects reordered H264 slices" {
+    let predicted: Vec<u8> = [0,0,1,65,192]
+    let reordered: Vec<u8> = [0,0,1,65,160]
+    let truncated: Vec<u8> = [0,0,1,65,0]
+    assert(demux_dvr_h264_slices(predicted,0,predicted.len()))
+    assert(!demux_dvr_h264_slices(reordered,0,reordered.len()))
+    assert(!demux_dvr_h264_slices(truncated,0,truncated.len()))
+}
+
+test "demux_dvr parses bounded frame extension and validates footer" {
+    let b: Vec<u8> = [68,72,65,86,253,0,0,0,0,0,0,0,45,0,0,0,0,0,0,0,232,3,8,0,128,0,8,6,129,0,2,5,0,0,1,65,192,100,104,97,118,45,0,0,0]
+    let h: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0,0]
+    assert(demux_dvr_header(b,0,mut h) == 1)
+    assert(h[0] == 253 && h[1] == 32 && h[2] == 5 && h[3] == 1000 && h[4] == 45)
+    assert(h[5] == 64 && h[6] == 48 && h[7] == 2 && h[8] == 5)
+    b[44] = 1
+    assert(demux_dvr_header(b,0,mut h) == 0)
+}
+
+test "demux_dvr validates HEVC independent access units" {
+    let idr: Vec<u8> = [0,0,1,64,1,0,0,1,66,1,0,0,1,68,1,0,0,1,40,1,128]
+    let inter: Vec<u8> = [0,0,1,2,1,128]
+    assert(demux_dvr_hevc_idr(idr,0,idr.len(),true))
+    assert(!demux_dvr_hevc_idr(inter,0,inter.len(),false))
+    assert(!demux_dvr_hevc_idr(idr,0,5,true))
+}
+
+test "demux_dvr CCTV header bounds and frame fields" {
+    let b = Vec.filled<u8>(133,0)
+    b[0] = 108; b[1] = 105; b[2] = 117; b[3] = 32
+    b[4] = 7; b[8] = 64; b[12] = 48; b[16] = 5; b[36] = 1; b[52] = 9; b[60] = 5
+    b[124] = 32; b[125] = 117; b[126] = 105; b[127] = 108
+    let h: Vec<u64> = [0,0,0,0,0,0,0,0]
+    assert(demux_dvr_cctv_header(b,0,mut h) == 1)
+    assert(h[0] == 7 && h[1] == 64 && h[2] == 48 && h[3] == 5 && h[4] == 1 && h[5] == 9 && h[6] == 128 && h[7] == 5)
+    b[127] = 0
+    assert(demux_dvr_cctv_header(b,0,mut h) == 0)
+}
+
+test "demux_dvr HXVS frame and audio headers" {
+    let video: Vec<u8> = [72,88,86,70,5,0,0,0,254,255,255,255,1,0,0,0,0,0,1,101,192]
+    let h: Vec<u64> = [0,0,0,0,0,0]
+    assert(demux_dvr_hxvs_header(video,0,video.len(),mut h) == 1)
+    assert(h[0] == 0 && h[1] == 16 && h[2] == 5 && h[3] == 4294967294 && h[4] == 1 && h[5] == 21)
+    let audio: Vec<u8> = [72,88,65,70,6,0,0,0,10,0,0,0,0,0,0,0,0,0,0,0,213,213]
+    assert(demux_dvr_hxvs_header(audio,0,audio.len(),mut h) == 1)
+    assert(h[0] == 1 && h[1] == 20 && h[2] == 2 && h[5] == 22)
+    assert(demux_dvr_hxvs_header(audio,0,21,mut h) == 0)
+}
+
+test "demux_dvr HXVS looks past audio before ending video fragments" {
+    let b: Vec<u8> = [72,88,86,70,3,0,0,0,10,0,0,0,1,0,0,0,1,2,3,72,88,65,70,6,0,0,0,12,0,0,0,0,0,0,0,0,0,0,0,213,213,72,88,86,70,2,0,0,0,10,0,0,0,1,0,0,0,4,5]
+    let state: Vec<u64> = [0,0,0,0,0,0,40,0,0,0,0,0]
+    state[7] = b.len()
+    let out: Vec<u64> = [0,0,0,0,0,0,0]
+    assert(demux_dvr_hxvs_next(b,mut state,mut out) == 1 && out[0] == 0 && out[6] == 0)
+    assert(demux_dvr_hxvs_next(b,mut state,mut out) == 1 && out[0] == 1 && out[6] == 1)
+    assert(demux_dvr_hxvs_next(b,mut state,mut out) == 1 && out[0] == 0 && out[6] == 1)
+    assert(demux_dvr_hxvs_next(b,mut state,mut out) == 2)
+}

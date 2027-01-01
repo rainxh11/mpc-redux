@@ -1,0 +1,71 @@
+test "framing modes" {
+    let out: Vec<i32> = [0, 0, 0, 0]
+    assert(framing_layout(720, 576, 1920, 1080, 16.0 / 15.0, 0, 839, 1, 1.0, 1.0, 0.5, 0.5, mut out) == 1)
+    assert(out[2] == 1440 && out[3] == 1080)
+    assert(framing_layout(720, 576, 1920, 1080, 16.0 / 15.0, 90, 839, 1, 1.0, 1.0, 0.5, 0.5, mut out) == 1)
+    assert(out[2] == 810 && out[3] == 1080)
+    assert(framing_layout(640, 480, 1920, 1080, 1.0, 0, 840, 1, 1.0, 1.0, 0.5, 0.5, mut out) == 1)
+    assert(out[2] == 1920 && out[3] == 1440)
+    assert(framing_layout(640, 480, 1920, 1080, 1.0, 0, 835, 1, 1.0, 1.0, 0.5, 0.5, mut out) == 1)
+    assert(out[2] == 320 && out[3] == 240)
+}
+test "framing commands" {
+    let v: Vec<f64> = [1.0, 1.0, 0.5, 0.5]
+    assert(framing_adjust(862, mut v) == 1)
+    assert(v[0] == 1.02 && v[1] == 1.02)
+    assert(framing_adjust(872, mut v) == 1)
+    assert(v[2] == 0.495 && v[3] == 0.495)
+    assert(framing_adjust(861, mut v) == 1)
+    assert(v[0] == 1.0 && v[2] == 0.5)
+    assert(framing_adjust(9999, mut v) == 0)
+}
+
+test "source sar and display aspect conversion" {
+    let m: Vec<u32> = [0, 0]
+    assert(framing_metadata(720, 576, 0, 0, 16, 9, mut m) == 1)
+    assert(m[0] == 64 && m[1] == 45)
+    assert(framing_metadata(720, 576, 16, 15, 16, 9, mut m) == 1)
+    assert(m[0] == 16 && m[1] == 15)
+    assert(framing_metadata(720, 576, 0, 0, 0, 0, mut m) == 1)
+    assert(m[0] == 0 && m[1] == 0)
+    assert(framing_metadata(720, 576, 1, 0, 0, 0, mut m) == 0)
+    assert(framing_metadata(0, 576, 1, 1, 0, 0, mut m) == 0)
+    assert(framing_metadata(720, 576, 1, 1000, 0, 0, mut m) == 0)
+}
+test "unconstrained aspect uses source square pixels not stretch" {
+    let r: Vec<i32> = [0,0,0,0]
+    assert(framing_layout(720,576,1920,1080,16.0 / 15.0,0,839,0,1.0,1.0,0.5,0.5,mut r)==1)
+    assert(r[2] == 1350 && r[3] == 1080)
+    assert(framing_layout(720,576,1920,1080,16.0 / 15.0,90,839,0,1.0,1.0,0.5,0.5,mut r)==1)
+    assert(r[2] == 864 && r[3] == 1080)
+    assert(framing_layout(720,576,1920,1080,16.0 / 15.0,0,838,1,1.0,1.0,0.5,0.5,mut r)==1)
+    assert(r[2] == 1920 && r[3] == 1080)
+}
+test "pan zoom boundaries and centering" {
+    let v: Vec<f64> = [5.0,0.2,1.0,0.0]
+    assert(framing_adjust(864,mut v)==1 && v[0]==5.0)
+    assert(framing_adjust(867,mut v)==1 && v[1]==0.2)
+    assert(framing_adjust(873,mut v)==1 && v[2]==1.0 && v[3]==0.0)
+    v[2] = 0.499
+    v[3] = 0.501
+    assert(framing_adjust(868,mut v)==1 && v[3]==0.501)
+    assert(framing_adjust(876,mut v)==1 && v[2]==0.5 && v[3]==0.5)
+}
+
+
+test "invalid layout rejects settings without touching output" {
+    let r: Vec<i32> = [7,7,7,7]
+    assert(framing_layout(640,480,1920,1080,1.0,45,839,1,1.0,1.0,0.5,0.5,mut r)==0)
+    assert(r[0]==7 && r[3]==7)
+    assert(framing_layout(640,480,1920,1080,1.0,0,839,1,0.0,1.0,0.5,0.5,mut r)==0)
+    assert(framing_layout(640,480,1920,1080,1.0,0,999,1,1.0,1.0,0.5,0.5,mut r)==0)
+}
+test "intermediate zoom and widescreen override" {
+    let r: Vec<i32> = [0,0,0,0]
+    assert(framing_layout(640,480,1920,1080,1.0,0,841,1,1.0,1.0,0.5,0.5,mut r)==1)
+    assert(r[0]==160 && r[1]==-60 && r[2]==1600 && r[3]==1200)
+    assert(framing_layout(640,480,1920,1080,1.0,0,842,1,1.0,1.0,0.5,0.5,mut r)==1)
+    assert(r[0]==80 && r[1]==-120 && r[2]==1760 && r[3]==1320)
+    assert(framing_layout(720,576,1920,1080,64.0/45.0,0,839,1,1.0,1.0,0.5,0.5,mut r)==1)
+    assert(r[0]==0 && r[1]==0 && r[2]==1920 && r[3]==1080)
+}

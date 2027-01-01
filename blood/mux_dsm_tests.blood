@@ -1,0 +1,237 @@
+test "dsm mux writes PCM stream and a signed key sample" {
+    let codec: Vec<u8> = [112,99,109,95,115,49,54,108,101]
+    let p: Vec<u64> = [2,0,0,44100,2,16,0,1411200,0,0,0,0,3,3,0]
+    let extra: Vec<u8> = []
+    let out: Vec<u8> = Vec.filled<u8>(1024,0)
+    let status: Vec<u64> = Vec.filled<u64>(2,0)
+    let n = mux_dsm_stream(codec,p,extra,mut out,mut status)
+    assert(n > 0)
+    assert(status[0] == 21)
+    assert(status[1] == 4)
+    let data = out.slice(0,n)
+    let row: Vec<u64> = Vec.filled<u64>(3,0)
+    assert(demux_dsm_packet(data,0,mut row))
+    assert(row[0] == 2)
+    let desc: Vec<u64> = Vec.filled<u64>(10,0)
+    assert(demux_dsm_media(data,row[1],row[2],mut desc))
+    assert(desc[0] == 3)
+    assert(desc[1] == 21)
+    assert(desc[5] == 44100)
+    assert(desc[6] == 2)
+    assert(desc[7] == 16)
+    let pcm: Vec<u8> = [0,1,2,3]
+    let h = mux_dsm_sample(3,-1,2000,1,21,4,0,0,pcm,mut out)
+    assert(h > 0)
+    for i in 0..pcm.len() { out[h + i] = pcm[i] }
+    let packet = out.slice(0,h + pcm.len())
+    assert(demux_dsm_packet(packet,0,mut row))
+    assert(row[0] == 4)
+    assert(packet[row[1]] == 3)
+    assert(packet[row[1] + 1] == 202)
+    assert(demux_dsm_be(packet,row[1] + 2,1) == 10)
+    assert(demux_dsm_be(packet,row[1] + 3,2) == 20000)
+    assert(mux_dsm_sample(3,0,0,1,21,4,1,0,pcm,mut out) == 0)
+}
+
+test "dsm mux emits bounded metadata and rejects unsafe inputs" {
+    let rows: Vec<u64> = [0,4,4,5]
+    let text: Vec<u8> = [84,73,84,76,72,101,108,108,111]
+    let out: Vec<u8> = Vec.filled<u8>(256,0)
+    let n = mux_dsm_tags(256,rows,text,mut out)
+    assert(n > 0)
+    let data = out.slice(0,n)
+    let hdr: Vec<u64> = Vec.filled<u64>(3,0)
+    assert(demux_dsm_packet(data,0,mut hdr))
+    assert(hdr[0] == 0)
+    assert(data[hdr[1]] == 1)
+    let metadata: Vec<u64> = Vec.filled<u64>(20,0)
+    let counts: Vec<u64> = Vec.filled<u64>(3,0)
+    assert(demux_dsm_tags(data,hdr[1] + 1,hdr[2],256,mut metadata,mut counts))
+    assert(counts[2] == 1)
+    assert(metadata[3] == 4)
+    assert(metadata[5] == 5)
+    let invalid: Vec<u64> = [0,3,4,5]
+    assert(mux_dsm_tags(256,invalid,text,mut out) == 0)
+    let chap: Vec<i64> = [-100,0,5,100,0,5]
+    assert(mux_dsm_chapters(chap,text,0,mut out) > 0)
+    let sync: Vec<i64> = [-100,100,100,200]
+    assert(mux_dsm_sync(sync,mut out) > 0)
+    let badsync: Vec<i64> = [0,200,1,100]
+    assert(mux_dsm_sync(badsync,mut out) == 0)
+}
+test "dsm AVC configuration and samples become Annex B" {
+    let config: Vec<u8> = [1,66,0,30,255,225,0,2,103,66,1,0,2,104,206]
+    let out: Vec<u8> = Vec.filled<u8>(128,0)
+    let info: Vec<u64> = Vec.filled<u64>(1,0)
+    let n = mux_dsm_avcc_config(config,mut out,mut info)
+    assert(n == 13)
+    assert(info[0] == 4)
+    assert(out[3] == 1)
+    assert(out[4] == 103)
+    assert(out[9] == 1)
+    assert(out[10] == 104)
+    let packet: Vec<u8> = [0,0,0,2,101,1,0,0,0,2,65,2]
+    let m = mux_dsm_avcc_packet(packet,4,mut out)
+    assert(m == 13)
+    assert(out[3] == 1)
+    assert(out[4] == 101)
+    assert(out[9] == 1)
+    assert(out[10] == 65)
+    assert(mux_dsm_idr(out.slice(0,m - 1)))
+    let broken: Vec<u8> = [0,0,0,9,101]
+    assert(mux_dsm_avcc_packet(broken,4,mut out) == 0)
+    config[4] = 254
+    assert(mux_dsm_avcc_config(config,mut out,mut info) == 0)
+}
+
+test "dsm cross stream sync waits for AAC and active subtitles" {
+    let state: Vec<i64> = Vec.filled<i64>(32,0)
+    let result: Vec<i64> = Vec.filled<i64>(3,0)
+    state[8] = 1
+    state[9] = 1
+    state[16] = 2
+    state[17] = 27
+    state[24] = 3
+    state[25] = 40
+    assert(mux_dsm_seek_step(mut state,0,0,0,100000,1,100,mut result) == 1)
+    assert(result[0] == 0)
+    assert(mux_dsm_seek_step(mut state,1,0,0,23000,1,200,mut result) == 1)
+    assert(result[0] == 0)
+    assert(mux_dsm_seek_step(mut state,1,23000,23000,23000,1,250,mut result) == 1)
+    assert(result[0] == 1)
+    assert(result[1] == 23000)
+    assert(result[2] == 100)
+    assert(mux_dsm_seek_step(mut state,2,50000,50000,200000,1,300,mut result) == 1)
+    assert(mux_dsm_seek_step(mut state,0,100000,100000,100000,1,400,mut result) == 1)
+    assert(mux_dsm_seek_step(mut state,1,100000,100000,23000,1,500,mut result) == 1)
+    assert(mux_dsm_seek_step(mut state,1,123000,123000,23000,1,600,mut result) == 1)
+    assert(result[0] == 0)
+    assert(mux_dsm_seek_step(mut state,1,250000,250000,23000,1,700,mut result) == 1)
+    assert(result[0] == 1)
+    assert(result[1] == 250000)
+    assert(result[2] == 400)
+    assert(mux_dsm_seek_step(mut state,1,249999,249999,23000,1,800,mut result) == 0)
+    assert(mux_dsm_seek_complete(state) == 1)
+}
+test "same track overlapping text uses first safe offset through the entire group" {
+    let state: Vec<i64> = Vec.filled<i64>(16,0)
+    let result: Vec<i64> = Vec.filled<i64>(3,0)
+    state[8] = 3
+    state[9] = 40
+    assert(mux_dsm_seek_step(mut state,0,0,0,200,1,100,mut result) == 1)
+    assert(result[0] == 1 && result[2] == 100)
+    assert(mux_dsm_seek_step(mut state,0,20,20,30,1,200,mut result) == 1)
+    assert(result[0] == 0)
+    assert(mux_dsm_seek_step(mut state,0,150,150,200,1,300,mut result) == 1)
+    assert(result[0] == 0)
+    assert(mux_dsm_seek_step(mut state,0,350,350,60,1,400,mut result) == 1)
+    assert(result[0] == 1 && result[2] == 400)
+}
+test "subtitle only sync retains active cues across tracks" {
+    let state: Vec<i64> = Vec.filled<i64>(24,0)
+    let result: Vec<i64> = Vec.filled<i64>(3,0)
+    state[8] = 3
+    state[9] = 40
+    state[16] = 3
+    state[17] = 40
+    assert(mux_dsm_seek_step(mut state,0,0,0,100,1,100,mut result) == 1)
+    assert(result[0] == 1)
+    assert(result[2] == 100)
+    assert(mux_dsm_seek_step(mut state,1,50,50,200,1,200,mut result) == 1)
+    assert(result[0] == 0)
+    assert(mux_dsm_seek_step(mut state,0,100,100,100,1,300,mut result) == 1)
+    assert(result[0] == 1)
+    assert(result[1] == 100)
+    assert(result[2] == 200)
+}
+test "H264 sync sample starts with an IDR picture" {
+    let valid: Vec<u8> = [0,0,0,1,103,1,0,0,1,101,1]
+    let unsafe: Vec<u8> = [0,0,1,65,1,0,0,1,101,1]
+    assert(mux_dsm_idr(valid))
+    assert(!mux_dsm_idr(unsafe))
+}
+test "AVC one and two byte NAL lengths are converted" {
+    let out: Vec<u8> = Vec.filled<u8>(64,0)
+    let info: Vec<u64> = Vec.filled<u64>(1,0)
+    let config: Vec<u8> = [1,66,0,30,252,225,0,2,103,66,1,0,2,104,206]
+    assert(mux_dsm_avcc_config(config,mut out,mut info) == 13)
+    assert(info[0] == 1)
+    let one: Vec<u8> = [2,101,1,2,65,2]
+    assert(mux_dsm_avcc_packet(one,1,mut out) == 13)
+    assert(out[4] == 101)
+    assert(out[10] == 65)
+    config[4] = 253
+    assert(mux_dsm_avcc_config(config,mut out,mut info) == 13)
+    assert(info[0] == 2)
+    let two: Vec<u8> = [0,2,101,1,0,2,65,2]
+    assert(mux_dsm_avcc_packet(two,2,mut out) == 13)
+    assert(out[4] == 101)
+    assert(out[10] == 65)
+}
+
+test "dsm MPEG2VIDEOINFO and MPEG1WAVEFORMAT layer two media types" {
+    let out: Vec<u8> = Vec.filled<u8>(2048,0)
+    let status: Vec<u64> = Vec.filled<u64>(2,0)
+    let row: Vec<u64> = Vec.filled<u64>(3,0)
+    let desc: Vec<u64> = Vec.filled<u64>(10,0)
+    let video: Vec<u8> = [109,112,101,103,50,118,105,100,101,111]
+    let vp: Vec<u64> = [1,96,64,0,0,12,0,0,10,1,0,0,0,0,0]
+    let sequence: Vec<u8> = [0,0,1,179,6,0,64,19]
+    let n = mux_dsm_stream(video,vp,sequence,mut out,mut status)
+    assert(n > 0)
+    assert(status[0] == 13)
+    let encoded = out.slice(0,n)
+    assert(demux_dsm_packet(encoded,0,mut row))
+    assert(demux_dsm_media(encoded,row[1],row[2],mut desc))
+    assert(desc[1] == 13 && desc[3] == 96 && desc[4] == 64 && desc[9] == 8)
+    assert(encoded[desc[8] + 3] == 179)
+    encoded[row[1] + 53 + 116] = 9
+    assert(!demux_dsm_media(encoded,row[1],row[2],mut desc))
+    let audio: Vec<u8> = [109,112,50]
+    let ap: Vec<u64> = [2,0,0,48000,2,0,576,192000,0,0,0,0,0,3,0]
+    let extra: Vec<u8> = [2,0,0,238,2,0,1,0,1,0,1,0,16,0,0,0,0,0,0,0,0,0]
+    let m = mux_dsm_stream(audio,ap,extra,mut out,mut status)
+    assert(m > 0 && status[0] == 35)
+    let wave = out.slice(0,m)
+    assert(demux_dsm_packet(wave,0,mut row))
+    assert(demux_dsm_media(wave,row[1],row[2],mut desc))
+    assert(desc[1] == 35 && desc[5] == 48000 && desc[6] == 2 && desc[9] == 22)
+    extra[0] = 1
+    assert(mux_dsm_stream(audio,ap,extra,mut out,mut status) == 0)
+}
+
+test "dsm interleaves independent ordered streams stably" {
+    let rows: Vec<i64> = [0,0,0,0,100,100,0,200,200,1,0,0,1,50,50,1,100,100,2,30,30,2,80,80]
+    let order: Vec<u64> = Vec.filled<u64>(8,0)
+    let temp: Vec<u64> = Vec.filled<u64>(8,0)
+    assert(mux_dsm_interleave(rows,3,mut order,mut temp) == 1)
+    let expected: Vec<u64> = [0,3,6,4,7,1,5,2]
+    for i in 0..8 { assert(order[i] == expected[i]) }
+    rows[4] = -1
+    assert(mux_dsm_interleave(rows,3,mut order,mut temp) == 0)
+    rows[4] = 100
+    rows[5] = 90
+    assert(mux_dsm_interleave(rows,3,mut order,mut temp) == 0)
+    rows[5] = 100
+    rows[10] = std.i64.MIN
+    assert(mux_dsm_interleave(rows,3,mut order,mut temp) == 0)
+}
+
+test "DSM to Matroska metadata mapping rejects unknown tags" {
+    assert(mux_dsm_mkv_tag(std.bytes.of_str("TITL"),1) == 1)
+    assert(mux_dsm_mkv_tag(std.bytes.of_str("NAME"),0) == 2)
+    assert(mux_dsm_mkv_tag(std.bytes.of_str("LANG"),0) == 3)
+    assert(mux_dsm_mkv_tag(std.bytes.of_str("DFLT"),0) == 4)
+    assert(mux_dsm_mkv_tag(std.bytes.of_str("FRCD"),0) == 5)
+    assert(mux_dsm_mkv_tag(std.bytes.of_str("NOTE"),0) == 0)
+    assert(mux_dsm_mkv_tag(std.bytes.of_str("NAME"),1) == 0)
+    assert(mux_dsm_mkv_tag(std.bytes.of_str("TITL"),0) == 0)
+}
+
+test "DSM packet conversion decision is bounded" {
+    assert(mux_dsm_packet_action(1,4,12,12) == 2)
+    assert(mux_dsm_packet_action(1,0,12,12) == 1)
+    assert(mux_dsm_packet_action(2,4,12,12) == 1)
+    assert(mux_dsm_packet_action(1,4,12,11) == 0)
+    assert(mux_dsm_packet_action(1,4,0,0) == 0)
+}

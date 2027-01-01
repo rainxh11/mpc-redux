@@ -1,0 +1,1935 @@
+// Narrow MPEG program-stream parser based on MPC-BE ReadPS/ReadPES.
+// Fail closed unless the entire file contains one MPEG video picture in one PES.
+@export("redux_demux_ps_single")
+pub fn demux_ps_single(b: [u8], mut out: [u64]) -> u32 {
+    if b.len() < 16 || b.len() > 268435456 || out.len() < 5 { return 0 }
+    let p: u64 = 0
+    let packs: u32 = 0
+    let found: u32 = 0
+    while p < b.len() {
+        if b.len() - p < 4 || b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 { return 0 }
+        let id = b[p + 3]
+        if id == 186 {
+            if b.len() - p < 12 { return 0 }
+            if b[p + 4] & 196 == 68 {
+                if b.len() - p < 14 || b[p + 6] & 4 == 0 || b[p + 8] & 4 == 0 || b[p + 9] & 1 == 0 || b[p + 12] & 3 != 3 { return 0 }
+                let size = 14 + (b[p + 13] & 7).to_u64()
+                if size > b.len() - p { return 0 }
+                for k in 14..size { if b[p + k] != 255 { return 0 } }
+                p += size
+            } else if b[p + 4] & 241 == 33 {
+                if b[p + 6] & 1 == 0 || b[p + 8] & 1 == 0 || b[p + 9] & 128 == 0 || b[p + 11] & 1 == 0 { return 0 }
+                p += 12
+            } else { return 0 }
+            packs += 1
+        } else if id == 185 {
+            p += 4
+            if p != b.len() { return 0 }
+        } else {
+            if b.len() - p < 6 { return 0 }
+            let size = b[p + 4].to_u64() * 256 + b[p + 5].to_u64()
+            if size == 0 || size > b.len() - p - 6 { return 0 }
+            let end = p + 6 + size
+            if id == 187 {
+                if size < 6 { return 0 }
+            } else if id == 190 || id == 191 {
+                // Padding and private stream 2 do not become decoder packets.
+            } else if id == 224 && found == 0 {
+                let q = p + 6
+                if end - q < 4 { return 0 }
+                let pts: u64 = 0
+                if b[q] & 192 == 128 {
+                    if b[q] & 48 != 0 || b[q + 1] & 192 != 128 { return 0 }
+                    let h = b[q + 2].to_u64()
+                    if h < 5 || h > end - q - 3 { return 0 }
+                    q += 3
+                    if b[q] & 241 != 33 || b[q + 2] & 1 == 0 || b[q + 4] & 1 == 0 { return 0 }
+                    pts = demux_ps_pts(b, q)
+                    q += h
+                } else {
+                    let stuffing: u32 = 0
+                    while q < end && b[q] == 255 && stuffing < 16 { q += 1; stuffing += 1 }
+                    if q >= end { return 0 }
+                    if b[q] & 192 == 64 { if end - q < 2 { return 0 }; q += 2 }
+                    if end - q < 5 || b[q] & 241 != 33 || b[q + 2] & 1 == 0 || b[q + 4] & 1 == 0 { return 0 }
+                    pts = demux_ps_pts(b, q)
+                    q += 5
+                }
+                if end - q < 4 || b[q] != 0 || b[q + 1] != 0 || b[q + 2] != 1 || b[q + 3] != 179 { return 0 }
+                let duration: u64 = 0
+                let pictures: u32 = 0
+                let slices: u32 = 0
+                let mpeg2: u64 = 0
+                let s = q
+                while s + 6 <= end {
+                    if b[s] == 0 && b[s + 1] == 0 && b[s + 2] == 1 {
+                        let code = b[s + 3]
+                        if code == 179 {
+                            if end - s < 8 || duration != 0 { return 0 }
+                            let rate = b[s + 7] & 15
+                            let ticks: u64 = if rate == 1 { 3753 } else if rate == 2 { 3750 } else if rate == 3 { 3600 } else if rate == 4 { 3003 } else if rate == 5 { 3000 } else if rate == 6 { 1800 } else if rate == 7 { 1501 } else if rate == 8 { 1500 } else { 0 }
+                            duration = (ticks * 100 + 4) / 9
+                        }
+                        if code == 181 {
+                            if end - s < 8 { return 0 }
+                            let ext = b[s + 4] >> 4
+                            if ext == 1 {
+                                if end - s < 10 || b[s + 9] & 127 != 0 { return 0 }
+                                mpeg2 = 1
+                            }
+                            if ext == 8 && ((b[s + 6] & 3) != 3 || (b[s + 7] & 2) != 0) { return 0 }
+                        }
+                        if code == 0 {
+                            pictures += 1
+                            if (b[s + 5] >> 3) & 7 != 1 { return 0 }
+                        }
+                        if code >= 1 && code <= 175 { slices += 1 }
+                    }
+                    s += 1
+                }
+                if duration == 0 || pictures != 1 || slices == 0 { return 0 }
+                out[0] = q
+                out[1] = end - q
+                let mode: u64 = if pts >= 8584534592 { 1 } else { 0 }
+                out[2] = demux_ps_time(demux_ps_unwrap(pts, mode, if pts >= 5400000 { pts - 5400000 } else { 0 }))
+                out[3] = duration
+                out[4] = mpeg2
+                found = 1
+            } else { return 0 }
+            p = end
+        }
+    }
+    if packs == 0 || found != 1 { return 0 }
+    1
+}
+priv fn demux_ps_pts(b: [u8], p: u64) -> u64 {
+    ((b[p] & 14).to_u64() * 536870912) + (b[p + 1].to_u64() * 4194304) + ((b[p + 2] >> 1).to_u64() * 32768) + (b[p + 3].to_u64() * 128) + (b[p + 4] >> 1).to_u64()
+}
+
+
+
+// MPEG program stream elementary payloads are assembled in separate bounded
+// scratch regions while packet records retain demux order.
+priv fn demux_ps_ac3_size(b: [u8], p: u64, end: u64) -> u64 {
+    if end - p < 6 || b[p] != 11 || b[p + 1] != 119 || (b[p + 4] >> 6 > 2) || b[p + 5] >> 3 > 10 { return 0 }
+    let n = (b[p + 4] & 63) / 2
+    let kb: u64 = if n == 0 { 32 } else if n == 1 { 40 } else if n == 2 { 48 } else if n == 3 { 56 } else if n == 4 { 64 } else if n == 5 { 80 } else if n == 6 { 96 } else if n == 7 { 112 } else if n == 8 { 128 } else if n == 9 { 160 } else if n == 10 { 192 } else if n == 11 { 224 } else if n == 12 { 256 } else if n == 13 { 320 } else if n == 14 { 384 } else if n == 15 { 448 } else if n == 16 { 512 } else if n == 17 { 576 } else if n == 18 { 640 } else { 0 }
+    if b[p + 4] >> 6 == 0 { kb * 4 } else if b[p + 4] >> 6 == 1 { (kb * 320 / 147 + (b[p + 4] & 1).to_u64()) * 2 } else { kb * 6 }
+}
+priv fn demux_ps_mp2_size(b: [u8], p: u64, end: u64) -> u64 {
+    if end - p < 4 || b[p] != 255 || b[p + 1] & 254 != 252 || (b[p + 2] & 12 == 12) { return 0 }
+    let n = b[p + 2] >> 4
+    let kb: u64 = if n == 1 { 32 } else if n == 2 { 48 } else if n == 3 { 56 } else if n == 4 { 64 } else if n == 5 { 80 } else if n == 6 { 96 } else if n == 7 { 112 } else if n == 8 { 128 } else if n == 9 { 160 } else if n == 10 { 192 } else if n == 11 { 224 } else if n == 12 { 256 } else if n == 13 { 320 } else if n == 14 { 384 } else { 0 }
+    if kb == 0 { return 0 }
+    let samples = if b[p + 2] & 12 == 0 { kb * 1440 / 441 } else if b[p + 2] & 12 == 4 { kb * 3 } else { kb * 9 / 2 }
+    samples + ((b[p + 2] >> 1) & 1).to_u64()
+}
+// 16-bit big-endian DTS core framing used in DVD private streams.
+priv fn demux_ps_dts_size(b: [u8], p: u64, end: u64) -> u64 {
+    if p > end || end - p < 12 || b[p] != 127 || b[p + 1] != 254 || b[p + 2] != 128 || b[p + 3] != 1 { return 0 }
+    let size = (b[p + 5] & 3).to_u64() * 4096 + b[p + 6].to_u64() * 16 + (b[p + 7] >> 4).to_u64() + 1
+    if size < 96 || (b[p + 7] & 15) >= 4 { return 0 }
+    size
+}
+priv fn demux_ps_audio_duration(b: [u8], p: u64, end: u64, kind: u64) -> u64 {
+    if end - p < 6 { return 0 }
+    if kind == 1 {
+        if b[p + 4] >> 6 == 0 { return 2880 }
+        if b[p + 4] >> 6 == 1 { return 3134 }
+        if b[p + 4] >> 6 == 2 { return 4320 }
+    } else if kind == 2 {
+        if b[p + 2] & 12 == 0 { return 2351 }
+        if b[p + 2] & 12 == 4 { return 2160 }
+        if b[p + 2] & 12 == 8 { return 3240 }
+    } else if kind == 3 {
+        if demux_ps_dts_size(b, p, end) == 0 { return 0 }
+        let code = (b[p + 8] & 60) >> 2
+        let rate: u64 = if code == 13 { 48000 } else { 0 }
+        let samples = (((b[p + 4] & 1).to_u64() * 64 + (b[p + 5] >> 2).to_u64()) + 1) * 32
+        if rate == 0 || samples < 192 || samples % 256 != 0 { return 0 }
+        return samples * 90000 / rate
+    }
+    0
+}
+priv fn demux_ps_clock(b: [u8], p: u64, prefix: u8) -> u64 {
+    if b[p] >> 4 != prefix || b[p] & 1 == 0 || b[p + 2] & 1 == 0 || b[p + 4] & 1 == 0 { return std.u64.MAX }
+    demux_ps_pts(b, p)
+}
+// Internal clock is biased by 2^33 so pre-wrap negative timestamps stay unsigned.
+priv fn demux_ps_unwrap(raw: u64, mode: u64, reference: u64) -> u64 {
+    if mode == 1 { return if raw >= reference { raw } else { raw + 8589934592 } }
+    if raw < reference { return raw + 17179869184 }
+    raw + 8589934592
+}
+priv fn demux_ps_time(ticks: u64) -> u64 {
+    if ticks >= 8589934592 { return ((ticks - 8589934592) * 100 + 4) / 9 }
+    let magnitude = ((8589934592 - ticks) * 100 + 4) / 9
+    std.u64.MAX - magnitude + 1
+}
+priv fn demux_ps_put(mut r: [u64], count: u64, off: u64, len: u64, pts: u64, dts: u64, dur: u64, key: u64, stream: u64) -> bool {
+    if count >= r.len() / 7 || len == 0 || dts == std.u64.MAX || dts > 25769803775 || (pts != std.u64.MAX && pts > 25769803775) { return false }
+    let k = count * 7
+    r[k] = off
+    r[k + 1] = len
+    r[k + 2] = if pts == std.u64.MAX { std.u64.MAX } else { demux_ps_time(pts) }
+    r[k + 3] = demux_ps_time(dts)
+    r[k + 4] = (dur * 100 + 4) / 9
+    r[k + 5] = key
+    r[k + 6] = stream
+    true
+}
+// state: used video/audio, video frame begin, video scan, saw picture,
+// picture kind, first video pts/dts, next video pts/dts, video duration,
+// first audio pts, next audio pts, audio begin, stream IDs, record count,
+// MPEG-2 sequence extension seen, first sequence seen, slice seen, timestamps and audio state.
+priv fn demux_ps_video(mut bytes: [u8], mut rec: [u64], mut st: [u64], base: u64, flush: bool) -> bool {
+    let end = base + st[0]
+    let s = base + st[3]
+    while s + 6 <= end {
+        if bytes[s] == 0 && bytes[s + 1] == 0 && bytes[s + 2] == 1 {
+            let code = bytes[s + 3]
+            if (code == 0 || code == 179 || code == 184) && st[4] == 1 {
+                if st[10] == 0 || st[20] == 0 { return false }
+                let next_pts: u64 = std.u64.MAX
+                let next_dts: u64 = std.u64.MAX
+                if st[22] != std.u64.MAX && s >= base + st[24] {
+                    next_pts = st[22]
+                    next_dts = st[23]
+                    st[22] = std.u64.MAX
+                }
+                let packet_pts = if st[21] != std.u64.MAX { st[21] } else if st[5] == 3 { st[9] } else if code == 0 && (bytes[s + 5] >> 3) & 7 == 3 { std.u64.MAX } else { next_dts }
+                let packet_dts = if st[5] == 3 { packet_pts } else if st[35] != std.u64.MAX { st[35] } else if st[33] != std.u64.MAX { st[33] } else { st[34] }
+                if packet_dts == std.u64.MAX || !demux_ps_put(mut rec, st[17], base + st[2], s - base - st[2], packet_pts, packet_dts, st[10], if st[5] == 1 { 1 } else { 0 }, st[15]) { return false }
+                if st[5] == 3 { st[34] = demux_ps_stable(packet_dts, st[10], st[32]) } else {
+                    st[34] = packet_dts + st[10]
+                    st[33] = packet_pts
+                }
+                st[9] = st[34]
+                st[35] = next_dts
+                st[21] = next_pts
+                st[29] += 1
+                st[17] += 1
+                st[2] = s - base
+                st[4] = 0
+                st[20] = 0
+            }
+            if code == 179 {
+                if end - s < 8 { break }
+                let rate = bytes[s + 7] & 15
+                let dur: u64 = if rate == 1 { 3753 } else if rate == 2 { 3750 } else if rate == 3 { 3600 } else if rate == 4 { 3003 } else if rate == 5 { 3000 } else if rate == 6 { 1800 } else if rate == 7 { 1501 } else if rate == 8 { 1500 } else { 0 }
+                if dur == 0 || (st[10] != 0 && st[10] != dur) { return false }
+                let frac: u64 = if rate == 1 { 3 } else if rate == 7 { 2 } else { 0 }
+                if st[19] == 1 && st[32] != frac { return false }
+                st[10] = dur
+                st[32] = frac
+                st[19] = 1
+            }
+            if code == 181 {
+                if end - s < 10 { break }
+                let ext = bytes[s + 4] >> 4
+                if ext == 1 {
+                    if bytes[s + 9] & 127 != 0 { return false }
+                    st[18] = 1
+                }
+                if ext == 8 && ((bytes[s + 6] & 3) != 3 || bytes[s + 7] & 2 != 0) { return false }
+            }
+            if code == 0 {
+                let kind = (bytes[s + 5] >> 3) & 7
+                if kind != 1 && kind != 2 && kind != 3 { return false }
+                st[4] = 1
+                st[5] = kind.to_u64()
+            }
+            if code >= 1 && code <= 175 { st[20] = 1 }
+        }
+        s += 1
+    }
+    st[3] = s - base
+    if flush {
+        if st[4] != 1 || st[10] == 0 || st[19] == 0 || st[20] == 0 || base + st[2] >= end { return false }
+        let packet_pts = if st[21] != std.u64.MAX { st[21] } else if st[5] == 3 { st[9] } else { std.u64.MAX }
+        let packet_dts = if st[5] == 3 { packet_pts } else if st[35] != std.u64.MAX { st[35] } else if st[33] != std.u64.MAX { st[33] } else { st[34] }
+        if packet_dts == std.u64.MAX || !demux_ps_put(mut rec, st[17], base + st[2], end - base - st[2], packet_pts, packet_dts, st[10], if st[5] == 1 { 1 } else { 0 }, st[15]) { return false }
+        st[29] += 1
+        st[17] += 1
+    }
+    true
+}
+priv fn demux_ps_audio(mut bytes: [u8], mut rec: [u64], mut st: [u64], base: u64, flush: bool) -> bool {
+    let end = base + st[1]
+    let p = base + st[13]
+    while end - p >= 6 {
+        if st[26] == 3 && end - p < 12 { break }
+        let size = if st[26] == 1 { demux_ps_ac3_size(bytes, p, end) } else if st[26] == 2 { demux_ps_mp2_size(bytes, p, end) } else { demux_ps_dts_size(bytes, p, end) }
+        if size == 0 || demux_ps_audio_duration(bytes, p, end, st[26]) != st[27] { return false }
+        if st[30] != std.u64.MAX && p - base >= st[31] {
+            if st[30] + 4 < st[12] || st[30] > st[12] + 4 { return false }
+            st[12] = st[30]
+            st[30] = std.u64.MAX
+        }
+        if size > end - p || (!flush && (st[26] == 1 || st[26] == 3) && size == end - p) { break }
+        if !demux_ps_put(mut rec, st[17], p, size, st[12], st[12], st[27], 1, st[16]) { return false }
+        st[17] += 1
+        st[12] += st[27]
+        p += size
+    }
+    st[13] = p - base
+    true
+}
+priv fn demux_ps_audio_pes(b: [u8], q: u64, end: u64, pts: u64, audio_type: u64, mut bytes: [u8], mut rec: [u64], mut st: [u64], base: u64, capacity: u64) -> bool {
+    if st[26] != 0 && st[26] != audio_type { return false }
+    st[26] = audio_type
+    if st[1] == 0 {
+        st[27] = demux_ps_audio_duration(b, q, end, audio_type)
+        if st[27] == 0 { return false }
+        if pts == std.u64.MAX { return false }
+        st[11] = pts
+        st[12] = pts
+    } else if pts != std.u64.MAX {
+        if pts + 4 < st[12] || pts > st[12] + st[27] + 4 || st[30] != std.u64.MAX { return false }
+        st[30] = pts
+        st[31] = st[1]
+    }
+    if base > bytes.len() || capacity > bytes.len() - base || st[1] > capacity || end - q > capacity - st[1] { return false }
+    for i in q..end { bytes[base + st[1]] = b[i]; st[1] += 1 }
+    demux_ps_audio(mut bytes, mut rec, mut st, base, false)
+}
+// DVD LPCM carries a three-byte format header in each decoder packet.
+// Support 16/20/24-bit 48/96 kHz packets with complete sample groups.
+priv fn demux_ps_lpcm_pes(b: [u8], q: u64, end: u64, pts: u64, mut bytes: [u8], mut rec: [u64], mut st: [u64], base: u64, capacity: u64) -> bool {
+    if end - q < 5 || (pts == std.u64.MAX && st[36] == 0) || (st[26] != 0 && st[26] != 4) { return false }
+    let actual_pts = if pts == std.u64.MAX { st[12] } else { pts }
+    let f = b[q + 1]
+    let channels = (f & 7).to_u64() + 1
+    let quant = f >> 6
+    let frequency = (f >> 4) & 3
+    if f & 8 != 0 || quant > 2 || frequency > 1 { return false }
+    let bits: u64 = if quant == 0 { 16 } else if quant == 1 { 20 } else { 24 }
+    let rate: u64 = if frequency == 0 { 48000 } else { 96000 }
+    if (end - q - 3) * 8 % (channels * bits) != 0 { return false }
+    if st[26] == 0 { st[27] = f.to_u64() } else if st[27] != f.to_u64() { return false }
+    st[26] = 4
+    let n = end - q
+    if base > bytes.len() || capacity > bytes.len() - base || st[1] > capacity || n > capacity - st[1] { return false }
+    let start = base + st[1]
+    for i in q..end { bytes[base + st[1]] = b[i]; st[1] += 1 }
+    let samples = (n - 3) * 8 / (channels * bits)
+    if samples == 0 { return false }
+    // The pinned pcm_dvd decoder outputs every 16-bit frame, including odd
+    // packets. 20/24-bit samples are packed in two-frame groups and may
+    // carry a half-group into the next PES for two or more channels.
+    if bits != 16 && channels == 1 && (n - 3) % (bits / 2) != 0 { return false }
+    let pending = if bits == 16 { 0 } else { st[36] % 2 }
+    let counted = if bits == 16 { samples } else { ((samples + pending) / 2) * 2 }
+    if counted == 0 { return false }
+    let duration = counted * 90000 / rate
+    if !demux_ps_put(mut rec, st[17], start, n, actual_pts, actual_pts, duration, 1, st[16]) { return false }
+    // Packet duration is a sample count, not an integer number of 90 kHz
+    // ticks. Keep sub-tick precision for the decoder's duration metadata.
+    rec[st[17] * 7 + 4] = (counted * 1000000 + rate / 2) / rate
+    st[12] = demux_ps_stable_ratio(actual_pts, counted * 90000, rate)
+    st[17] += 1
+    st[36] = if bits == 16 { 2 } else { 2 + (samples + pending) % 2 }
+    true
+}
+priv fn demux_ps_video_pes(b: [u8], q: u64, end: u64, pts: u64, dts_in: u64, mut bytes: [u8], mut rec: [u64], mut st: [u64], base: u64, capacity: u64) -> bool {
+    let dts = dts_in
+    if st[0] != 0 && pts != std.u64.MAX && dts == std.u64.MAX { dts = pts }
+    if st[0] == 0 {
+        if pts == std.u64.MAX || dts == std.u64.MAX || pts < dts { return false }
+        st[6] = pts
+        st[7] = dts
+        st[8] = pts
+        st[9] = dts
+        st[21] = pts
+        st[34] = dts
+        st[35] = dts
+    } else if pts != std.u64.MAX {
+        if st[10] == 0 || pts < st[7] || !demux_ps_grid(pts - st[7], st[10], st[32]) { return false }
+        if dts == std.u64.MAX || dts > pts || dts + 1 < st[9] || (dts > st[9] && dts - st[9] > st[10] * 100) || !demux_ps_grid(dts - st[7], st[10], st[32]) || st[22] != std.u64.MAX { return false }
+        st[22] = pts
+        st[23] = dts
+        st[24] = st[0]
+    }
+    if base > bytes.len() || capacity > bytes.len() - base || st[0] > capacity || end - q > capacity - st[0] { return false }
+    for i in q..end { bytes[base + st[0]] = b[i]; st[0] += 1 }
+    if !demux_ps_video(mut bytes, mut rec, mut st, base, false) { return false }
+    true
+}
+priv fn demux_ps_sub_put(mut rec: [u64], count: u64, begin: u64, size: u64, pts: u64, stream: u64) -> bool {
+    if pts != std.u64.MAX { return demux_ps_put(mut rec, count, begin, size, pts, pts, 0, 1, stream) }
+    if count >= rec.len() / 7 || size == 0 { return false }
+    let p = count * 7
+    rec[p] = begin
+    rec[p + 1] = size
+    rec[p + 2] = std.u64.MAX
+    rec[p + 3] = std.u64.MAX
+    rec[p + 4] = 0
+    rec[p + 5] = 1
+    rec[p + 6] = stream
+    true
+}
+// State: target size, buffered bytes, total used bytes, first PTS.
+priv fn demux_ps_sub_pes(b: [u8], q: u64, end: u64, pts: u64, mut bytes: [u8], mut rec: [u64], mut st: [u64], mut sub: [u64], base: u64, capacity: u64, stream: u64) -> bool {
+    if sub[1] == 0 {
+        if end - q < 2 { return false }
+        sub[0] = b[q].to_u64() * 256 + b[q + 1].to_u64()
+        if sub[0] < 4 { return false }
+        sub[3] = pts
+    } else if pts != std.u64.MAX && pts != sub[3] { return false }
+    let n = end - q
+    if n > sub[0] - sub[1] || base > bytes.len() || capacity > bytes.len() - base || sub[2] > capacity || n > capacity - sub[2] { return false }
+    for i in q..end { bytes[base + sub[2]] = b[i]; sub[2] += 1 }
+    sub[1] += n
+    if sub[1] == sub[0] {
+        let begin = base + sub[2] - sub[0]
+        let control = bytes[begin + 2].to_u64() * 256 + bytes[begin + 3].to_u64()
+        if control < 4 || control >= sub[0] || !demux_ps_sub_put(mut rec, st[17], begin, sub[0], sub[3], stream) { return false }
+        st[17] += 1
+        sub[1] = 0
+    }
+    true
+}
+// Additional subpicture IDs use one bounded completed-packet area and
+// separate 65535-byte temporary fragment slots, avoiding one file-sized
+// allocation per subtitle stream.
+priv fn demux_ps_sub_extra(b: [u8], q: u64, end: u64, pts: u64, mut bytes: [u8], mut rec: [u64], mut st: [u64], mut sub: [u64], mut used: [u64], i: u64, stream: u64, output_base: u64, output_capacity: u64, temp_base: u64) -> bool {
+    if i >= 32 || sub.len() < 128 || used.len() < 1 || output_base > bytes.len() || output_capacity > bytes.len() - output_base || temp_base > bytes.len() || bytes.len() - temp_base < 2097120 { return false }
+    let a = i * 4
+    if sub[a + 1] == 0 {
+        if end - q < 2 { return false }
+        sub[a] = b[q].to_u64() * 256 + b[q + 1].to_u64()
+        if sub[a] < 4 { return false }
+        sub[a + 3] = pts
+    } else if pts != std.u64.MAX && pts != sub[a + 3] { return false }
+    let n = end - q
+    if sub[a + 1] > sub[a] || n > sub[a] - sub[a + 1] { return false }
+    let temporary = temp_base + i * 65535
+    for j in q..end { bytes[temporary + sub[a + 1]] = b[j]; sub[a + 1] += 1 }
+    if sub[a + 1] == sub[a] {
+        let control = bytes[temporary + 2].to_u64() * 256 + bytes[temporary + 3].to_u64()
+        if control < 4 || control >= sub[a] || used[0] > output_capacity || sub[a] > output_capacity - used[0] { return false }
+        let begin = output_base + used[0]
+        for j in 0..sub[a] { bytes[begin + j] = bytes[temporary + j] }
+        if !demux_ps_sub_put(mut rec, st[17], begin, sub[a], sub[a + 3], stream) { return false }
+        used[0] += sub[a]
+        st[17] += 1
+        sub[a + 1] = 0
+    }
+    true
+}
+priv fn demux_ps_source_map(mut source: [u64], rec: [u64], first: u64, last: u64, base: u64, used: u64, q: u64, end: u64) {
+    if source.len() < last || rec.len() / 7 < last { return }
+    let start = base + used
+    for i in first..last {
+        let offset = rec[i * 7]
+        let size = rec[i * 7 + 1]
+        if offset >= start && offset - start <= end - q && size <= end - q - (offset - start) {
+            source[i] = q + offset - start
+        }
+    }
+}
+priv fn demux_ps_index_impl(b: [u8], mut bytes: [u8], mut rec: [u64], mut ids: [u64], layout: [u64], mut source: [u64], compact: bool) -> u64 {
+    if b.len() < 16 || b.len() > 268435456 || rec.len() < 14 || ids.len() < 6 || layout.len() < 28 { return 0 }
+    let st: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1024,1024,0,0,0,0,std.u64.MAX,std.u64.MAX,std.u64.MAX,0,0,0,0,1024,0,std.u64.MAX,0,0,std.u64.MAX,0,std.u64.MAX,0]
+    let st2: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1024,1024,0,0,0,0,std.u64.MAX,std.u64.MAX,std.u64.MAX,0,0,0,0,1024,0,std.u64.MAX,0,0,1024,0,0,0]
+    let stv2: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1024,1024,0,0,0,0,std.u64.MAX,std.u64.MAX,std.u64.MAX,0,0,0,0,1024,0,std.u64.MAX,0,0,std.u64.MAX,0,std.u64.MAX,0]
+    let p: u64 = 0
+    let packs: u32 = 0
+    let streams: u64 = 0
+    let video_id: u64 = 1024
+    let video_id2: u64 = 1024
+    let audio_id: u64 = 1024
+    let audio_id2: u64 = 1024
+    let extra_audio_ids = Vec.filled<u64>(6, 1024)
+    let extra_audio = Vec.filled<u64>(222, 0)
+    for i in 0..6 { extra_audio[i * 37 + 16] = 1024
+        extra_audio[i * 37 + 30] = std.u64.MAX }
+    let sub_id: u64 = 1024
+    let sub_id2: u64 = 1024
+    let sub_stream: u64 = 1024
+    let sub_stream2: u64 = 1024
+    let sub: Vec<u64> = [0,0,0,std.u64.MAX]
+    let sub2: Vec<u64> = [0,0,0,std.u64.MAX]
+    let sub_extra = Vec.filled<u64>(128, 0)
+    let sub_extra_streams = Vec.filled<u64>(32, 1024)
+    let sub_extra_used: Vec<u64> = [0]
+    let epoch: u64 = 2
+    let reference: u64 = 0
+    while p < b.len() {
+        if b.len() - p < 4 || b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 { return 0 }
+        let id = b[p + 3]
+        if id == 186 {
+            if b.len() - p < 12 { return 0 }
+            if b[p + 4] & 196 == 68 {
+                if b.len() - p < 14 || b[p + 6] & 4 == 0 || b[p + 8] & 4 == 0 || b[p + 9] & 1 == 0 || b[p + 12] & 3 != 3 { return 0 }
+                let n = 14 + (b[p + 13] & 7).to_u64()
+                if n > b.len() - p { return 0 }
+                for i in 14..n { if b[p + i] != 255 { return 0 } }
+                p += n
+            } else if b[p + 4] & 241 == 33 {
+                if b[p + 6] & 1 == 0 || b[p + 8] & 1 == 0 || b[p + 9] & 128 == 0 || b[p + 11] & 1 == 0 { return 0 }
+                p += 12
+            } else { return 0 }
+            packs += 1
+        } else if id == 185 {
+            p += 4
+            if p != b.len() { return 0 }
+        } else {
+            if b.len() - p < 6 { return 0 }
+            let n = b[p + 4].to_u64() * 256 + b[p + 5].to_u64()
+            if n == 0 || n > b.len() - p - 6 { return 0 }
+            let end = p + 6 + n
+            if id == 187 {
+                if n < 6 { return 0 }
+            } else if id == 190 {
+            } else if id == 191 {
+                if n != 980 && n != 1018 { return 0 }
+                if b[p + 6] > 1 { return 0 }
+                if st[28] == 1024 { st[28] = 0
+                    if !compact { st[28] = streams; streams += 1 } }
+            } else if (id >= 224 && id <= 239) || id == 189 || (id >= 192 && id <= 223) {
+                let q = p + 6
+                if q >= end { return 0 }
+                let pts: u64 = std.u64.MAX
+                let dts: u64 = std.u64.MAX
+                if b[q] & 192 == 128 {
+                    if end - q < 3 || b[q] & 48 != 0 { return 0 }
+                    let flags = b[q + 1] >> 6
+                    let h = b[q + 2].to_u64()
+                    if flags == 1 || h > end - q - 3 { return 0 }
+                    if flags >= 2 {
+                        if h < 5 { return 0 }
+                        pts = demux_ps_clock(b, q + 3, if flags == 2 { 2 } else { 3 })
+                        if pts >= std.u64.MAX { return 0 }
+                    }
+                    if flags == 3 {
+                        if h < 10 { return 0 }
+                        dts = demux_ps_clock(b, q + 8, 1)
+                        if dts >= std.u64.MAX { return 0 }
+                    }
+                    q += 3 + h
+                } else {
+                    let stuffing: u32 = 0
+                    while q < end && b[q] == 255 && stuffing < 16 { q += 1; stuffing += 1 }
+                    if q >= end { return 0 }
+                    if b[q] & 192 == 64 { if end - q < 2 { return 0 }; q += 2 }
+                    if q >= end { return 0 }
+                    let kind = b[q] >> 4
+                    if kind == 2 || kind == 3 {
+                        if end - q < 5 { return 0 }
+                        pts = demux_ps_clock(b, q, kind)
+                        if pts >= std.u64.MAX { return 0 }
+                        q += 5
+                        if kind == 3 {
+                            if end - q < 5 { return 0 }
+                            dts = demux_ps_clock(b, q, 1)
+                            if dts >= std.u64.MAX { return 0 }
+                            q += 5
+                        }
+                    } else if b[q] == 15 { q += 1 } else { return 0 }
+                }
+                if epoch == 2 && (pts != std.u64.MAX || dts != std.u64.MAX) {
+                    let first = if dts != std.u64.MAX { dts } else { pts }
+                    epoch = if first >= 8584534592 { 1 } else { 0 }
+                    reference = if first >= 5400000 { first - 5400000 } else { 0 }
+                }
+                if pts != std.u64.MAX { pts = demux_ps_unwrap(pts, epoch, reference) }
+                if dts != std.u64.MAX { dts = demux_ps_unwrap(dts, epoch, reference) }
+                if id >= 224 && id <= 239 {
+                    let slot: u64 = 0
+                    if video_id == 1024 { video_id = id.to_u64() } else if video_id != id.to_u64() {
+                        if !compact { return 0 }
+                        if video_id2 == 1024 { video_id2 = id.to_u64() }
+                        if video_id2 != id.to_u64() { return 0 }
+                        slot = 1
+                    }
+                    if slot == 0 {
+                        if st[15] == 1024 { if streams >= ids.len() { return 0 }
+                            ids[streams] = id.to_u64() + 256
+                            st[15] = streams; streams += 1 }
+                        let source_first = st[17]
+                        let source_used = st[0]
+                        if !demux_ps_video_pes(b, q, end, pts, dts, mut bytes, mut rec, mut st, layout[0], layout[14]) { return 0 }
+                        demux_ps_source_map(mut source, rec, source_first, st[17], layout[0], source_used, q, end)
+                    } else {
+                        if stv2[15] == 1024 { if streams >= ids.len() { return 0 }
+                            ids[streams] = id.to_u64() + 256
+                            stv2[15] = streams; streams += 1 }
+                        stv2[17] = st[17]
+                        let source_first = stv2[17]
+                        let source_used = stv2[0]
+                        if !demux_ps_video_pes(b, q, end, pts, dts, mut bytes, mut rec, mut stv2, layout[4], layout[18]) { return 0 }
+                        demux_ps_source_map(mut source, rec, source_first, stv2[17], layout[4], source_used, q, end)
+                        st[17] = stv2[17]
+                    }
+                } else {
+                    if dts != std.u64.MAX && dts != pts { return 0 }
+                    let audio_type: u64 = if id == 189 { 1 } else { 2 }
+                    let key: u64 = 0
+                    if id == 189 && q >= end { return 0 }
+                    if id == 189 && b[q] >= 32 && b[q] <= 63 {
+                        if !compact { return 0 }
+                        let sid = b[q].to_u64()
+                        q += 1
+                        let slot: u64 = 0
+                        if sub_id == 1024 { sub_id = sid } else if sid != sub_id {
+                            if sub_id2 == 1024 { sub_id2 = sid }
+                            if sid == sub_id2 { slot = 1 } else { slot = 2 }
+                        }
+                        if slot == 0 {
+                            if sub_stream == 1024 { if streams >= ids.len() { return 0 }
+                                ids[streams] = sid
+                                sub_stream = streams
+                                streams += 1 }
+                            let source_first = st[17]
+                            let source_used = sub[2]
+                            if !demux_ps_sub_pes(b, q, end, pts, mut bytes, mut rec, mut st, mut sub, layout[3], layout[17], sub_stream) { return 0 }
+                            demux_ps_source_map(mut source, rec, source_first, st[17], layout[3], source_used, q, end)
+                        } else if slot == 1 {
+                            if sub_stream2 == 1024 { if streams >= ids.len() { return 0 }
+                                ids[streams] = sid
+                                sub_stream2 = streams
+                                streams += 1 }
+                            let source_first = st[17]
+                            let source_used = sub2[2]
+                            if !demux_ps_sub_pes(b, q, end, pts, mut bytes, mut rec, mut st, mut sub2, layout[5], layout[19], sub_stream2) { return 0 }
+                            demux_ps_source_map(mut source, rec, source_first, st[17], layout[5], source_used, q, end)
+                        } else {
+                            let i = sid - 32
+                            if sub_extra_streams[i] == 1024 { if streams >= ids.len() { return 0 }
+                                ids[streams] = sid
+                                sub_extra_streams[i] = streams
+                                streams += 1 }
+                            let source_first = st[17]
+                            if !demux_ps_sub_extra(b, q, end, pts, mut bytes, mut rec, mut st, mut sub_extra, mut sub_extra_used, i, sub_extra_streams[i], layout[12], layout[26], layout[13]) { return 0 }
+                            if st[17] == source_first + 1 && rec[source_first * 7 + 1] == end - q && source_first < source.len() { source[source_first] = q }
+                        }
+                    } else {
+                    if id == 189 {
+                        if end - q < 4 { return 0 }
+                        key = b[q].to_u64()
+                        if key >= 128 && key <= 135 { audio_type = 1 }
+                        else if key >= 136 && key <= 143 { audio_type = 3 }
+                        else if key >= 160 && key <= 167 { audio_type = 4 }
+                        else { return 0 }
+                        q += 4
+                    } else { key = id.to_u64() + 256 }
+                    let slot: u64 = 0
+                    if audio_id == 1024 { audio_id = key } else if audio_id != key {
+                        if !compact { return 0 }
+                        if audio_id2 == 1024 { audio_id2 = key }
+                        if audio_id2 == key { slot = 1 } else {
+                            slot = 8
+                            for i in 0..6 { if extra_audio_ids[i] == key { slot = i + 2
+                                break } }
+                            if slot == 8 {
+                                for i in 0..6 { if extra_audio_ids[i] == 1024 { extra_audio_ids[i] = key
+                                    slot = i + 2
+                                    break } }
+                            }
+                            if slot == 8 { return 0 }
+                        }
+                    }
+                    if slot == 0 {
+                        if st[16] == 1024 { if streams >= ids.len() { return 0 }
+                            ids[streams] = key
+                            st[16] = streams; streams += 1 }
+                        let source_first = st[17]
+                        let source_used = st[1]
+                        if audio_type == 4 {
+                            if !demux_ps_lpcm_pes(b, q, end, pts, mut bytes, mut rec, mut st, layout[1], layout[15]) { return 0 }
+                        } else if !demux_ps_audio_pes(b, q, end, pts, audio_type, mut bytes, mut rec, mut st, layout[1], layout[15]) { return 0 }
+                        demux_ps_source_map(mut source, rec, source_first, st[17], layout[1], source_used, q, end)
+                    } else if slot == 1 {
+                        if st2[16] == 1024 { if streams >= ids.len() { return 0 }
+                            ids[streams] = key
+                            st2[16] = streams; streams += 1 }
+                        st2[17] = st[17]
+                        let source_first = st2[17]
+                        let source_used = st2[1]
+                        if audio_type == 4 {
+                            if !demux_ps_lpcm_pes(b, q, end, pts, mut bytes, mut rec, mut st2, layout[2], layout[16]) { return 0 }
+                        } else if !demux_ps_audio_pes(b, q, end, pts, audio_type, mut bytes, mut rec, mut st2, layout[2], layout[16]) { return 0 }
+                        demux_ps_source_map(mut source, rec, source_first, st2[17], layout[2], source_used, q, end)
+                        st[17] = st2[17]
+                    } else {
+                        let offset = (slot - 2) * 37
+                        if extra_audio[offset + 16] == 1024 { if streams >= ids.len() { return 0 }
+                            ids[streams] = key
+                            extra_audio[offset + 16] = streams; streams += 1 }
+                        extra_audio[offset + 17] = st[17]
+                        let base = layout[slot + 4]
+                        let source_first = extra_audio[offset + 17]
+                        let source_used = extra_audio[offset + 1]
+                        if audio_type == 4 {
+                            if !demux_ps_lpcm_pes(b, q, end, pts, mut bytes, mut rec, mut extra_audio.items.slice_mut(offset, offset + 37), base, layout[slot + 18]) { return 0 }
+                        } else if !demux_ps_audio_pes(b, q, end, pts, audio_type, mut bytes, mut rec, mut extra_audio.items.slice_mut(offset, offset + 37), base, layout[slot + 18]) { return 0 }
+                        demux_ps_source_map(mut source, rec, source_first, extra_audio[offset + 17], base, source_used, q, end)
+                        st[17] = extra_audio[offset + 17]
+                    }
+                    }
+                }
+            } else { return 0 }
+            p = end
+        }
+    }
+    if packs == 0 || streams == 0 || streams > ids.len() || sub[1] != 0 || sub2[1] != 0 { return 0 }
+    for i in 0..32 { if sub_extra[i * 4 + 1] != 0 { return 0 } }
+    for i in 0..streams {
+        if st[15] == i {
+            if st[6] < st[7] || !demux_ps_video(mut bytes, mut rec, mut st, 0, true) || st[29] < 2 { return 0 }
+        }
+        if stv2[15] == i {
+            stv2[17] = st[17]
+            if stv2[6] < stv2[7] || !demux_ps_video(mut bytes, mut rec, mut stv2, layout[4], true) || stv2[29] < 2 { return 0 }
+            st[17] = stv2[17]
+        }
+        if st[16] == i {
+            if st[26] != 4 && !demux_ps_audio(mut bytes, mut rec, mut st, layout[1], true) { return 0 }
+        }
+        if st2[16] == i {
+            st2[17] = st[17]
+            if st2[26] != 4 && !demux_ps_audio(mut bytes, mut rec, mut st2, layout[2], true) { return 0 }
+            st[17] = st2[17]
+        }
+        for j in 0..6 {
+            let off = j * 37
+            if extra_audio[off + 16] == i {
+                extra_audio[off + 17] = st[17]
+                if extra_audio[off + 26] != 4 && !demux_ps_audio(mut bytes, mut rec, mut extra_audio.items.slice_mut(off, off + 37), layout[j + 6], true) { return 0 }
+                st[17] = extra_audio[off + 17]
+            }
+        }
+    }
+    if (st[26] != 4 && st[13] != st[1]) || (st2[26] != 4 && st2[13] != st2[1]) { return 0 }
+    if (st[26] == 4 && st[36] % 2 != 0) || (st2[26] == 4 && st2[36] % 2 != 0) { return 0 }
+    for i in 0..6 { let off = i * 37
+        if extra_audio[off + 26] != 4 && extra_audio[off + 13] != extra_audio[off + 1] { return 0 }
+        if extra_audio[off + 26] == 4 && extra_audio[off + 36] % 2 != 0 { return 0 } }
+    demux_ps_retime(bytes, mut rec, st[17], ids)
+    st[17]
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+priv fn demux_ps_round(x: i64, d: i64) -> i64 {
+    if x < 0 { -((-x + d / 2) / d) } else { (x + d / 2) / d }
+}
+priv fn demux_ps_stable_ratio(t: u64, numerator: u64, denominator: u64) -> u64 {
+    let value = t.to_i64() - 8589934592
+    let n = numerator.to_i64()
+    let d = denominator.to_i64()
+    let old = demux_ps_round(value * d, n)
+    let old_value = demux_ps_round(old * n, d)
+    let next_value = demux_ps_round((old + 1) * n, d)
+    (next_value + value - old_value + 8589934592).to_u64()
+}
+priv fn demux_ps_stable(t: u64, ticks: u64, frac: u64) -> u64 {
+    let step = (ticks * 4 + frac).to_i64()
+    let value = t.to_i64() - 8589934592
+    let old = demux_ps_round(value * 4, step)
+    let old_value = demux_ps_round(old * step, 4)
+    let next_value = demux_ps_round((old + 1) * step, 4)
+    (next_value + value - old_value + 8589934592).to_u64()
+}
+priv fn demux_ps_grid(delta: u64, ticks: u64, frac: u64) -> bool {
+    if ticks == 0 { return false }
+    let step = ticks * 4 + frac
+    let n = (delta * 4 + step / 2) / step
+    let expected = (n * step + 2) / 4
+    if expected > delta { expected - delta <= 1 } else { delta - expected <= 1 }
+}
+priv fn demux_ps_legacy_layout(n: u64, mut layout: [u64]) {
+    for i in 0..13 { layout[i] = n * i; layout[i + 14] = n }
+    layout[13] = n * 13
+    layout[27] = 2097120
+}
+@export("redux_demux_ps_index")
+pub fn demux_ps_index(b: [u8], mut bytes: [u8], mut rec: [u64]) -> u64 {
+    let ids: Vec<u64> = [0,0,0,0,0,0]
+    let layout = Vec.filled<u64>(28, 0)
+    demux_ps_legacy_layout(b.len(), mut layout)
+    let source = Vec.filled<u64>(0, 0)
+    demux_ps_index_impl(b, mut bytes, mut rec, mut ids, layout, mut source, false)
+}
+@export("redux_demux_ps_direct_index")
+pub fn demux_ps_direct_index(b: [u8], mut bytes: [u8], mut rec: [u64], mut ids: [u64]) -> u64 {
+    let layout = Vec.filled<u64>(28, 0)
+    demux_ps_legacy_layout(b.len(), mut layout)
+    let source = Vec.filled<u64>(0, 0)
+    demux_ps_index_impl(b, mut bytes, mut rec, mut ids, layout, mut source, true)
+}
+// The compact ABI independently rechecks the complete layout before indexing.
+@export("redux_demux_ps_compact_index")
+pub fn demux_ps_compact_index(b: [u8], mut bytes: [u8], mut rec: [u64], mut ids: [u64], layout: [u64], mut source: [u64], compact: u32) -> u64 {
+    if layout.len() != 28 || compact > 1 { return 0 }
+    let check = Vec.filled<u64>(28, 0)
+    let n = demux_ps_layout(b, mut check)
+    if n == 0 || n > bytes.len() { return 0 }
+    for i in 0..28 { if layout[i] != check[i] { return 0 } }
+    demux_ps_index_impl(b, mut bytes, mut rec, mut ids, layout, mut source, compact == 1)
+}
+
+// A picture's ten-bit temporal_reference is its display position within a
+// GOP, including leading B pictures of an open GOP. High bit marks a GOP.
+priv fn demux_ps_picture_ref(b: [u8], offset: u64, size: u64) -> u64 {
+    if offset > b.len() || size > b.len() - offset { return 0 }
+    let end = offset + size
+    let p = offset
+    let gop: u64 = 0
+    while p + 6 <= end {
+        if b[p] == 0 && b[p + 1] == 0 && b[p + 2] == 1 {
+            if b[p + 3] == 184 { gop = 2048 }
+            if b[p + 3] == 0 {
+                let reference = b[p + 4].to_u64() * 4 + (b[p + 5] >> 6).to_u64()
+                return 1 + reference + gop
+            }
+        }
+        p += 1
+    }
+    0
+}
+priv fn demux_ps_signed_time(value: u64) -> i64 {
+    if value < 9223372036854775808 { value.to_i64() } else { -((std.u64.MAX - value + 1).to_i64()) }
+}
+priv fn demux_ps_unsigned_time(value: i64) -> u64 {
+    if value >= 0 { value.to_u64() } else { std.u64.MAX - ((-value).to_u64() - 1) }
+}
+// Fill unknown PTS only when every known PTS in the GOP agrees with the
+// temporal-reference grid. Never rewrite a timestamp supplied by the index.
+priv fn demux_ps_retime_group(b: [u8], mut r: [u64], stream: u64, first: u64, last: u64, num: u64, den: u64) {
+    if first >= last || last > r.len() / 7 || num == 0 || den == 0 { return }
+    let seen = Vec.filled<u8>(1024, 0)
+    let anchor: i64 = 0
+    let anchor_ref: i64 = 0
+    let known: u64 = 0
+    for i in first..last {
+        let at = i * 7
+        if r[at + 6] == stream {
+            let pic = demux_ps_picture_ref(b, r[at], r[at + 1])
+            if pic == 0 { return }
+            let t = (pic - 1) % 2048
+            if t >= 1024 || seen[t] != 0 { return }
+            seen[t] = 1
+            if r[at + 2] != std.u64.MAX {
+                if known == 0 { anchor = demux_ps_signed_time(r[at + 2]); anchor_ref = t.to_i64() }
+                let expected = anchor + demux_ps_round((t.to_i64() - anchor_ref) * den.to_i64() * 1000000, num.to_i64())
+                let difference = expected - demux_ps_signed_time(r[at + 2])
+                if difference < -12 || difference > 12 { return }
+                known += 1
+            }
+        }
+    }
+    if known < 2 { return }
+    // Check all proposed values before changing any records.
+    for i in first..last {
+        let at = i * 7
+        if r[at + 6] == stream && r[at + 2] == std.u64.MAX {
+            let pic = demux_ps_picture_ref(b, r[at], r[at + 1])
+            let t = ((pic - 1) % 2048).to_i64()
+            let expected = anchor + demux_ps_round((t - anchor_ref) * den.to_i64() * 1000000, num.to_i64())
+            if expected == -1 || r[at + 3] == std.u64.MAX || expected + 12 < demux_ps_signed_time(r[at + 3]) { return }
+        }
+    }
+    for i in first..last {
+        let at = i * 7
+        if r[at + 6] == stream && r[at + 2] == std.u64.MAX {
+            let pic = demux_ps_picture_ref(b, r[at], r[at + 1])
+            let t = ((pic - 1) % 2048).to_i64()
+            let expected = anchor + demux_ps_round((t - anchor_ref) * den.to_i64() * 1000000, num.to_i64())
+            r[at + 2] = demux_ps_unsigned_time(expected)
+        }
+    }
+}
+priv fn demux_ps_retime(b: [u8], mut rec: [u64], count: u64, ids: [u64]) {
+    if count > rec.len() / 7 { return }
+    for stream in 0..ids.len() {
+        if ids[stream] >= 480 && ids[stream] <= 495 {
+            let first: u64 = count
+            let num: u64 = 0
+            let den: u64 = 0
+            for i in 0..count {
+                let at = i * 7
+                if rec[at + 6] == stream {
+                    if first == count {
+                        first = i
+                        let offset = rec[at]
+                        let size = rec[at + 1]
+                        if offset > b.len() || size > b.len() - offset { return }
+                        let meta = Vec.filled<u64>(16, 0)
+                        if !demux_ps_video_meta(b[offset..offset + size], mut meta) { break }
+                        num = meta[3]; den = meta[4]
+                    } else {
+                        let pic = demux_ps_picture_ref(b, rec[at], rec[at + 1])
+                        if pic >= 2048 || rec[at + 5] != 0 {
+                            demux_ps_retime_group(b, mut rec, stream, first, i, num, den)
+                            first = i
+                        }
+                    }
+                }
+            }
+            if first < count && num != 0 { demux_ps_retime_group(b, mut rec, stream, first, count, num, den) }
+        }
+    }
+}
+
+// Metadata for direct opening: 16 u64s per stream and a final global minimum
+// PTS slot. The first packet contains the elementary header for the decoder.
+priv fn demux_ps_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 { let n = x % y; x = y; y = n }
+    x
+}
+priv fn demux_ps_bit(b: [u8], p: u64) -> u64 {
+    ((b[p / 8] >> (7 - (p % 8).to_u8())) & 1).to_u64()
+}
+priv fn demux_ps_getbits(b: [u8], pos: u64, count: u64) -> u64 {
+    let value: u64 = 0
+    for i in 0..count { value = value * 2 + demux_ps_bit(b, pos + i) }
+    value
+}
+priv fn demux_ps_video_meta(b: [u8], mut m: [u64]) -> bool {
+    if b.len() < 8 || b[0] != 0 || b[1] != 0 || b[2] != 1 || b[3] != 179 { return false }
+    let w = b[4].to_u64() * 16 + (b[5] >> 4).to_u64()
+    let h = ((b[5] & 15).to_u64() * 256) + b[6].to_u64()
+    if w == 0 || h == 0 { return false }
+    let ar = b[7] >> 4
+    let rate = b[7] & 15
+    let rn: u64 = if rate == 1 { 24000 } else if rate == 2 { 24 } else if rate == 3 { 25 } else if rate == 4 { 30000 } else if rate == 5 { 30 } else if rate == 6 { 50 } else if rate == 7 { 60000 } else if rate == 8 { 60 } else { 0 }
+    let rd: u64 = if rate == 1 || rate == 4 || rate == 7 { 1001 } else { 1 }
+    if rn == 0 { return false }
+    let mpeg2 = false
+    let p: u64 = 8
+    while p + 10 <= b.len() {
+        if b[p] == 0 && b[p + 1] == 0 && b[p + 2] == 1 {
+            if b[p + 3] == 0 || b[p + 3] == 184 { break }
+            if b[p + 3] == 181 && b[p + 4] >> 4 == 1 {
+                if mpeg2 || b[p + 9] & 127 != 0 { return false }
+                mpeg2 = true
+                w += (((b[p + 5] & 1).to_u64() * 2) + (b[p + 6] >> 7).to_u64()) * 4096
+                h += ((b[p + 6] >> 5) & 3).to_u64() * 4096
+            }
+        }
+        p += 1
+    }
+    let an: u64 = 1
+    let ad: u64 = 1
+    if mpeg2 {
+        if ar == 2 { an = 4 * h; ad = 3 * w }
+        else if ar == 3 { an = 16 * h; ad = 9 * w }
+        else if ar == 4 { an = 221 * h; ad = 100 * w }
+        else if ar != 1 { return false }
+    } else if ar != 1 { return false }
+    let divisor = demux_ps_gcd(an, ad)
+    m[0] = if mpeg2 { 2 } else { 1 }
+    m[1] = w
+    m[2] = h
+    m[3] = rn
+    m[4] = rd
+    m[5] = an / divisor
+    m[6] = ad / divisor
+    m[7] = 480
+    true
+}
+priv fn demux_ps_audio_meta(b: [u8], mut m: [u64], kind: u64) -> bool {
+    if b.len() < 5 { return false }
+    let typ: u64 = 0
+    let sr: u64 = 0
+    let channels: u64 = 0
+    let br: u64 = 0
+    let mask: u64 = 0
+    let id: u64 = 0
+    if (kind == 0 || kind == 4) && b[0] == 11 && b[1] == 119 {
+        if demux_ps_ac3_size(b, 0, b.len()) != b.len() { return false }
+        typ = 4
+        let f = b[4] >> 6
+        sr = if f == 0 { 48000 } else if f == 1 { 44100 } else if f == 2 { 32000 } else { 0 }
+        let mode = demux_ps_getbits(b, 48, 3)
+        let lfe_pos: u64 = 51
+        if mode & 1 != 0 && mode != 1 { lfe_pos += 2 }
+        if mode & 4 != 0 { lfe_pos += 2 }
+        if mode == 2 { lfe_pos += 2 }
+        let lfe = demux_ps_bit(b, lfe_pos)
+        channels = if mode == 1 { 1 } else if mode == 0 || mode == 2 { 2 } else if mode == 3 || mode == 4 { 3 } else if mode == 5 || mode == 6 { 4 } else { 5 }
+        mask = if mode == 1 { 4 } else if mode == 0 || mode == 2 { 3 } else if mode == 3 { 7 } else if mode == 4 { 259 } else if mode == 5 { 263 } else if mode == 6 { 1539 } else { 1543 }
+        if lfe != 0 { channels += 1; mask += 8 }
+        let n = (b[4] & 63) / 2
+        br = if n == 0 { 32 } else if n == 1 { 40 } else if n == 2 { 48 } else if n == 3 { 56 } else if n == 4 { 64 } else if n == 5 { 80 } else if n == 6 { 96 } else if n == 7 { 112 } else if n == 8 { 128 } else if n == 9 { 160 } else if n == 10 { 192 } else if n == 11 { 224 } else if n == 12 { 256 } else if n == 13 { 320 } else if n == 14 { 384 } else if n == 15 { 448 } else if n == 16 { 512 } else if n == 17 { 576 } else if n == 18 { 640 } else { 0 }
+        id = 128
+    } else if (kind == 0 || kind == 7) && b[0] == 127 && b[1] == 254 && b[2] == 128 && b[3] == 1 {
+        if b.len() < 16 || demux_ps_dts_size(b, 0, b.len()) != b.len() || (b[8] & 60) >> 2 != 13 { return false }
+        let mode = (b[7] & 15).to_u64() * 4 + (b[8] >> 6).to_u64()
+        if mode > 9 || b[4] & 124 != 124 || b[9] & 16 != 0 || b[10] & 16 != 0 { return false }
+        let layouts: Vec<u64> = [4,3,3,3,3,7,259,263,1539,1543]
+        let counts: Vec<u64> = [1,2,2,2,2,3,3,4,4,5]
+        let rates: Vec<u64> = [32,56,64,96,112,128,192,224,256,320,384,448,512,576,640,768,960,1024,1152,1280,1344,1408,1411,1472,1536,1920,2048,3072,3840,0,0,0]
+        let lfe = (b[10] >> 1) & 3
+        if lfe == 3 { return false }
+        let n = (b[8] & 3).to_u64() * 8 + (b[9] >> 5).to_u64()
+        typ = 7
+        sr = 48000
+        channels = counts[mode]
+        mask = layouts[mode]
+        if lfe != 0 { channels += 1; mask = mask | 8 }
+        br = rates[n]
+        id = 136
+    } else if (kind == 0 || kind == 3) && b[0] == 255 && b[1] & 254 == 252 {
+        if demux_ps_mp2_size(b, 0, b.len()) != b.len() { return false }
+        typ = 3
+        let f = (b[2] >> 2) & 3
+        sr = if f == 0 { 44100 } else if f == 1 { 48000 } else if f == 2 { 32000 } else { 0 }
+        channels = if b[3] >> 6 == 3 { 1 } else { 2 }
+        mask = if channels == 1 { 4 } else { 3 }
+        let n = b[2] >> 4
+        br = if n == 1 { 32 } else if n == 2 { 48 } else if n == 3 { 56 } else if n == 4 { 64 } else if n == 5 { 80 } else if n == 6 { 96 } else if n == 7 { 112 } else if n == 8 { 128 } else if n == 9 { 160 } else if n == 10 { 192 } else if n == 11 { 224 } else if n == 12 { 256 } else if n == 13 { 320 } else if n == 14 { 384 } else { 0 }
+        id = 448
+    } else {
+        if kind != 0 && kind != 6 { return false }
+        let f = b[1]
+        channels = (f & 7).to_u64() + 1
+        let quant = f >> 6
+        let frequency = (f >> 4) & 3
+        if f & 8 != 0 || quant > 2 || frequency > 1 { return false }
+        let bits: u64 = if quant == 0 { 16 } else if quant == 1 { 20 } else { 24 }
+        if (b.len() - 3) * 8 % (channels * bits) != 0 { return false }
+        typ = 6
+        sr = if frequency == 0 { 48000 } else { 96000 }
+        let layouts: Vec<u64> = [4,3,11,263,55,63,1807,1599]
+        mask = layouts[channels - 1]
+        br = sr * channels * bits / 1000
+        id = 160
+    }
+    if sr == 0 || br == 0 { return false }
+    m[0] = typ
+    m[7] = id
+    m[8] = sr
+    m[9] = channels
+    m[10] = mask
+    m[11] = br * 1000
+    true
+}
+priv fn demux_ps_signed_less(a: u64, b: u64) -> bool {
+    let an = a >= 9223372036854775808
+    let bn = b >= 9223372036854775808
+    if an != bn { an } else { a < b }
+}
+// Stream IDs are established while parsing PES, before examining elementary
+// bytes. LPCM headers can otherwise resemble subtitle or codec sync headers.
+priv fn demux_ps_direct_packet_impl(b: [u8], stream: u32, pts: u64, id: u64, mut state: [u64]) -> u32 {
+    if state.len() < 17 || (state.len() - 1) % 16 != 0 || stream.to_u64() >= (state.len() - 1) / 16 || b.len() == 0 { return 0 }
+    let at = stream.to_u64() * 16
+    let origin = state.len() - 1
+    let meta: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    let kind: u64 = if id == 1024 { 0 } else if id >= 480 && id <= 495 { 1 } else if id >= 32 && id <= 63 { 5 } else if id >= 128 && id <= 135 { 4 } else if id >= 136 && id <= 143 { 7 } else if id >= 160 && id <= 167 { 6 } else if id >= 448 && id <= 479 { 3 } else { return 0 }
+    if state[at] == 0 {
+        if kind == 1 || (kind == 0 && b.len() >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 179) {
+            if !demux_ps_video_meta(b, mut meta) { return 0 }
+        } else if kind == 5 || (kind == 0 && b.len() >= 4 && b[0].to_u64() * 256 + b[1].to_u64() == b.len() && b[2].to_u64() * 256 + b[3].to_u64() >= 4 && b[2].to_u64() * 256 + b[3].to_u64() < b.len()) {
+            if b.len() < 4 || b[0].to_u64() * 256 + b[1].to_u64() != b.len() || b[2].to_u64() * 256 + b[3].to_u64() < 4 || b[2].to_u64() * 256 + b[3].to_u64() >= b.len() { return 0 }
+            meta[0] = 5
+        } else if !demux_ps_audio_meta(b, mut meta, kind) { return 0 }
+        for i in 0..16 { state[at + i] = meta[i] }
+    } else if kind != 0 && kind != state[at] && !(kind == 1 && state[at] == 2) { return 0
+    } else if state[at] == 5 {
+        if b.len() < 4 || b[0].to_u64() * 256 + b[1].to_u64() != b.len() || b[2].to_u64() * 256 + b[3].to_u64() < 4 || b[2].to_u64() * 256 + b[3].to_u64() >= b.len() { return 0 }
+    } else if state[at] == 3 || state[at] == 4 || state[at] == 6 || state[at] == 7 {
+        if !demux_ps_audio_meta(b, mut meta, kind) { return 0 }
+        for i in 0..12 { if state[at + i] != meta[i] { return 0 } }
+    } else if b.len() >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 179 {
+        if !demux_ps_video_meta(b, mut meta) { return 0 }
+        for i in 0..8 { if state[at + i] != meta[i] { return 0 } }
+    }
+    if pts != std.u64.MAX && (state[origin] == std.u64.MAX || demux_ps_signed_less(pts, state[origin])) { state[origin] = pts }
+    1
+}
+
+
+@export("redux_demux_ps_direct_packet")
+pub fn demux_ps_direct_packet(b: [u8], stream: u32, pts: u64, mut state: [u64]) -> u32 {
+    demux_ps_direct_packet_impl(b, stream, pts, 1024, mut state)
+}
+@export("redux_demux_ps_direct_packet_id")
+pub fn demux_ps_direct_packet_id(b: [u8], stream: u32, pts: u64, id: u64, mut state: [u64]) -> u32 {
+    demux_ps_direct_packet_impl(b, stream, pts, id, mut state)
+}
+
+// Validate navigation packets while omitting their non-decoder stream from the
+// compact direct index. The regular index preserves the navigation ordinal.
+@export("redux_demux_ps_direct_container")
+pub fn demux_ps_direct_container(b: [u8]) -> u32 {
+    let p: u64 = 0
+    while p < b.len() {
+        if b.len() - p < 4 || b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 { return 0 }
+        let id = b[p + 3]
+        if id == 186 {
+            if b.len() - p < 12 { return 0 }
+            if b[p + 4] & 196 == 68 {
+                if b.len() - p < 14 { return 0 }
+                let n = 14 + (b[p + 13] & 7).to_u64()
+                if n > b.len() - p { return 0 }
+                p += n
+            } else if b[p + 4] & 241 == 33 { p += 12 } else { return 0 }
+        } else if id == 185 {
+            p += 4
+            if p != b.len() { return 0 }
+        } else {
+            if b.len() - p < 6 { return 0 }
+            let n = b[p + 4].to_u64() * 256 + b[p + 5].to_u64()
+            if n == 0 || n > b.len() - p - 6 { return 0 }
+            if id == 191 && ((n != 980 && n != 1018) || b[p + 6] > 1) { return 0 }
+            p += 6 + n
+        }
+    }
+    1
+}
+// Number of full-file scratch regions needed by the compact direct index.
+@export("redux_demux_ps_direct_regions")
+pub fn demux_ps_direct_regions(b: [u8]) -> u32 {
+    let p: u64 = 0
+    let first_video: u64 = 1024
+    let second_video = false
+    let has_subtitle = false
+    let first_subtitle: u64 = 1024
+    let second_subtitle = false
+    let second_subtitle_id: u64 = 1024
+    let third_subtitle = false
+    let audio_seen = Vec.filled<u8>(512, 0)
+    let audio_count: u64 = 0
+    while p < b.len() {
+        if b.len() - p < 4 || b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 { return 0 }
+        let id = b[p + 3]
+        if id == 186 {
+            if b.len() - p < 12 { return 0 }
+            if b[p + 4] & 196 == 68 {
+                if b.len() - p < 14 { return 0 }
+                let size = 14 + (b[p + 13] & 7).to_u64()
+                if size > b.len() - p { return 0 }
+                p += size
+            } else if b[p + 4] & 241 == 33 { p += 12 } else { return 0 }
+        } else if id == 185 {
+            p += 4
+            if p != b.len() { return 0 }
+        } else {
+            if b.len() - p < 6 { return 0 }
+            let n = b[p + 4].to_u64() * 256 + b[p + 5].to_u64()
+            if n == 0 || n > b.len() - p - 6 { return 0 }
+            let end = p + 6 + n
+            if id >= 224 && id <= 239 {
+                if first_video == 1024 { first_video = id.to_u64() } else if first_video != id.to_u64() { second_video = true }
+            }
+            if id >= 192 && id <= 223 {
+                let key = id.to_u64() + 256
+                if audio_seen[key] == 0 { audio_seen[key] = 1; audio_count += 1 }
+            }
+            if id == 189 {
+                let q = p + 6
+                if q >= end { return 0 }
+                if b[q] & 192 == 128 {
+                    if end - q < 3 || b[q] & 48 != 0 { return 0 }
+                    let h = b[q + 2].to_u64()
+                    if h > end - q - 3 { return 0 }
+                    q += 3 + h
+                } else {
+                    let stuffing: u64 = 0
+                    while q < end && b[q] == 255 && stuffing < 16 { q += 1; stuffing += 1 }
+                    if q >= end { return 0 }
+                    if b[q] & 192 == 64 { if end - q < 2 { return 0 }; q += 2 }
+                    if q >= end { return 0 }
+                    let k = b[q] >> 4
+                    if k == 2 || k == 3 {
+                        let len: u64 = if k == 3 { 10 } else { 5 }
+                        if len > end - q { return 0 }
+                        q += len
+                    } else if b[q] == 15 { q += 1 } else { return 0 }
+                }
+                if q >= end { return 0 }
+                if (b[q] >= 128 && b[q] <= 143) || (b[q] >= 160 && b[q] <= 167) {
+                    let key = b[q].to_u64()
+                    if audio_seen[key] == 0 { audio_seen[key] = 1; audio_count += 1 }
+                }
+                if b[q] >= 32 && b[q] <= 63 {
+                    has_subtitle = true
+                    let sid = b[q].to_u64()
+                    if first_subtitle == 1024 { first_subtitle = sid } else if first_subtitle != sid {
+                        second_subtitle = true
+                        if second_subtitle_id == 1024 { second_subtitle_id = sid } else if second_subtitle_id != sid { third_subtitle = true }
+                    }
+                }
+            }
+            p = end
+        }
+    }
+    if audio_count > 8 { return 0 }
+    if third_subtitle { 13 } else if audio_count > 2 { (audio_count + 4).to_u32() } else if second_subtitle { 6 } else if second_video { 5 } else if has_subtitle { 4 } else { 3 }
+}
+// Whole-file VOB pieces supplied in logical playback order. Validation is
+// independent of physical media and allocation stays with the Rust adapter.
+@export("redux_demux_ps_segment_size")
+pub fn demux_ps_segment_size(lengths: [u64]) -> u64 {
+    if lengths.len() == 0 || lengths.len() > 1024 { return 0 }
+    let total: u64 = 0
+    for n in lengths {
+        if n == 0 || n > 268435456 || total > 268435456 - n { return 0 }
+        total += n
+    }
+    total
+}
+// Calculate independent stream-region capacities from validated PES payload
+// sizes. All payload regions together are bounded by the source length.
+@export("redux_demux_ps_layout")
+pub fn demux_ps_layout(b: [u8], mut out: [u64]) -> u64 {
+    if b.len() < 16 || b.len() > 268435456 || out.len() < 28 { return 0 }
+    let caps = Vec.filled<u64>(14, 0)
+    let vids = Vec.filled<u64>(2, 1024)
+    let audios = Vec.filled<u64>(8, 1024)
+    let subs = Vec.filled<u64>(32, 1024)
+    let video_count: u64 = 0
+    let audio_count: u64 = 0
+    let sub_count: u64 = 0
+    let p: u64 = 0
+    while p < b.len() {
+        if b.len() - p < 4 || b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 { return 0 }
+        let id = b[p + 3]
+        if id == 186 {
+            if b.len() - p < 12 { return 0 }
+            if b[p + 4] & 196 == 68 {
+                if b.len() - p < 14 { return 0 }
+                let n = 14 + (b[p + 13] & 7).to_u64()
+                if n > b.len() - p { return 0 }
+                p += n
+            } else if b[p + 4] & 241 == 33 { p += 12 } else { return 0 }
+        } else if id == 185 {
+            p += 4
+            if p != b.len() { return 0 }
+        } else {
+            if b.len() - p < 6 { return 0 }
+            let n = b[p + 4].to_u64() * 256 + b[p + 5].to_u64()
+            if n == 0 || n > b.len() - p - 6 { return 0 }
+            let end = p + 6 + n
+            if (id >= 224 && id <= 239) || (id >= 192 && id <= 223) || id == 189 {
+                let q = p + 6
+                if q >= end { return 0 }
+                if b[q] & 192 == 128 {
+                    if end - q < 3 || b[q] & 48 != 0 { return 0 }
+                    let flags = b[q + 1] >> 6
+                    let h = b[q + 2].to_u64()
+                    if flags == 1 || h > end - q - 3 { return 0 }
+                    q += 3 + h
+                } else {
+                    let stuffing: u64 = 0
+                    while q < end && b[q] == 255 && stuffing < 16 { q += 1; stuffing += 1 }
+                    if q >= end { return 0 }
+                    if b[q] & 192 == 64 { if end - q < 2 { return 0 }; q += 2 }
+                    if q >= end { return 0 }
+                    let kind = b[q] >> 4
+                    if kind == 2 || kind == 3 {
+                        let count: u64 = if kind == 3 { 10 } else { 5 }
+                        if count > end - q { return 0 }
+                        q += count
+                    } else if b[q] == 15 { q += 1 } else { return 0 }
+                }
+                let slot: u64 = 0
+                if id >= 224 && id <= 239 {
+                    let key = id.to_u64()
+                    let i: u64 = 0
+                    while i < video_count && vids[i] != key { i += 1 }
+                    if i == video_count { if video_count >= 2 { return 0 }
+                        vids[i] = key
+                        video_count += 1 }
+                    slot = if i == 0 { 0 } else { 4 }
+                } else if id == 189 && q < end && b[q] >= 32 && b[q] <= 63 {
+                    let key = b[q].to_u64()
+                    q += 1
+                    let i: u64 = 0
+                    while i < sub_count && subs[i] != key { i += 1 }
+                    if i == sub_count { if sub_count >= 32 { return 0 }
+                        subs[i] = key
+                        sub_count += 1 }
+                    slot = if i == 0 { 3 } else if i == 1 { 5 } else { 12 }
+                } else {
+                    let key: u64 = 0
+                    if id == 189 {
+                        if end - q < 4 { return 0 }
+                        key = b[q].to_u64()
+                        if (key < 128 || key > 143) && (key < 160 || key > 167) { return 0 }
+                        q += 4
+                    } else { key = id.to_u64() + 256 }
+                    let i: u64 = 0
+                    while i < audio_count && audios[i] != key { i += 1 }
+                    if i == audio_count { if audio_count >= 8 { return 0 }
+                        audios[i] = key
+                        audio_count += 1 }
+                    slot = if i == 0 { 1 } else if i == 1 { 2 } else { i + 4 }
+                }
+                if q > end || caps[slot] > b.len() - (end - q) { return 0 }
+                caps[slot] += end - q
+            }
+            p = end
+        }
+    }
+    if sub_count > 2 { caps[13] = 2097120 }
+    let total: u64 = 0
+    for i in 0..14 {
+        out[i] = total
+        out[i + 14] = caps[i]
+        if total > 536870912 - caps[i] { return 0 }
+        total += caps[i]
+    }
+    total
+}
+
+
+// Stateful program-unit scanner: at most one 65541-byte PS unit is supplied
+// per call; all addresses remain inside that unit or the explicit staging.
+@export("redux_demux_ps_scatter_init")
+pub fn demux_ps_scatter_init(mut state: [u64]) -> u32 {
+    if state.len() < 521 { return 0 }
+    let st: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1024,1024,0,0,0,0,std.u64.MAX,std.u64.MAX,std.u64.MAX,0,0,0,0,1024,0,std.u64.MAX,0,0,std.u64.MAX,0,std.u64.MAX,0]
+    let st2: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1024,1024,0,0,0,0,std.u64.MAX,std.u64.MAX,std.u64.MAX,0,0,0,0,1024,0,std.u64.MAX,0,0,1024,0,0,0]
+    let stv2: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1024,1024,0,0,0,0,std.u64.MAX,std.u64.MAX,std.u64.MAX,0,0,0,0,1024,0,std.u64.MAX,0,0,std.u64.MAX,0,std.u64.MAX,0]
+    let packs: u32 = 0
+    let streams: u64 = 0
+    let video_id: u64 = 1024
+    let video_id2: u64 = 1024
+    let audio_id: u64 = 1024
+    let audio_id2: u64 = 1024
+    let extra_audio_ids = Vec.filled<u64>(6, 1024)
+    let extra_audio = Vec.filled<u64>(222, 0)
+    for i in 0..6 { extra_audio[i * 37 + 16] = 1024
+        extra_audio[i * 37 + 30] = std.u64.MAX }
+    let sub_id: u64 = 1024
+    let sub_id2: u64 = 1024
+    let sub_stream: u64 = 1024
+    let sub_stream2: u64 = 1024
+    let sub: Vec<u64> = [0,0,0,std.u64.MAX]
+    let sub2: Vec<u64> = [0,0,0,std.u64.MAX]
+    let sub_extra = Vec.filled<u64>(128, 0)
+    let sub_extra_streams = Vec.filled<u64>(32, 1024)
+    let sub_extra_used: Vec<u64> = [0]
+    let epoch: u64 = 2
+    let reference: u64 = 0
+    for i in 0..37 { state[0 + i] = st[i] }
+    for i in 0..37 { state[37 + i] = st2[i] }
+    for i in 0..37 { state[74 + i] = stv2[i] }
+    for i in 0..6 { state[111 + i] = extra_audio_ids[i] }
+    for i in 0..222 { state[117 + i] = extra_audio[i] }
+    for i in 0..4 { state[339 + i] = sub[i] }
+    for i in 0..4 { state[343 + i] = sub2[i] }
+    for i in 0..128 { state[347 + i] = sub_extra[i] }
+    for i in 0..32 { state[475 + i] = sub_extra_streams[i] }
+    for i in 0..1 { state[507 + i] = sub_extra_used[i] }
+    state[508] = packs.to_u64()
+    state[509] = streams
+    state[510] = video_id
+    state[511] = video_id2
+    state[512] = audio_id
+    state[513] = audio_id2
+    state[514] = sub_id
+    state[515] = sub_id2
+    state[516] = sub_stream
+    state[517] = sub_stream2
+    state[518] = epoch
+    state[519] = reference
+    state[520] = 0
+    1
+}
+@export("redux_demux_ps_scatter_step")
+pub fn demux_ps_scatter_step(b: [u8], mut bytes: [u8], mut rec: [u64], mut ids: [u64], layout: [u64], mut state: [u64], last: u32) -> u64 {
+    if state.len() < 521 || state[520] != 0 || b.len() < 4 || b.len() > 65541 || rec.len() < 14 || ids.len() < 6 || layout.len() < 28 || last > 1 { return 0 }
+    let st = Vec.filled<u64>(37, 0)
+    for i in 0..37 { st[i] = state[0 + i] }
+    let st2 = Vec.filled<u64>(37, 0)
+    for i in 0..37 { st2[i] = state[37 + i] }
+    let stv2 = Vec.filled<u64>(37, 0)
+    for i in 0..37 { stv2[i] = state[74 + i] }
+    let extra_audio_ids = Vec.filled<u64>(6, 0)
+    for i in 0..6 { extra_audio_ids[i] = state[111 + i] }
+    let extra_audio = Vec.filled<u64>(222, 0)
+    for i in 0..222 { extra_audio[i] = state[117 + i] }
+    let sub = Vec.filled<u64>(4, 0)
+    for i in 0..4 { sub[i] = state[339 + i] }
+    let sub2 = Vec.filled<u64>(4, 0)
+    for i in 0..4 { sub2[i] = state[343 + i] }
+    let sub_extra = Vec.filled<u64>(128, 0)
+    for i in 0..128 { sub_extra[i] = state[347 + i] }
+    let sub_extra_streams = Vec.filled<u64>(32, 0)
+    for i in 0..32 { sub_extra_streams[i] = state[475 + i] }
+    let sub_extra_used = Vec.filled<u64>(1, 0)
+    for i in 0..1 { sub_extra_used[i] = state[507 + i] }
+    let packs: u32 = state[508].to_u32()
+    let streams: u64 = state[509]
+    let video_id: u64 = state[510]
+    let video_id2: u64 = state[511]
+    let audio_id: u64 = state[512]
+    let audio_id2: u64 = state[513]
+    let sub_id: u64 = state[514]
+    let sub_id2: u64 = state[515]
+    let sub_stream: u64 = state[516]
+    let sub_stream2: u64 = state[517]
+    let epoch: u64 = state[518]
+    let reference: u64 = state[519]
+    let source = Vec.filled<u64>(0, 0)
+    let compact = true
+    let p: u64 = 0
+    while p < b.len() {
+        if b.len() - p < 4 || b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 { return 0 }
+        let id = b[p + 3]
+        if id == 186 {
+            if b.len() - p < 12 { return 0 }
+            if b[p + 4] & 196 == 68 {
+                if b.len() - p < 14 || b[p + 6] & 4 == 0 || b[p + 8] & 4 == 0 || b[p + 9] & 1 == 0 || b[p + 12] & 3 != 3 { return 0 }
+                let n = 14 + (b[p + 13] & 7).to_u64()
+                if n > b.len() - p { return 0 }
+                for i in 14..n { if b[p + i] != 255 { return 0 } }
+                p += n
+            } else if b[p + 4] & 241 == 33 {
+                if b[p + 6] & 1 == 0 || b[p + 8] & 1 == 0 || b[p + 9] & 128 == 0 || b[p + 11] & 1 == 0 { return 0 }
+                p += 12
+            } else { return 0 }
+            packs += 1
+        } else if id == 185 {
+            p += 4
+            if p != b.len() { return 0 }
+        } else {
+            if b.len() - p < 6 { return 0 }
+            let n = b[p + 4].to_u64() * 256 + b[p + 5].to_u64()
+            if n == 0 || n > b.len() - p - 6 { return 0 }
+            let end = p + 6 + n
+            if id == 187 {
+                if n < 6 { return 0 }
+            } else if id == 190 {
+            } else if id == 191 {
+                if n != 980 && n != 1018 { return 0 }
+                if b[p + 6] > 1 { return 0 }
+                if st[28] == 1024 { st[28] = 0
+                    if !compact { st[28] = streams; streams += 1 } }
+            } else if (id >= 224 && id <= 239) || id == 189 || (id >= 192 && id <= 223) {
+                let q = p + 6
+                if q >= end { return 0 }
+                let pts: u64 = std.u64.MAX
+                let dts: u64 = std.u64.MAX
+                if b[q] & 192 == 128 {
+                    if end - q < 3 || b[q] & 48 != 0 { return 0 }
+                    let flags = b[q + 1] >> 6
+                    let h = b[q + 2].to_u64()
+                    if flags == 1 || h > end - q - 3 { return 0 }
+                    if flags >= 2 {
+                        if h < 5 { return 0 }
+                        pts = demux_ps_clock(b, q + 3, if flags == 2 { 2 } else { 3 })
+                        if pts >= std.u64.MAX { return 0 }
+                    }
+                    if flags == 3 {
+                        if h < 10 { return 0 }
+                        dts = demux_ps_clock(b, q + 8, 1)
+                        if dts >= std.u64.MAX { return 0 }
+                    }
+                    q += 3 + h
+                } else {
+                    let stuffing: u32 = 0
+                    while q < end && b[q] == 255 && stuffing < 16 { q += 1; stuffing += 1 }
+                    if q >= end { return 0 }
+                    if b[q] & 192 == 64 { if end - q < 2 { return 0 }; q += 2 }
+                    if q >= end { return 0 }
+                    let kind = b[q] >> 4
+                    if kind == 2 || kind == 3 {
+                        if end - q < 5 { return 0 }
+                        pts = demux_ps_clock(b, q, kind)
+                        if pts >= std.u64.MAX { return 0 }
+                        q += 5
+                        if kind == 3 {
+                            if end - q < 5 { return 0 }
+                            dts = demux_ps_clock(b, q, 1)
+                            if dts >= std.u64.MAX { return 0 }
+                            q += 5
+                        }
+                    } else if b[q] == 15 { q += 1 } else { return 0 }
+                }
+                if epoch == 2 && (pts != std.u64.MAX || dts != std.u64.MAX) {
+                    let first = if dts != std.u64.MAX { dts } else { pts }
+                    epoch = if first >= 8584534592 { 1 } else { 0 }
+                    reference = if first >= 5400000 { first - 5400000 } else { 0 }
+                }
+                if pts != std.u64.MAX { pts = demux_ps_unwrap(pts, epoch, reference) }
+                if dts != std.u64.MAX { dts = demux_ps_unwrap(dts, epoch, reference) }
+                if id >= 224 && id <= 239 {
+                    let slot: u64 = 0
+                    if video_id == 1024 { video_id = id.to_u64() } else if video_id != id.to_u64() {
+                        if !compact { return 0 }
+                        if video_id2 == 1024 { video_id2 = id.to_u64() }
+                        if video_id2 != id.to_u64() { return 0 }
+                        slot = 1
+                    }
+                    if slot == 0 {
+                        if st[15] == 1024 { if streams >= ids.len() { return 0 }
+                            ids[streams] = id.to_u64() + 256
+                            st[15] = streams; streams += 1 }
+                        let source_first = st[17]
+                        let source_used = st[0]
+                        if !demux_ps_video_pes(b, q, end, pts, dts, mut bytes, mut rec, mut st, layout[0], layout[14]) { return 0 }
+                        demux_ps_source_map(mut source, rec, source_first, st[17], layout[0], source_used, q, end)
+                    } else {
+                        if stv2[15] == 1024 { if streams >= ids.len() { return 0 }
+                            ids[streams] = id.to_u64() + 256
+                            stv2[15] = streams; streams += 1 }
+                        stv2[17] = st[17]
+                        let source_first = stv2[17]
+                        let source_used = stv2[0]
+                        if !demux_ps_video_pes(b, q, end, pts, dts, mut bytes, mut rec, mut stv2, layout[4], layout[18]) { return 0 }
+                        demux_ps_source_map(mut source, rec, source_first, stv2[17], layout[4], source_used, q, end)
+                        st[17] = stv2[17]
+                    }
+                } else {
+                    if dts != std.u64.MAX && dts != pts { return 0 }
+                    let audio_type: u64 = if id == 189 { 1 } else { 2 }
+                    let key: u64 = 0
+                    if id == 189 && q >= end { return 0 }
+                    if id == 189 && b[q] >= 32 && b[q] <= 63 {
+                        if !compact { return 0 }
+                        let sid = b[q].to_u64()
+                        q += 1
+                        let slot: u64 = 0
+                        if sub_id == 1024 { sub_id = sid } else if sid != sub_id {
+                            if sub_id2 == 1024 { sub_id2 = sid }
+                            if sid == sub_id2 { slot = 1 } else { slot = 2 }
+                        }
+                        if slot == 0 {
+                            if sub_stream == 1024 { if streams >= ids.len() { return 0 }
+                                ids[streams] = sid
+                                sub_stream = streams
+                                streams += 1 }
+                            let source_first = st[17]
+                            let source_used = sub[2]
+                            if !demux_ps_sub_pes(b, q, end, pts, mut bytes, mut rec, mut st, mut sub, layout[3], layout[17], sub_stream) { return 0 }
+                            demux_ps_source_map(mut source, rec, source_first, st[17], layout[3], source_used, q, end)
+                        } else if slot == 1 {
+                            if sub_stream2 == 1024 { if streams >= ids.len() { return 0 }
+                                ids[streams] = sid
+                                sub_stream2 = streams
+                                streams += 1 }
+                            let source_first = st[17]
+                            let source_used = sub2[2]
+                            if !demux_ps_sub_pes(b, q, end, pts, mut bytes, mut rec, mut st, mut sub2, layout[5], layout[19], sub_stream2) { return 0 }
+                            demux_ps_source_map(mut source, rec, source_first, st[17], layout[5], source_used, q, end)
+                        } else {
+                            let i = sid - 32
+                            if sub_extra_streams[i] == 1024 { if streams >= ids.len() { return 0 }
+                                ids[streams] = sid
+                                sub_extra_streams[i] = streams
+                                streams += 1 }
+                            let source_first = st[17]
+                            if !demux_ps_sub_extra(b, q, end, pts, mut bytes, mut rec, mut st, mut sub_extra, mut sub_extra_used, i, sub_extra_streams[i], layout[12], layout[26], layout[13]) { return 0 }
+                            if st[17] == source_first + 1 && rec[source_first * 7 + 1] == end - q && source_first < source.len() { source[source_first] = q }
+                        }
+                    } else {
+                    if id == 189 {
+                        if end - q < 4 { return 0 }
+                        key = b[q].to_u64()
+                        if key >= 128 && key <= 135 { audio_type = 1 }
+                        else if key >= 136 && key <= 143 { audio_type = 3 }
+                        else if key >= 160 && key <= 167 { audio_type = 4 }
+                        else { return 0 }
+                        q += 4
+                    } else { key = id.to_u64() + 256 }
+                    let slot: u64 = 0
+                    if audio_id == 1024 { audio_id = key } else if audio_id != key {
+                        if !compact { return 0 }
+                        if audio_id2 == 1024 { audio_id2 = key }
+                        if audio_id2 == key { slot = 1 } else {
+                            slot = 8
+                            for i in 0..6 { if extra_audio_ids[i] == key { slot = i + 2
+                                break } }
+                            if slot == 8 {
+                                for i in 0..6 { if extra_audio_ids[i] == 1024 { extra_audio_ids[i] = key
+                                    slot = i + 2
+                                    break } }
+                            }
+                            if slot == 8 { return 0 }
+                        }
+                    }
+                    if slot == 0 {
+                        if st[16] == 1024 { if streams >= ids.len() { return 0 }
+                            ids[streams] = key
+                            st[16] = streams; streams += 1 }
+                        let source_first = st[17]
+                        let source_used = st[1]
+                        if audio_type == 4 {
+                            if !demux_ps_lpcm_pes(b, q, end, pts, mut bytes, mut rec, mut st, layout[1], layout[15]) { return 0 }
+                        } else if !demux_ps_audio_pes(b, q, end, pts, audio_type, mut bytes, mut rec, mut st, layout[1], layout[15]) { return 0 }
+                        demux_ps_source_map(mut source, rec, source_first, st[17], layout[1], source_used, q, end)
+                    } else if slot == 1 {
+                        if st2[16] == 1024 { if streams >= ids.len() { return 0 }
+                            ids[streams] = key
+                            st2[16] = streams; streams += 1 }
+                        st2[17] = st[17]
+                        let source_first = st2[17]
+                        let source_used = st2[1]
+                        if audio_type == 4 {
+                            if !demux_ps_lpcm_pes(b, q, end, pts, mut bytes, mut rec, mut st2, layout[2], layout[16]) { return 0 }
+                        } else if !demux_ps_audio_pes(b, q, end, pts, audio_type, mut bytes, mut rec, mut st2, layout[2], layout[16]) { return 0 }
+                        demux_ps_source_map(mut source, rec, source_first, st2[17], layout[2], source_used, q, end)
+                        st[17] = st2[17]
+                    } else {
+                        let offset = (slot - 2) * 37
+                        if extra_audio[offset + 16] == 1024 { if streams >= ids.len() { return 0 }
+                            ids[streams] = key
+                            extra_audio[offset + 16] = streams; streams += 1 }
+                        extra_audio[offset + 17] = st[17]
+                        let base = layout[slot + 4]
+                        let source_first = extra_audio[offset + 17]
+                        let source_used = extra_audio[offset + 1]
+                        if audio_type == 4 {
+                            if !demux_ps_lpcm_pes(b, q, end, pts, mut bytes, mut rec, mut extra_audio.items.slice_mut(offset, offset + 37), base, layout[slot + 18]) { return 0 }
+                        } else if !demux_ps_audio_pes(b, q, end, pts, audio_type, mut bytes, mut rec, mut extra_audio.items.slice_mut(offset, offset + 37), base, layout[slot + 18]) { return 0 }
+                        demux_ps_source_map(mut source, rec, source_first, extra_audio[offset + 17], base, source_used, q, end)
+                        st[17] = extra_audio[offset + 17]
+                    }
+                    }
+                }
+            } else { return 0 }
+            p = end
+        }
+    }
+    if b[3] == 185 { state[520] = 1 }
+    if last == 0 {
+    for i in 0..37 { state[0 + i] = st[i] }
+    for i in 0..37 { state[37 + i] = st2[i] }
+    for i in 0..37 { state[74 + i] = stv2[i] }
+    for i in 0..6 { state[111 + i] = extra_audio_ids[i] }
+    for i in 0..222 { state[117 + i] = extra_audio[i] }
+    for i in 0..4 { state[339 + i] = sub[i] }
+    for i in 0..4 { state[343 + i] = sub2[i] }
+    for i in 0..128 { state[347 + i] = sub_extra[i] }
+    for i in 0..32 { state[475 + i] = sub_extra_streams[i] }
+    for i in 0..1 { state[507 + i] = sub_extra_used[i] }
+    state[508] = packs.to_u64()
+    state[509] = streams
+    state[510] = video_id
+    state[511] = video_id2
+    state[512] = audio_id
+    state[513] = audio_id2
+    state[514] = sub_id
+    state[515] = sub_id2
+    state[516] = sub_stream
+    state[517] = sub_stream2
+    state[518] = epoch
+    state[519] = reference
+        return 1
+    }
+    if packs == 0 || streams == 0 || streams > ids.len() || sub[1] != 0 || sub2[1] != 0 { return 0 }
+    for i in 0..32 { if sub_extra[i * 4 + 1] != 0 { return 0 } }
+    for i in 0..streams {
+        if st[15] == i {
+            if st[6] < st[7] || !demux_ps_video(mut bytes, mut rec, mut st, 0, true) || st[29] < 2 { return 0 }
+        }
+        if stv2[15] == i {
+            stv2[17] = st[17]
+            if stv2[6] < stv2[7] || !demux_ps_video(mut bytes, mut rec, mut stv2, layout[4], true) || stv2[29] < 2 { return 0 }
+            st[17] = stv2[17]
+        }
+        if st[16] == i {
+            if st[26] != 4 && !demux_ps_audio(mut bytes, mut rec, mut st, layout[1], true) { return 0 }
+        }
+        if st2[16] == i {
+            st2[17] = st[17]
+            if st2[26] != 4 && !demux_ps_audio(mut bytes, mut rec, mut st2, layout[2], true) { return 0 }
+            st[17] = st2[17]
+        }
+        for j in 0..6 {
+            let off = j * 37
+            if extra_audio[off + 16] == i {
+                extra_audio[off + 17] = st[17]
+                if extra_audio[off + 26] != 4 && !demux_ps_audio(mut bytes, mut rec, mut extra_audio.items.slice_mut(off, off + 37), layout[j + 6], true) { return 0 }
+                st[17] = extra_audio[off + 17]
+            }
+        }
+    }
+    if (st[26] != 4 && st[13] != st[1]) || (st2[26] != 4 && st2[13] != st2[1]) { return 0 }
+    if (st[26] == 4 && st[36] % 2 != 0) || (st2[26] == 4 && st2[36] % 2 != 0) { return 0 }
+    for i in 0..6 { let off = i * 37
+        if extra_audio[off + 26] != 4 && extra_audio[off + 13] != extra_audio[off + 1] { return 0 }
+        if extra_audio[off + 26] == 4 && extra_audio[off + 36] % 2 != 0 { return 0 } }
+    demux_ps_retime(bytes, mut rec, st[17], ids)
+    st[17] + 1
+}
+
+@export("redux_demux_ps_unit_size")
+pub fn demux_ps_unit_size(header: [u8], remaining: u64) -> u64 {
+    if header.len() < 4 || remaining < 4 || header[0] != 0 || header[1] != 0 || header[2] != 1 { return 0 }
+    let id = header[3]
+    if id == 185 { return if remaining == 4 { 4 } else { 0 } }
+    if id == 186 {
+        if header.len() < 12 || remaining < 12 { return 0 }
+        if header[4] & 196 == 68 {
+            if header.len() < 14 || remaining < 14 { return 0 }
+            let n = 14 + (header[13] & 7).to_u64()
+            return if n <= remaining { n } else { 0 }
+        }
+        return if header[4] & 241 == 33 { 12 } else { 0 }
+    }
+    if header.len() < 6 || remaining < 6 { return 0 }
+    let n = header[4].to_u64() * 256 + header[5].to_u64()
+    if n == 0 || n > remaining - 6 { return 0 }
+    n + 6
+}
+
+@export("redux_demux_ps_scatter_layout_init")
+pub fn demux_ps_scatter_layout_init(mut state: [u64]) -> u32 {
+    if state.len() < 59 { return 0 }
+    let caps = Vec.filled<u64>(14, 0)
+    let vids = Vec.filled<u64>(2, 1024)
+    let audios = Vec.filled<u64>(8, 1024)
+    let subs = Vec.filled<u64>(32, 1024)
+    let video_count: u64 = 0
+    let audio_count: u64 = 0
+    let sub_count: u64 = 0
+    for i in 0..14 { state[0 + i] = caps[i] }
+    for i in 0..2 { state[14 + i] = vids[i] }
+    for i in 0..8 { state[16 + i] = audios[i] }
+    for i in 0..32 { state[24 + i] = subs[i] }
+    state[56] = video_count
+    state[57] = audio_count
+    state[58] = sub_count
+    1
+}
+@export("redux_demux_ps_scatter_layout_step")
+pub fn demux_ps_scatter_layout_step(b: [u8], mut state: [u64]) -> u32 {
+    if state.len() < 59 || b.len() < 4 || b.len() > 65541 { return 0 }
+    let caps = Vec.filled<u64>(14, 0)
+    for i in 0..14 { caps[i] = state[0 + i] }
+    let vids = Vec.filled<u64>(2, 0)
+    for i in 0..2 { vids[i] = state[14 + i] }
+    let audios = Vec.filled<u64>(8, 0)
+    for i in 0..8 { audios[i] = state[16 + i] }
+    let subs = Vec.filled<u64>(32, 0)
+    for i in 0..32 { subs[i] = state[24 + i] }
+    let video_count: u64 = state[56]
+    let audio_count: u64 = state[57]
+    let sub_count: u64 = state[58]
+    let p: u64 = 0
+    while p < b.len() {
+        if b.len() - p < 4 || b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 { return 0 }
+        let id = b[p + 3]
+        if id == 186 {
+            if b.len() - p < 12 { return 0 }
+            if b[p + 4] & 196 == 68 {
+                if b.len() - p < 14 { return 0 }
+                let n = 14 + (b[p + 13] & 7).to_u64()
+                if n > b.len() - p { return 0 }
+                p += n
+            } else if b[p + 4] & 241 == 33 { p += 12 } else { return 0 }
+        } else if id == 185 {
+            p += 4
+            if p != b.len() { return 0 }
+        } else {
+            if b.len() - p < 6 { return 0 }
+            let n = b[p + 4].to_u64() * 256 + b[p + 5].to_u64()
+            if n == 0 || n > b.len() - p - 6 { return 0 }
+            let end = p + 6 + n
+            if (id >= 224 && id <= 239) || (id >= 192 && id <= 223) || id == 189 {
+                let q = p + 6
+                if q >= end { return 0 }
+                if b[q] & 192 == 128 {
+                    if end - q < 3 || b[q] & 48 != 0 { return 0 }
+                    let flags = b[q + 1] >> 6
+                    let h = b[q + 2].to_u64()
+                    if flags == 1 || h > end - q - 3 { return 0 }
+                    q += 3 + h
+                } else {
+                    let stuffing: u64 = 0
+                    while q < end && b[q] == 255 && stuffing < 16 { q += 1; stuffing += 1 }
+                    if q >= end { return 0 }
+                    if b[q] & 192 == 64 { if end - q < 2 { return 0 }; q += 2 }
+                    if q >= end { return 0 }
+                    let kind = b[q] >> 4
+                    if kind == 2 || kind == 3 {
+                        let count: u64 = if kind == 3 { 10 } else { 5 }
+                        if count > end - q { return 0 }
+                        q += count
+                    } else if b[q] == 15 { q += 1 } else { return 0 }
+                }
+                let slot: u64 = 0
+                if id >= 224 && id <= 239 {
+                    let key = id.to_u64()
+                    let i: u64 = 0
+                    while i < video_count && vids[i] != key { i += 1 }
+                    if i == video_count { if video_count >= 2 { return 0 }
+                        vids[i] = key
+                        video_count += 1 }
+                    slot = if i == 0 { 0 } else { 4 }
+                } else if id == 189 && q < end && b[q] >= 32 && b[q] <= 63 {
+                    let key = b[q].to_u64()
+                    q += 1
+                    let i: u64 = 0
+                    while i < sub_count && subs[i] != key { i += 1 }
+                    if i == sub_count { if sub_count >= 32 { return 0 }
+                        subs[i] = key
+                        sub_count += 1 }
+                    slot = if i == 0 { 3 } else if i == 1 { 5 } else { 12 }
+                } else {
+                    let key: u64 = 0
+                    if id == 189 {
+                        if end - q < 4 { return 0 }
+                        key = b[q].to_u64()
+                        if (key < 128 || key > 143) && (key < 160 || key > 167) { return 0 }
+                        q += 4
+                    } else { key = id.to_u64() + 256 }
+                    let i: u64 = 0
+                    while i < audio_count && audios[i] != key { i += 1 }
+                    if i == audio_count { if audio_count >= 8 { return 0 }
+                        audios[i] = key
+                        audio_count += 1 }
+                    slot = if i == 0 { 1 } else if i == 1 { 2 } else { i + 4 }
+                }
+                if q > end || caps[slot] > 268435456 - (end - q) { return 0 }
+                caps[slot] += end - q
+            }
+            p = end
+        }
+    }
+    for i in 0..14 { state[0 + i] = caps[i] }
+    for i in 0..2 { state[14 + i] = vids[i] }
+    for i in 0..8 { state[16 + i] = audios[i] }
+    for i in 0..32 { state[24 + i] = subs[i] }
+    state[56] = video_count
+    state[57] = audio_count
+    state[58] = sub_count
+    1
+}
+@export("redux_demux_ps_scatter_layout_finish")
+pub fn demux_ps_scatter_layout_finish(mut state: [u64], mut out: [u64]) -> u64 {
+    if state.len() < 59 || out.len() < 28 { return 0 }
+    let caps = Vec.filled<u64>(14, 0)
+    for i in 0..14 { caps[i] = state[0 + i] }
+    let sub_count: u64 = state[58]
+    if sub_count > 2 { caps[13] = 2097120 }
+    let total: u64 = 0
+    for i in 0..14 {
+        out[i] = total
+        out[i + 14] = caps[i]
+        if total > 536870912 - caps[i] { return 0 }
+        total += caps[i]
+    }
+    total
+}
+
+// Legacy one-picture fallback as a sequence of complete program units.
+@export("redux_demux_ps_single_unit")
+pub fn demux_ps_single_unit(b: [u8], mut out: [u64], mut state: [u64], last: u32) -> u32 {
+    if b.len() < 4 || b.len() > 65541 || out.len() < 5 || state.len() < 2 || last > 1 { return 0 }
+    let p: u64 = 0
+    let packs = state[0].to_u32()
+    let found = state[1].to_u32()
+    let old_found = found
+    while p < b.len() {
+        if b.len() - p < 4 || b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 { return 0 }
+        let id = b[p + 3]
+        if id == 186 {
+            if b.len() - p < 12 { return 0 }
+            if b[p + 4] & 196 == 68 {
+                if b.len() - p < 14 || b[p + 6] & 4 == 0 || b[p + 8] & 4 == 0 || b[p + 9] & 1 == 0 || b[p + 12] & 3 != 3 { return 0 }
+                let size = 14 + (b[p + 13] & 7).to_u64()
+                if size > b.len() - p { return 0 }
+                for k in 14..size { if b[p + k] != 255 { return 0 } }
+                p += size
+            } else if b[p + 4] & 241 == 33 {
+                if b[p + 6] & 1 == 0 || b[p + 8] & 1 == 0 || b[p + 9] & 128 == 0 || b[p + 11] & 1 == 0 { return 0 }
+                p += 12
+            } else { return 0 }
+            packs += 1
+        } else if id == 185 {
+            p += 4
+            if p != b.len() { return 0 }
+        } else {
+            if b.len() - p < 6 { return 0 }
+            let size = b[p + 4].to_u64() * 256 + b[p + 5].to_u64()
+            if size == 0 || size > b.len() - p - 6 { return 0 }
+            let end = p + 6 + size
+            if id == 187 {
+                if size < 6 { return 0 }
+            } else if id == 190 || id == 191 {
+                if id == 191 && ((size != 980 && size != 1018) || b[p + 6] > 1) { return 0 }
+            } else if id == 224 && found == 0 {
+                let q = p + 6
+                if end - q < 4 { return 0 }
+                let pts: u64 = 0
+                if b[q] & 192 == 128 {
+                    if b[q] & 48 != 0 || b[q + 1] & 192 != 128 { return 0 }
+                    let h = b[q + 2].to_u64()
+                    if h < 5 || h > end - q - 3 { return 0 }
+                    q += 3
+                    if b[q] & 241 != 33 || b[q + 2] & 1 == 0 || b[q + 4] & 1 == 0 { return 0 }
+                    pts = demux_ps_pts(b, q)
+                    q += h
+                } else {
+                    let stuffing: u32 = 0
+                    while q < end && b[q] == 255 && stuffing < 16 { q += 1; stuffing += 1 }
+                    if q >= end { return 0 }
+                    if b[q] & 192 == 64 { if end - q < 2 { return 0 }; q += 2 }
+                    if end - q < 5 || b[q] & 241 != 33 || b[q + 2] & 1 == 0 || b[q + 4] & 1 == 0 { return 0 }
+                    pts = demux_ps_pts(b, q)
+                    q += 5
+                }
+                if end - q < 4 || b[q] != 0 || b[q + 1] != 0 || b[q + 2] != 1 || b[q + 3] != 179 { return 0 }
+                let duration: u64 = 0
+                let pictures: u32 = 0
+                let slices: u32 = 0
+                let mpeg2: u64 = 0
+                let s = q
+                while s + 6 <= end {
+                    if b[s] == 0 && b[s + 1] == 0 && b[s + 2] == 1 {
+                        let code = b[s + 3]
+                        if code == 179 {
+                            if end - s < 8 || duration != 0 { return 0 }
+                            let rate = b[s + 7] & 15
+                            let ticks: u64 = if rate == 1 { 3753 } else if rate == 2 { 3750 } else if rate == 3 { 3600 } else if rate == 4 { 3003 } else if rate == 5 { 3000 } else if rate == 6 { 1800 } else if rate == 7 { 1501 } else if rate == 8 { 1500 } else { 0 }
+                            duration = (ticks * 100 + 4) / 9
+                        }
+                        if code == 181 {
+                            if end - s < 8 { return 0 }
+                            let ext = b[s + 4] >> 4
+                            if ext == 1 {
+                                if end - s < 10 || b[s + 9] & 127 != 0 { return 0 }
+                                mpeg2 = 1
+                            }
+                            if ext == 8 && ((b[s + 6] & 3) != 3 || (b[s + 7] & 2) != 0) { return 0 }
+                        }
+                        if code == 0 {
+                            pictures += 1
+                            if (b[s + 5] >> 3) & 7 != 1 { return 0 }
+                        }
+                        if code >= 1 && code <= 175 { slices += 1 }
+                    }
+                    s += 1
+                }
+                if duration == 0 || pictures != 1 || slices == 0 { return 0 }
+                out[0] = q
+                out[1] = end - q
+                let mode: u64 = if pts >= 8584534592 { 1 } else { 0 }
+                out[2] = demux_ps_time(demux_ps_unwrap(pts, mode, if pts >= 5400000 { pts - 5400000 } else { 0 }))
+                out[3] = duration
+                out[4] = mpeg2
+                found = 1
+            } else { return 0 }
+            p = end
+        }
+    }
+    if last == 1 && (packs == 0 || found != 1) { return 0 }
+    state[0] = packs.to_u64()
+    state[1] = found.to_u64()
+    if found != old_found { 2 } else { 1 }
+}

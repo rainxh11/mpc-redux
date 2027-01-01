@@ -1,6 +1,6 @@
 # Called by overlay.ps1. Compile file icons into the player as individual
 # RT_GROUP_ICON resources. Negative DefaultIcon numbers name stable resource IDs.
-param([string]$Root,[string]$App,[string]$Original)
+param([string]$Root,[string]$App,[string]$Original,[switch]$Standalone)
 $ErrorActionPreference = 'Stop'
 
 function Write-ResourceBytes([string]$Path,[byte[]]$Data) {
@@ -90,6 +90,11 @@ foreach ($alias in $aliases.Keys) {
 }
 foreach ($file in Get-ChildItem -LiteralPath $icons -File -Filter '*.ico') {
     if (!$byName.ContainsKey($file.BaseName)) {throw "Assign an ID to $($file.Name) in native/file-icons.txt"}
+}
+if ($Standalone) {
+    @('101 ICON "res\\canopy.ico"') + $rc.ToArray() |
+        Set-Content -LiteralPath "$App/icons.rc" -Encoding ascii
+    return
 }
 $resources = Set-PlayerVersion ([IO.File]::ReadAllText("$Original/res/mplayerc.rc2"))
 $resources = $resources.Replace('res\\icon.ico','res\\canopy.ico').Replace('res\\main.png','res\\canopy.png')

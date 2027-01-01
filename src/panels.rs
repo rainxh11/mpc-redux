@@ -2375,6 +2375,10 @@ impl Render for Player {
                 }),
             ))
         } else {
+            #[cfg(feature = "blood-backend")]
+            {
+                root = root.child(self.surface.view(w));
+            }
             root = root.child(
                 div()
                     .absolute()

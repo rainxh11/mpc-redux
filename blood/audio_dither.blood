@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Derived from MPC-BE AudioTools/DitherInt16.cpp and AudioHelper.h,
+// Copyright (c) 2014-2026 MPC-BE authors. Scalar C++ path only.
+// Caller owns the two independent minstd_rand states and previous uniforms.
+@export("redux_audio_dither_reset")
+pub fn audio_dither_reset(mut rng: [u32], mut previous: [f32], seed: u32) -> u32 {
+    if rng.len() < 2 || previous.len() < 2 { return 0 }
+    let first = seed.to_u64()
+    let second = if first == 4294967295 { 0 } else { first + 1 }
+    let a = first % 2147483647
+    let b = second % 2147483647
+    rng[0] = if a == 0 { 1 } else { a.to_u32() }
+    rng[1] = if b == 0 { 1 } else { b.to_u32() }
+    previous[0] = 0.0
+    previous[1] = 0.0
+    1
+}
+// Match the Windows MSVC minstd_rand + current uniform_real_distribution<float>:
+// rejection sampling produces one of 2^24 equally probable values.
+priv fn audio_dither_next(mut state: [u32], c: u64) -> f32 {
+    let x: u64 = 0
+    loop {
+        x = (state[c].to_u64() * 48271) % 2147483647
+        state[c] = x.to_u32()
+        x -= 1
+        if x < 2130706432 { break }
+    }
+    (x / 127).to_f32() / 16777216.0
+}
+// AudioHelper's non-dithered scalar float-to-int16 conversion.
+@export("redux_audio_dither_saturate")
+pub fn audio_dither_saturate(sample: f32) -> i32 {
+    if std.f32.is_nan(sample) { return 0 }
+    if sample < -1.0 { return -32768 }
+    if sample > 32767.0 / 32768.0 { return 32767 }
+    let scaled = sample * 32768.0
+    if scaled > 0.0 { (scaled + 0.5).to_i32() } else { (scaled - 0.5).to_i32() }
+}
+// Interleaved stereo f32 to i16. Returns 1 on success; 0 without writes on invalid input.
+@export("redux_audio_dither_pcm16")
+pub fn audio_dither_pcm16(input: [f32], mut output: [i16], mut rng: [u32], mut previous: [f32]) -> u32 {
+    dither_convert(input,mut output,mut rng,mut previous,false)
+}
+// Keep isolated digital silence (including a fully panned channel) exact.
+// Always advance both channel histories so packet boundaries are inaudible.
+@export("redux_audio_dither_output")
+pub fn audio_dither_output(input: [f32], mut output: [i16], mut rng: [u32], mut previous: [f32]) -> u32 {
+    dither_convert(input,mut output,mut rng,mut previous,true)
+}
+priv fn dither_convert(input: [f32], mut output: [i16], mut rng: [u32], mut previous: [f32], silence:bool) -> u32 {
+    if input.len() % 2 != 0 || output.len() < input.len() || rng.len() < 2 || previous.len() < 2 { return 0 }
+    for c in 0..2 {
+        if rng[c] == 0 || rng[c] >= 2147483647 || !std.f32.is_finite(previous[c]) || previous[c] < 0.0 || previous[c] >= 1.0 { return 0 }
+    }
+    for i in 0..input.len() {
+        let c = i % 2
+        let r = audio_dither_next(mut rng,c)
+        let noise = r - previous[c]
+        previous[c] = r
+        let sample = if std.f32.is_nan(input[i]) { 0.0 } else { input[i] }
+        let result: i32 = 0
+        if silence && sample == 0.0 { result = 0 }
+        else if sample >= 2.0 { result = 32767 }
+        else if sample <= -2.0 { result = -32768 }
+        else {
+            let scaled = sample * 32766.0
+            let rounded = std.f32.round(scaled + noise)
+            if rounded >= 32767.0 { result = 32767 }
+            else if rounded <= -32768.0 { result = -32768 }
+            else { result = rounded.to_i32() }
+        }
+        output[i] = result.to_i16()
+    }
+    1
+}

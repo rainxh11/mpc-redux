@@ -1,0 +1,342 @@
+test "demux ps accepts complete one picture stream" {
+    let b: Vec<u8> = [0,0,1,186,68,0,4,0,4,1,134,102,207,248, 0,0,1,224,0,28,128,128,5,33,0,3,95,145, 0,0,1,179,2,0,32,19, 0,0,1,0,0,8, 0,0,1,1,55,66]
+    let out: Vec<u64> = [0,0,0,0,0]
+    assert(demux_ps_single(b, mut out) == 1)
+    assert(out[0] == 28 && out[1] == 20 && out[2] == 500000 && out[3] == 40000)
+}
+test "demux ps rejects incomplete and unsupported streams" {
+    let b: Vec<u8> = [0,0,1,186,68,0,4,0,4,1,134,102,207,248, 0,0,1,224,0,28,128,128,5,33,0,3,95,145, 0,0,1,179,2,0,32,19, 0,0,1,0,0,8, 0,0,1,1,55,66]
+    let out: Vec<u64> = [0,0,0,0,0]
+    assert(demux_ps_single(b[0..47], mut out) == 0)
+    b[21] = 192
+    assert(demux_ps_single(b, mut out) == 0)
+}
+
+
+test "program stream audio frame headers and clocks" {
+    let ac3: Vec<u8> = [11,119,0,0,20,64]
+    let mp2: Vec<u8> = [255,253,164,196,0,0]
+    assert(demux_ps_ac3_size(ac3, 0, ac3.len()) == 768)
+    assert(demux_ps_mp2_size(mp2, 0, mp2.len()) == 576)
+    ac3[4] = 212
+    assert(demux_ps_ac3_size(ac3, 0, ac3.len()) == 0)
+    mp2[2] = 172
+    assert(demux_ps_mp2_size(mp2, 0, mp2.len()) == 0)
+    let timestamp: Vec<u8> = [33,0,3,95,145]
+    assert(demux_ps_clock(timestamp, 0, 2) == 45000)
+    assert(demux_ps_clock(timestamp, 0, 3) == std.u64.MAX)
+}
+test "program stream rejects undersized record buffers" {
+    let rec: Vec<u64> = [0,0,0,0,0,0]
+    assert(!demux_ps_put(mut rec, 0, 0, 10, 45000, 45000, 3600, 1, 0))
+}
+
+test "program stream direct video metadata" {
+    let video: Vec<u8> = [0,0,1,179,6,0,64,19,255,255,224,24,0,0,1,181,20,138,0,1,0,0,0,0,1,184,0,8,0,64]
+    let m: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    assert(demux_ps_video_meta(video, mut m))
+    assert(m[0] == 2 && m[1] == 96 && m[2] == 64 && m[3] == 25 && m[4] == 1 && m[5] == 1 && m[6] == 1 && m[7] == 480)
+    video[7] = 16
+    assert(!demux_ps_video_meta(video, mut m))
+}
+test "program stream direct audio metadata and format origin" {
+    let b = Vec.filled<u8>(768, 0)
+    b[0] = 11
+    b[1] = 119
+    b[4] = 20
+    b[5] = 64
+    b[6] = 47
+    let state = Vec.filled<u64>(97, 0)
+    state[96] = std.u64.MAX
+    assert(demux_ps_direct_packet(b, 0, 534667, mut state) == 1)
+    assert(state[0] == 4 && state[7] == 128 && state[8] == 48000 && state[9] == 1 && state[10] == 4 && state[11] == 192000 && state[96] == 534667)
+    assert(demux_ps_direct_packet(b, 0, 500000, mut state) == 1 && state[96] == 500000)
+    assert(demux_ps_direct_packet(b, 6, 1, mut state) == 0)
+    b[6] = 225
+    assert(demux_ps_direct_packet(b, 0, 1, mut state) == 0)
+    let surround: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    assert(demux_ps_audio_meta(b, mut surround, 0) && surround[9] == 6 && surround[10] == 1551)
+}
+
+test "direct container rejects dvd navigation" {
+    let b: Vec<u8> = [0,0,1,186,68,0,4,0,4,1,134,102,207,248,0,0,1,191,0,1,0]
+    assert(demux_ps_direct_container(b) == 0)
+}
+test "program stream 33 bit wrap and signed timestamp order" {
+    let near: u64 = 8589934592 - 90000
+    let reference = near - 5400000
+    assert(demux_ps_time(demux_ps_unwrap(near, 1, reference)) == std.u64.MAX - 999999)
+    assert(demux_ps_time(demux_ps_unwrap(90000, 1, reference)) == 1000000)
+    assert(demux_ps_time(demux_ps_unwrap(5400000000, 0, 5394600000)) == 60000000000)
+    assert(demux_ps_signed_less(std.u64.MAX - 999999, 1000000))
+    assert(!demux_ps_signed_less(1000000, std.u64.MAX - 999999))
+}
+test "program stream ntsc fractional timing and dvd nav" {
+    assert(demux_ps_grid(3754, 3753, 3))
+    assert(demux_ps_grid(11262, 3753, 3))
+    assert(!demux_ps_grid(11000, 3753, 3))
+    let b: Vec<u8> = [0,0,1,186,68,0,4,0,4,1,134,102,207,248,0,0,1,191,3,212]
+    for i in 0..980 { b.push(0) }
+    assert(demux_ps_direct_container(b) == 1)
+    assert(demux_ps_direct_regions(b) == 3)
+    b[20] = 2
+    assert(demux_ps_direct_container(b) == 0)
+}
+test "program stream dvd subpicture metadata checks" {
+    let sub: Vec<u8> = [0,8,0,4,0,0,0,255]
+    let state = Vec.filled<u64>(97, 0)
+    state[96] = std.u64.MAX
+    assert(demux_ps_direct_packet(sub, 3, 1000000, mut state) == 1)
+    assert(state[48] == 5 && state[96] == 1000000)
+    sub[1] = 9
+    assert(demux_ps_direct_packet(sub, 3, 1000000, mut state) == 0)
+}
+test "dvd subpicture PES fragments preserve bytes and timestamp" {
+    let b: Vec<u8> = [0,0,1,186,68,0,4,0,4,1,134,102,207,248,0,0,1,189,0,13,128,128,5,33,0,3,95,145,32,0,8,0,4,0,0,1,189,0,8,128,0,0,32,0,0,0,255]
+    let bytes = Vec.filled<u8>(b.len() * 4, 0)
+    let rec = Vec.filled<u64>(14, 0)
+    let ids: Vec<u64> = [0,0,0,0,0,0]
+    assert(demux_ps_direct_index(b, mut bytes, mut rec, mut ids) == 1)
+    assert(ids[0] == 32 && rec[1] == 8 && rec[2] == 500000 && rec[3] == 500000 && rec[4] == 0 && rec[5] == 1 && rec[6] == 0)
+    assert(bytes[rec[0]] == 0 && bytes[rec[0] + 1] == 8 && bytes[rec[0] + 7] == 255)
+    let cut = b.slice(0, b.len() - 1)
+    assert(demux_ps_direct_index(cut, mut bytes, mut rec, mut ids) == 0)
+}
+test "dvd ntsc stable clock step" {
+    let bias: u64 = 8589934592
+    assert(demux_ps_stable(bias + 52508, 3753, 3) == bias + 56261)
+    assert(demux_ps_stable(bias + 56262, 3753, 3) == bias + 60016)
+    assert(demux_ps_stable(bias - 30000, 3753, 3) > bias - 30000)
+}
+test "program stream dts core header and metadata" {
+    let b = Vec.filled<u8>(1024, 0)
+    let header: Vec<u8> = [127,254,128,1,252,60,63,240,53,224,1,56,0,1,239,131]
+    for i in 0..header.len() { b[i] = header[i] }
+    assert(demux_ps_dts_size(b, 0, b.len()) == 1024)
+    assert(demux_ps_audio_duration(b, 0, b.len(), 3) == 960)
+    let m = Vec.filled<u64>(16, 0)
+    assert(demux_ps_audio_meta(b, mut m, 0))
+    assert(m[0] == 7 && m[8] == 48000 && m[9] == 1 && m[10] == 4 && m[11] == 768000)
+    b[0] = 0
+    assert(demux_ps_dts_size(b, 0, b.len()) == 0)
+}
+test "program stream dvd lpcm records headers and signed time" {
+    let b: Vec<u8> = [12,1,128,0,0,0,0,0,0,0,0]
+    let bytes = Vec.filled<u8>(44, 0)
+    let rec = Vec.filled<u64>(14, 0)
+    let st = Vec.filled<u64>(37, 0)
+    st[16] = 1
+    assert(demux_ps_lpcm_pes(b, 0, b.len(), 8589934592 + 45000, mut bytes, mut rec, mut st, 0, b.len()))
+    assert(rec[1] == b.len() && rec[2] == 500000 && rec[3] == 500000 && rec[4] == 42 && rec[6] == 1)
+    let m = Vec.filled<u64>(16, 0)
+    assert(demux_ps_audio_meta(b, mut m, 0))
+    assert(m[0] == 6 && m[8] == 48000 && m[9] == 2 && m[10] == 3 && m[11] == 1536000)
+    b[1] = 49
+    assert(!demux_ps_audio_meta(b, mut m, 0))
+}
+test "program stream validates ordered segment lengths" {
+    let good: Vec<u64> = [1,2048,100]
+    assert(demux_ps_segment_size(good) == 2149)
+    let empty: Vec<u64> = []
+    assert(demux_ps_segment_size(empty) == 0)
+    let zero: Vec<u64> = [1,0]
+    assert(demux_ps_segment_size(zero) == 0)
+    let overflow: Vec<u64> = [268435456,1]
+    assert(demux_ps_segment_size(overflow) == 0)
+}
+test "dvd subpicture header may span PES packets" {
+    let b: Vec<u8> = [0,0,1,186,68,0,4,0,4,1,134,102,207,248,0,0,1,189,0,11,128,128,5,33,0,3,95,145,32,0,8,0,0,1,189,0,10,128,0,0,32,0,4,0,0,0,255]
+    let bytes = Vec.filled<u8>(b.len() * 4, 0)
+    let rec = Vec.filled<u64>(14, 0)
+    let ids: Vec<u64> = [0,0,0,0,0,0]
+    assert(demux_ps_direct_index(b, mut bytes, mut rec, mut ids) == 1)
+    assert(ids[0] == 32 && rec[1] == 8 && rec[2] == 500000 && bytes[rec[0] + 7] == 255)
+}
+test "all dvd subpicture ids use bounded independent fragment slots" {
+    let b: Vec<u8> = [0,8,0,4,0,0,0,255]
+    let bytes = Vec.filled<u8>(b.len() * 13 + 2097120, 0)
+    let rec = Vec.filled<u64>(14, 0)
+    let st = Vec.filled<u64>(37, 0)
+    let sub = Vec.filled<u64>(128, 0)
+    let used: Vec<u64> = [0]
+    let pts: u64 = 8589934592 + 45000
+    assert(demux_ps_sub_extra(b, 0, 2, pts, mut bytes, mut rec, mut st, mut sub, mut used, 31, 35, b.len() * 12, b.len(), b.len() * 13))
+    assert(st[17] == 0 && sub[125] == 2)
+    assert(demux_ps_sub_extra(b, 2, 8, std.u64.MAX, mut bytes, mut rec, mut st, mut sub, mut used, 31, 35, b.len() * 12, b.len(), b.len() * 13))
+    assert(st[17] == 1 && rec[1] == 8 && rec[2] == 500000 && rec[6] == 35 && bytes[rec[0] + 7] == 255)
+    assert(!demux_ps_sub_extra(b, 0, 2, pts, mut bytes, mut rec, mut st, mut sub, mut used, 32, 35, b.len() * 12, b.len(), b.len() * 13))
+}
+test "last supported subpicture ordinal has independent metadata" {
+    let sub: Vec<u8> = [0,8,0,4,0,0,0,255]
+    let state = Vec.filled<u64>(577, 0)
+    state[576] = std.u64.MAX
+    assert(demux_ps_direct_packet(sub, 35, 500000, mut state) == 1)
+    assert(state[560] == 5 && state[576] == 500000)
+    assert(demux_ps_direct_packet(sub, 36, 500000, mut state) == 0)
+}
+test "dvd program stream routes eight independent ac3 identifiers" {
+    let b: Vec<u8> = [0,0,1,186,68,0,4,0,4,1,134,102,207,248]
+    for i in 0..8 {
+        let header: Vec<u8> = [0,0,1,189,0,140,128,128,5,33,0,3,95,145]
+        for x in header { b.push(x) }
+        b.push((128 + i).to_u8())
+        b.push(1)
+        b.push(0)
+        b.push(4)
+        for j in 0..128 {
+            let x: u8 = if j == 0 { 11 } else if j == 1 { 119 } else if j == 5 { 64 } else { 0 }
+            b.push(x)
+        }
+    }
+    assert(demux_ps_direct_regions(b) == 12)
+    let bytes = Vec.filled<u8>(b.len() * 12, 0)
+    let rec = Vec.filled<u64>(56, 0)
+    let ids = Vec.filled<u64>(42, 0)
+    assert(demux_ps_direct_index(b, mut bytes, mut rec, mut ids) == 8)
+    for i in 0..8 {
+        assert(ids[i] == 128 + i && rec[i * 7 + 1] == 128 && rec[i * 7 + 2] == 500000 && rec[i * 7 + 6] == i)
+    }
+}
+test "dvd subpicture without a PTS remains unknown" {
+    let b: Vec<u8> = [0,8,0,4,0,0,0,255]
+    let bytes = Vec.filled<u8>(b.len(), 0)
+    let rec = Vec.filled<u64>(7, 0)
+    let st = Vec.filled<u64>(37, 0)
+    let sub: Vec<u64> = [0,0,0,std.u64.MAX]
+    assert(demux_ps_sub_pes(b, 0, b.len(), std.u64.MAX, mut bytes, mut rec, mut st, mut sub, 0, b.len(), 3))
+    assert(rec[1] == 8 && rec[2] == std.u64.MAX && rec[3] == std.u64.MAX && rec[4] == 0 && rec[6] == 3)
+}
+test "program stream compact layout bounds and legacy parity" {
+    let b: Vec<u8> = [0,0,1,186,68,0,4,0,4,1,134,102,207,248,0,0,1,189,0,13,128,128,5,33,0,3,95,145,32,0,8,0,4,0,0,1,189,0,8,128,0,0,32,0,0,0,255]
+    let layout = Vec.filled<u64>(28, 0)
+    let n = demux_ps_layout(b, mut layout)
+    assert(n == 8 && layout[17] == 8)
+    let bytes = Vec.filled<u8>(n, 0)
+    let rec = Vec.filled<u64>(14, 0)
+    let ids = Vec.filled<u64>(42, 0)
+    let source = Vec.filled<u64>(rec.len() / 7, std.u64.MAX)
+    assert(demux_ps_compact_index(b, mut bytes, mut rec, mut ids, layout, mut source, 1) == 1)
+    assert(ids[0] == 32 && rec[0] == 0 && rec[1] == 8 && rec[2] == 500000 && bytes[7] == 255)
+    assert(source[0] == std.u64.MAX)
+    layout[3] = 1
+    assert(demux_ps_compact_index(b, mut bytes, mut rec, mut ids, layout, mut source, 1) == 0)
+}
+
+test "program stream contiguous subtitle source and layout integrity" {
+    let b: Vec<u8> = [0,0,1,186,68,0,4,0,4,1,134,102,207,248,0,0,1,189,0,17,128,128,5,33,0,3,95,145,32,0,8,0,4,0,0,0,255]
+    let layout = Vec.filled<u64>(28, 0)
+    let n = demux_ps_layout(b, mut layout)
+    assert(n == 8)
+    let bytes = Vec.filled<u8>(n, 0)
+    let rec = Vec.filled<u64>(14, 0)
+    let ids = Vec.filled<u64>(42, 0)
+    let source = Vec.filled<u64>(2, std.u64.MAX)
+    assert(demux_ps_compact_index(b, mut bytes, mut rec, mut ids, layout, mut source, 1) == 1)
+    assert(source[0] == 29 && rec[1] == 8 && b[source[0] + 7] == 255)
+}
+
+test "private stream id resolves LPCM and subpicture header ambiguity" {
+    let frame: Vec<u8> = [0,19,0,4,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    let state = Vec.filled<u64>(33, 0)
+    state[32] = std.u64.MAX
+    assert(demux_ps_direct_packet_id(frame, 0, 500000, 160, mut state) == 1)
+    assert(state[0] == 6 && state[8] == 96000 && state[9] == 4 && state[11] == 6144000)
+    assert(demux_ps_direct_packet_id(frame, 1, 500000, 32, mut state) == 1 && state[16] == 5)
+    assert(demux_ps_direct_packet_id(frame, 0, 500000, 32, mut state) == 0)
+    assert(demux_ps_direct_packet_id(frame, 0, 500000, 128, mut state) == 0)
+}
+test "scatter units preserve fragmented subtitle and bounded preflight" {
+    let b: Vec<u8> = [0,0,1,186,68,0,4,0,4,1,134,102,207,248,0,0,1,189,0,13,128,128,5,33,0,3,95,145,32,0,8,0,4,0,0,1,189,0,8,128,0,0,32,0,0,0,255]
+    let pack = b.slice(0,14)
+    let one = b.slice(14,33)
+    let two = b.slice(33,47)
+    let l = Vec.filled<u64>(59,0)
+    let layout = Vec.filled<u64>(28,0)
+    assert(demux_ps_scatter_layout_init(mut l) == 1)
+    assert(demux_ps_scatter_layout_step(pack, mut l) == 1)
+    assert(demux_ps_scatter_layout_step(one, mut l) == 1)
+    assert(demux_ps_scatter_layout_step(two, mut l) == 1)
+    let n = demux_ps_scatter_layout_finish(mut l, mut layout)
+    assert(n == 8 && layout[17] == 8)
+    let state = Vec.filled<u64>(521,0)
+    let bytes = Vec.filled<u8>(n,0)
+    let rec = Vec.filled<u64>(14,0)
+    let ids = Vec.filled<u64>(42,0)
+    assert(demux_ps_scatter_init(mut state) == 1)
+    assert(demux_ps_scatter_step(pack, mut bytes, mut rec, mut ids, layout, mut state, 0) == 1)
+    assert(demux_ps_scatter_step(one, mut bytes, mut rec, mut ids, layout, mut state, 0) == 1)
+    assert(demux_ps_scatter_step(two, mut bytes, mut rec, mut ids, layout, mut state, 1) == 2)
+    assert(rec[1] == 8 && rec[2] == 500000 && ids[0] == 32 && bytes[7] == 255)
+    assert(demux_ps_unit_size(one, 19) == 19 && demux_ps_unit_size(one, 18) == 0)
+}
+test "gop temporal reference fills missing presentation time only on a consistent grid" {
+    // Decode order I0, P3, B1, B2, P6, B4, B5.  The second P is
+    // emitted without a packet PTS but has an unambiguous display slot.
+    let b: Vec<u8> = [0,0,1,0,0,8, 0,0,1,0,0,208, 0,0,1,0,0,88, 0,0,1,0,0,152, 0,0,1,0,1,144, 0,0,1,0,1,24, 0,0,1,0,1,88]
+    let r = Vec.filled<u64>(49, 0)
+    let refs: Vec<u64> = [0,3,1,2,6,4,5]
+    for i in 0..7 {
+        let at = i * 7
+        r[at] = i * 6
+        r[at + 1] = 6
+        r[at + 2] = if i == 4 { std.u64.MAX } else { 540000 + refs[i] * 40000 }
+        r[at + 3] = 500000 + i * 40000
+    }
+    demux_ps_retime_group(b, mut r, 0, 0, 7, 25, 1)
+    assert(r[4 * 7 + 2] == 780000)
+    r[4 * 7 + 2] = std.u64.MAX
+    r[6 * 7 + 2] += 500
+    demux_ps_retime_group(b, mut r, 0, 0, 7, 25, 1)
+    assert(r[4 * 7 + 2] == std.u64.MAX)
+    // A missing keyframe PTS must become available to the GOP seek index.
+    r[6 * 7 + 2] -= 500
+    r[0 * 7 + 2] = std.u64.MAX
+    r[4 * 7 + 2] = 780000
+    demux_ps_retime_group(b, mut r, 0, 0, 7, 25, 1)
+    assert(r[0 * 7 + 2] == 540000)
+    // Rational frame rates must not accumulate rounded frame-duration error.
+    for i in 0..7 {
+        let at = i * 7
+        r[at + 2] = if i == 4 { std.u64.MAX } else { (540000 + demux_ps_round(refs[i].to_i64() * 1001000000, 24000)).to_u64() }
+        r[at + 3] = 500000 + i * 41708
+    }
+    demux_ps_retime_group(b, mut r, 0, 0, 7, 24000, 1001)
+    assert(r[4 * 7 + 2] == 790250)
+    assert(demux_ps_signed_time(demux_ps_unsigned_time(-40000)) == -40000)
+}
+test "dvd lpcm clocks count odd 16-bit samples and packed carry" {
+    let st = Vec.filled<u64>(37, 0)
+    let rec = Vec.filled<u64>(28, 0)
+    let bytes = Vec.filled<u8>(100, 0)
+    let one: Vec<u8> = [12,0,128,18,52]
+    let three: Vec<u8> = [12,0,128,1,2,3,4,5,6]
+    assert(demux_ps_lpcm_pes(one, 0, one.len(), 8589934592 + 45000, mut bytes, mut rec, mut st, 0, 100))
+    assert(rec[2] == 500000 && rec[4] == 21)
+    assert(demux_ps_lpcm_pes(three, 0, three.len(), std.u64.MAX, mut bytes, mut rec, mut st, 0, 100))
+    assert(rec[7 + 2] == 500022 && rec[7 + 4] == 63)
+    let meta = Vec.filled<u64>(16, 0)
+    assert(demux_ps_audio_meta(one, mut meta, 6) && meta[9] == 1 && meta[10] == 4)
+    let packed = Vec.filled<u8>(18,0)
+    packed[1] = 65
+    let tail = Vec.filled<u8>(8,0)
+    tail[1] = 65
+    let s2 = Vec.filled<u64>(37,0)
+    let r2 = Vec.filled<u64>(14,0)
+    assert(demux_ps_lpcm_pes(packed, 0, packed.len(), 8589934592 + 45000, mut bytes, mut r2, mut s2, 0, 100))
+    assert(s2[36] == 3 && r2[4] == 42)
+    assert(demux_ps_lpcm_pes(tail, 0, tail.len(), std.u64.MAX, mut bytes, mut r2, mut s2, 0, 100))
+    assert(s2[36] == 2 && r2[7 + 4] == 42)
+    let incomplete_mono: Vec<u8> = [12,128,128,0,0,0,0,0,0]
+    let s3 = Vec.filled<u64>(37,0)
+    assert(!demux_ps_lpcm_pes(incomplete_mono, 0, incomplete_mono.len(), 8589934592 + 45000, mut bytes, mut r2, mut s3, 0, 100))
+}
+test "dvd lpcm channel masks follow channel assignment" {
+    let masks: Vec<u64> = [4,3,11,263,55,63,1807,1599]
+    for channels in 1..9 {
+        let b = Vec.filled<u8>(3 + channels * 4, 0)
+        b[1] = (channels - 1).to_u8()
+        let meta = Vec.filled<u64>(16, 0)
+        assert(demux_ps_audio_meta(b, mut meta, 6))
+        assert(meta[9] == channels && meta[10] == masks[channels - 1])
+    }
+}

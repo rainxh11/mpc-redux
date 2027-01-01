@@ -1,0 +1,203 @@
+// MPC-BE AudioSwitcher-compatible scalar and block processing.
+// Normalizer algorithm derived from MPC-BE AudioNormalizer.cpp (GPL-3.0-or-later).
+@export("redux_audio_sample")
+pub fn audio_sample(sample: f32, factor: f32) -> f32 {
+    let x = sample * factor
+    if (x != x) { return 0.0 }
+    if (x > 1.0) { return 1.0 }
+    if (x < -1.0) { return -1.0 }
+    x
+}
+
+@export("redux_audio_pcm16")
+pub fn audio_pcm16(sample: f32) -> i32 {
+    let x = audio_sample(sample, 1.0)
+    if (x <= -1.0) { return -32768 }
+    (x * 32767.0).to_i32()
+}
+
+// state: volume, predictor, rising, 4096 prediction values. It is owned by caller.
+@export("redux_audio_process")
+pub fn audio_process(input: [f32], mut output: [f32], mut state: [i32], volume: u32, gain_db: f32, balance: f32, automatic: u32, target: f32, boost: u32, release: u32) -> u32 {
+    if (input.len() % 2 != 0 || output.len() < input.len() || state.len() < 4100 || release > 16 || gain_db != gain_db || balance != balance || target != target || gain_db > 3.4028234e38 || gain_db < -3.4028234e38 || balance > 3.4028234e38 || balance < -3.4028234e38 || target > 3.4028234e38 || target < -3.4028234e38) { return 0 }
+    let v = if (volume > 100) { 100 } else { volume }
+    let volume_gain = if (v == 0) { 0.0 } else {
+        let p = v.to_f32() / 100.0
+        p * p
+    }
+    let b = std.num.clamp(balance, -1.0, 1.0)
+    let mag = if (b < 0.0) { -b } else { b }
+    let reduced = 1.0 - mag
+    let left = if (b > 0.0) { reduced } else { 1.0 }
+    let right = if (b < 0.0) { reduced } else { 1.0 }
+    let manual_gain = std.f32.pow(10.0, std.num.clamp(gain_db, -120.0, 60.0) / 20.0)
+    let previous = std.num.clamp(state[4099], 0, 16).to_u32()
+    if (previous != release) {
+        let adjusted = (std.num.clamp(state[0], 1, 16777216).to_i64() * (1 << release).to_i64()) / (1 << previous).to_i64()
+        state[0] = std.num.clamp(adjusted, 1, 16777216).to_i32()
+        state[4099] = release.to_i32()
+    }
+    let baseline = (1 << release).to_i32()
+    let offset: u64 = 0
+    while (offset < input.len()) {
+        let end = std.num.min(offset + 1024, input.len())
+        let factor = manual_gain
+        if (automatic != 0) {
+            let peak: f32 = 0.0
+            for i in offset..end {
+                let s = input[i]
+                if (s == s && s <= 3.4028234e38 && s >= -3.4028234e38) { peak = std.num.max(peak, if (s < 0.0) { -s } else { s }) }
+            }
+            let vol = std.num.clamp(state[0], 1, 16777216)
+            let tries: u32 = 0
+            while (peak.to_f64() * vol.to_f64() / baseline.to_f64() * 32768.0 > 30000.0 && tries < 1024) {
+                vol = if (vol > release.to_i32()) { vol - release.to_i32() } else { 1 }
+                tries += 1
+            }
+            factor = if (tries >= 1024) { manual_gain } else { manual_gain * (vol.to_f64() / baseline.to_f64()).to_f32() }
+            let highest = peak.to_f64() * vol.to_f64() / baseline.to_f64() * 32768.0
+            let predictor = std.num.clamp(state[1], 0, 4095).to_u64()
+            let prediction = state[3 + predictor]
+            if (highest > 10.0 && tries < 1024) {
+                if (highest > std.num.clamp(target, 0.0, 1.0).to_f64() * 32768.0) {
+                    prediction = std.num.max(0, prediction - 1)
+                    state[1] = (predictor >> 1).to_i32()
+                    state[2] = 0
+                    if (prediction <= 7 && vol > 1) { vol -= 1 }
+                } else {
+                    prediction = std.num.min(15, prediction + 1)
+                    state[1] = ((predictor >> 1) | 2048).to_i32()
+                    if (prediction >= 8) {
+                        state[2] = std.num.clamp(state[2], 0, 999999) + 1
+                        vol = std.num.min(16777216, vol + if (state[2] < 128) { 1 } else { release.to_i32() })
+                    }
+                }
+                state[3 + predictor] = prediction
+            }
+            if (boost == 0 && vol > baseline && tries < 1024) { vol = baseline }
+            state[0] = vol
+        }
+        for i in offset..end {
+            let channel_gain = if (i % 2 == 0) { left } else { right }
+            let s = input[i]
+            output[i] = audio_sample(if (s == s && s <= 3.4028234e38 && s >= -3.4028234e38) { s } else { 0.0 }, factor * volume_gain * channel_gain)
+        }
+        offset = end
+    }
+    1
+}
+
+// Linear interpolation retains the final input frame for the next call.
+// state[0] is source-frame position relative to the beginning of input.
+@export("redux_audio_resample")
+pub fn audio_resample(input: [f32], mut output: [f32], mut state: [f64], rate: f64) -> u64 {
+    if (input.len() % 2 != 0 || state.len() < 1 || rate < 0.15 || rate > 4.0) { return 0 }
+    let frames = input.len() / 2
+    let pos = state[0]
+    let produced: u64 = 0
+    while (pos + 1.0 < frames.to_f64() && produced + 2 <= output.len()) {
+        let i = pos.to_u64()
+        let frac = (pos - i.to_f64()).to_f32()
+        output[produced] = input[i * 2] + (input[(i + 1) * 2] - input[i * 2]) * frac
+        output[produced + 1] = input[i * 2 + 1] + (input[(i + 1) * 2 + 1] - input[i * 2 + 1]) * frac
+        produced += 2
+        pos += rate
+    }
+    let consumed = std.num.min(pos.to_u64(), if (frames > 0) { frames - 1 } else { 0 })
+    state[0] = pos - consumed.to_f64()
+    (consumed << 32) | produced
+}
+
+test "audio clipping and PCM boundaries" {
+    assert audio_sample(0.5, 2.0) == 1.0
+    assert audio_sample(-0.75, 2.0) == -1.0
+    assert audio_pcm16(-1.0) == -32768
+    assert audio_pcm16(1.0) == 32767
+}
+
+test "audio block volume balance and manual gain" {
+    let state = Vec.filled<i32>(4100, 7)
+    state[0] = 256
+    state[1] = 0
+    state[2] = 0
+    state[4099] = 8
+    let out = Vec.filled<f32>(4, 0.0)
+    assert audio_process([1.0, 1.0, -1.0, -1.0], mut out.items.slice_mut(0, 4), mut state.items.slice_mut(0, 4100), 50, 0.0, 1.0, 0, 0.75, 1, 8) == 1
+    assert out[0] == 0.0
+    assert out[1] > 0.249 && out[1] < 0.251
+    assert out[3] < -0.249 && out[3] > -0.251
+}
+
+test "audio resampling interpolates and consumes" {
+    let out = Vec.filled<f32>(16, 0.0)
+    let state = Vec.filled<f64>(1, 0.0)
+    let n = audio_resample([0.0, 0.0, 1.0, 1.0, 0.0, 0.0], mut out.items.slice_mut(0, 16), mut state.items.slice_mut(0, 1), 0.5)
+    assert n == 8589934600
+    assert out[2] == 0.5
+    assert out[4] == 1.0
+    assert out[6] == 0.5
+    assert state[0] == 0.0
+}
+
+test "audio gain remains active with normalizer and balance retains precision" {
+    let state = Vec.filled<i32>(4100, 7)
+    state[0] = 256
+    state[1] = 0
+    state[2] = 0
+    state[4099] = 8
+    let out = Vec.filled<f32>(2, 0.0)
+    assert audio_process([0.25, 0.25], mut out.items.slice_mut(0, 2), mut state.items.slice_mut(0, 4100), 100, 6.0206, 0.1234, 1, 0.75, 0, 8) == 1
+    assert out[0] > 0.4382 && out[0] < 0.4384
+    assert out[1] > 0.4999 && out[1] < 0.5001
+}
+
+test "audio clips safely and zero release does not stall" {
+    let state = Vec.filled<i32>(4100, 7)
+    state[0] = 1
+    state[1] = 0
+    state[2] = 0
+    state[4099] = 0
+    let out = Vec.filled<f32>(2, 0.0)
+    assert audio_process([2.0, -2.0], mut out.items.slice_mut(0, 2), mut state.items.slice_mut(0, 4100), 100, 0.0, 0.0, 1, 0.75, 0, 0) == 1
+    assert out[0] == 1.0
+    assert out[1] == -1.0
+}
+
+test "normalizer applies upstream quantized attack before predictor update" {
+    let state = Vec.filled<i32>(4100, 7)
+    state[0] = 256
+    state[1] = 0
+    state[2] = 0
+    state[4099] = 8
+    let out = Vec.filled<f32>(2, 0.0)
+    assert audio_process([1.0, -1.0], mut out.items.slice_mut(0, 2), mut state.items.slice_mut(0, 4100), 100, 0.0, 0.0, 1, 0.75, 1, 8) == 1
+    assert out[0] == 0.90625 && out[1] == -0.90625
+    assert state[0] == 231 && state[1] == 0 && state[3] == 6
+}
+
+test "normalizer recovery silence and release parameter changes" {
+    let state = Vec.filled<i32>(4100, 7)
+    state[0] = 256
+    state[1] = 0
+    state[2] = 0
+    state[4099] = 8
+    let out = Vec.filled<f32>(2, 0.0)
+    assert audio_process([0.0, 0.0], mut out.items.slice_mut(0, 2), mut state.items.slice_mut(0, 4100), 100, 0.0, 0.0, 1, 0.75, 1, 8) == 1
+    assert state[0] == 256 && state[1] == 0 && state[2] == 0
+    assert audio_process([0.25, -0.25], mut out.items.slice_mut(0, 2), mut state.items.slice_mut(0, 4100), 100, 0.0, 0.0, 1, 0.75, 1, 8) == 1
+    assert state[0] == 257 && state[1] == 2048 && state[2] == 1
+    assert audio_process([0.0, 0.0], mut out.items.slice_mut(0, 2), mut state.items.slice_mut(0, 4100), 100, 0.0, 0.0, 1, 0.75, 1, 9) == 1
+    assert state[0] == 514 && state[4099] == 9
+}
+
+@export("redux_audio_timestamp")
+pub fn audio_timestamp(timestamp: i64, shift: i64) -> i64 { timestamp + shift }
+
+
+
+@export("redux_audio_pcm16_batch")
+pub fn audio_pcm16_batch(input: [f32], mut output: [i16]) -> u32 {
+    if (output.len() < input.len()) { return 0 }
+    for i in 0..input.len() { output[i] = audio_pcm16(input[i]).to_i16() }
+    1
+}

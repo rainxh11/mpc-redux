@@ -1,0 +1,107 @@
+//! Shared layouts for the GPUI adapter and both implementations of native/bridge.h.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct State {
+    pub load: i32,
+    pub play: i32,
+    pub pos: i64,
+    pub duration: i64,
+    pub volume: i32,
+    pub muted: i32,
+    pub delay: i32,
+    pub volume_step: i32,
+    pub launch_fullscreen: i32,
+    pub exit_focus: i32,
+    pub exit_end: i32,
+    pub ended: i32,
+    pub show_bars: i32,
+    pub control_bars: i32,
+    pub caption_mode: i32,
+    pub zero_hours: i32,
+    pub remaining_time: i32,
+    pub show_milliseconds: i32,
+    pub resync_open: i32,
+    pub playlist_id: u32,
+    pub timeout: i32,
+    pub title_style: i32,
+    pub seek_style: i32,
+    pub tooltip: i32,
+    pub tooltip_position: i32,
+    pub preview_size: i32,
+    pub online_preview: i32,
+    pub can_preview: i32,
+    pub hide_cursor: i32,
+    pub gpu_decoding: i32,
+    pub playlist_font_percent: i32,
+    pub toolbar_size: i32,
+    pub logo_revision: u32,
+    pub flybar_enabled: i32,
+    pub flybar_pinned: i32,
+    pub on_top: i32,
+    pub audio_only: i32,
+    pub dvd: i32,
+    pub taskbar_enabled: i32,
+    pub has_playlist: i32,
+    pub can_skip: i32,
+    pub dvd_menu: i32,
+    pub can_repeat: i32,
+    pub repeat_a_ms: i64,
+    pub repeat_b_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct VideoFraming {
+    pub size: u32,
+    pub aspect: u32,
+    pub keep_aspect: i32,
+    pub compensate: i32,
+    pub can_transform: i32,
+    pub can_flip: i32,
+    pub flipped: i32,
+    pub rotation: i32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct RendererControls {
+    pub can_evr: i32,
+    pub can_sync: i32,
+    pub can_stats: i32,
+    pub can_reset_stats: i32,
+    pub stats_enabled: i32,
+    pub tearing: i32,
+    pub exclusive: i32,
+    pub correction: i32,
+    pub vsync: i32,
+    pub internal: i32,
+    pub stereo: i32,
+    pub swapped: i32,
+    pub stats: i32,
+    pub offset_ms: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct TrackControls {
+    pub can_load_audio: i32,
+    pub can_audio: i32,
+    pub audio_delay: i32,
+    pub audio_shift: i32,
+    pub auto_volume: i32,
+    pub subtitle_delay: i32,
+    pub subtitle_step: i32,
+    pub can_delay: i32,
+    pub can_reload: i32,
+    pub can_style: i32,
+    pub enabled: i32,
+    pub default_style: i32,
+    pub forced_only: i32,
+    pub stereo: i32,
+    pub can_position: i32,
+    pub can_resize: i32,
+    pub can_load_subtitle: i32,
+    pub direct_vobsub: i32,
+    pub gain: f64,
+    pub center: f64,
+}

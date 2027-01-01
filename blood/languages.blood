@@ -1,0 +1,324 @@
+priv fn languages_lower(c: u8) -> u8 { if c >= 65 && c <= 90 { return c + 32 }
+    return c }
+priv fn languages_eq(a: [u8], b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() { if languages_lower(a[i]) != b.byte(i) { return false }
+        i += 1 }
+    return true
+}
+priv fn languages_alias(code: [u8]) -> str {
+    if languages_eq(code,"aar") { return "aa" }
+    if languages_eq(code,"abk") { return "ab" }
+    if languages_eq(code,"afr") { return "af" }
+    if languages_eq(code,"aka") { return "ak" }
+    if languages_eq(code,"alb") { return "sq" }
+    if languages_eq(code,"amh") { return "am" }
+    if languages_eq(code,"ara") { return "ar" }
+    if languages_eq(code,"arg") { return "an" }
+    if languages_eq(code,"arm") { return "hy" }
+    if languages_eq(code,"asm") { return "as" }
+    if languages_eq(code,"ast") { return "at" }
+    if languages_eq(code,"ava") { return "av" }
+    if languages_eq(code,"ave") { return "ae" }
+    if languages_eq(code,"aym") { return "ay" }
+    if languages_eq(code,"aze") { return "az" }
+    if languages_eq(code,"bak") { return "ba" }
+    if languages_eq(code,"bam") { return "bm" }
+    if languages_eq(code,"baq") { return "eu" }
+    if languages_eq(code,"bel") { return "be" }
+    if languages_eq(code,"ben") { return "bn" }
+    if languages_eq(code,"bih") { return "bh" }
+    if languages_eq(code,"bis") { return "bi" }
+    if languages_eq(code,"bod") { return "bo" }
+    if languages_eq(code,"bos") { return "bs" }
+    if languages_eq(code,"bre") { return "br" }
+    if languages_eq(code,"bul") { return "bg" }
+    if languages_eq(code,"bur") { return "my" }
+    if languages_eq(code,"cat") { return "ca" }
+    if languages_eq(code,"ces") { return "cs" }
+    if languages_eq(code,"cha") { return "ch" }
+    if languages_eq(code,"che") { return "ce" }
+    if languages_eq(code,"chi") { return "zh" }
+    if languages_eq(code,"chu") { return "cu" }
+    if languages_eq(code,"chv") { return "cv" }
+    if languages_eq(code,"cor") { return "kw" }
+    if languages_eq(code,"cos") { return "co" }
+    if languages_eq(code,"cre") { return "cr" }
+    if languages_eq(code,"cym") { return "cy" }
+    if languages_eq(code,"cze") { return "cs" }
+    if languages_eq(code,"dan") { return "da" }
+    if languages_eq(code,"deu") { return "de" }
+    if languages_eq(code,"div") { return "dv" }
+    if languages_eq(code,"dut") { return "nl" }
+    if languages_eq(code,"dzo") { return "dz" }
+    if languages_eq(code,"ell") { return "el" }
+    if languages_eq(code,"eng") { return "en" }
+    if languages_eq(code,"epo") { return "eo" }
+    if languages_eq(code,"est") { return "et" }
+    if languages_eq(code,"eus") { return "eu" }
+    if languages_eq(code,"ewe") { return "ee" }
+    if languages_eq(code,"ext") { return "ex" }
+    if languages_eq(code,"fao") { return "fo" }
+    if languages_eq(code,"fas") { return "fa" }
+    if languages_eq(code,"fij") { return "fj" }
+    if languages_eq(code,"fin") { return "fi" }
+    if languages_eq(code,"fra") { return "fr" }
+    if languages_eq(code,"fre") { return "fr" }
+    if languages_eq(code,"fry") { return "fy" }
+    if languages_eq(code,"ful") { return "ff" }
+    if languages_eq(code,"geo") { return "ka" }
+    if languages_eq(code,"ger") { return "de" }
+    if languages_eq(code,"gla") { return "gd" }
+    if languages_eq(code,"gle") { return "ga" }
+    if languages_eq(code,"glg") { return "gl" }
+    if languages_eq(code,"glv") { return "gv" }
+    if languages_eq(code,"gre") { return "el" }
+    if languages_eq(code,"grn") { return "gn" }
+    if languages_eq(code,"guj") { return "gu" }
+    if languages_eq(code,"hat") { return "ht" }
+    if languages_eq(code,"hau") { return "ha" }
+    if languages_eq(code,"heb") { return "he" }
+    if languages_eq(code,"her") { return "hz" }
+    if languages_eq(code,"hin") { return "hi" }
+    if languages_eq(code,"hmo") { return "ho" }
+    if languages_eq(code,"hrv") { return "hr" }
+    if languages_eq(code,"hun") { return "hu" }
+    if languages_eq(code,"hye") { return "hy" }
+    if languages_eq(code,"ibo") { return "ig" }
+    if languages_eq(code,"ice") { return "is" }
+    if languages_eq(code,"ido") { return "io" }
+    if languages_eq(code,"iii") { return "ii" }
+    if languages_eq(code,"iku") { return "iu" }
+    if languages_eq(code,"ile") { return "ie" }
+    if languages_eq(code,"ina") { return "ia" }
+    if languages_eq(code,"ind") { return "id" }
+    if languages_eq(code,"ipk") { return "ik" }
+    if languages_eq(code,"isl") { return "is" }
+    if languages_eq(code,"ita") { return "it" }
+    if languages_eq(code,"jav") { return "jv" }
+    if languages_eq(code,"jpn") { return "ja" }
+    if languages_eq(code,"kal") { return "kl" }
+    if languages_eq(code,"kan") { return "kn" }
+    if languages_eq(code,"kas") { return "ks" }
+    if languages_eq(code,"kat") { return "ka" }
+    if languages_eq(code,"kau") { return "kr" }
+    if languages_eq(code,"kaz") { return "kk" }
+    if languages_eq(code,"khm") { return "km" }
+    if languages_eq(code,"kik") { return "ki" }
+    if languages_eq(code,"kin") { return "rw" }
+    if languages_eq(code,"kir") { return "ky" }
+    if languages_eq(code,"kom") { return "kv" }
+    if languages_eq(code,"kon") { return "kg" }
+    if languages_eq(code,"kor") { return "ko" }
+    if languages_eq(code,"kua") { return "kj" }
+    if languages_eq(code,"kur") { return "ku" }
+    if languages_eq(code,"lao") { return "lo" }
+    if languages_eq(code,"lat") { return "la" }
+    if languages_eq(code,"lav") { return "lv" }
+    if languages_eq(code,"lim") { return "li" }
+    if languages_eq(code,"lin") { return "ln" }
+    if languages_eq(code,"lit") { return "lt" }
+    if languages_eq(code,"ltz") { return "lb" }
+    if languages_eq(code,"lub") { return "lu" }
+    if languages_eq(code,"lug") { return "lg" }
+    if languages_eq(code,"mac") { return "mk" }
+    if languages_eq(code,"mah") { return "mh" }
+    if languages_eq(code,"mal") { return "ml" }
+    if languages_eq(code,"mao") { return "mi" }
+    if languages_eq(code,"mar") { return "mr" }
+    if languages_eq(code,"may") { return "ms" }
+    if languages_eq(code,"mkd") { return "mk" }
+    if languages_eq(code,"mlg") { return "mg" }
+    if languages_eq(code,"mlt") { return "mt" }
+    if languages_eq(code,"mne") { return "me" }
+    if languages_eq(code,"mni") { return "ma" }
+    if languages_eq(code,"mol") { return "mo" }
+    if languages_eq(code,"mon") { return "mn" }
+    if languages_eq(code,"mri") { return "mi" }
+    if languages_eq(code,"msa") { return "ms" }
+    if languages_eq(code,"mya") { return "my" }
+    if languages_eq(code,"nau") { return "na" }
+    if languages_eq(code,"nav") { return "nv" }
+    if languages_eq(code,"nbl") { return "nr" }
+    if languages_eq(code,"nde") { return "nd" }
+    if languages_eq(code,"ndo") { return "ng" }
+    if languages_eq(code,"nep") { return "ne" }
+    if languages_eq(code,"nld") { return "nl" }
+    if languages_eq(code,"nno") { return "nn" }
+    if languages_eq(code,"nob") { return "nb" }
+    if languages_eq(code,"nor") { return "no" }
+    if languages_eq(code,"nya") { return "ny" }
+    if languages_eq(code,"oci") { return "oc" }
+    if languages_eq(code,"oji") { return "oj" }
+    if languages_eq(code,"ori") { return "or" }
+    if languages_eq(code,"orm") { return "om" }
+    if languages_eq(code,"oss") { return "os" }
+    if languages_eq(code,"pan") { return "pa" }
+    if languages_eq(code,"per") { return "fa" }
+    if languages_eq(code,"pli") { return "pi" }
+    if languages_eq(code,"pob") { return "pb" }
+    if languages_eq(code,"pol") { return "pl" }
+    if languages_eq(code,"pom") { return "pm" }
+    if languages_eq(code,"por") { return "pt" }
+    if languages_eq(code,"pus") { return "ps" }
+    if languages_eq(code,"que") { return "qu" }
+    if languages_eq(code,"roh") { return "rm" }
+    if languages_eq(code,"ron") { return "ro" }
+    if languages_eq(code,"rum") { return "ro" }
+    if languages_eq(code,"run") { return "rn" }
+    if languages_eq(code,"rus") { return "ru" }
+    if languages_eq(code,"sag") { return "sg" }
+    if languages_eq(code,"san") { return "sa" }
+    if languages_eq(code,"scc") { return "sr" }
+    if languages_eq(code,"scr") { return "hr" }
+    if languages_eq(code,"sin") { return "si" }
+    if languages_eq(code,"slk") { return "sk" }
+    if languages_eq(code,"slo") { return "sk" }
+    if languages_eq(code,"slv") { return "sl" }
+    if languages_eq(code,"sme") { return "se" }
+    if languages_eq(code,"smo") { return "sm" }
+    if languages_eq(code,"sna") { return "sn" }
+    if languages_eq(code,"snd") { return "sd" }
+    if languages_eq(code,"som") { return "so" }
+    if languages_eq(code,"sot") { return "st" }
+    if languages_eq(code,"spa") { return "es" }
+    if languages_eq(code,"sqi") { return "sq" }
+    if languages_eq(code,"srd") { return "sc" }
+    if languages_eq(code,"srp") { return "sr" }
+    if languages_eq(code,"ssw") { return "ss" }
+    if languages_eq(code,"sun") { return "su" }
+    if languages_eq(code,"swa") { return "sw" }
+    if languages_eq(code,"swe") { return "sv" }
+    if languages_eq(code,"syr") { return "sy" }
+    if languages_eq(code,"tah") { return "ty" }
+    if languages_eq(code,"tam") { return "ta" }
+    if languages_eq(code,"tat") { return "tt" }
+    if languages_eq(code,"tel") { return "te" }
+    if languages_eq(code,"tgk") { return "tg" }
+    if languages_eq(code,"tgl") { return "tl" }
+    if languages_eq(code,"tha") { return "th" }
+    if languages_eq(code,"tib") { return "bo" }
+    if languages_eq(code,"tir") { return "ti" }
+    if languages_eq(code,"ton") { return "to" }
+    if languages_eq(code,"tsn") { return "tn" }
+    if languages_eq(code,"tso") { return "ts" }
+    if languages_eq(code,"tuk") { return "tk" }
+    if languages_eq(code,"tur") { return "tr" }
+    if languages_eq(code,"twi") { return "tw" }
+    if languages_eq(code,"uig") { return "ug" }
+    if languages_eq(code,"ukr") { return "uk" }
+    if languages_eq(code,"urd") { return "ur" }
+    if languages_eq(code,"uzb") { return "uz" }
+    if languages_eq(code,"ven") { return "ve" }
+    if languages_eq(code,"vie") { return "vi" }
+    if languages_eq(code,"vol") { return "vo" }
+    if languages_eq(code,"wel") { return "cy" }
+    if languages_eq(code,"wln") { return "wa" }
+    if languages_eq(code,"wol") { return "wo" }
+    if languages_eq(code,"xho") { return "xh" }
+    if languages_eq(code,"yid") { return "yi" }
+    if languages_eq(code,"yor") { return "yo" }
+    if languages_eq(code,"zha") { return "za" }
+    if languages_eq(code,"zhe") { return "ze" }
+    if languages_eq(code,"zho") { return "zh" }
+    if languages_eq(code,"zht") { return "zt" }
+    if languages_eq(code,"zul") { return "zu" }
+    return ""
+}
+priv fn languages_same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() { if languages_lower(a[i]) != languages_lower(b[i]) { return false }
+        i += 1 }
+    return true
+}
+priv fn languages_contains(hay: [u8], needle: [u8]) -> bool {
+    if needle.len() == 0 || needle.len() > hay.len() { return false }
+    let i: u64 = 0
+    while i + needle.len() <= hay.len() {
+        if languages_same(hay[i..i+needle.len()], needle) { return true }
+        i += 1
+    }
+    return false
+}
+priv fn languages_langmatch(lang: [u8], term: [u8]) -> bool {
+    let n: u64 = 0
+    while n < lang.len() && lang[n] != 45 && lang[n] != 95 { n += 1 }
+    let base = lang[0..n]
+    if languages_same(base, term) { return true }
+    let a = languages_alias(base)
+    let b = languages_alias(term)
+    if !a.is_empty() && languages_eq(term, a) { return true }
+    if !b.is_empty() && languages_eq(base, b) { return true }
+    if !a.is_empty() && a == b { return true }
+    return false
+}
+priv fn languages_term(term: [u8], lang: [u8], title: [u8], flags: i32) -> bool {
+    if languages_eq(term,"forced") || languages_eq(term,"[fc]") { return flags % 2 == 1 || languages_contains(title,term) }
+    if languages_eq(term,"default") || languages_eq(term,"[def]") { return (flags / 2) % 2 == 1 || languages_contains(title,term) }
+    return languages_langmatch(lang,term) || languages_contains(title,term) || languages_contains(lang,term)
+}
+priv fn languages_sep(c: u8) -> bool { return c == 32 || c == 9 || c == 10 || c == 13 || c == 44 || c == 59 }
+priv fn languages_pattern(token: [u8], lang: [u8], title: [u8], flags: i32) -> bool {
+    let start: u64 = 0
+    let i: u64 = 0
+    let quoted = false
+    while i <= token.len() {
+        if i < token.len() && token[i] == 34 { quoted = !quoted }
+        if i == token.len() || (token[i] == 43 && !quoted) {
+            let a = start
+            let b = i
+            let negate = false
+            if a < b && token[a] == 33 { negate = true
+                a += 1 }
+            if b > a + 1 && token[a] == 34 && token[b-1] == 34 { a += 1
+                b -= 1 }
+            if a == b { return false }
+            let matched = languages_term(token[a..b],lang,title,flags)
+            if matched == negate { return false }
+            start = i + 1
+        }
+        i += 1
+    }
+    return true
+}
+@export("redux_languages_rank")
+pub fn languages_rank(preferred: [u8], lang: [u8], title: [u8], flags: i32, kind: i32) -> i64 {
+    let start: u64 = 0
+    let i: u64 = 0
+    let order: i64 = 0
+    let quoted = false
+    let off = languages_off(preferred,kind) != 0
+    let limit = preferred.len()
+    while limit > 0 && languages_sep(preferred[limit-1]) { limit -= 1 }
+    if off { limit -= 5 }
+    while i <= limit {
+        if i < limit && preferred[i] == 34 { quoted = !quoted }
+        if i == limit || (languages_sep(preferred[i]) && !quoted) {
+            if i > start {
+                let token = preferred[start..i]
+                if languages_eq(token,"[off]") { off = true } else {
+                    if languages_pattern(token,lang,title,flags) { return order }
+                    order += 1
+                }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if kind == 3 && off { return -1 }
+    if (flags % 2 == 1) || languages_contains(title,[102u8,111,114,99,101,100]) { return order }
+    if ((flags / 2) % 2 == 1) || languages_contains(title,[100u8,101,102,97,117,108,116]) { return order + 1 }
+    return -1
+}
+@export("redux_languages_off")
+pub fn languages_off(preferred: [u8], kind: i32) -> i32 {
+    if kind != 3 { return 0 }
+    let end = preferred.len()
+    while end > 0 && languages_sep(preferred[end-1]) { end -= 1 }
+    if end >= 5 && languages_eq(preferred[end-5..end],"[off]") { return 1 }
+    return 0
+}
+
+

@@ -1,10 +1,15 @@
 pub mod assets;
+#[cfg(not(feature = "blood-backend"))]
 pub const APP_NAME: &str = "MPC-REDUX";
+#[cfg(feature = "blood-backend")]
+pub const APP_NAME: &str = "MPC-REDUX · Blood (experimental)";
+#[cfg(feature = "blood-backend")]
+pub use player::canopy_run;
 #[cfg(feature = "native")]
 mod backend;
 pub use mpc_preferences::hotkeys;
 pub mod media;
-#[cfg(all(windows, any(test, feature = "native")))]
+#[cfg(all(windows, any(test, feature = "native"), not(feature = "blood-backend")))]
 mod mpcvr;
 #[cfg(any(test, feature = "native"))]
 mod recent;

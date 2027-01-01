@@ -224,9 +224,15 @@ impl About {
     }
 
     fn update_controls(&self, t: &Theme, cx: &Context<Self>) -> Div {
+        if cfg!(feature = "blood-backend") {
+            return div().typeset(Type::Help)
+                .child("Experimental Blood backend · Manual builds only");
+        }
         let status = &self.updates.read(cx).status;
         let message = match status {
             Status::Idle => None,
+            #[cfg(feature = "blood-backend")]
+            Status::Unavailable => Some("Updates are unavailable in this build.".to_owned()),
             Status::Checking => Some("Checking for updates…".to_owned()),
             Status::Current => Some("MPC-REDUX is up to date.".to_owned()),
             Status::Available(version) => Some(format!("MPC-REDUX {version} is available.")),

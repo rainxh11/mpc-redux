@@ -1,0 +1,76 @@
+// Validate one indexed AAC packet at a time so the adapter can observe
+// cancellation between packets. Clock values in the index are microseconds.
+@export("redux_aac_seek_plan")
+pub fn aac_seek_plan(rate:i32,channels:i32,num:i32,den:i32,origin:i64,ms:i64,rows:u64,mut trim:[i64])->i32 {
+    if (rate!=8000 && rate!=44100 && rate!=48000 && rate!=96000) || channels<1 || channels>2 || num!=1 || den!=rate || origin!=0 || rows==0 || rows>524288 || trim.len()!=5 || ms<0 || ms>std.i64.MAX/48 {return 0}
+    if ms>0 && sample_trim_plan(mut trim,7,ms,0,std.i64.MAX)==0 {return 0}
+    1
+}
+
+@export("redux_aac_replay_advance")
+pub fn aac_replay_advance(progress:i64,limit:i64)->i64 {
+    if progress<0 || limit<1 || limit>524288 || progress>=limit {return -1}
+    progress+1
+}
+
+@export("redux_aac_seek_row")
+pub fn aac_seek_row(row:[i64],rate:i32,mut state:[i64])->i32 {
+    if row.len()!=10 || state.len()!=3 || (rate!=8000 && rate!=44100 && rate!=48000 && rate!=96000) {return 0}
+    let pts=row[3]
+    let duration=row[5]
+    if pts < -864000000000 || pts > 864000000000 || row[4]!=pts || duration<1 || duration>1000000000 || row[7]<0 || row[8]<0 || state[2]!=0 {return 0}
+    let hz=rate.to_i64()
+    let sample=if pts<0 { -((-pts*hz+500000)/1000000) } else { (pts*hz+500000)/1000000 }
+    let frames=(duration*hz+500000)/1000000
+    if frames<1 || frames>2147483647 {return 0}
+    if state[1]==0 {
+        if sample != -row[7] {return 0}
+        state[0]=sample
+    } else if row[7]!=0 {return 0}
+    if sample!=state[0] {return 0}
+    state[0]+=frames
+    state[1]+=1
+    if row[8]!=0 {state[2]=1}
+    1
+}
+
+test "AAC seek policy and replay budget are bounded" {
+    let trim=Vec.filled<i64>(5,0)
+    assert aac_seek_plan(44100,2,1,44100,0,500,100,mut trim)==1 && trim[0]==7 && trim[1]==24000
+    assert aac_seek_plan(32000,2,1,32000,0,500,100,mut trim)==0
+    assert aac_seek_plan(48000,2,1,1000,0,500,100,mut trim)==0
+    assert aac_seek_plan(48000,2,1,48000,0,500,524289,mut trim)==0
+    assert aac_replay_advance(0,2)==1 && aac_replay_advance(1,2)==2
+    assert aac_replay_advance(2,2)==-1 && aac_replay_advance(-1,2)==-1
+}
+
+test "AAC seek rows preserve priming and check continuity" {
+    let state:Vec<i64>=[0,0,0]
+    let row:Vec<i64>=[0,1,10,-23220,-23220,23220,1,1024,0,0]
+    assert aac_seek_row(row,44100,mut state)==1 && state[0]==0
+    row[3]=0;row[4]=0;row[7]=0
+    assert aac_seek_row(row,44100,mut state)==1 && state[0]==1024
+    row[3]=23221;row[4]=23221
+    assert aac_seek_row(row,44100,mut state)==1
+    row[3]=90000;row[4]=90000
+    assert aac_seek_row(row,44100,mut state)==0
+}
+
+test "96 kHz AAC uses the existing bounded replay while 32 kHz remains fallback" {
+    let trim=Vec.filled<i64>(5,0)
+    assert aac_seek_plan(96000,2,1,96000,0,777,100,mut trim)==1
+    assert trim[0]==7 && trim[1]==777*48
+    assert aac_seek_plan(32000,2,1,32000,0,777,100,mut trim)==0
+    let state:Vec<i64>=[0,0,0]
+    let row:Vec<i64>=[0,1,10,-10667,-10667,10667,1,1024,0,0]
+    assert aac_seek_row(row,96000,mut state)==1 && state[0]==0
+}
+
+test "8 kHz AAC keeps exact indexed replay while 32 kHz stays fallback" {
+    let trim=Vec.filled<i64>(5,0)
+    assert aac_seek_plan(8000,2,1,8000,0,777,100,mut trim)==1 && trim[1]==777*48
+    assert aac_seek_plan(32000,2,1,32000,0,777,100,mut trim)==0
+    let state:Vec<i64>=[0,0,0]
+    let row:Vec<i64>=[0,1,10,-128000,-128000,128000,1,1024,0,0]
+    assert aac_seek_row(row,8000,mut state)==1 && state[0]==0
+}

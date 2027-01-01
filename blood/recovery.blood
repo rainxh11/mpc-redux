@@ -1,0 +1,58 @@
+// Keep only a bounded window of packets that reached the hardware decoder.
+// A rejected packet is still pending in the normal demux/send state. It is
+// sent once to the replacement after replay and never enters the window.
+@export("redux_recovery_admit")
+pub fn recovery_admit(count: u64, bytes: u64, size: u64) -> i32 {
+    if count >= 2048 || size == 0 || bytes > 67108864 || size > 67108864 - bytes { return 0 }
+    1
+}
+
+// An encoded key packet can arrive while the preceding GOP still has
+// undisplayed B pictures. Release that GOP only when its successor really
+// appears in display order. Unknown or ambiguous anchors retain the history.
+@export("redux_recovery_cut")
+pub fn recovery_cut(keys: [i64], pts: i64) -> i32 {
+    if pts == std.i64.MIN || keys.len() > 2048 { return 0 }
+    let found: i32 = -1
+    for i in 0..keys.len() {
+        if keys[i] == pts {
+            if found >= 0 { return 0 }
+            found = i.to_i32()
+        }
+    }
+    if found < 0 { return 0 }
+    found
+}
+
+// Verify every already delivered picture against the software decoder.
+// Abort on a changed timeline instead of hiding a dropped or repeated frame.
+@export("redux_recovery_picture")
+pub fn recovery_picture(delivered: [i64], index: u64, pts: i64, eof: i32) -> i32 {
+    if delivered.len() > 2048 || index > delivered.len() { return -1 }
+    if index == delivered.len() { return 0 }
+    if eof != 0 || delivered[index] != pts { return -1 }
+    1
+}
+
+test "recovery retains undisplayed packets and requires an unambiguous restart" {
+    let none = std.i64.MIN
+    let keys: Vec<i64> = [0,none,none,none,40,none]
+    assert(recovery_cut(keys,0) == 0)
+    assert(recovery_cut(keys,none) == 0)
+    assert(recovery_cut(keys,40) == 4)
+    keys[2] = 40
+    assert(recovery_cut(keys,40) == 0)
+    assert(recovery_admit(2047,67108863,1) == 1)
+    assert(recovery_admit(2048,0,1) == 0)
+    assert(recovery_admit(1,67108863,2) == 0)
+    assert(recovery_admit(1,std.u64.MAX,2) == 0)
+}
+
+test "recovery replays an exact prefix and refuses changed or truncated output" {
+    let delivered: Vec<i64> = [100,120,120,145]
+    assert(recovery_picture(delivered,2,120,0) == 1)
+    assert(recovery_picture(delivered,2,145,0) == -1)
+    assert(recovery_picture(delivered,3,145,1) == -1)
+    assert(recovery_picture(delivered,4,180,0) == 0)
+    assert(recovery_picture(delivered,4,0,1) == 0)
+}

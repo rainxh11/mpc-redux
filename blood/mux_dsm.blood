@@ -1,0 +1,776 @@
+// Bounded DSM serialization primitives; callers stream returned prefixes/data.
+priv fn mux_dsm_be(mut out: [u8], p: u64, v: u64, n: u64) {
+    let value = v
+    for i in 0..n {
+        out[p + n - 1 - i] = (value % 256).to_u8()
+        value = value / 256
+    }
+}
+priv fn mux_dsm_le(mut out: [u8], p: u64, v: u64, n: u64) {
+    let value = v
+    for i in 0..n {
+        out[p + i] = (value % 256).to_u8()
+        value = value / 256
+    }
+}
+priv fn mux_dsm_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 { let r = x % y; x = y; y = r }
+    x
+}
+priv fn mux_dsm_width(v: u64) -> u64 {
+    let x = v
+    let n: u64 = 0
+    while x != 0 { n += 1; x = x / 256 }
+    n
+}
+priv fn mux_dsm_head(typ: u64, len: u64, mut out: [u8]) -> u64 {
+    if typ > 31 || len > 72057594037927935 { return 0 }
+    let n = std.num.max(mux_dsm_width(len),1)
+    if out.len() < 5 + n { return 0 }
+    out[0] = 68
+    out[1] = 83
+    out[2] = 77
+    out[3] = 83
+    out[4] = (typ * 8 + n - 1).to_u8()
+    mux_dsm_be(mut out,5,len,n)
+    5 + n
+}
+priv fn mux_dsm_match(b: [u8], text: str) -> bool {
+    if b.len() != text.len() { return false }
+    for i in 0..b.len() { if b[i] != text.byte(i) { return false } }
+    true
+}
+priv fn mux_dsm_clean(b: [u8]) -> bool {
+    for i in 0..b.len() { if b[i] == 0 { return false } }
+    true
+}
+priv fn mux_dsm_guid(mut out: [u8], p: u64, a: u64, c: u64, d: u64, e: u64) {
+    mux_dsm_le(mut out,p,a,4)
+    mux_dsm_le(mut out,p + 4,c,4)
+    mux_dsm_le(mut out,p + 8,d,4)
+    mux_dsm_le(mut out,p + 12,e,4)
+}
+priv fn mux_dsm_base(mut out: [u8], p: u64, a: u64) {
+    mux_dsm_guid(mut out,p,a,0x00100000,0xaa000080,0x719b3800)
+}
+// Stable internal codec codes map to DirectShow GUIDs in Blood.
+priv fn mux_dsm_code(codec: [u8]) -> u64 {
+    if mux_dsm_match(codec,"h264") { return 1 }
+    if mux_dsm_match(codec,"mpeg4") { return 2 }
+    if mux_dsm_match(codec,"mjpeg") { return 3 }
+    if mux_dsm_match(codec,"wmv1") { return 4 }
+    if mux_dsm_match(codec,"wmv2") { return 5 }
+    if mux_dsm_match(codec,"wmv3") { return 6 }
+    if mux_dsm_match(codec,"vp8") { return 7 }
+    if mux_dsm_match(codec,"vp9") { return 8 }
+    if mux_dsm_match(codec,"av1") { return 9 }
+    if mux_dsm_match(codec,"hevc") { return 10 }
+    if mux_dsm_match(codec,"flv1") { return 11 }
+    if mux_dsm_match(codec,"h263") { return 12 }
+    if mux_dsm_match(codec,"mpeg2video") { return 13 }
+    if mux_dsm_match(codec,"pcm_u8") { return 20 }
+    if mux_dsm_match(codec,"pcm_s16le") { return 21 }
+    if mux_dsm_match(codec,"pcm_s24le") { return 22 }
+    if mux_dsm_match(codec,"pcm_s32le") { return 23 }
+    if mux_dsm_match(codec,"pcm_f32le") { return 24 }
+    if mux_dsm_match(codec,"pcm_f64le") { return 25 }
+    if mux_dsm_match(codec,"mp3") { return 26 }
+    if mux_dsm_match(codec,"aac") { return 27 }
+    if mux_dsm_match(codec,"ac3") { return 28 }
+    if mux_dsm_match(codec,"dts") { return 29 }
+    if mux_dsm_match(codec,"wmav1") { return 30 }
+    if mux_dsm_match(codec,"wmav2") { return 31 }
+    if mux_dsm_match(codec,"wmapro") { return 32 }
+    if mux_dsm_match(codec,"wmalossless") { return 33 }
+    if mux_dsm_match(codec,"aac_latm") { return 34 }
+    if mux_dsm_match(codec,"mp2") { return 35 }
+    if mux_dsm_match(codec,"subrip") { return 40 }
+    if mux_dsm_match(codec,"ass") { return 42 }
+    if mux_dsm_match(codec,"hdmv_pgs_subtitle") { return 43 }
+    if mux_dsm_match(codec,"dvd_subtitle") { return 44 }
+    if mux_dsm_match(codec,"text") { return 45 }
+    0
+}
+priv fn mux_dsm_tag(code: u64) -> u64 {
+    if code == 1 { return 0x34363248 }
+    if code == 2 { return 0x44495658 }
+    if code == 3 { return 0x47504a4d }
+    if code == 4 { return 0x31564d57 }
+    if code == 5 { return 0x32564d57 }
+    if code == 6 { return 0x33564d57 }
+    if code == 7 { return 0x30385056 }
+    if code == 8 { return 0x30395056 }
+    if code == 9 { return 0x31305641 }
+    if code == 10 { return 0x43564548 }
+    if code == 11 { return 0x31564c46 }
+    if code == 12 { return 0x33363248 }
+    if code >= 20 && code <= 23 { return 1 }
+    if code == 24 || code == 25 { return 3 }
+    if code == 26 { return 85 }
+    if code == 27 { return 255 }
+    if code == 28 { return 8192 }
+    if code == 29 { return 8193 }
+    if code == 30 { return 352 }
+    if code == 31 { return 353 }
+    if code == 32 { return 354 }
+    if code == 33 { return 355 }
+    if code == 34 { return 511 }
+    if code == 35 { return 80 }
+    0
+}
+// p: kind,width,height,rate,channels,bits,block-align,bit-rate,
+// frame-rate numerator/denominator, aspect numerator/denominator, stream-id.
+// Returns encoded DSM media-type object length; status[0] is codec code.
+@export("redux_mux_dsm_stream")
+pub fn mux_dsm_stream(codec: [u8], p: [u64], extra: [u8], mut out: [u8], mut status: [u64]) -> u64 {
+    if p.len() < 15 || status.len() < 2 || p[12] > 255 || p[14] != 0 || extra.len() > 1048576 { return 0 }
+    let code = mux_dsm_code(codec)
+    if code == 0 || code == 43 || code == 44 { return 0 }
+    let video = code >= 1 && code <= 13
+    let audio = code >= 20 && code <= 35
+    let subtitle = code >= 40 && code <= 45
+    if (video && p[0] != 1) || (audio && p[0] != 2) || (subtitle && p[0] != 3) { return 0 }
+    let fmt: u64 = 0
+    if video {
+        if p[1] == 0 || p[1] > 32768 || p[2] == 0 || p[2] > 32768 || p[5] > 65535 || p[7] > 4294967295 { return 0 }
+        if (p[8] == 0) != (p[9] == 0) || (p[10] == 0) != (p[11] == 0) { return 0 }
+        if p[8] > 10000000 || p[9] > 4294967295 || p[10] > 4294967295 || p[11] > 4294967295 { return 0 }
+        if (code == 1 || code == 10) && extra.len() > 0 && extra[0] == 1 { return 0 }
+        if p[10] != 0 {
+            let x = p[1] * p[10]
+            let y = p[2] * p[11]
+            let g = mux_dsm_gcd(x,y)
+            if g == 0 || x / g > 4294967295 || y / g > 4294967295 { return 0 }
+        }
+        fmt = if code == 13 { 132 + extra.len() } else { 112 + extra.len() }
+    } else if audio {
+        if p[3] == 0 || p[3] > 768000 || p[4] == 0 || p[4] > 2 || extra.len() > 65535 || p[7] > 34359738360 || p[7] % 8 != 0 { return 0 }
+        if p[5] > 65535 || p[6] > 65535 || (p[13] != 0 && ((p[4] == 1 && p[13] != 4) || (p[4] == 2 && p[13] != 3))) { return 0 }
+        if (code == 30 && extra.len() < 4) || (code == 31 && extra.len() < 6) { return 0 }
+        let bits: u64 = p[5]
+        if code == 20 { bits = 8 }
+        if code == 21 { bits = 16 }
+        if code == 22 { bits = 24 }
+        if code == 23 || code == 24 { bits = 32 }
+        if code == 25 { bits = 64 }
+        if code >= 20 && code <= 25 && (p[5] != 0 && p[5] != bits || extra.len() != 0) { return 0 }
+        if code >= 20 && code <= 25 {
+            let align = p[4] * bits / 8
+            if align > 65535 || p[6] != 0 && p[6] != align || p[7] != 0 && p[7] != p[3] * align * 8 { return 0 }
+        } else if p[6] == 0 && code != 27 && code != 35 { return 0 }
+        if code == 35 {
+            if extra.len() != 22 || extra[0] != 2 || extra[1] != 0 || (p[3] != 32000 && p[3] != 44100 && p[3] != 48000) { return 0 }
+            let rate = extra[2].to_u64() + extra[3].to_u64() * 256 + extra[4].to_u64() * 65536 + extra[5].to_u64() * 16777216
+            if rate < 32000 || rate > 384000 || rate % 1000 != 0 || (p[7] != 0 && p[7] != rate) || (p[6] != 0 && p[6] != 144 * rate / p[3]) { return 0 }
+        }
+        if code == 27 {
+            if extra.len() < 2 || extra[0] / 8 != 2 || extra[1] & 7 != 0 { return 0 }
+            let index = (extra[0] & 7).to_u64() * 2 + (extra[1] / 128).to_u64()
+            let chans = ((extra[1] / 8) & 15).to_u64()
+            let rates: Vec<u64> = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350]
+            if index >= rates.len() || rates[index] != p[3] || chans != p[4] { return 0 }
+        }
+        fmt = 18 + extra.len()
+    } else {
+        if code == 45 && extra.len() != 0 { return 0 }
+        fmt = if code == 45 { 0 } else { 520 + extra.len() }
+    }
+    let h = mux_dsm_head(2,53 + fmt,mut out)
+    if h == 0 || out.len() - h < 53 + fmt { return 0 }
+    let q = h
+    for i in 0..53 + fmt { out[q + i] = 0 }
+    out[q] = p[12].to_u8()
+    if video {
+        out[q + 33] = 64
+        mux_dsm_base(mut out,q + 1,0x73646976)
+        let tag = mux_dsm_tag(code)
+        if code == 13 {
+            mux_dsm_guid(mut out,q + 17,0xe06d8026,0x11cfdb46,0x8000d1b4,0xeabb6c5f)
+            mux_dsm_guid(mut out,q + 37,0xe06d80e3,0x11cfdb46,0x8000d1b4,0xeabb6c5f)
+        } else {
+            mux_dsm_base(mut out,q + 17,tag)
+            mux_dsm_guid(mut out,q + 37,0xf72a76a0,0x11d0eb0a,0x0000e4ac,0xba16ccc0)
+        }
+        let f = q + 53
+        mux_dsm_le(mut out,f + 32,p[7],4)
+        if p[8] != 0 { mux_dsm_le(mut out,f + 40,10000000 * p[9] / p[8],8) }
+        if p[10] != 0 {
+            let x = p[1] * p[10]
+            let y = p[2] * p[11]
+            let g = mux_dsm_gcd(x,y)
+            mux_dsm_le(mut out,f + 56,x / g,4)
+            mux_dsm_le(mut out,f + 60,y / g,4)
+        }
+        let h2 = f + 72
+        mux_dsm_le(mut out,h2,40,4)
+        mux_dsm_le(mut out,h2 + 4,p[1],4)
+        mux_dsm_le(mut out,h2 + 8,p[2],4)
+        mux_dsm_le(mut out,h2 + 12,1,2)
+        mux_dsm_le(mut out,h2 + 14,if p[5] == 0 { 24 } else { p[5] },2)
+        mux_dsm_le(mut out,h2 + 16,tag,4)
+        if code == 13 {
+            mux_dsm_le(mut out,f + 116,extra.len(),4)
+            for i in 0..extra.len() { out[f + 132 + i] = extra[i] }
+        } else { for i in 0..extra.len() { out[h2 + 40 + i] = extra[i] } }
+    } else if audio {
+        mux_dsm_base(mut out,q + 1,0x73647561)
+        let tag = mux_dsm_tag(code)
+        mux_dsm_base(mut out,q + 17,tag)
+        mux_dsm_guid(mut out,q + 37,0x05589f81,0x11cec356,0xaa0001bf,0x5a595500)
+        let f = q + 53
+        let bits = if code == 20 { 8 } else if code == 21 { 16 } else if code == 22 { 24 } else if code == 23 || code == 24 { 32 } else if code == 25 { 64 } else { p[5] }
+        let rate = if code == 35 { extra[2].to_u64() + extra[3].to_u64() * 256 + extra[4].to_u64() * 65536 + extra[5].to_u64() * 16777216 } else { p[7] }
+        let align = if code >= 20 && code <= 25 { p[4] * bits / 8 } else if code == 35 && p[6] == 0 { 144 * rate / p[3] } else { p[6] }
+        let bytes = if code >= 20 && code <= 25 { p[3] * align } else { rate / 8 }
+        if code >= 20 && code <= 25 {
+            out[q + 33] = 128
+            mux_dsm_be(mut out,q + 34,align,3)
+        }
+        status[1] = align
+        if bytes > 4294967295 { return 0 }
+        mux_dsm_le(mut out,f,tag,2)
+        mux_dsm_le(mut out,f + 2,p[4],2)
+        mux_dsm_le(mut out,f + 4,p[3],4)
+        mux_dsm_le(mut out,f + 8,bytes,4)
+        mux_dsm_le(mut out,f + 12,align,2)
+        mux_dsm_le(mut out,f + 14,bits,2)
+        mux_dsm_le(mut out,f + 16,extra.len(),2)
+        for i in 0..extra.len() { out[f + 18 + i] = extra[i] }
+    } else {
+        if code == 45 {
+            mux_dsm_base(mut out,q + 1,0x73747874)
+            mux_dsm_guid(mut out,q + 37,0x0f6417d6,0x11d0c318,0xa0003fa4,0x963122c9)
+        } else {
+            mux_dsm_guid(mut out,q + 1,0xe487eb08,0x4be96b26,0x3499d39d,0xfd13d334)
+            if code == 40 { mux_dsm_guid(mut out,q + 17,0x87c0b230,0x4fdf03a8,0x7ab21080,0x0d204858) }
+            else if code == 42 { mux_dsm_guid(mut out,q + 17,0x326444f7,0x47ff686f,0xc9c8b2a4,0xc2b40763) }
+            else if code == 43 { mux_dsm_guid(mut out,q + 17,0x04eba53e,0x436c9330,0x3e553391,0xdc3170c8) }
+            else if code == 44 { mux_dsm_guid(mut out,q + 17,0xf7239e31,0x4e439599,0xaffbd58d,0xf137cf75) }
+            mux_dsm_guid(mut out,q + 37,0xa33d2f7d,0x433796bc,0xb9a83bb2,0xe995c2fb)
+            mux_dsm_le(mut out,q + 53,520,4)
+            for i in 0..extra.len() { out[q + 53 + 520 + i] = extra[i] }
+        }
+    }
+    status[0] = code
+    if !audio { status[1] = 0 }
+    h + 53 + fmt
+}
+// Global/stream tag entries use [key offset, key length, value offset, value length].
+@export("redux_mux_dsm_tags")
+pub fn mux_dsm_tags(stream: u64, rows: [u64], text: [u8], mut out: [u8]) -> u64 {
+    if stream > 256 || rows.len() % 4 != 0 || rows.len() / 4 > 65536 { return 0 }
+    let len: u64 = 1
+    for i in 0..rows.len() / 4 {
+        let k = i * 4
+        let ko = rows[k]
+        let kn = rows[k + 1]
+        let vo = rows[k + 2]
+        let vn = rows[k + 3]
+        if kn != 4 || ko > text.len() || kn > text.len() - ko || vo > text.len() || vn > text.len() - vo || vn > 16777216 { return 0 }
+        if !mux_dsm_clean(text[ko..ko + kn]) || !mux_dsm_clean(text[vo..vo + vn]) || len > 67108864 - (5 + vn) { return 0 }
+        len += 5 + vn
+    }
+    let typ = if stream == 256 { 0 } else { 1 }
+    let h = mux_dsm_head(typ,len,mut out)
+    if h == 0 || len > out.len() - h { return 0 }
+    let q = h
+    out[q] = if stream == 256 { 1 } else { stream.to_u8() }
+    q += 1
+    for i in 0..rows.len() / 4 {
+        let k = i * 4
+        for j in 0..rows[k + 1] { out[q] = text[rows[k] + j]; q += 1 }
+        for j in 0..rows[k + 3] { out[q] = text[rows[k + 2] + j]; q += 1 }
+        out[q] = 0
+        q += 1
+    }
+    q
+}
+// Writes the resource prefix; the caller immediately streams the binary data.
+@export("redux_mux_dsm_resource")
+pub fn mux_dsm_resource(name: [u8], desc: [u8], mime: [u8], size: u64, mut out: [u8]) -> u64 {
+    if !mux_dsm_clean(name) || !mux_dsm_clean(desc) || !mux_dsm_clean(mime) || size > 67108864 || name.len() > 1048576 || desc.len() > 1048576 || mime.len() > 1048576 { return 0 }
+    let prefix = 4 + name.len() + desc.len() + mime.len()
+    let h = mux_dsm_head(6,prefix + size,mut out)
+    if h == 0 || prefix > out.len() - h { return 0 }
+    let q = h
+    out[q] = 0
+    q += 1
+    for i in 0..name.len() { out[q] = name[i]; q += 1 }
+    out[q] = 0
+    q += 1
+    for i in 0..desc.len() { out[q] = desc[i]; q += 1 }
+    out[q] = 0
+    q += 1
+    for i in 0..mime.len() { out[q] = mime[i]; q += 1 }
+    out[q] = 0
+    q + 1
+}
+// Chapter rows: signed relative microseconds, title offset, title byte length.
+@export("redux_mux_dsm_chapters")
+pub fn mux_dsm_chapters(rows: [i64], text: [u8], origin: i64, mut out: [u8]) -> u64 {
+    if rows.len() % 3 != 0 || rows.len() / 3 > 65536 || origin > 7205759403792793 || origin < -7205759403792793 { return 0 }
+    let len: u64 = 0
+    let prev: i64 = 0
+    for i in 0..rows.len() / 3 {
+        let k = i * 3
+        if rows[k] > 7205759403792793 || rows[k] < -7205759403792793 || rows[k + 1] < 0 || rows[k + 2] < 0 { return 0 }
+        let pos = rows[k + 1].to_u64()
+        let n = rows[k + 2].to_u64()
+        if pos > text.len() || n > text.len() - pos || n > 1048576 || !mux_dsm_clean(text[pos..pos + n]) { return 0 }
+        let now = rows[k] + origin
+        if now > 7205759403792793 || now < -7205759403792793 { return 0 }
+        let delta = now - prev
+        if delta > 7205759403792793 || delta < -7205759403792793 { return 0 }
+        let magnitude = if delta < 0 { (0 - delta).to_u64() } else { delta.to_u64() }
+        let width = mux_dsm_width(magnitude * 10)
+        if width > 7 || len > 67108864 - (width + n + 2) { return 0 }
+        len += width + n + 2
+        prev = now
+    }
+    let h = mux_dsm_head(3,len,mut out)
+    if h == 0 || len > out.len() - h { return 0 }
+    let q = h
+    prev = 0
+    for i in 0..rows.len() / 3 {
+        let k = i * 3
+        let now = rows[k] + origin
+        let delta = now - prev
+        let magnitude = if delta < 0 { (0 - delta).to_u64() } else { delta.to_u64() }
+        let ticks = magnitude * 10
+        let width = mux_dsm_width(ticks)
+        out[q] = (width * 16 + if delta < 0 { 128 } else { 0 }).to_u8()
+        q += 1
+        mux_dsm_be(mut out,q,ticks,width)
+        q += width
+        let pos = rows[k + 1].to_u64()
+        let n = rows[k + 2].to_u64()
+        for j in 0..n { out[q] = text[pos + j]; q += 1 }
+        out[q] = 0
+        q += 1
+        prev = now
+    }
+    q
+}
+// Key-point rows: signed absolute microseconds, source offset in output.
+@export("redux_mux_dsm_sync")
+pub fn mux_dsm_sync(rows: [i64], mut out: [u8]) -> u64 {
+    if rows.len() % 2 != 0 || rows.len() / 2 > 524288 { return 0 }
+    let len: u64 = 0
+    let time: i64 = 0
+    let pos: u64 = 0
+    for i in 0..rows.len() / 2 {
+        let t = rows[i * 2]
+        let s = rows[i * 2 + 1]
+        if t > 7205759403792793 || t < -7205759403792793 || s < 0 { return 0 }
+        let offset = s.to_u64()
+        if offset < pos || offset > 72057594037927935 { return 0 }
+        let delta = t - time
+        if delta > 7205759403792793 || delta < -7205759403792793 { return 0 }
+        let magnitude = if delta < 0 { (0 - delta).to_u64() } else { delta.to_u64() }
+        let tw = mux_dsm_width(magnitude * 10)
+        let pw = mux_dsm_width(offset - pos)
+        if tw > 7 || pw > 7 || len > 67108864 - (1 + tw + pw) { return 0 }
+        len += 1 + tw + pw
+        time = t
+        pos = offset
+    }
+    let h = mux_dsm_head(5,len,mut out)
+    if h == 0 || len > out.len() - h { return 0 }
+    let q = h
+    time = 0
+    pos = 0
+    for i in 0..rows.len() / 2 {
+        let t = rows[i * 2]
+        let offset = rows[i * 2 + 1].to_u64()
+        let delta = t - time
+        let mag = if delta < 0 { (0 - delta).to_u64() } else { delta.to_u64() }
+        let tw = mux_dsm_width(mag * 10)
+        let pw = mux_dsm_width(offset - pos)
+        let sign: u64 = if delta < 0 { 128 } else { 0 }
+        out[q] = (sign + tw * 16 + pw * 2).to_u8()
+        q += 1
+        mux_dsm_be(mut out,q,mag * 10,tw)
+        q += tw
+        mux_dsm_be(mut out,q,offset - pos,pw)
+        q += pw
+        time = t
+        pos = offset
+    }
+    q
+}
+// Emits one sample header; payload bytes follow immediately in the sink.
+@export("redux_mux_dsm_sample")
+pub fn mux_dsm_sample(id: u64, pts: i64, duration: i64, key: u64, code: u64, align: u64, skip: u64, discard: u64, data: [u8], mut out: [u8]) -> u64 {
+    if id > 255 || duration < 0 || duration > 7205759403792793 || key > 1 || skip != 0 || discard != 0 || data.len() == 0 || data.len() > 67108864 { return 0 }
+    if code == 0 || code > 45 { return 0 }
+    if code == 1 || code == 10 {
+        if data.len() < 4 || data[0] != 0 || data[1] != 0 || (data[2] != 1 && !(data[2] == 0 && data[3] == 1)) { return 0 }
+        if code == 1 && key == 1 && !mux_dsm_idr(data) { return 0 }
+    }
+    if code == 27 && data.len() >= 2 && data[0] == 255 && data[1] & 246 == 240 { return 0 }
+    if code >= 20 && code <= 25 && (align == 0 || data.len() % align != 0) { return 0 }
+    let unknown = pts == std.i64.MIN
+    if unknown && (duration != 0 || key != 0) { return 0 }
+    if !unknown && (pts > 7205759403792793 || pts < -7205759403792793) { return 0 }
+    let mag = if unknown { 0 } else if pts < 0 { (0 - pts).to_u64() } else { pts.to_u64() }
+    let ticks = mag * 10
+    let dticks = duration.to_u64() * 10
+    let tw = mux_dsm_width(ticks)
+    let dw = mux_dsm_width(dticks)
+    if tw > 7 || dw > 7 { return 0 }
+    let h = mux_dsm_head(4,2 + tw + dw + data.len(),mut out)
+    if h == 0 || 2 + tw + dw > out.len() - h { return 0 }
+    out[h] = id.to_u8()
+    out[h + 1] = (key * 128 + (if unknown || pts < 0 { 64 } else { 0 }) + tw * 8 + dw).to_u8()
+    mux_dsm_be(mut out,h + 2,ticks,tw)
+    mux_dsm_be(mut out,h + 2 + tw,dticks,dw)
+    h + 2 + tw + dw
+}
+// AVCDecoderConfigurationRecord to Annex B parameter-set bytes. Return length+1;
+// info[0] is zero for Annex B input, otherwise the AVC NAL length field width.
+@export("redux_mux_dsm_avcc_config")
+pub fn mux_dsm_avcc_config(extra: [u8], mut out: [u8], mut info: [u64]) -> u64 {
+    if info.len() < 1 || extra.len() > 1048576 { return 0 }
+    info[0] = 0
+    if extra.len() == 0 { return 1 }
+    if extra[0] != 1 {
+        if extra.len() < 4 || extra[0] != 0 || extra[1] != 0 || (extra[2] != 1 && !(extra[2] == 0 && extra[3] == 1)) || out.len() < extra.len() { return 0 }
+        for i in 0..extra.len() { out[i] = extra[i] }
+        return extra.len() + 1
+    }
+    if extra.len() < 7 || extra[4] & 252 != 252 || extra[5] & 224 != 224 { return 0 }
+    let width = (extra[4] & 3).to_u64() + 1
+    if width == 3 { return 0 }
+    info[0] = width
+    let count = (extra[5] & 31).to_u64()
+    if count == 0 { return 0 }
+    let q: u64 = 6
+    let size: u64 = 0
+    for group in 0..2 {
+        let n = count
+        if group == 1 {
+            if q >= extra.len() { return 0 }
+            n = extra[q].to_u64()
+            q += 1
+            if n == 0 { return 0 }
+        }
+        for _ in 0..n {
+            if extra.len() - q < 2 { return 0 }
+            let len = extra[q].to_u64() * 256 + extra[q + 1].to_u64()
+            q += 2
+            if len == 0 || len > extra.len() - q || size > 1048576 - 4 || len > 1048576 - size - 4 || size + 4 + len > out.len() { return 0 }
+            let typ = extra[q] & 31
+            if extra[q] & 128 != 0 || (group == 0 && typ != 7) || (group == 1 && typ != 8) { return 0 }
+            out[size] = 0
+            out[size + 1] = 0
+            out[size + 2] = 0
+            out[size + 3] = 1
+            size += 4
+            for i in 0..len { out[size + i] = extra[q + i] }
+            size += len
+            q += len
+        }
+    }
+    // High-profile records may carry SPS extensions after PPS.
+    if q < extra.len() {
+        if extra.len() - q < 4 || extra[q] & 252 != 252 || extra[q + 1] & 248 != 248 || extra[q + 2] & 248 != 248 { return 0 }
+        let n = extra[q + 3].to_u64()
+        q += 4
+        for _ in 0..n {
+            if extra.len() - q < 2 { return 0 }
+            let len = extra[q].to_u64() * 256 + extra[q + 1].to_u64()
+            q += 2
+            if len == 0 || len > extra.len() - q || size > 1048576 - 4 || len > 1048576 - size - 4 || size + 4 + len > out.len() || extra[q] & 159 != 13 { return 0 }
+            out[size] = 0
+            out[size + 1] = 0
+            out[size + 2] = 0
+            out[size + 3] = 1
+            size += 4
+            for i in 0..len { out[size + i] = extra[q + i] }
+            size += len
+            q += len
+        }
+    }
+    if q != extra.len() { return 0 }
+    size + 1
+}
+// Converts a complete length-prefixed AVC sample. Empty out measures only.
+@export("redux_mux_dsm_avcc_packet")
+pub fn mux_dsm_avcc_packet(data: [u8], width: u64, mut out: [u8]) -> u64 {
+    if (width != 1 && width != 2 && width != 4) || data.len() == 0 || data.len() > 67108864 { return 0 }
+    let q: u64 = 0
+    let size: u64 = 0
+    while q < data.len() {
+        if width > data.len() - q { return 0 }
+        let len: u64 = 0
+        for i in 0..width { len = len * 256 + data[q + i].to_u64() }
+        q += width
+        if len == 0 || len > data.len() - q || data[q] & 128 != 0 || data[q] & 31 == 0 || size > 67108864 - 4 || len > 67108864 - size - 4 { return 0 }
+        if out.len() != 0 {
+            if size + 4 + len > out.len() { return 0 }
+            out[size] = 0
+            out[size + 1] = 0
+            out[size + 2] = 0
+            out[size + 3] = 1
+            for i in 0..len { out[size + 4 + i] = data[q + i] }
+        }
+        size += 4 + len
+        q += len
+    }
+    size + 1
+}
+priv fn mux_dsm_idr(data: [u8]) -> bool {
+    let q: u64 = 0
+    while q + 3 < data.len() {
+        if data[q] == 0 && data[q + 1] == 0 && data[q + 2] == 1 {
+            let header = data[q + 3]
+            let typ = header & 31
+            if header & 128 != 0 { return false }
+            // The first picture-bearing NAL must be an IDR; an IDR later in
+            // the same sample does not make preceding non-IDR pictures safe.
+            if typ >= 1 && typ <= 5 { return typ == 5 }
+        }
+        q += 1
+    }
+    false
+}
+// Plan a stable, timestamp-ordered multistream interleave. Each track must
+// already be monotonic; sorting may never hide reordering within a stream.
+// Rows contain stream id, PTS and DTS. The output contains source row indices.
+@export("redux_mux_dsm_interleave")
+pub fn mux_dsm_interleave(rows: [i64], streams: u64, mut order: [u64], mut temp: [u64]) -> u32 {
+    if rows.len() % 3 != 0 || streams < 2 || streams > 256 { return 0 }
+    let n = rows.len() / 3
+    if n == 0 || n > 524288 || order.len() != n || temp.len() != n { return 0 }
+    let last: Vec<i64> = Vec.filled<i64>(256,0)
+    let seen: Vec<u64> = Vec.filled<u64>(256,0)
+    for i in 0..n {
+        let id = rows[i * 3]
+        let pts = rows[i * 3 + 1]
+        let dts = rows[i * 3 + 2]
+        if id < 0 || id.to_u64() >= streams || pts == std.i64.MIN || (dts != std.i64.MIN && dts != pts) { return 0 }
+        let s = id.to_u64()
+        if seen[s] != 0 && pts < last[s] { return 0 }
+        seen[s] = 1
+        last[s] = pts
+        order[i] = i
+    }
+    let width: u64 = 1
+    while width < n {
+        let start: u64 = 0
+        while start < n {
+            let mid = std.num.min(start + width,n)
+            let end = std.num.min(mid + width,n)
+            let a = start
+            let b = mid
+            let dst = start
+            while a < mid || b < end {
+                if b >= end || (a < mid && rows[order[a] * 3 + 1] <= rows[order[b] * 3 + 1]) {
+                    temp[dst] = order[a]
+                    a += 1
+                } else {
+                    temp[dst] = order[b]
+                    b += 1
+                }
+                dst += 1
+            }
+            start = end
+        }
+        for i in 0..n { order[i] = temp[i] }
+        width *= 2
+    }
+    1
+}
+
+// Global state: last PTS/valid, emitted offset/valid, current epoch offset,
+// epoch PTS, epoch valid, epoch unusable. Each stream has kind, codec,
+// ever-key, epoch-ready, previous-key offset, subtitle end/offset/valid.
+// A multi-stream point begins at the primary video key (or primary audio key
+// for audio-only). Every other A/V stream must start at a key after that offset;
+// AAC receives an extra frame of decoder preroll. A cue that began before the
+// epoch blocks the point until it expires.
+@export("redux_mux_dsm_seek_config")
+pub fn mux_dsm_seek_config(state: [i64]) -> u32 {
+    if state.len() < 16 || (state.len() - 8) % 8 != 0 { return 0 }
+    let count = (state.len() - 8) / 8
+    for i in 0..count {
+        let k = 8 + i * 8
+        let kind = state[k]
+        let code = state[k + 1]
+        if kind < 1 || kind > 3 { return 0 }
+        if kind == 3 && code != 40 && code != 42 && code != 45 { return 0 }
+        if count > 1 && kind == 1 && code != 1 && code != 3 { return 0 }
+        if count > 1 && kind == 2 && code >= 26 && code != 27 { return 0 }
+    }
+    1
+}
+@export("redux_mux_dsm_seek_step")
+pub fn mux_dsm_seek_step(mut state: [i64], stream: u64, pts: i64, dts: i64, duration: i64, key: u64, position: u64, mut result: [i64]) -> u32 {
+    if result.len() < 3 || state.len() < 16 || (state.len() - 8) % 8 != 0 || stream >= (state.len() - 8) / 8 || key > 1 || position > 268435456 || duration < 0 { return 0 }
+    result[0] = 0
+    let count = (state.len() - 8) / 8
+    let k = 8 + stream * 8
+    let kind = state[k]
+    let code = state[k + 1]
+    if kind < 1 || kind > 3 { return 0 }
+    if pts == std.i64.MIN {
+        if count != 1 || kind != 2 || key != 0 || dts != std.i64.MIN { return 0 }
+        state[7] = 1
+        return 1
+    }
+    // Later timed data after an unknown-time packet cannot be proven ordered.
+    if count == 1 && state[7] != 0 { return 0 }
+    if dts != std.i64.MIN && dts != pts { return 0 }
+    if pts > 7205759403792793 || pts < -7205759403792793 || duration > 7205759403792793 { return 0 }
+    if state[1] != 0 && pts < state[0] { return 0 }
+    if kind == 3 {
+        if (code != 40 && code != 42 && code != 45) || duration == 0 { return 0 }
+    } else {
+        if state[k + 2] == 0 && key == 0 { return 0 }
+        // One microsecond allows audio time-base rounding; video is strict.
+        let rounding: i64 = if kind == 2 { 1 } else { 0 }
+        if count > 1 && (duration == 0 || (state[k + 7] != 0 && pts + rounding < state[k + 5])) { return 0 }
+    }
+    if count > 1 && kind == 2 && code >= 26 && code != 27 { return 0 }
+    if count > 1 && kind == 1 && code != 1 && code != 3 { return 0 }
+    state[0] = pts
+    state[1] = 1
+    if kind == 3 {
+        // A seek inside overlapping text must replay from the first cue
+        // in the group. Retain that offset until even the longest cue ends.
+        if state[k + 7] != 0 && pts < state[k + 5] {
+            state[k + 5] = std.num.max(state[k + 5], pts + duration)
+        } else {
+            state[k + 5] = pts + duration
+            state[k + 6] = position.to_i64()
+        }
+        state[k + 7] = 1
+    } else if count > 1 {
+        state[k + 5] = pts + duration
+        state[k + 7] = 1
+    }
+    if count == 1 {
+        let anchor: i64 = 0
+        let emit = false
+        if kind == 3 { anchor = state[k + 6]; emit = true }
+        else if key == 1 {
+            if kind == 1 && (code == 1 || code == 3) || kind == 2 && code >= 20 && code <= 25 {
+                anchor = position.to_i64()
+                emit = true
+            } else if kind == 2 && code == 27 {
+                if state[k + 2] != 0 { anchor = state[k + 4]; emit = true }
+                state[k + 4] = position.to_i64()
+            } else if state[k + 2] == 0 { anchor = position.to_i64(); emit = true }
+            state[k + 2] = 1
+        }
+        if emit && (state[3] == 0 || anchor > state[2]) {
+            state[2] = anchor
+            state[3] = 1
+            result[0] = 1
+            result[1] = pts
+            result[2] = anchor
+        }
+        return 1
+    }
+    if kind != 3 && key == 1 { state[k + 2] = 1 }
+    // Pick the first video, or the first audio when no video is present.
+    let primary: u64 = count
+    for i in 0..count { if state[8 + i * 8] == 1 && primary == count { primary = i } }
+    if primary == count { for i in 0..count { if state[8 + i * 8] == 2 && primary == count { primary = i } } }
+    if primary == count {
+        // Include every still-active cue, including cues on other subtitle tracks.
+        let anchor = position.to_i64()
+        for i in 0..count {
+            let x = 8 + i * 8
+            if state[x] == 3 && state[x + 7] != 0 && state[x + 5] > pts && state[x + 6] < anchor { anchor = state[x + 6] }
+        }
+        if kind == 3 && (state[3] == 0 || anchor > state[2]) {
+            state[2] = anchor
+            state[3] = 1
+            result[0] = 1
+            result[1] = pts
+            result[2] = anchor
+        }
+        return 1
+    }
+    let pk = 8 + primary * 8
+    let restart = false
+    if stream == primary && key == 1 {
+        if state[pk] == 1 || state[pk + 1] != 27 { restart = true }
+        else if state[6] == 0 || (state[3] != 0 && state[2] >= state[4]) { restart = true }
+    }
+    if restart {
+        state[4] = position.to_i64()
+        state[5] = pts
+        state[6] = 1
+        state[7] = 0
+        for i in 0..count { state[8 + i * 8 + 3] = 0 }
+    }
+    if state[6] != 0 && kind != 3 {
+        if state[k + 3] == 0 && key == 0 { state[7] = 1 }
+        if key == 1 {
+            if kind == 2 && code == 27 { if state[k + 3] < 2 { state[k + 3] += 1 } }
+            else { state[k + 3] = 1 }
+        }
+    }
+    if state[6] == 0 || state[7] != 0 { return 1 }
+    for i in 0..count {
+        let x = 8 + i * 8
+        if state[x] == 1 || state[x] == 2 {
+            if state[x + 3] == 0 || (state[x] == 2 && state[x + 1] == 27 && state[x + 3] < 2) { return 1 }
+        } else if state[x] == 3 && state[x + 7] != 0 && state[x + 5] > pts && state[x + 6] < state[4] { return 1 }
+    }
+    if state[3] == 0 || state[4] > state[2] {
+        state[2] = state[4]
+        state[3] = 1
+        result[0] = 1
+        result[1] = pts
+        result[2] = state[4]
+    }
+    1
+}
+@export("redux_mux_dsm_seek_complete")
+pub fn mux_dsm_seek_complete(state: [i64]) -> u32 {
+    if state.len() < 16 || (state.len() - 8) % 8 != 0 || state[1] == 0 || state[3] == 0 { return 0 }
+    for i in 0..(state.len() - 8) / 8 {
+        let x = 8 + i * 8
+        if (state[x] == 1 || state[x] == 2) && state[x + 2] == 0 { return 0 }
+    }
+    1
+}
+
+// Map only DSM metadata whose meaning is represented by the Matroska header.
+// Zero means the caller must reject the conversion rather than discard it.
+@export("redux_mux_dsm_mkv_tag")
+pub fn mux_dsm_mkv_tag(key: [u8], global: u32) -> u32 {
+    if key.len() != 4 || global > 1 { return 0 }
+    if mux_dsm_mkv_key(key,"MENC") { return 6 }
+    if mux_dsm_mkv_key(key,"MDUR") { return 7 }
+    if global == 1 { if mux_dsm_mkv_key(key,"TITL") { return 1 }; return 0 }
+    if mux_dsm_mkv_key(key,"MLNG") { return 8 }
+    if mux_dsm_mkv_key(key,"NAME") { return 2 }
+    if mux_dsm_mkv_key(key,"LANG") { return 3 }
+    if mux_dsm_mkv_key(key,"DFLT") { return 4 }
+    if mux_dsm_mkv_key(key,"FRCD") { return 5 }
+    0
+}
+priv fn mux_dsm_mkv_key(key: [u8], expected: str) -> bool {
+    for i in 0..4 { if key[i] != expected.byte(i) { return false } }
+    true
+}
+
+test "copied Matroska language marker is stream scoped" {
+    let key: Vec<u8> = [77,76,78,71]
+    assert(mux_dsm_mkv_tag(key,0) == 8)
+    assert(mux_dsm_mkv_tag(key,1) == 0)
+}
+
+// 0 invalid size, 1 borrow payload, 2 convert length-prefixed AVC.
+@export("redux_mux_dsm_packet_action")
+pub fn mux_dsm_packet_action(codec: u64, nal_width: u64, declared: u64, actual: u64) -> u32 {
+    if declared != actual || actual == 0 || actual > 67108864 { return 0 }
+    if codec == 1 && nal_width != 0 { return 2 }
+    1
+}

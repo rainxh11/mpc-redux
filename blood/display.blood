@@ -1,0 +1,101 @@
+// Lower score means a display frequency more accurately repeats whole video frames.
+// Rates more than 0.2 Hz per frame from a 1..8 multiple are not eligible.
+@export("redux_display_score")
+pub fn display_score(num: u32, den: u32, hz: u32) -> i64 {
+    if num == 0 || den == 0 || num > 1000000 || den > 100000 || hz < 10 || hz > 1000 { return -1 }
+    let video = num.to_i64()
+    let rate = hz.to_i64() * den.to_i64()
+    let best: i64 = 9223372036854775807
+    let k: i64 = 1
+    while k <= 8 {
+        let target = video * k
+        let diff = if rate >= target { rate - target } else { target - rate }
+        let error = (diff * 1000000) / (den.to_i64() * k)
+        if error < best { best = error }
+        k += 1
+    }
+    if best > 200000 { return -1 }
+    return best
+}
+
+
+// Bit 0 requests restoration; bit 1 allows a fresh change.
+@export("redux_display_actions")
+pub fn display_actions(eligible: i32, fullscreen: i32, previous: i32, requested: i32, enabled: i32, saved: i32, same_display: i32) -> i32 {
+    if saved != 0 && (eligible == 0 || same_display == 0) { return 1 }
+    if saved == 0 && eligible != 0 && fullscreen != 0 && previous == 0 && requested != 0 && enabled != 0 { return 2 }
+    return 0
+}
+
+// The operating-system mode enumerator provides matching field arrays:
+// width, height, bit depth, orientation and display flags.
+@export("redux_display_geometry")
+pub fn display_geometry(original: [u32], candidate: [u32]) -> i32 {
+    if original.len() != 5 || candidate.len() != 5 { return 0 }
+    for i in 0..5 { if original[i] != candidate[i] { return 0 } }
+    return 1
+}
+// Candidate scores below zero are invalid; ties preserve the current refresh,
+// then choose the lower refresh. A negative best score means no prior mode.
+@export("redux_display_prefer")
+pub fn display_prefer(score: i64, hz: u32, best: i64, best_hz: u32, current_hz: u32) -> i32 {
+    if score < 0 { return 0 }
+    if best < 0 || score < best { return 1 }
+    if score != best { return 0 }
+    if hz == current_hz && best_hz != current_hz { return 1 }
+    if best_hz != current_hz && hz < best_hz { return 1 }
+    return 0
+}
+// Keep the original mode until a restore actually succeeds.
+@export("redux_display_keep_saved")
+pub fn display_keep_saved(saved: i32, restored: i32) -> i32 {
+    if saved != 0 && restored == 0 { return 1 }
+    return 0
+}
+@export("redux_display_can_restore")
+pub fn display_can_restore(disabled: i32, same_identity: i32) -> i32 {
+    if disabled == 0 && same_identity == 1 { return 1 }
+    return 0
+}
+test "display geometry and tie policies" {
+    assert(display_geometry([1920,1080,32,0,0],[1920,1080,32,0,0]) == 1)
+    assert(display_geometry([1920,1080,32,0,0],[1280,1080,32,0,0]) == 0)
+    assert(display_geometry([1920],[1920]) == 0)
+    assert(display_prefer(-1,60,-1,0,60) == 0)
+    assert(display_prefer(0,48,-1,0,60) == 1)
+    assert(display_prefer(0,60,0,48,60) == 1)
+    assert(display_prefer(0,48,0,60,60) == 0)
+    assert(display_prefer(0,48,0,72,60) == 1)
+    assert(display_prefer(1,48,0,72,60) == 0)
+}
+test "display switching and restore policy" {
+    assert(display_actions(1,1,0,1,1,0,1) == 2)
+    assert(display_actions(1,1,1,1,1,0,1) == 0)
+    assert(display_actions(0,0,1,0,1,1,1) == 1)
+    assert(display_actions(1,1,1,0,1,1,0) == 1)
+    assert(display_can_restore(0,1) == 1)
+    assert(display_can_restore(1,1) == 0)
+    assert(display_can_restore(0,0) == 0)
+    assert(display_keep_saved(1,0) == 1)
+    assert(display_keep_saved(1,1) == 0)
+    assert(display_keep_saved(0,0) == 0)
+}
+
+// Mode fields and current refresh are checked independently of OS calls.
+@export("redux_display_mode_eligible")
+pub fn display_mode_eligible(fields: u32, needed: u32, geometry: i32) -> i32 {
+    if fields & needed == needed && geometry == 1 { return 1 }
+    return 0
+}
+@export("redux_display_should_switch")
+pub fn display_should_switch(current_hz: u32, selected_hz: u32) -> i32 {
+    if current_hz != selected_hz { return 1 }
+    return 0
+}
+test "mode eligibility and no-op switches" {
+    assert(display_mode_eligible(7,3,1) == 1)
+    assert(display_mode_eligible(2,3,1) == 0)
+    assert(display_mode_eligible(7,3,0) == 0)
+    assert(display_should_switch(60,60) == 0)
+    assert(display_should_switch(60,48) == 1)
+}

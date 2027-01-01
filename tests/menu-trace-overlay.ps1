@@ -93,7 +93,7 @@ $original = Join-Path $backup 'menu_keys.rs'
 try {
     [IO.File]::WriteAllBytes($original, [IO.File]::ReadAllBytes($menu))
     [IO.File]::WriteAllText($menu, $text, [Text.UTF8Encoding]::new($false))
-    [IO.File]::WriteAllBytes($helper, [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'menu_trace.rs')))
+    [IO.File]::WriteAllBytes($helper, [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'support/menu_trace.rs')))
     @{ originalMenu = (Hash $original); patchedMenu = (Hash $menu); helper = (Hash $helper) } |
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $backup 'manifest.json') -Encoding utf8
 } catch {

@@ -1,0 +1,20 @@
+test "variable IMA width identifies format and rejects mismatch" {
+    let extra: Vec<u8> = [97,0]
+    assert(adpcm_ima_wav_width(1,40,extra) == 3)
+    assert(adpcm_ima_wav_width(2,80,extra) == 3)
+    assert(adpcm_ima_wav_width(1,64,extra) == 5)
+    assert(adpcm_ima_wav_width(2,128,extra) == 5)
+    assert(adpcm_ima_wav_width(1,41,extra) == 0)
+    let two: Vec<u8> = [49,0]
+    assert(adpcm_ima_wav_width(1,16,two) == 2)
+}
+test "variable IMA rejects truncation without writes" {
+    let codec: Vec<u8> = [97,100,112,99,109,95,105,109,97,95,119,97,118]
+    let extra: Vec<u8> = [49,0]
+    let block = Vec.filled<u8>(16,0)
+    let out = Vec.filled<f32>(49,1.0)
+    assert(adpcm_sample_count(codec,1,16,extra,block) == 49)
+    let short = block.slice(0,15)
+    assert(adpcm_decode(codec,1,16,extra,short,mut out) == -1 && out[0] == 1.0)
+    assert(adpcm_decode(codec,1,16,extra,block,mut out) == 49)
+}

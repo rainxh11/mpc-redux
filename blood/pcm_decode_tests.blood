@@ -1,0 +1,25 @@
+test "pcm integers and validation" {
+    let codec: Vec<u8> = [112,99,109,95,115,49,54,108,101]
+    let input: Vec<u8> = [0,128,255,127,0,0,0,64]
+    let out = Vec.filled<f32>(4,0.0)
+    assert(pcm_decode(codec,16,2,input,mut out) == 2)
+    assert(out[0] == -1.0 && out[1] == 32767.0 / 32768.0 && out[2] == 0.0 && out[3] == 0.5)
+    assert(pcm_decode(codec,24,2,input,mut out) == -1)
+    let short = input.slice(0,7)
+    assert(pcm_decode(codec,16,2,short,mut out) == -1)
+    let tiny = Vec.filled<f32>(3,0.0)
+    assert(pcm_decode(codec,16,2,input,mut tiny) == -1)
+    assert(pcm_decode(codec,16,0,input,mut out) == -1)
+}
+test "pcm float sanitation and raw byte laws" {
+    let codec: Vec<u8> = [112,99,109,95,102,51,50,108,101]
+    let b: Vec<u8> = [0,0,0,192,0,0,192,127,0,0,128,127]
+    let out = Vec.filled<f32>(3,0.0)
+    assert(pcm_decode(codec,32,1,b,mut out) == 3)
+    assert(out[0] == -2.0 && out[1] == 0.0 && out[2] == 0.0)
+    let mu: Vec<u8> = [112,99,109,95,109,117,108,97,119]
+    let m: Vec<u8> = [255,127,0,128]
+    let dest = Vec.filled<f32>(4,0.0)
+    assert(pcm_decode(mu,8,1,m,mut dest) == 4)
+    assert(dest[0] == 0.0 && dest[1] == 0.0 && dest[2] == -32124.0 / 32768.0 && dest[3] == 32124.0 / 32768.0)
+}

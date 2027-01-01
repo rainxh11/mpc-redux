@@ -1,0 +1,80 @@
+// Native Audio section field names for the isolated tagged settings profile.
+priv fn settings_output_same(a: [u8], b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b.byte(i) { return false } }
+    return true
+}
+@export("redux_settings_output_alias")
+pub fn settings_output_alias(key: [u8]) -> i32 {
+    if settings_output_same(key,"Balance") { return 1 }
+    if settings_output_same(key,"AutoVolumeControl") { return 2 }
+    if settings_output_same(key,"NormLevel") { return 3 }
+    return 0
+}
+// Kind identifies a setting consumed by the current output path, not a renderer selection.
+@export("redux_settings_output_kind")
+pub fn settings_output_kind(key: [u8]) -> i32 {
+    if settings_output_same(key,"video_hwdecode") { return 10 }
+    if settings_output_same(key,"video_deinterlace") { return 11 }
+    if settings_output_same(key,"audio_replaygain") { return 12 }
+    if settings_output_same(key,"audio_replaygain_preamp_cdb") { return 13 }
+    if settings_output_same(key,"audio_norm_limit") { return 14 }
+    if settings_output_same(key,"fullscreen_refresh_match") { return 15 }
+    if settings_output_same(key,"audio_prefetch_ms") { return 16 }
+    if settings_output_same(key,"video_prefetch_frames") { return 17 }
+    if settings_output_same(key,"nJumpDistS") || settings_output_same(key,"nJumpDistM") || settings_output_same(key,"nJumpDistL") { return 18 }
+    if settings_output_same(key,"audio_pcm_dither") { return 1 }
+    if settings_output_same(key,"bBitstreamAC3") || settings_output_same(key,"bBitstreamEAC3") || settings_output_same(key,"bBitstreamDTS") { return 1 }
+    if settings_output_same(key,"audio_pitch_preserving") || settings_output_same(key,"bAudioAutoVolumeControl") { return 1 }
+    if settings_output_same(key,"audio_gain_cdb") { return 2 }
+    if settings_output_same(key,"nBalance") || settings_output_same(key,"video_brightness") { return 3 }
+    if settings_output_same(key,"video_contrast") || settings_output_same(key,"video_saturation") { return 4 }
+    if settings_output_same(key,"video_hue") { return 5 }
+    if settings_output_same(key,"audio_crossfeed") { return 6 }
+    if settings_output_same(key,"audio_width") { return 7 }
+    if settings_output_same(key,"audio_bass") || settings_output_same(key,"audio_treble") { return 8 }
+    if settings_output_same(key,"video_scaler") { return 9 }
+    return 0
+}
+@export("redux_settings_output_valid")
+pub fn settings_output_valid(kind: i32, value: i32) -> i32 {
+    if kind >= 10 && kind <= 18 { return settings_media_valid(kind - 10,value) }
+    match kind {
+        1 => if value >= 0 && value <= 1 { 1 } else { 0 },
+        2 => if value >= -6000 && value <= 2000 { 1 } else { 0 },
+        3 => if value >= -100 && value <= 100 { 1 } else { 0 },
+        4 => if value >= 0 && value <= 400 { 1 } else { 0 },
+        5 => if value >= -180 && value <= 180 { 1 } else { 0 },
+        6 => if value >= 0 && value <= 100 { 1 } else { 0 },
+        7 => if value >= 0 && value <= 200 { 1 } else { 0 },
+        8 => if value >= -12 && value <= 12 { 1 } else { 0 },
+        9 => if value >= 0 && value <= 3 { 1 } else { 0 },
+        _ => 0,
+    }
+}
+// Unknown kinds are not output settings. An invalid stored value falls back
+// only to a valid caller-supplied default; invalid defaults fail closed.
+@export("redux_settings_output_effective")
+pub fn settings_output_effective(kind: i32, value: i32, fallback: i32) -> i32 {
+    if settings_output_valid(kind,value) == 1 { return value }
+    if settings_output_valid(kind,fallback) == 1 { return fallback }
+    return 0
+}
+test "audio and renderer settings validate native aliases and boundaries" {
+    assert(settings_output_alias(std.bytes.of_str("Balance")) == 1)
+    assert(settings_output_alias(std.bytes.of_str("AutoVolumeControl")) == 2)
+    assert(settings_output_alias(std.bytes.of_str("NormLevel")) == 3)
+    assert(settings_output_alias(std.bytes.of_str("AudioRenderer")) == 0)
+    assert(settings_output_kind(std.bytes.of_str("video_scaler")) == 9)
+    assert(settings_output_kind(std.bytes.of_str("unknown")) == 0)
+    assert(settings_output_valid(2,-6000) == 1 && settings_output_valid(2,-6001) == 0)
+    assert(settings_output_valid(3,100) == 1 && settings_output_valid(3,101) == 0)
+    assert(settings_output_valid(4,400) == 1 && settings_output_valid(4,401) == 0)
+    assert(settings_output_valid(5,-180) == 1 && settings_output_valid(5,-181) == 0)
+    assert(settings_output_valid(7,200) == 1 && settings_output_valid(7,201) == 0)
+    assert(settings_output_valid(8,-12) == 1 && settings_output_valid(8,-13) == 0)
+    assert(settings_output_valid(9,3) == 1 && settings_output_valid(9,4) == 0)
+    assert(settings_output_valid(0,0) == 0)
+    assert(settings_output_effective(9,9,0) == 0)
+    assert(settings_output_effective(9,3,0) == 3)
+}

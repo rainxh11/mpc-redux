@@ -1,0 +1,37 @@
+test "native add chooses existing or first appended entry" {
+    assert(opening_selection(0, 0, 1, 3) == 1)
+    assert(opening_selection(1, 0, 1, 3) == 2)
+    assert(opening_selection(1, 1, 1, 3) == 3)
+    assert(opening_selection(1, 2, 2, 3) == 3)
+    assert(opening_selection(1, 0, 1, 0) == 3)
+    assert(opening_selection(0, 2, 0, 1) == 4)
+    assert(opening_selection(0, 0, 0, 1) == 0)
+    assert(opening_selection(0, 1, 0, 0) == 0)
+    assert(opening_selection(2, 0, 1, 0) == -1)
+}
+test "native grouped tracks and time offsets" {
+    assert(opening_group_fields(1, 2, 1) == 3)
+    assert(opening_group_fields(1, 0, 1) == 2)
+    assert(opening_group_fields(2, 2, 1) == 0)
+    assert(opening_group_fields(0, 0, 0) == -1)
+    assert(opening_group_fields(1, 4096, 1) == -1)
+    assert(opening_group_start(12345678, 0) == 1234)
+    assert(opening_group_start(12345678, 1) == -1)
+    assert(opening_group_start(-1, 0) == -1)
+}
+test "open flag wins regardless of play switch order" {
+    let s = OpeningState { flags: 0, mode: 0, close: 0, new_instance: 0, pending: 0, valid: 0, start: 0 }
+    opening_initial(mut s)
+    opening_step(mut s, std.bytes.of_str("/open"))
+    opening_step(mut s, std.bytes.of_str("/play"))
+    assert(s.mode == 1)
+    opening_initial(mut s)
+    opening_step(mut s, std.bytes.of_str("/play"))
+    opening_step(mut s, std.bytes.of_str("/open"))
+    assert(s.mode == 1)
+}
+
+test "stop and repeat are not native command-line switches" {
+    assert(opening_switch(std.bytes.of_str("/stop")) == 1)
+    assert(opening_switch(std.bytes.of_str("/repeat")) == 1)
+}

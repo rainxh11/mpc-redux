@@ -1,0 +1,111 @@
+test "fmp4 box boundaries and truncated inputs" {
+    let o = Vec.filled<u64>(3, 0)
+    let b: Vec<u8> = [0,0,0,8,109,111,111,102]
+    assert(demux_fmp4_box(b, 0, b.len(), mut o))
+    assert(o[0] == 8 && o[1] == 8 && o[2] == 1836019558)
+    assert(!demux_fmp4_box(b, 1, b.len(), mut o))
+    b[3] = 9
+    assert(!demux_fmp4_box(b, 0, b.len(), mut o))
+    let rows = Vec.filled<i64>(9, 0)
+    assert(demux_fmp4_parse(b, mut rows) == 0)
+}
+
+test "fmp4 timestamp rounding" {
+    assert(demux_fmp4_scale(-1, 3) == -333333)
+    assert(demux_fmp4_scale(1, 3) == 333333)
+    assert(demux_fmp4_signed32(4294967295) == -1)
+    assert(demux_fmp4_signed32(2147483648) == -2147483648)
+    assert(demux_fmp4_signed32(2147483647) == 2147483647)
+    assert(demux_fmp4_ticks(-23220, 44100) == -1024)
+    assert(demux_fmp4_ticks(23220, 44100) == 1024)
+}
+
+test "fmp4 parses signed composition offsets and rejects truncated media" {
+    let b: Vec<u8> = [0,0,0,204,109,111,111,118,0,0,0,156,116,114,97,107,0,0,0,32,116,107,104,100,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,116,109,100,105,97,0,0,0,28,109,100,104,100,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3,232,0,0,0,0,0,0,0,20,104,100,108,114,0,0,0,0,0,0,0,0,118,105,100,101,0,0,0,60,109,105,110,102,0,0,0,52,115,116,98,108,0,0,0,20,115,116,115,122,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,24,115,116,115,100,0,0,0,0,0,0,0,1,0,0,0,8,97,118,99,49,0,0,0,40,109,118,101,120,0,0,0,32,116,114,101,120,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0,10,0,0,0,2,0,0,0,0,0,0,0,76,109,111,111,102,0,0,0,68,116,114,97,102,0,0,0,16,116,102,104,100,0,2,0,0,0,0,0,1,0,0,0,16,116,102,100,116,0,0,0,0,0,0,0,0,0,0,0,28,116,114,117,110,1,0,8,1,0,0,0,2,0,0,0,84,255,255,255,254,0,0,0,1,0,0,0,12,109,100,97,116,97,98,99,100]
+    let rows = Vec.filled<i64>(18, 0)
+    assert(demux_fmp4_parse(b, mut rows) == 2)
+    assert(rows[0] == 0 && rows[1] == 288 && rows[2] == 2)
+    assert(rows[3] == 0 && rows[4] == 0 && rows[5] == 10000 && rows[6] == 1)
+    assert(rows[10] == 290 && rows[12] == 13000 && rows[13] == 10000)
+    let cut = b.slice(0, b.len() - 1)
+    assert(demux_fmp4_parse(cut, mut rows) == 0)
+    // Add a movie timebase and a leading 250 ms empty edit.
+    let delayed = std.bytes.Bytes.new()
+    delayed.push_u32_be(276)
+    delayed.push_str("moov")
+    delayed.push_u32_be(24)
+    delayed.push_str("mvhd")
+    delayed.push_u32_be(0)
+    delayed.push_u32_be(0)
+    delayed.push_u32_be(0)
+    delayed.push_u32_be(1000)
+    delayed.push_u32_be(204)
+    delayed.push_str("trak")
+    delayed.push_bytes(b[16..48])
+    delayed.push_u32_be(48)
+    delayed.push_str("edts")
+    delayed.push_u32_be(40)
+    delayed.push_str("elst")
+    delayed.push_u32_be(0)
+    delayed.push_u32_be(2)
+    delayed.push_u32_be(250)
+    delayed.push_u32_be(4294967295)
+    delayed.push_u32_be(65536)
+    delayed.push_u32_be(0)
+    delayed.push_u32_be(0)
+    delayed.push_u32_be(65536)
+    delayed.push_bytes(b[48..b.len()])
+    let shifted = Vec.filled<i64>(18, 0)
+    assert(demux_fmp4_parse(delayed.view_of(), mut shifted) == 2)
+    assert(shifted[1] == 360 && shifted[3] == 250000 && shifted[4] == 250000)
+    let bad_edit = std.bytes.Bytes.into_vec(move delayed)
+    bad_edit[103] = 0
+    assert(demux_fmp4_parse(bad_edit, mut shifted) == 0)
+    // A later fragment introduces a larger negative composition offset.
+    // Its track-wide shift must also update packets in the first fragment.
+    let fragment = b.slice(204, b.len())
+    fragment[47] = 20
+    fragment[71] = 252
+    for i in 0..fragment.len() { b.push(fragment[i]) }
+    let combined = Vec.filled<i64>(36, 0)
+    assert(demux_fmp4_parse(b, mut combined) == 4)
+    assert(combined[3] == 2000 && combined[12] == 15000 && combined[21] == 20000)
+}
+
+test "fmp4 direct video opens configuration and first presentation time" {
+    let b: Vec<u8> = [0,0,1,51,109,111,111,118,0,0,1,3,116,114,97,107,0,0,0,32,116,107,104,100,0,0,0,3,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,219,109,100,105,97,0,0,0,32,109,100,104,100,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3,232,0,0,0,0,85,196,0,0,0,0,0,20,104,100,108,114,0,0,0,0,0,0,0,0,118,105,100,101,0,0,0,159,109,105,110,102,0,0,0,151,115,116,98,108,0,0,0,20,115,116,115,122,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,123,115,116,115,100,0,0,0,0,0,0,0,1,0,0,0,107,97,118,99,49,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,96,0,64,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,21,97,118,99,67,1,66,0,30,255,225,0,1,103,1,0,1,104,0,0,0,40,109,118,101,120,0,0,0,32,116,114,101,120,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0,10,0,0,0,2,0,0,0,0,0,0,0,76,109,111,111,102,0,0,0,68,116,114,97,102,0,0,0,16,116,102,104,100,0,2,0,0,0,0,0,1,0,0,0,16,116,102,100,116,0,0,0,0,0,0,0,0,0,0,0,28,116,114,117,110,0,0,8,1,0,0,0,2,0,0,0,84,0,0,0,2,0,0,0,0,0,0,0,12,109,100,97,116,97,98,99,100]
+    let rows = Vec.filled<i64>(18, 0)
+    let meta = Vec.filled<i64>(322, 0)
+    assert(demux_fmp4_parse(b, mut rows) == 2)
+    assert(demux_fmp4_direct(b, rows, mut meta) == 1)
+    assert(meta[0] == 1 && meta[1] == 2000)
+    assert(meta[2] == 1 && meta[3] == 1 && meta[4] == 254 && meta[5] == 13)
+    assert(meta[6] == 96 && meta[7] == 64 && meta[18] == 100 && meta[19] == 1)
+    let extended = Vec.filled<i64>(323, 0)
+    assert(demux_fmp4_direct(b, rows, mut extended) == 1)
+    assert(extended[322] == 20000)
+    b[254] = 0
+    assert(demux_fmp4_direct(b, rows, mut meta) == 0)
+}
+
+test "fmp4 descriptor bounds and size encoding" {
+    let h = Vec.filled<u64>(3, 0)
+    let ok: Vec<u8> = [5,128,128,128,2,18,16]
+    assert(demux_fmp4_descriptor(ok, 0, ok.len(), 5, mut h))
+    assert(h[0] == 5 && h[1] == 7)
+    let bad: Vec<u8> = [5,128,128,128,128]
+    assert(!demux_fmp4_descriptor(bad, 0, bad.len(), 5, mut h))
+}
+
+test "fmp4 direct audio reads AAC decoder configuration" {
+    let b: Vec<u8> = [0,0,1,16,109,111,111,118,0,0,0,224,116,114,97,107,0,0,0,32,116,107,104,100,0,0,0,3,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,184,109,100,105,97,0,0,0,32,109,100,104,100,0,0,0,0,0,0,0,0,0,0,0,0,0,0,187,128,0,0,0,0,85,196,0,0,0,0,0,20,104,100,108,114,0,0,0,0,0,0,0,0,115,111,117,110,0,0,0,124,109,105,110,102,0,0,0,116,115,116,98,108,0,0,0,20,115,116,115,122,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,88,115,116,115,100,0,0,0,0,0,0,0,1,0,0,0,72,109,112,52,97,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,1,0,16,0,0,0,0,187,128,0,0,0,0,0,36,101,115,100,115,0,0,0,0,3,22,0,1,0,4,17,64,21,0,0,0,0,0,250,0,0,0,250,0,5,2,17,136,0,0,0,40,109,118,101,120,0,0,0,32,116,114,101,120,0,0,0,0,0,0,0,1,0,0,0,1,0,0,4,0,0,0,0,2,0,0,0,0,0,0,0,68,109,111,111,102,0,0,0,60,116,114,97,102,0,0,0,16,116,102,104,100,0,2,0,0,0,0,0,1,0,0,0,16,116,102,100,116,0,0,0,0,0,0,0,0,0,0,0,20,116,114,117,110,0,0,0,1,0,0,0,1,0,0,0,76,0,0,0,10,109,100,97,116,97,98]
+    let rows = Vec.filled<i64>(9, 0)
+    let meta = Vec.filled<i64>(322, 0)
+    assert(demux_fmp4_parse(b, mut rows) == 1)
+    assert(demux_fmp4_direct(b, rows, mut meta) == 1)
+    assert(meta[1] == 0 && meta[2] == 2 && meta[3] == 2)
+    assert(meta[4] == 230 && meta[5] == 2 && meta[8] == 48000 && meta[9] == 1 && meta[10] == 4)
+    assert(meta[20] == 1 && meta[21] == 48000)
+    b[230] = 40
+    assert(demux_fmp4_direct(b, rows, mut meta) == 0)
+}

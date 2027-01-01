@@ -1,0 +1,95 @@
+test "splitter routing limits and exact names" {
+    let mov: Vec<u8> = [109,111,118,44,109,112,52]
+    let invalid: Vec<u8> = [109,111,118,120]
+    assert(splitter_kind(mov, 8192) == 1)
+    assert(splitter_kind(mov, 268435457) == 1)
+    assert(splitter_kind(mov, 68719476737) == 1)
+    assert(splitter_kind(mov, 1099511627777) == 0)
+    assert(splitter_storage(1, 68719476736) == 2)
+    assert(splitter_storage(7, 536870913) == 2)
+    assert(splitter_storage(2, 68719476737) == 2)
+    assert(splitter_storage(1, 1099511627777) == 0)
+    assert(splitter_storage(4, 68719476737) == 0)
+    assert(splitter_storage(7, 68719476737) == 0)
+    assert(splitter_kind([109,112,101,103,116,115], 68719476737) == 0)
+    assert(splitter_storage(4, 8192) == 1)
+    assert(splitter_storage(3, 268435457) == 2)
+    assert(splitter_storage(3, 1073741824) == 2)
+    assert(splitter_storage(3, 1073741825) == 0)
+    assert(splitter_storage(0, 8192) == 0)
+    assert(splitter_kind(invalid, 8192) == 0)
+}
+
+test "splitter seek respects video dependencies, audio preroll and overlapping text" {
+    let rows: Vec<i64> = [
+        0,1,12,0,0,40000,1,0,0,0,
+        2,1,12,1000,1000,2000000,1,0,0,12,
+        1,1,12,700000,700000,20000,1,0,0,24,
+        0,1,12,1000000,900000,40000,1,0,0,36,
+        0,1,12,1040000,1000000,40000,0,0,0,48,
+        1,1,12,1050000,1050000,20000,1,0,0,60
+    ]
+    assert(splitter_validate(rows, 3) == 1)
+    assert(splitter_validate(rows, 2) == 0)
+    assert(splitter_seek(rows, 0, -1, -1, 1040000) == 3)
+    assert(splitter_seek(rows, 0, 1, -1, 1040000) == 2)
+    assert(splitter_seek(rows, 0, 1, 2, 1040000) == 1)
+    assert(splitter_seek(rows, 0, 1, -1, 2000) == 0)
+    assert(splitter_seek(rows, -1, 1, -1, 1500000) == 5)
+}
+
+test "seek keeps all overlapping captions and skips those ending at the target" {
+    let rows: Vec<i64> = [
+        1,1,10,1000000,1000000,5000000,1,0,0,0,
+        1,1,10,3000000,3000000,5000000,1,0,0,10,
+        0,1,10,4000000,4000000,40000,1,0,0,20,
+        0,1,10,6000000,6000000,40000,1,0,0,30,
+        0,1,10,8000000,8000000,40000,1,0,0,40
+    ]
+    assert(splitter_seek(rows,0,-1,1,4000000) == 0)
+    assert(splitter_seek(rows,0,-1,1,6000000) == 1)
+    assert(splitter_seek(rows,0,-1,1,8000000) == 4)
+}
+
+test "raw MPEG presentation and lossless audio major sync govern seeks" {
+    let rows: Vec<i64> = [
+        0,1,12,std.i64.MIN,0,40000,1,0,0,0,
+        1,1,12,0,0,20000,1,0,0,12,
+        0,1,12,std.i64.MIN,400000,40000,1,0,0,24,
+        1,1,12,410000,410000,20000,0,0,0,36
+    ]
+    assert(splitter_seek_mode(rows,0,-1,-1,410000,1) == 0)
+    assert(splitter_seek_mode(rows,0,-1,-1,440000,1) == 2)
+    assert(splitter_seek_mode(rows,-1,1,-1,800000,2) == 1)
+    assert(splitter_seek_mode(rows,-1,1,-1,800000,0) == 3)
+}
+
+test "verified cue breaks only equal time key ties" {
+    let rows: Vec<i64> = [
+        0,1,10,0,0,1000,1,0,0,0,
+        0,1,10,1000000,1000000,1000,1,0,0,10,
+        0,1,10,1000000,1000000,1000,5,0,0,20,
+        0,1,10,2000000,2000000,1000,1,0,0,30
+    ]
+    assert(splitter_validate(rows,1) == 1)
+    assert(splitter_seek(rows,0,-1,-1,1500000) == 2)
+    assert(splitter_seek(rows,0,-1,-1,2500000) == 3)
+    rows[26] = 4
+    assert(splitter_validate(rows,1) == 0)
+    rows[26] = 8
+    assert(splitter_validate(rows,1) == 0)
+    rows[26] = 7
+    assert(splitter_validate(rows,1) == 0)
+}
+
+test "borrowed packet totals exceed the old limit without arithmetic wrap" {
+    let rows: Vec<i64> = Vec.filled(1025 * 10, 0)
+    for n in 0..1025 {
+        rows[n*10+1] = 1
+        rows[n*10+2] = 67108864
+    }
+    assert(splitter_validate(rows,1) == 0)
+    assert(splitter_validate_limit(rows,1,1099511627776) == 1)
+    rows[2] = 67108865
+    assert(splitter_validate_limit(rows,1,1099511627776) == 0)
+}

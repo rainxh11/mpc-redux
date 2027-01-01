@@ -1,0 +1,132 @@
+// RGB555 FLI/FLC variants. Pixel state is little-endian 16-bit words.
+priv fn flic_truecolor_le(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v += b[p+i].to_u64() << (8*i).to_u32() }
+    v
+}
+priv fn flic_truecolor_signed(b: u8) -> i32 { if b < 128 { b.to_i32() } else { b.to_i32()-256 } }
+// DTA_BRUN uses per-pixel runs, while ordinary BRUN uses byte runs.
+priv fn flic_truecolor_brun(b: [u8], start: u64, end: u64, w: u64, h: u64, unit: u64, mut image: [u8]) -> bool {
+    let p = start
+    let line = w*2 / unit
+    for y in 0..h {
+        if p >= end { return false }
+        p += 1
+        let x: u64 = 0
+        while x < line {
+            if p >= end { return false }
+            let n = flic_truecolor_signed(b[p]); p += 1
+            if n == 0 { return false }
+            let run = if n < 0 { (0-n).to_u64() } else { n.to_u64() }
+            if run > line-x { return false }
+            if n > 0 {
+                if unit > end-p { return false }
+                for i in 0..run*unit { image[y*w*2+x*unit+i]=b[p+i%unit] }
+                p += unit
+            } else {
+                if run*unit > end-p { return false }
+                for i in 0..run*unit { image[y*w*2+x*unit+i]=b[p+i] }
+                p += run*unit
+            }
+            x += run
+        }
+    }
+    true
+}
+priv fn flic_truecolor_delta(b: [u8], start: u64, end: u64, w: u64, h: u64, mut image: [u8]) -> bool {
+    if end-start < 2 { return false }
+    let lines = flic_truecolor_le(b,start,2)
+    let p = start+2
+    let y: u64 = 0
+    let decoded: u64 = 0
+    while decoded < lines {
+        if end-p < 2 { return false }
+        let op = flic_truecolor_le(b,p,2); p += 2
+        if op >= 49152 {
+            let skip=65536-op
+            if skip > h-y { return false }
+            y += skip
+        } else if op >= 16384 { return false }
+        else {
+            if y >= h { return false }
+            let x: u64 = 0
+            for j in 0..op {
+                if end-p < 2 { return false }
+                x += b[p].to_u64()
+                let n = flic_truecolor_signed(b[p+1]); p += 2
+                let run = if n < 0 { (0-n).to_u64() } else { n.to_u64() }
+                if x > w || run > w-x { return false }
+                if n < 0 {
+                    if end-p < 2 { return false }
+                    for i in 0..run*2 { image[(y*w+x)*2+i]=b[p+i%2] }
+                    p += 2
+                } else {
+                    if run*2 > end-p { return false }
+                    for i in 0..run*2 { image[(y*w+x)*2+i]=b[p+i] }
+                    p += run*2
+                }
+                x += run
+            }
+            y += 1; decoded += 1
+        }
+    }
+    true
+}
+// Failure leaves raster/output intact. Shared dispatcher validates depth/size.
+pub fn flic_truecolor_frame(packet: [u8], width: u32, height: u32, depth: u32, mut raster: [u8], mut output: [u8]) -> u32 {
+    let w=width.to_u64(); let h=height.to_u64()
+    if (depth != 15 && depth != 16) || w == 0 || h == 0 || w > 8192 || h > 8192 || w*h > 33554432 || raster.len() != w*h*2 || output.len() != w*h*4 || packet.len() < 16 || packet.len() > 134217728 { return 0 }
+    if flic_truecolor_le(packet,0,4) != packet.len() { return 0 }
+    let magic=flic_truecolor_le(packet,4,2)
+    if magic != 61946 && magic != 62970 { return 0 }
+    let count=flic_truecolor_le(packet,6,2)
+    let image=Vec.filled<u8>(w*h*2,0)
+    for i in 0..w*h*2 { image[i]=raster[i] }
+    let pos: u64=16
+    for chunk in 0..count {
+        if packet.len()-pos < 6 { return 0 }
+        let size=flic_truecolor_le(packet,pos,4)
+        let kind=flic_truecolor_le(packet,pos+4,2)
+        if size < 6 || size > packet.len()-pos { return 0 }
+        let start=pos+6; let end=pos+size
+        let ok = if kind == 16 || kind == 26 {
+            let stride=((w+1)/2)*4
+            if end-start != stride*h { false } else {
+                for y in 0..h { for x in 0..w*2 { image[y*w*2+x]=packet[start+y*stride+x] } }
+                true
+            }
+        } else if kind == 15 { flic_truecolor_brun(packet,start,end,w,h,1,mut image) }
+          else if kind == 25 { flic_truecolor_brun(packet,start,end,w,h,2,mut image) }
+          else if kind == 7 || kind == 27 { flic_truecolor_delta(packet,start,end,w,h,mut image) }
+          else if kind == 13 { for i in 0..w*h*2 { image[i]=0 }; true }
+          else if kind == 18 { true }
+          else { false }
+        if !ok { return 0 }
+        pos=end
+    }
+    if pos != packet.len() { return 0 }
+    for i in 0..w*h*2 { raster[i]=image[i] }
+    for i in 0..w*h {
+        let rgb=image[i*2].to_u32()+image[i*2+1].to_u32()*256
+        let blue=rgb & 31; let green=(rgb >> 5) & 31; let red=(rgb >> 10) & 31
+        output[i*4]=(blue*8+blue/4).to_u8();output[i*4+1]=(green*8+green/4).to_u8();output[i*4+2]=(red*8+red/4).to_u8();output[i*4+3]=255
+    }
+    1
+}
+
+test "flic truecolor bounds and transactional output" {
+    let packet: Vec<u8>=[26,0,0,0,250,241,1,0,0,0,0,0,0,0,0,0,10,0,0,0,26,0,0,124,0,0]
+    let pixels=Vec.filled<u8>(4,0); let out=Vec.filled<u8>(8,0)
+    assert(flic_truecolor_frame(packet,2,1,16,mut pixels,mut out)==1)
+    assert(out[2]==255 && out[3]==255 && out[7]==255)
+    let bad=packet.clone();bad[20]=99
+    assert(flic_truecolor_frame(bad,2,1,16,mut pixels,mut out)==0)
+    assert(pixels[1]==124 && out[2]==255)
+}
+
+test "flic truecolor mini preserves pixels" {
+    let packet: Vec<u8>=[25,0,0,0,250,241,1,0,0,0,0,0,0,0,0,0,9,0,0,0,18,0,3,1,4]
+    let raster: Vec<u8>=[0,124,0,0]; let bgra=Vec.filled<u8>(8,0)
+    assert(flic_truecolor_frame(packet,2,1,15,mut raster,mut bgra)==1)
+    assert(raster[1]==124 && bgra[2]==255 && bgra[3]==255)
+}

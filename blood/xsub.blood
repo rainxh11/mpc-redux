@@ -1,0 +1,230 @@
+// DivX XSUB packet decoder. No codec tag is embedded in the packet itself;
+// mode 0 is DXSB, 1 is DXSA, 2 tries both and rejects ambiguous packets.
+priv fn xsub_le16(data: [u8], at: u64) -> u64 {
+    return data[at].to_u64() + data[at + 1].to_u64() * 256
+}
+
+priv fn xsub_time(data: [u8], at: u64) -> u64 {
+    if data[at + 2] != 58 || data[at + 5] != 58 || data[at + 8] != 46 { return std.u64.MAX }
+    let result: u64 = 0
+    for i in 0..12 {
+        if i == 2 || i == 5 || i == 8 { continue }
+        let c = data[at + i].to_u64()
+        if c < 48 || c > 57 { return std.u64.MAX }
+        let n = c - 48
+        if i == 0 { result += n * 36000000 }
+        if i == 1 { result += n * 3600000 }
+        if i == 3 { if n > 5 { return std.u64.MAX }; result += n * 600000 }
+        if i == 4 { result += n * 60000 }
+        if i == 6 { if n > 5 { return std.u64.MAX }; result += n * 10000 }
+        if i == 7 { result += n * 1000 }
+        if i == 9 { result += n * 100 }
+        if i == 10 { result += n * 10 }
+        if i == 11 { result += n }
+    }
+    return result
+}
+
+priv fn xsub_bits(data: [u8], bit: u64, count: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..count {
+        let at = bit + i
+        v = v * 2 + (data[at / 8].to_u64() >> (7 - at % 8)) % 2
+    }
+    return v
+}
+
+priv fn xsub_parse(data: [u8], canvas_w: u64, canvas_h: u64, alpha: bool, mut out: [u8]) -> u64 {
+    let head: u64 = if alpha { 57 } else { 53 }
+    if data.len() < head || data[0] != 91 || data[13] != 45 || data[26] != 93 { return std.u64.MAX }
+    let start = xsub_time(data, 1)
+    let end = xsub_time(data, 14)
+    if start == std.u64.MAX || end == std.u64.MAX || end <= start { return std.u64.MAX }
+    let w = xsub_le16(data, 27)
+    let h = xsub_le16(data, 29)
+    let x = xsub_le16(data, 31)
+    let y = xsub_le16(data, 33)
+    let right = xsub_le16(data, 35)
+    let bottom = xsub_le16(data, 37)
+    let first_field = xsub_le16(data, 39)
+    if w == 0 || h == 0 || w > 8192 || h > 8192 || w * h > 8294400 { return std.u64.MAX }
+    if right != x + w - 1 || bottom != y + h - 1 { return std.u64.MAX }
+    if canvas_w != 0 && (canvas_w > 8192 || x + w > canvas_w) { return std.u64.MAX }
+    if canvas_h != 0 && (canvas_h > 8192 || y + h > canvas_h) { return std.u64.MAX }
+    if first_field > data.len() - head || first_field == 0 { return std.u64.MAX }
+    let pixels = Vec.filled<u8>(if out.len() == 0 { 0 } else { w * h * 4 }, 0)
+    let bit: u64 = head * 8
+    for field_line in 0..h {
+        if field_line == (h + 1) / 2 && bit != (head + first_field) * 8 { return std.u64.MAX }
+        let row = if field_line < (h + 1) / 2 { field_line * 2 } else { (field_line - (h + 1) / 2) * 2 + 1 }
+        let pos: u64 = 0
+        while pos < w {
+            if bit >= data.len() * 8 { return std.u64.MAX }
+            let peek_count = std.num.min(8, data.len() * 8 - bit)
+            let peek = xsub_bits(data, bit, peek_count) << (8 - peek_count)
+            let bits: u64 = if peek >= 64 { 2 } else if peek >= 16 { 6 } else if peek >= 4 { 10 } else { 14 }
+            if bit + bits + 2 > data.len() * 8 { return std.u64.MAX }
+            let run = xsub_bits(data, bit, bits)
+            bit += bits
+            let color = xsub_bits(data, bit, 2)
+            bit += 2
+            if run == 0 { run = w - pos }
+            if run > w - pos { return std.u64.MAX }
+            let a: u8 = if alpha { data[53 + color] } else if color == 0 { 0 } else { 255 }
+            if out.len() != 0 {
+                for j in 0..run {
+                    let at = (row * w + pos + j) * 4
+                    pixels[at] = data[41 + color * 3 + 2]
+                    pixels[at + 1] = data[41 + color * 3 + 1]
+                    pixels[at + 2] = data[41 + color * 3]
+                    pixels[at + 3] = a
+                }
+            }
+            pos += run
+        }
+        if bit % 8 != 0 { bit += 8 - bit % 8 }
+    }
+    if h == 1 && bit != (head + first_field) * 8 { return std.u64.MAX }
+    if bit != data.len() * 8 { return std.u64.MAX }
+    if out.len() == 0 { return 48 + w * h * 4 }
+    let result = std.bytes.Bytes.new()
+    result.push_u64_le(start)
+    result.push_u64_le(end)
+    result.push_u64_le(x)
+    result.push_u64_le(y)
+    result.push_u64_le(w)
+    result.push_u64_le(h)
+    result.push_bytes(pixels.view_of())
+    let bytes = result.view_of()
+    let count = std.num.min(bytes.len(), out.len())
+    for i in 0..count { out[i] = bytes[i] }
+    return bytes.len()
+}
+
+@export("redux_xsub_decode")
+pub fn xsub_decode(data: [u8], canvas_w: u64, canvas_h: u64, mode: u64, mut out: [u8]) -> u64 {
+    if mode > 2 { return std.u64.MAX }
+    if mode < 2 { return xsub_parse(data, canvas_w, canvas_h, mode == 1, mut out) }
+    let none = Vec.filled<u8>(0, 0)
+    let ordinary = xsub_parse(data, canvas_w, canvas_h, false, mut none.items.slice_mut(0, 0))
+    let with_alpha = xsub_parse(data, canvas_w, canvas_h, true, mut none.items.slice_mut(0, 0))
+    if (ordinary == std.u64.MAX) == (with_alpha == std.u64.MAX) { return std.u64.MAX }
+    return xsub_parse(data, canvas_w, canvas_h, with_alpha != std.u64.MAX, mut out)
+}
+
+@export("redux_xsub_visible")
+pub fn xsub_visible(start: i64, end: i64, position: i64) -> i32 {
+    return if start <= position && position < end { 1 } else { 0 }
+}
+
+// Input pixels are straight-alpha BGRA; the destination is premultiplied.
+@export("redux_xsub_blend")
+pub fn xsub_blend(src: [u8], iw: u64, ih: u64, ix: u64, iy: u64, sw: u64, sh: u64, mut dst: [u8], dw: u64, dh: u64, opacity: u64) -> i32 {
+    if iw == 0 || ih == 0 || iw > 8192 || ih > 8192 || iw * ih > 8294400 || src.len() != iw * ih * 4 || dw == 0 || dh == 0 || dw > 8192 || dh > 8192 || dw * dh > 33554432 || dst.len() != dw * dh * 4 || opacity > 255 { return 0 }
+    if sw > 8192 || sh > 8192 || ix > 65535 || iy > 65535 { return 0 }
+    let cw = if sw == 0 { dw } else { sw }
+    let ch = if sh == 0 { dh } else { sh }
+    for y in 0..dh {
+        let sy = y * ch / dh
+        if sy < iy || sy >= iy + ih { continue }
+        for x in 0..dw {
+            let sx = x * cw / dw
+            if sx < ix || sx >= ix + iw { continue }
+            let from = ((sy - iy) * iw + sx - ix) * 4
+            let to = (y * dw + x) * 4
+            let alpha = (src[from + 3].to_u64() * opacity + 127) / 255
+            if alpha == 0 { continue }
+            for c in 0..3 {
+                let premult = (src[from + c].to_u64() * alpha + 127) / 255
+                dst[to + c] = std.num.min(255, premult + (dst[to + c].to_u64() * (255 - alpha) + 127) / 255).to_u8()
+            }
+            dst[to + 3] = std.num.min(255, alpha + (dst[to + 3].to_u64() * (255 - alpha) + 127) / 255).to_u8()
+        }
+    }
+    return 1
+}
+
+test "xsub visibility and scaled alpha blending" {
+    assert(xsub_visible(10, 20, 9) == 0 && xsub_visible(10, 20, 10) == 1 && xsub_visible(10, 20, 20) == 0)
+    let src: Vec<u8> = [0,0,255,128]
+    let dst = Vec.filled<u8>(32, 0)
+    dst[4] = 64
+    dst[7] = 255
+    assert(xsub_blend(src.view_of(), 1, 1, 1, 0, 2, 1, mut dst.items.slice_mut(0, 32), 4, 2, 255) == 1)
+    assert(dst[0] == 0 && dst[8] == 0 && dst[10] == 128 && dst[11] == 128 && dst[26] == 128)
+    assert(xsub_blend(src.view_of(), 1, 1, 1, 0, 2, 1, mut dst.items.slice_mut(0, 31), 4, 2, 255) == 0)
+}
+
+priv fn xsub_fixture(alpha: bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("[00:00:01.250-00:00:03.500]")
+    let header: Vec<u8> = [4,0,2,0,1,0,2,0,4,0,3,0,1,0, 0,0,0, 255,0,0, 0,255,0, 0,0,255]
+    b.push_bytes(header.view_of())
+    if alpha { let values: Vec<u8> = [0,64,128,255]; b.push_bytes(values.view_of()) }
+    let rle: Vec<u8> = [0x9a, 0x10]
+    b.push_bytes(rle.view_of())
+    return std.bytes.Bytes.into_vec(move b)
+}
+
+test "xsub decodes interlaced rows and straight alpha" {
+    let dxsb = xsub_fixture(false)
+    let dxsa = xsub_fixture(true)
+    let out = Vec.filled<u8>(80, 0)
+    assert(xsub_decode(dxsb.view_of(), 6, 4, 2, mut out.items.slice_mut(0, 80)) == 80)
+    assert(out[0] == 226 && out[1] == 4 && out[8] == 172 && out[9] == 13)
+    assert(out[16] == 1 && out[24] == 2 && out[32] == 4 && out[40] == 2)
+    assert(out[50] == 255 && out[51] == 255 && out[57] == 255 && out[59] == 255 && out[67] == 0)
+    assert(xsub_decode(dxsa.view_of(), 0, 0, 2, mut out.items.slice_mut(0, 80)) == 80)
+    assert(out[51] == 64 && out[59] == 128 && out[67] == 0)
+    assert(xsub_decode(dxsa.view_of(), 0, 0, 0, mut out.items.slice_mut(0, 80)) == std.u64.MAX)
+    assert(xsub_decode(dxsb.view_of(), 0, 0, 1, mut out.items.slice_mut(0, 80)) == std.u64.MAX)
+}
+
+test "xsub rejects corrupt geometry timing offsets and rle" {
+    let d = xsub_fixture(false)
+    let out = Vec.filled<u8>(80, 0)
+    assert(xsub_decode(d.view_of(), 4, 4, 0, mut out.items.slice_mut(0, 80)) == std.u64.MAX)
+    d[39] = 2
+    assert(xsub_decode(d.view_of(), 0, 0, 0, mut out.items.slice_mut(0, 80)) == std.u64.MAX)
+    d[39] = 1
+    d[35] = 5
+    assert(xsub_decode(d.view_of(), 0, 0, 0, mut out.items.slice_mut(0, 80)) == std.u64.MAX)
+    d[35] = 4
+    d[4] = 57
+    assert(xsub_decode(d.view_of(), 0, 0, 0, mut out.items.slice_mut(0, 80)) == std.u64.MAX)
+    d[4] = 48
+    d[53] = 0xf9
+    assert(xsub_decode(d.view_of(), 0, 0, 0, mut out.items.slice_mut(0, 80)) == std.u64.MAX)
+    assert(xsub_decode(d.view_of()[0..54], 0, 0, 0, mut out.items.slice_mut(0, 80)) == std.u64.MAX)
+}
+
+test "xsub decodes all run widths and odd-height fields" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("[00:00:00.000-00:00:01.000]")
+    let header: Vec<u8> = [8,0,3,0,0,0,0,0,7,0,2,0,3,0, 0,0,0, 255,0,0, 0,255,0, 0,0,255]
+    b.push_bytes(header.view_of())
+    let rows: Vec<u8> = [0x11,0x11, 0,3, 0xe1,0x50]
+    // First even row uses two 4-pixel runs, the second uses end-of-row.
+    // The field boundary follows the first four bytes.
+    b.push_bytes(rows.view_of())
+    let packet = std.bytes.Bytes.into_vec(move b)
+    packet[39] = 4
+    let output = Vec.filled<u8>(144, 0)
+    assert(xsub_decode(packet.view_of(), 0, 0, 0, mut output.items.slice_mut(0, 144)) == 144)
+    assert(output[50] == 255 && output[48 + 8 * 4 + 1] == 255 && output[48 + 16 * 4] == 255)
+    let long = std.bytes.Bytes.new()
+    long.push_str("[00:00:00.000-00:00:01.000]")
+    let meta: Vec<u8> = [16,0,1,0,0,0,0,0,15,0,0,0,2,0, 0,0,0, 255,0,0, 0,255,0, 0,0,255, 4,0x20]
+    long.push_bytes(meta.view_of())
+    let d = std.bytes.Bytes.into_vec(move long)
+    let big = Vec.filled<u8>(112, 0)
+    assert(xsub_decode(d.view_of(), 0, 0, 0, mut big.items.slice_mut(0, 112)) == 112)
+    assert(big[49] == 255 && big[111] == 255)
+    d[27] = 64
+    d[35] = 63
+    d[53] = 1
+    d[54] = 1
+    let bigger = Vec.filled<u8>(304, 0)
+    assert(xsub_decode(d.view_of(), 0, 0, 0, mut bigger.items.slice_mut(0, 304)) == 304)
+    assert(bigger[50] == 255 && bigger[303] == 255)
+}

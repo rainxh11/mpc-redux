@@ -1,0 +1,460 @@
+// Timed ASS override interpretation and source-over mask composition.
+// All coordinates are expressed in the ASS script resolution.
+@derive(Copy)
+@repr(C)
+pub struct SubtitlesAssTimed {
+    pub scale_x: i64
+    pub scale_y: i64
+    pub clip_mode: i64
+    pub clip_x1: i64
+    pub clip_y1: i64
+    pub clip_x2: i64
+    pub clip_y2: i64
+}
+
+priv fn subtitles_layout_num(value: str, fallback: i64) -> i64 {
+    let n = std.num.parse_f64(value.trim()) ?? -1000001.0
+    if !(n >= -1000000.0 && n <= 1000000.0) { return fallback }
+    return n.to_i64()
+}
+priv fn subtitles_layout_time(value: str) -> i64 {
+    let n = std.num.parse_f64(value.trim()) ?? -1.0
+    if !(n >= 0.0 && n <= 604800000.0) { return -1 }
+    return n.to_i64()
+}
+priv fn subtitles_layout_lerp(a: i64, b: i64, t: i64, start: i64, end: i64) -> i64 {
+    if t <= start { return a }
+    if t >= end || end <= start { return b }
+    return a + (b - a) * (t - start) / (end - start)
+}
+priv fn subtitles_layout_tag_args(tag: str, prefix: str) -> Vec<str> {
+    if !tag.starts_with(prefix) || !tag.ends_with(")") || tag.len() <= prefix.len() { return [] }
+    let content = tag[prefix.len()..tag.len() - 1].clone()
+    return content.split(",")
+}
+
+// Remove transform blocks from the static-tag pass, preserving UTF-8 bytes.
+priv fn subtitles_layout_static(input: str) -> Option<str> {
+    let output=std.bytes.Bytes.new()
+    let block=false
+    let index:u64=0
+    let transforms:u64=0
+    while index<input.len() {
+        let c=input.byte(index)
+        if c==123 {block=true}
+        if c==125 {block=false}
+        if block && c==92 && index+2<input.len() && input.byte(index+1)==116 && input.byte(index+2)==40 {
+            transforms+=1
+            if transforms>256 {return .None}
+            let depth:u64=1
+            index+=3
+            while index<input.len() && depth>0 {
+                let ch=input.byte(index)
+                if ch==40 {depth+=1; if depth>32 {return .None}}
+                if ch==41 {depth-=1}
+                index+=1
+            }
+            if depth!=0 {return .None}
+        } else {output.push_byte(c);index+=1}
+    }
+    let text=output.to_str() ?? {return .None}
+    return .Some(text)
+}
+
+priv fn subtitles_layout_ratio(a:i64,b:i64,ratio:i64)->i64 { return a+(b-a)*ratio/1000000 }
+priv fn subtitles_layout_color(a:i64,b:i64,ratio:i64)->i64 {
+    let r=subtitles_layout_ratio((a/65536)%256,(b/65536)%256,ratio)
+    let g=subtitles_layout_ratio((a/256)%256,(b/256)%256,ratio)
+    let blue=subtitles_layout_ratio(a%256,b%256,ratio)
+    return r*65536+g*256+blue
+}
+
+priv fn subtitles_layout_transforms(input:str, mut opt:SubtitlesAssOptions, mut timed:SubtitlesAssTimed, elapsed:i64, duration:i64)->bool {
+    let cursor:u64=0
+    let count:u64=0
+    while cursor<input.len() && input.byte(cursor)==123 {
+        let close=input.find_from("}",cursor+1) ?? input.len()
+        if close==input.len(){return false}
+        let at=cursor+1
+        while at<close {
+            let begin=input.find_from("\\t(",at) ?? close
+            if begin>=close {break}
+            count+=1
+            if count>256 {return false}
+            let depth:u64=1
+            let end=begin+3
+            while end<close && depth>0 {
+                let ch=input.byte(end)
+                if ch==40 {depth+=1; if depth>32 {return false}}
+                if ch==41 {depth-=1}
+                end+=1
+            }
+            if depth!=0{return false}
+            let body=input[begin+3..end-1].clone()
+            let slash=body.find("\\") ?? body.len()
+            if slash<body.len() {
+                let prefix=body[0..slash].trim()
+                let prefix=if prefix.ends_with(",") {prefix[0..prefix.len()-1].trim()} else {prefix.clone()}
+                let pieces=if prefix.is_empty(){Vec.new<str>()}else{prefix.split(",")}
+                let t1:i64=0
+                let t2=duration
+                let accel:f64=1.0
+                let valid=true
+                if pieces.len()==1 {accel=std.num.parse_f64(pieces[0].trim()) ?? -1.0
+                } else if pieces.len()==2 || pieces.len()==3 {
+                    t1=subtitles_layout_time(pieces[0]);t2=subtitles_layout_time(pieces[1])
+                    if pieces.len()==3 {accel=std.num.parse_f64(pieces[2].trim()) ?? -1.0}
+                } else if pieces.len()>3 {valid=false}
+                if valid && t1>=0 && t2>=t1 && t2<=604800000 && accel>=0.01 && accel<=100.0 {
+                    let fraction:f64=if elapsed<=t1 {0.0} else if elapsed>=t2 || t1==t2 {1.0} else {(elapsed-t1).to_f64()/(t2-t1).to_f64()}
+                    let ratio=(std.f64.pow(fraction,accel)*1000000.0).to_i64()
+                    let tags=body[slash..body.len()].clone().split("\\")
+                    for tag in tags {
+                        if tag.starts_with("fscx") && tag.len()>4 {
+                            let value=tag[4..tag.len()].clone()
+                            let n=std.num.parse_f64(value) ?? -1.0
+                            if n>=0.0 && n<=10000.0 {timed.scale_x=subtitles_layout_ratio(timed.scale_x,(n*1000.0).to_i64(),ratio)}
+                        } else if tag.starts_with("fscy") && tag.len()>4 {
+                            let value=tag[4..tag.len()].clone()
+                            let n=std.num.parse_f64(value) ?? -1.0
+                            if n>=0.0 && n<=10000.0 {timed.scale_y=subtitles_layout_ratio(timed.scale_y,(n*1000.0).to_i64(),ratio)}
+                        } else if tag.starts_with("fs") && tag.len()>2 {
+                            let value=tag[2..tag.len()].clone()
+                            let n=std.num.parse_f64(value) ?? -1.0
+                            if n>=0.01 && n<=10000.0 {opt.size_milli=subtitles_layout_ratio(opt.size_milli,(n*1000.0).to_i64(),ratio)}
+                        } else if (tag.starts_with("1c") && tag.len()>2) || (tag.starts_with("c") && tag.len()>1) {
+                            let from:u64=if tag.starts_with("1c"){2}else{1}
+                            let value=tag[from..tag.len()].clone()
+                            let color=subtitles_ass_color(value)
+                            if color>=0 {opt.color=subtitles_layout_color(opt.color,color%16777216,ratio)}
+                        } else if (tag.starts_with("alpha") && tag.len()>5) || (tag.starts_with("1a") && tag.len()>2) {
+                            let from:u64=if tag.starts_with("alpha"){5}else{2}
+                            let value=tag[from..tag.len()].clone()
+                            let alpha=subtitles_ass_color(value)
+                            if alpha>=0 {opt.opacity=subtitles_layout_ratio(opt.opacity,255-(alpha/65536)%256,ratio)}
+                        }
+                    }
+                }
+            }
+            at=end
+        }
+        cursor=close+1
+    }
+    return true
+}
+
+// Existing options parsing stays available for callers that don't supply time.
+@export("redux_subtitles_ass_options_timed")
+pub fn subtitles_ass_options_timed(data: [u8], mut options: SubtitlesAssOptions, mut timed: SubtitlesAssTimed, elapsed: i64, duration: i64, mut face: [u8]) -> i32 {
+    if data.len() > 1048576 || face.len() > 65536 || duration <= 0 || duration > 604800000 || elapsed < 0 || options.opacity < 0 || options.opacity > 255 { return 0 }
+    let input = std.text.from_utf8_slice(data) ?? { return 0 }
+    let .Some(cleaned)=subtitles_layout_static(input) else {return 0}
+    let clean_bytes=std.bytes.of_str(cleaned)
+    if subtitles_ass_options(clean_bytes.view_of(), mut options, mut face) == 0 { return 0 }
+    let index: u64 = 0
+    let movement = false
+    let fade_applied = false
+    let fade_ratio:i64=255
+    while index < cleaned.len() && cleaned.byte(index) == 123 {
+        let end = cleaned.find_from("}", index + 1) ?? cleaned.len()
+        if end == cleaned.len() { return 0 }
+        let block = cleaned[index + 1..end].clone()
+        for tag in block.split("\\") {
+            // SSA uses numeric \a alignments; process both legacy and ASS
+            // tags here in source order so a later override wins.
+            if tag.starts_with("an") && tag.len()>2 {
+                let value=std.num.parse_i64(tag[2..tag.len()]) ?? -1
+                if value>=1 && value<=9 {options.alignment=value}
+            } else if tag.starts_with("a") && tag.len()>1 && !tag.starts_with("alpha") {
+                let value=std.num.parse_i64(tag[1..tag.len()]) ?? -1
+                if value>=1 && value<=3 {options.alignment=value}
+                else if value>=5 && value<=7 {options.alignment=value+2}
+                else if value>=9 && value<=11 {options.alignment=value-5}
+            }
+            if tag.starts_with("pos(") { movement = true }
+            else if tag.starts_with("move(") && !movement {
+                let a = subtitles_layout_tag_args(tag, "move(")
+                if a.len() == 4 || a.len() == 6 {
+                    let x1 = subtitles_layout_num(a[0], -1000001)
+                    let y1 = subtitles_layout_num(a[1], -1000001)
+                    let x2 = subtitles_layout_num(a[2], -1000001)
+                    let y2 = subtitles_layout_num(a[3], -1000001)
+                    let t1 = if a.len() == 6 { subtitles_layout_time(a[4]) } else { 0 }
+                    let t2 = if a.len() == 6 { subtitles_layout_time(a[5]) } else { duration }
+                    if x1 != -1000001 && y1 != -1000001 && x2 != -1000001 && y2 != -1000001 && t1 >= 0 && t2 >= t1 && t2 <= 604800000 {
+                        options.pos_x = subtitles_layout_lerp(x1, x2, elapsed, t1, t2)
+                        options.pos_y = subtitles_layout_lerp(y1, y2, elapsed, t1, t2)
+                        options.has_pos = 1
+                        movement = true
+                    }
+                }
+            } else if tag.starts_with("fscx") && tag.len() > 4 {
+                let value = tag[4..tag.len()].clone()
+                let n = std.num.parse_f64(value) ?? -1.0
+                if n >= 0.0 && n <= 10000.0 { timed.scale_x = (n * 1000.0).to_i64() }
+            } else if tag.starts_with("fscy") && tag.len() > 4 {
+                let value = tag[4..tag.len()].clone()
+                let n = std.num.parse_f64(value) ?? -1.0
+                if n >= 0.0 && n <= 10000.0 { timed.scale_y = (n * 1000.0).to_i64() }
+            } else if tag.starts_with("fad(") && !fade_applied {
+                let a = subtitles_layout_tag_args(tag, "fad(")
+                if a.len() == 2 {
+                    let fi = subtitles_layout_time(a[0])
+                    let fo = subtitles_layout_time(a[1])
+                    if fi >= 0 && fo >= 0 {
+                        let in_op: i64 = if fi == 0 { 255 } else { subtitles_layout_lerp(0, 255, elapsed, 0, fi) }
+                        let out_op: i64 = if fo == 0 { 255 } else { subtitles_layout_lerp(255, 0, elapsed, duration - fo, duration) }
+                        fade_ratio = std.num.min(in_op, out_op)
+                        fade_applied = true
+                    }
+                }
+            } else if tag.starts_with("fade(") && !fade_applied {
+                let a = subtitles_layout_tag_args(tag, "fade(")
+                if a.len() == 7 {
+                    let a1 = subtitles_layout_num(a[0], -1)
+                    let a2 = subtitles_layout_num(a[1], -1)
+                    let a3 = subtitles_layout_num(a[2], -1)
+                    let t1 = subtitles_layout_time(a[3])
+                    let t2 = subtitles_layout_time(a[4])
+                    let t3 = subtitles_layout_time(a[5])
+                    let t4 = subtitles_layout_time(a[6])
+                    if a1 >= 0 && a1 <= 255 && a2 >= 0 && a2 <= 255 && a3 >= 0 && a3 <= 255 && t1 >= 0 && t1 <= t2 && t2 <= t3 && t3 <= t4 && t4 <= 604800000 {
+                        let alpha = if elapsed < t1 { a1 } else if elapsed < t2 { subtitles_layout_lerp(a1,a2,elapsed,t1,t2) } else if elapsed < t3 { a2 } else if elapsed < t4 { subtitles_layout_lerp(a2,a3,elapsed,t3,t4) } else { a3 }
+                        fade_ratio = 255 - alpha
+                        fade_applied = true
+                    }
+                }
+            } else if tag.starts_with("clip(") || tag.starts_with("iclip(") {
+                let inverted = tag.starts_with("iclip(")
+                let a = subtitles_layout_tag_args(tag, if inverted { "iclip(" } else { "clip(" })
+                if a.len() == 4 {
+                    let x1 = subtitles_layout_num(a[0], -1000001)
+                    let y1 = subtitles_layout_num(a[1], -1000001)
+                    let x2 = subtitles_layout_num(a[2], -1000001)
+                    let y2 = subtitles_layout_num(a[3], -1000001)
+                    if x1 != -1000001 && y1 != -1000001 && x2 != -1000001 && y2 != -1000001 && x1 <= x2 && y1 <= y2 {
+                        timed.clip_mode = if inverted { 2 } else { 1 }
+                        timed.clip_x1 = x1; timed.clip_y1 = y1; timed.clip_x2 = x2; timed.clip_y2 = y2
+                    }
+                }
+            }
+        }
+        index = end + 1
+    }
+    if !subtitles_layout_transforms(input,mut options,mut timed,elapsed,duration) {return 0}
+    options.opacity = options.opacity * fade_ratio / 255
+    return 1
+}
+
+// Returns position/size of the scaled text and its actual GDI font height.
+@export("redux_subtitles_ass_layout_timed")
+pub fn subtitles_ass_layout_timed(opt: SubtitlesAssOptions, timed: SubtitlesAssTimed, width: i64, height: i64, script_w: i64, script_h: i64, text_w: i64, text_h: i64, mut out: [i64]) -> i32 {
+    if timed.scale_x < 0 || timed.scale_x > 10000000 || timed.scale_y < 0 || timed.scale_y > 10000000 || width <= 0 || width > 8192 || height <= 0 || height > 8192 || text_w < 0 || text_w > 8192 || text_h < 0 || text_h > 8192 || out.len() < 5 { return 0 }
+    if opt.margin_l < -1000000 || opt.margin_l > 1000000 || opt.margin_r < -1000000 || opt.margin_r > 1000000 || opt.margin_v < -1000000 || opt.margin_v > 1000000 || opt.pos_x < -1000000 || opt.pos_x > 1000000 || opt.pos_y < -1000000 || opt.pos_y > 1000000 {return 0}
+    if timed.scale_x == 0 || timed.scale_y == 0 { for i in 0..out.len() { out[i] = 0 }; return 1 }
+    let scaled_w = std.num.min(65536, text_w * timed.scale_x / timed.scale_y)
+    if subtitles_ass_layout(opt,width,height,script_w,script_h,scaled_w,text_h,mut out) == 0 { return 0 }
+    if opt.has_pos==0 && (opt.alignment-1)%3==1 {
+        let left=opt.margin_l*width/script_w
+        let right=opt.margin_r*width/script_w
+        out[0]=(left+width-right-scaled_w+1)/2
+    }
+    out[4] = std.num.clamp(opt.size_milli * timed.scale_y * height / (script_h * 100000000), 1, 512)
+    if out.len() >= 6 {
+        let left=std.num.clamp(opt.margin_l,0,script_w)*width/script_w
+        let right=std.num.clamp(opt.margin_r,0,script_w)*width/script_w
+        let available=std.num.max(1,width-left-right)
+        out[5] = std.num.clamp(available * timed.scale_y / timed.scale_x, 1, 8192)
+    }
+    return 1
+}
+
+// Blend and scale a local GDI mask, honoring rectangular ASS clip/iclip.
+@export("redux_subtitles_ass_blend")
+pub fn subtitles_ass_blend(mut dst: [u8], width: i64, height: i64, mask: [u8], mask_w: i64, mask_h: i64, rect: [i64], opt: SubtitlesAssOptions, timed: SubtitlesAssTimed, script_w: i64, script_h: i64) -> i32 {
+    if width <= 0 || height <= 0 || width > 8192 || height > 8192 || width * height > 33554432 || mask_w <= 0 || mask_h <= 0 || mask_w > 8192 || mask_h > 8192 || mask_w * mask_h > 16777216 || script_w <= 0 || script_h <= 0 || script_w > 8192 || script_h > 8192 || rect.len() < 4 { return 0 }
+    if dst.len() != (width * height * 4).to_u64() || mask.len() != (mask_w * mask_h).to_u64() || rect[0] < -10000000000 || rect[0] > 10000000000 || rect[1] < -10000000000 || rect[1] > 10000000000 || rect[2] < 0 || rect[2] > 65536 || rect[3] < 0 || rect[3] > 8192 || opt.opacity < 0 || opt.opacity > 255 || opt.color < 0 || opt.color > 16777215 || timed.clip_mode < 0 || timed.clip_mode > 2 || timed.clip_x1 < -1000000 || timed.clip_x1 > 1000000 || timed.clip_y1 < -1000000 || timed.clip_y1 > 1000000 || timed.clip_x2 < -1000000 || timed.clip_x2 > 1000000 || timed.clip_y2 < -1000000 || timed.clip_y2 > 1000000 { return 0 }
+    if timed.clip_mode != 0 && (timed.clip_x1 > timed.clip_x2 || timed.clip_y1 > timed.clip_y2) { return 0 }
+    if rect[2] == 0 || rect[3] == 0 || opt.opacity == 0 { return 1 }
+    let x0 = std.num.max(0, rect[0])
+    let y0 = std.num.max(0, rect[1])
+    let x1 = std.num.min(width, rect[0] + rect[2])
+    let y1 = std.num.min(height, rect[1] + rect[3])
+    let cx1 = timed.clip_x1 * width / script_w
+    let cy1 = timed.clip_y1 * height / script_h
+    let cx2 = timed.clip_x2 * width / script_w
+    let cy2 = timed.clip_y2 * height / script_h
+    if x1 <= x0 || y1 <= y0 { return 1 }
+    for y in y0.to_u64()..y1.to_u64() {
+        for x in x0.to_u64()..x1.to_u64() {
+            let inside = x.to_i64() >= cx1 && x.to_i64() < cx2 && y.to_i64() >= cy1 && y.to_i64() < cy2
+            if timed.clip_mode == 0 || (timed.clip_mode == 1 && inside) || (timed.clip_mode == 2 && !inside) {
+                let sx = (x.to_i64() - rect[0]) * mask_w / rect[2]
+                let sy = (y.to_i64() - rect[1]) * mask_h / rect[3]
+                let alpha = (mask[(sy * mask_w + sx).to_u64()].to_i64() * opt.opacity + 127) / 255
+                let pixel = (y * width.to_u64() + x) * 4
+                for c in 0..3 {
+                    let divisor: i64 = if c == 0 { 1 } else if c == 1 { 256 } else { 65536 }
+                    let component = (opt.color / divisor) % 256
+                    dst[pixel + c] = std.num.min(255, (component * alpha + dst[pixel + c].to_i64() * (255 - alpha) + 127) / 255).to_u8()
+                }
+                dst[pixel + 3] = std.num.min(255, alpha + (dst[pixel + 3].to_i64() * (255 - alpha) + 127) / 255).to_u8()
+            }
+        }
+    }
+    return 1
+}
+
+test "ass timed movement fade scale and clipping" {
+    let opt = SubtitlesAssOptions { alignment: 7, pos_x: 0, pos_y: 0, has_pos: 0, size_milli: 20000, color: 16711680, opacity: 255, weight: 400, italic: 0, underline: 0, margin_l: 0, margin_r: 0, margin_v: 0, face_len: 0 }
+    let timed = SubtitlesAssTimed { scale_x: 100000, scale_y: 100000, clip_mode: 0, clip_x1: 0, clip_y1: 0, clip_x2: 0, clip_y2: 0 }
+    let face = Vec.filled<u8>(256, 0)
+    let data = std.bytes.of_str("{\\move(0,0,100,40,0,1000)\\fad(200,200)\\fscx200\\fscy100\\clip(0,0,50,50)}Test")
+    assert(subtitles_ass_options_timed(data.view_of(), mut opt, mut timed, 100, 1000, mut face.items.slice_mut(0,256)) == 1)
+    assert(opt.pos_x == 10 && opt.pos_y == 4 && opt.opacity == 127 && timed.scale_x == 200000 && timed.clip_mode == 1)
+    let rect = Vec.filled<i64>(5, 0)
+    assert(subtitles_ass_layout_timed(opt,timed,400,300,400,300,20,10,mut rect.items.slice_mut(0,5)) == 1)
+    assert(rect[0] == 10 && rect[1] == 4 && rect[2] == 40 && rect[3] == 10 && rect[4] == 20)
+    let mask: Vec<u8> = [255,255,255,255]
+    let dst = Vec.filled<u8>(64,0)
+    let bbox: Vec<i64> = [0,0,4,4]
+    let small = SubtitlesAssTimed { scale_x: 100000, scale_y: 100000, clip_mode: 1, clip_x1: 0, clip_y1: 0, clip_x2: 2, clip_y2: 4 }
+    assert(subtitles_ass_blend(mut dst.items.slice_mut(0,64),4,4,mask.view_of(),2,2,bbox.view_of(),opt,small,4,4) == 1)
+    assert(dst[2] == 127 && dst[3] == 127 && dst[8] == 0 && dst[11] == 0)
+    small.clip_mode = 2
+    for i in 0..64 { dst[i] = 0 }
+    assert(subtitles_ass_blend(mut dst.items.slice_mut(0,64),4,4,mask.view_of(),2,2,bbox.view_of(),opt,small,4,4) == 1)
+    assert(dst[3] == 0 && dst[10] == 127 && dst[11] == 127)
+}
+
+test "ass timed transform interpolates without applying target early" {
+    let opt = SubtitlesAssOptions { alignment: 7, pos_x: 0, pos_y: 0, has_pos: 0, size_milli: 20000, color: 16777215, opacity: 255, weight: 400, italic: 0, underline: 0, margin_l: 0, margin_r: 0, margin_v: 0, face_len: 0 }
+    let timed = SubtitlesAssTimed { scale_x: 100000, scale_y: 100000, clip_mode: 0, clip_x1: 0, clip_y1: 0, clip_x2: 0, clip_y2: 0 }
+    let face = Vec.filled<u8>(256, 0)
+    let data = std.bytes.of_str("{\\t(0,1000,\\1c&H0000FF&\\alpha&H80&\\fscx200\\fs40)}Test")
+    assert(subtitles_ass_options_timed(data.view_of(),mut opt,mut timed,500,1000,mut face.items.slice_mut(0,256)) == 1)
+    assert(opt.color == 16744576 && opt.opacity == 191 && opt.size_milli == 30000 && timed.scale_x == 150000)
+}
+
+test "ass malformed tags and unsafe buffers fail closed" {
+    let opt = SubtitlesAssOptions { alignment: 2, pos_x: 0, pos_y: 0, has_pos: 0, size_milli: 18000, color: 16777215, opacity: 255, weight: 400, italic: 0, underline: 0, margin_l: 20, margin_r: 20, margin_v: 20, face_len: 0 }
+    let timed = SubtitlesAssTimed { scale_x: 100000, scale_y: 100000, clip_mode: 0, clip_x1: 0, clip_y1: 0, clip_x2: 0, clip_y2: 0 }
+    let face = Vec.filled<u8>(8,0)
+    let broken = std.bytes.of_str("{\\move(1,2,3")
+    assert(subtitles_ass_options_timed(broken.view_of(),mut opt,mut timed,0,1000,mut face.items.slice_mut(0,8)) == 0)
+    let mask: Vec<u8> = [255]
+    let dst = Vec.filled<u8>(3,0)
+    let rect: Vec<i64> = [0,0,1,1]
+    assert(subtitles_ass_blend(mut dst.items.slice_mut(0,3),1,1,mask.view_of(),1,1,rect.view_of(),opt,timed,1,1) == 0)
+}
+
+// Companion metadata keeps the existing packed cue ABI unchanged.
+@export("redux_subtitles_file_margins")
+pub fn subtitles_file_margins(data: [u8], mut output: [u64]) -> u64 {
+    let text = std.text.from_utf8_slice(data) ?? { return std.u64.MAX }
+    let cues = subtitles_parse(text)
+    let n = cues.len() * 3
+    if output.len() >= n {
+        for i in 0..cues.len() {
+            output[i * 3] = cues[i].margin_l
+            output[i * 3 + 1] = cues[i].margin_r
+            output[i * 3 + 2] = cues[i].margin_v
+        }
+    }
+    return n
+}
+
+@export("redux_subtitles_packet_margins")
+pub fn subtitles_packet_margins(data: [u8], mut output: [u64]) -> i32 {
+    if output.len() < 3 { return 0 }
+    let text = std.text.from_utf8_slice(data) ?? { return 0 }
+    let fields = text.split(",")
+    if fields.len() < 9 { return 0 }
+    output[0] = subtitles_ass_margin(fields[4])
+    output[1] = subtitles_ass_margin(fields[5])
+    output[2] = subtitles_ass_margin(fields[6])
+    return 1
+}
+
+test "ass per-cue margins follow file and matroska field ordering" {
+    let file = std.bytes.of_str("Dialogue: 0,0:00:01.00,0:00:02.00,Default,Actor,12,34,56,,Hi")
+    let out = Vec.filled<u64>(3,0)
+    assert(subtitles_file_margins(file.view_of(),mut out.items.slice_mut(0,3)) == 3)
+    assert(out[0] == 12 && out[1] == 34 && out[2] == 56)
+    let packet = std.bytes.of_str("0,0,Default,Actor,21,43,65,,Hi")
+    assert(subtitles_packet_margins(packet.view_of(),mut out.items.slice_mut(0,3)) == 1)
+    assert(out[0] == 21 && out[1] == 43 && out[2] == 65)
+}
+
+@export("redux_subtitles_ass_cue_margins")
+pub fn subtitles_ass_cue_margins(text:[u8], style:[u8], actor:[u8], effect:[u8], margins:[u64], layer:i64, start:i64, end:i64, format:i32, mut output:[u8]) -> u64 {
+    if margins.len() != 3 || margins[0] > 10000 || margins[1] > 10000 || margins[2] > 10000 { return 0 }
+    let parts = SubtitlesAssText { text: std.text.from_utf8_slice(text) ?? "", style: std.text.from_utf8_slice(style) ?? "", actor: std.text.from_utf8_slice(actor) ?? "", effect: std.text.from_utf8_slice(effect) ?? "", margin_l: margins[0], margin_r: margins[1], margin_v: margins[2] }
+    return subtitles_copy_output(subtitles_ass_cue(parts,layer,start,end,format),mut output)
+}
+
+@export("redux_subtitles_ass_style_scales")
+pub fn subtitles_ass_style_scales(data:[u8], mut output:[u64])->u64 {
+    let text = std.text.from_utf8_slice(data) ?? { return std.u64.MAX }
+    let scales: Vec<u64> = []
+    let ssa = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line == "[V4 Styles]" { ssa = true }
+        if line == "[V4+ Styles]" { ssa = false }
+        if line.starts_with("Style:") {
+            let body = line[6..line.len()].clone()
+            let fields = body.split(",")
+            if fields.len() >= 2 && !fields[0].trim().is_empty() && !fields[1].trim().is_empty() {
+                let sx = if !ssa && fields.len() > 11 { std.num.parse_f64(fields[11].trim()) ?? 100.0 } else { 100.0 }
+                let sy = if !ssa && fields.len() > 12 { std.num.parse_f64(fields[12].trim()) ?? 100.0 } else { 100.0 }
+                scales.push(if sx >= 0.0 && sx <= 10000.0 { (sx * 1000.0).to_u64() } else { 100000 })
+                scales.push(if sy >= 0.0 && sy <= 10000.0 { (sy * 1000.0).to_u64() } else { 100000 })
+            }
+        }
+    }
+    if output.len() >= scales.len() { for i in 0..scales.len() { output[i] = scales[i] } }
+    return scales.len()
+}
+
+test "ass named style scale percentages are retained" {
+    let text=std.bytes.of_str("[V4+ Styles]\nStyle: Main,Arial,20,0,0,0,0,0,0,0,0,150,75\n")
+    let result=Vec.filled<u64>(2,0)
+    assert(subtitles_ass_style_scales(text.view_of(),mut result.items.slice_mut(0,2)) == 2)
+    assert(result[0] == 150000 && result[1] == 75000)
+}
+
+@export("redux_subtitles_ass_style_scaled")
+pub fn subtitles_ass_style_scaled(name:[u8],face:[u8],style:SubtitlesAssExportStyle,format:i32,scale_x:i64,scale_y:i64,mut output:[u8])->u64 {
+    let n=std.text.from_utf8_slice(name) ?? ""
+    let f=std.text.from_utf8_slice(face) ?? ""
+    return subtitles_copy_output(subtitles_ass_style(n,f,style,format,scale_x,scale_y),mut output)
+}
+
+test "ssa alignment order and margin-aware wrapping width" {
+    let opt=SubtitlesAssOptions{alignment:2,pos_x:0,pos_y:0,has_pos:0,size_milli:20000,color:16777215,opacity:255,weight:400,italic:0,underline:0,margin_l:40,margin_r:80,margin_v:10,face_len:0}
+    let timed=SubtitlesAssTimed{scale_x:100000,scale_y:100000,clip_mode:0,clip_x1:0,clip_y1:0,clip_x2:0,clip_y2:0}
+    let face=Vec.filled<u8>(32,0)
+    let text=std.bytes.of_str("{\\an1\\a6}test")
+    assert(subtitles_ass_options_timed(text.view_of(),mut opt,mut timed,0,1000,mut face.items.slice_mut(0,32))==1)
+    assert(opt.alignment==8)
+    let out=Vec.filled<i64>(6,0)
+    assert(subtitles_ass_layout_timed(opt,timed,400,200,400,200,20,10,mut out.items.slice_mut(0,6))==1)
+    assert(out[5]==280 && out[0]==170 && out[1]==10)
+    let later=std.bytes.of_str("{\\a6\\an3}test")
+    assert(subtitles_ass_options_timed(later.view_of(),mut opt,mut timed,0,1000,mut face.items.slice_mut(0,32))==1)
+    assert(opt.alignment==3)
+}
+
+test "center alignment uses asymmetric margins unless positioned" {
+    let opt=SubtitlesAssOptions{alignment:8,pos_x:0,pos_y:0,has_pos:0,size_milli:20000,color:16777215,opacity:255,weight:400,italic:0,underline:0,margin_l:80,margin_r:20,margin_v:10,face_len:0}
+    let timed=SubtitlesAssTimed{scale_x:100000,scale_y:100000,clip_mode:0,clip_x1:0,clip_y1:0,clip_x2:0,clip_y2:0}
+    let out=Vec.filled<i64>(6,0)
+    assert(subtitles_ass_layout_timed(opt,timed,400,200,400,200,40,10,mut out.items.slice_mut(0,6))==1)
+    assert(out[0]==210 && out[1]==10 && out[5]==300)
+    opt.has_pos=1;opt.pos_x=200;opt.pos_y=15
+    assert(subtitles_ass_layout_timed(opt,timed,400,200,400,200,40,10,mut out.items.slice_mut(0,6))==1)
+    assert(out[0]==180 && out[1]==15)
+    opt.pos_x=1000001
+    assert(subtitles_ass_layout_timed(opt,timed,400,200,400,200,40,10,mut out.items.slice_mut(0,6))==0)
+}

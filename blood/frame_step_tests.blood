@@ -1,0 +1,180 @@
+test "frame step selects closest distinct pts and tolerates duplicate and reorder" {
+    let s = FrameStepState { anchor:0, direction:0, best:0, max_seen:0, tail:0, unordered:0, frames:0 }
+    assert(frame_step_init(mut s, 100, 1) == 1)
+    assert(frame_step_observe(mut s, 100) == 0)
+    assert(frame_step_observe(mut s, 140) == 0)
+    assert(frame_step_observe(mut s, 140) == 0)
+    assert(frame_step_observe(mut s, 120) == 0)
+    assert(s.best == 120 && s.unordered == 1)
+    assert(frame_step_init(mut s, 100, -1) == 1)
+    assert(frame_step_observe(mut s, 50) == 0)
+    assert(frame_step_observe(mut s, 90) == 0)
+    assert(frame_step_observe(mut s, 80) == 0)
+    assert(s.best == 90 && s.unordered == 1)
+    assert(frame_step_init(mut s, 0, 0) == 0)
+    assert(frame_step_observe(mut s, -1) == -1)
+}
+
+test "frame step drains ordered output and enforces the bound" {
+    let s = FrameStepState { anchor:0, direction:0, best:0, max_seen:0, tail:0, unordered:0, frames:0 }
+    assert(frame_step_init(mut s, 100, 1) == 1)
+    let i: i64 = 0
+    while i < 127 { assert(frame_step_observe(mut s, 101 + i) == 0)
+        i += 1 }
+    assert(frame_step_observe(mut s, 228) == 0)
+    assert(s.best == 101)
+    s.frames = 4096
+    assert(frame_step_observe(mut s, 229) == -1)
+}
+
+test "frame step window anchors and bounds" {
+    assert(frame_step_target(200000, 10000, -1) == 190000)
+    assert(frame_step_target(200000, 10000, 100000) == 90000)
+    assert(frame_step_target(3, 10000, -1) == 0)
+    let s = FrameStepWindow { anchor:0,direction:0,target:0,first:0,last:0,best:0,frames:0,after:0 }
+    assert(frame_step_window_init(mut s, 100, -1, 50) == 1)
+    assert(frame_step_window_observe(mut s, 49) == 0)
+    assert(frame_step_window_observe(mut s, 80) == 0)
+    assert(frame_step_window_observe(mut s, 80) == 0)
+    assert(frame_step_window_observe(mut s, 100) == 0)
+    assert(frame_step_window_observe(mut s, 120) == 0)
+    assert(s.best == 80 && frame_step_window_finish(s, 1) == 1)
+    assert(frame_step_window_observe(mut s, 110) == -1)
+    assert(frame_step_window_init(mut s, 100, 1, 50) == 1)
+    assert(frame_step_window_observe(mut s, 51) == -2)
+}
+test "frame step window empty and lookahead" {
+    let s = FrameStepWindow { anchor:0,direction:0,target:0,first:0,last:0,best:0,frames:0,after:0 }
+    assert(frame_step_window_init(mut s, 100, 1, 0) == 1)
+    assert(frame_step_window_finish(s, 1) == 1 && s.best == -1)
+    assert(frame_step_window_observe(mut s, 0) == 0)
+    let i: i64 = 1
+    while i <= 64 {
+        let n = frame_step_window_observe(mut s, 100 + i)
+        if i == 64 { assert(n == 1) } else { assert(n == 0) }
+        i += 1
+    }
+    assert(s.best == 101 && frame_step_window_finish(s, 0) == 1)
+}
+
+test "frame step window rejects discontinuities and uncovered neighbors" {
+    let s = FrameStepWindow { anchor:0,direction:0,target:0,first:0,last:0,best:0,frames:0,after:0 }
+    assert(frame_step_window_init(mut s, 100, -1, 50) == 1)
+    assert(frame_step_window_finish(s, 1) == 0)
+    assert(frame_step_window_observe(mut s, 50) == 0)
+    assert(frame_step_window_observe(mut s, 100) == 0)
+    assert(frame_step_window_observe(mut s, 100) == 0)
+    assert(frame_step_window_observe(mut s, 99) == -1)
+    assert(frame_step_window_init(mut s, 100, 1, 50) == 1)
+    assert(frame_step_window_observe(mut s, 50) == 0)
+    assert(frame_step_window_observe(mut s, 60051) == -1)
+    assert(frame_step_window_init(mut s, 100, 1, 0) == 1)
+    s.frames = 4096
+    assert(frame_step_window_observe(mut s, 101) == -1)
+}
+test "frame step disc clock respects exclusive authored boundaries" {
+    let out: Vec<i64> = [0,0]
+    assert(frame_step_disc_clock(5000,8000,3000,2000,mut out) == 1 && out[0] == 3000 && out[1] == 3000)
+    assert(frame_step_disc_time(2999, out[0], out[1]) == -1)
+    assert(frame_step_disc_time(3000, out[0], out[1]) == 0)
+    assert(frame_step_disc_time(5999, out[0], out[1]) == 2999)
+    assert(frame_step_disc_time(6000, out[0], out[1]) == -2)
+    assert(frame_step_disc_seek(100, out[0]) == 3100)
+    assert(frame_step_disc_clock(0,-1,1200,2000,mut out) == 1 && out[0] == 0 && out[1] == 1200)
+    assert(frame_step_disc_clock(100,-1,1200,0,mut out) == 0)
+    assert(frame_step_disc_clock(100,100,0,0,mut out) == 0)
+}
+test "frame step disc clocks handle negative offsets" {
+    let out: Vec<i64> = [0,0]
+    assert(frame_step_disc_clock(1000,3000,2000,2000,mut out) == 1)
+    assert(out[0] == -1000 && out[1] == 2000)
+    assert(frame_step_disc_time(-1000,-1000,2000) == 0)
+    assert(frame_step_disc_time(0,-1000,2000) == 1000)
+    assert(frame_step_disc_time(1000,-1000,2000) == -2)
+    assert(frame_step_disc_seek(0,-1000) == 0)
+    assert(frame_step_disc_seek(0,20000) == 10000)
+    assert(frame_step_disc_seek(1500,-1000) == 500)
+}
+
+test "disc keyframe scan waits beyond ordinary lookahead" {
+    let s = FrameStepWindow { anchor:0,direction:0,target:0,first:0,last:0,best:0,frames:0,after:0 }
+    assert(frame_step_window_init(mut s, 100, 1, 0) == 1)
+    assert(frame_step_key_observe(mut s, 0, 1) == 0)
+    let i: i64 = 1
+    while i <= 70 { assert(frame_step_key_observe(mut s, 100 + i, 0) == 0)
+        i += 1 }
+    assert(s.best == -1)
+    assert(frame_step_key_observe(mut s, 171, 1) == 1)
+    assert(s.best == 171 && frame_step_window_finish(s, 0) == 1)
+    assert(frame_step_key_observe(mut s, 170, 1) == -1)
+}
+
+test "disc keyframe backward and seek coverage" {
+    let s = FrameStepWindow { anchor:0,direction:0,target:0,first:0,last:0,best:0,frames:0,after:0 }
+    assert(frame_step_window_init(mut s, 100, -1, 50) == 1)
+    assert(frame_step_key_observe(mut s, 51, 1) == -2)
+    assert(frame_step_window_init(mut s, 100, -1, 50) == 1)
+    assert(frame_step_key_observe(mut s, 50, 0) == 0)
+    assert(frame_step_key_observe(mut s, 80, 1) == 0)
+    assert(frame_step_key_observe(mut s, 90, 0) == 0)
+    assert(frame_step_key_observe(mut s, 100, 1) == 0)
+    assert(s.best == 80 && frame_step_window_finish(s, 1) == 1)
+    assert(frame_step_key_observe(mut s, 101, 2) == -1)
+}
+
+
+test "disc segment planner validates direction continuity and bounds" {
+    assert(frame_step_next_segment(1, 3, 1, 1000, 1000, 2000, 500) == 2)
+    assert(frame_step_next_segment(1, 3, -1, 1000, 1000, 0, 1000) == 0)
+    assert(frame_step_next_segment(0, 3, -1, 0, 1000, 0, 0) == -1)
+    assert(frame_step_next_segment(2, 3, 1, 2000, 500, 0, 0) == -1)
+    assert(frame_step_next_segment(0, 3, 1, 0, 1000, 999, 500) == -2)
+    assert(frame_step_next_segment(0, 33, 1, 0, 1000, 1000, 500) == -2)
+    assert(frame_step_next_segment(0, 1, 1, 1000000000000, 1, 0, 0) == -2)
+}
+
+test "disc row planner and Bluray tick conversion preserve boundaries" {
+    let rows:Vec<i64>=[0,1000,1000,500,1500,500]
+    assert frame_step_disc_anchor(rows,1,-1,0,0)==500
+    assert frame_step_disc_anchor(rows,0,1,1,960)==960
+    assert frame_step_next_rows(rows,0,1)==1 && frame_step_next_rows(rows,1,-1)==0
+    assert frame_step_next_rows(rows,2,1)== -1
+    assert frame_step_title_time(1000,500,499)==1499 && frame_step_title_time(1000,500,500)== -1
+    rows[2]=999
+    assert frame_step_next_rows(rows,0,1)== -2
+    let out=Vec.filled<i64>(4,0)
+    assert frame_step_bluray_times(64800,109800,45000,mut out)==1
+    assert out[0]==1440 && out[1]==2440 && out[2]==1000 && out[3]==1000
+    assert frame_step_bluray_times(1,46,46,mut out)==1 && out[0]==0 && out[1]==2 && out[2]==1 && out[3]==1
+    assert frame_step_bluray_times(0,std.u64.MAX,0,mut out)==0
+    assert frame_step_bluray_ms(46,0)==1 && frame_step_bluray_ms(46,1)==2
+    assert frame_step_bluray_ms(std.u64.MAX,1)==std.u64.MAX && frame_step_bluray_ms(0,2)==std.u64.MAX
+}
+
+test "disc forward edge includes zero only when eligible" {
+    let s = FrameStepWindow { anchor:0,direction:0,target:0,first:0,last:0,best:0,frames:0,after:0 }
+    assert(frame_step_window_init(mut s, 0, 1, 0) == 1)
+    assert(frame_step_edge_observe(mut s, 0, 0, 0) == 0)
+    assert(frame_step_edge_observe(mut s, 40, 0, 0) == 0)
+    assert(s.best == 0 && frame_step_window_finish(s, 1) == 1)
+    assert(frame_step_window_init(mut s, 0, 1, 0) == 1)
+    assert(frame_step_edge_observe(mut s, 0, 0, 1) == 0)
+    assert(frame_step_edge_observe(mut s, 40, 1, 1) == 0)
+    assert(s.best == 40)
+    assert(frame_step_edge_observe(mut s, 30, 1, 1) == -1)
+}
+
+test "disc step video identity rejects ambiguity and default mismatch" {
+    let rows:Vec<i64> = [0,480,1,481]
+    assert(frame_step_video_stream(rows.view_of(),480,0,-1)==0)
+    assert(frame_step_video_stream(rows.view_of(),481,0,-1)==-1)
+    assert(frame_step_video_stream(rows.view_of(),481,0,1)==1)
+    assert(frame_step_video_stream(rows.view_of(),480,0,1)==-1)
+    let duplicate:Vec<i64> = [0,480,1,480]
+    assert(frame_step_video_stream(duplicate.view_of(),480,0,-1)==-1)
+    assert(frame_step_video_stream(rows.view_of(),482,0,-1)==-1)
+    let authored:Vec<i64> = [1,1,4113,2,1,4352]
+    assert(frame_step_authored_video(authored.view_of())==4113)
+    let ambiguous:Vec<i64> = [1,1,4113,1,1,4114]
+    assert(frame_step_authored_video(ambiguous.view_of())== -1)
+}

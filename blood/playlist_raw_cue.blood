@@ -1,0 +1,184 @@
+// Allocation-free, bounded structural recognition of local CD-DA CUE sheets.
+// Returns 1 for supported BINARY/MOTOROLA, 0 for non-image CUE and -1 for an
+// invalid or mixed image CUE. The caller must still validate backing files.
+priv fn playlist_raw_space(c:u8)->bool { return c==32 || c==9 || c==13 }
+priv fn playlist_raw_token(line:[u8],at:u64,mut out:[u64])->bool {
+    if out.len()<3{return false}
+    let i=at
+    while i<line.len() && playlist_raw_space(line[i]){i+=1}
+    if i>=line.len(){return false}
+    let quoted=line[i]==34
+    if quoted{i+=1}
+    let start=i
+    while i<line.len() && (if quoted {line[i]!=34} else {!playlist_raw_space(line[i])}) {
+        if line[i]==0{return false}
+        i+=1
+    }
+    if i==start || (quoted && i>=line.len()){return false}
+    out[0]=start
+    out[1]=i
+    if quoted{i+=1;if i<line.len() && !playlist_raw_space(line[i]){return false}}
+    out[2]=i
+    return true
+}
+priv fn playlist_raw_end(line:[u8],pos:u64)->bool {
+    let i=pos
+    while i<line.len() && playlist_raw_space(line[i]) {i+=1}
+    return i==line.len()
+}
+priv fn playlist_raw_eq(line:[u8],start:u64,end:u64,value:str)->bool {
+    return playlist_has_field(line,start,end,value)
+}
+priv fn playlist_raw_uint(line:[u8],start:u64,end:u64)->u64 {
+    if end<=start || end-start>2{return std.u64.MAX}
+    let n:u64=0
+    for i in start..end {if line[i]<48 || line[i]>57{return std.u64.MAX};n=n*10+(line[i]-48).to_u64()}
+    return n
+}
+priv fn playlist_raw_time(line:[u8],start:u64,end:u64)->u64 {
+    if end-start!=8 || line[start+2]!=58 || line[start+5]!=58{return std.u64.MAX}
+    let m=playlist_raw_uint(line,start,start+2)
+    let s=playlist_raw_uint(line,start+3,start+5)
+    let f=playlist_raw_uint(line,start+6,end)
+    if m>99 || s>59 || f>74{return std.u64.MAX}
+    return m*4500+s*75+f
+}
+priv fn playlist_raw_component_ok(line:[u8],start:u64,end:u64)->bool {
+    if start>=end || line[end-1]==46 || line[end-1]==32{return false}
+    let stem=start
+    while stem<end && line[stem]!=46 {stem+=1}
+    if playlist_has_field(line,start,stem,"con") || playlist_has_field(line,start,stem,"prn") || playlist_has_field(line,start,stem,"aux") || playlist_has_field(line,start,stem,"nul") || playlist_has_field(line,start,stem,"conin$") || playlist_has_field(line,start,stem,"conout$") || playlist_has_field(line,start,stem,"clock$") {return false}
+    if stem-start==4 && (playlist_has_field(line,start,start+3,"com") || playlist_has_field(line,start,start+3,"lpt")) && line[start+3]>=49 && line[start+3]<=57{return false}
+    if stem-start==5 && (playlist_has_field(line,start,start+3,"com") || playlist_has_field(line,start,start+3,"lpt")) && line[start+3]==194 && (line[start+4]==185 || line[start+4]==178 || line[start+4]==179){return false}
+    return true
+}
+priv fn playlist_raw_path(line:[u8],start:u64,end:u64)->bool {
+    if start>=end || line[start]==47 || line[start]==92{return false}
+    let part=start
+    let dot=end
+    for i in start..end {
+        let c=line[i]
+        if c==0 || c==58{return false}
+        if c==47 || c==92 {
+            if !playlist_raw_component_ok(line,part,i){return false}
+            part=i+1
+            dot=end
+        } else if c==46 {dot=i}
+    }
+    if !playlist_raw_component_ok(line,part,end) || dot>=end || dot+1>=end{return false}
+    return playlist_has_field(line,dot+1,end,"bin") || playlist_has_field(line,dot+1,end,"img") || playlist_has_field(line,dot+1,end,"raw")
+}
+priv fn playlist_raw_cue_impl(data:[u8],mut work:[u64])->i32 {
+    if data.len()==0 || data.len()>10485760 || work.len()<9{return -1}
+    let pos:u64=0
+    let raw=false
+    let other=false
+    // Classify all FILE types first; a mixed image/media sheet is unsupported.
+    while pos<data.len() {
+        let end=pos
+        while end<data.len() && data[end]!=10{end+=1}
+        let line=data[pos..end]
+        if playlist_raw_token(line,0,mut work[0..3]) && playlist_raw_eq(line,work[0],work[1],"file") {
+            let next=work[2]
+            if playlist_raw_token(line,next,mut work[3..6]) && playlist_raw_token(line,work[5],mut work[6..9]) {
+                if playlist_raw_eq(line,work[6],work[7],"binary") || playlist_raw_eq(line,work[6],work[7],"motorola"){raw=true}else{other=true}
+            }
+        }
+        pos=if end<data.len(){end+1}else{end}
+    }
+    if !raw{return 0}
+    if other || data.len()>1048576{return -1}
+    pos=0
+    let files:u64=0
+    let track_count:u64=0
+    let file_has_track=false
+    let in_track=false
+    let index_one=false
+    let index_zero=false
+    let pregap=false
+    let prev_track:u64=0
+    let last_index:u64=0
+    let last_time:u64=0
+    let has_index=false
+    let prev_file_time:u64=0
+    let prev_file_has_time=false
+    while pos<data.len() {
+        let end=pos
+        while end<data.len() && data[end]!=10{end+=1}
+        let line=data[pos..end]
+        if line.len()>4096{return -1}
+        if playlist_raw_token(line,0,mut work[0..3]) {
+            let a=work[0]
+            let b=work[1]
+            let next=work[2]
+            if playlist_raw_eq(line,a,b,"rem") || playlist_raw_eq(line,a,b,"performer") || playlist_raw_eq(line,a,b,"songwriter") || playlist_raw_eq(line,a,b,"catalog") || playlist_raw_eq(line,a,b,"isrc") {
+            } else if playlist_raw_eq(line,a,b,"title") {
+                if !playlist_raw_token(line,next,mut work[3..6]) || !playlist_raw_end(line,work[5]) {return -1}
+            } else if playlist_raw_eq(line,a,b,"file") {
+                if (in_track && !index_one) || (files>0 && !file_has_track) || files>=99{return -1}
+                if !playlist_raw_token(line,next,mut work[3..6]) || !playlist_raw_token(line,work[5],mut work[6..9]) || !playlist_raw_end(line,work[8]) {return -1}
+                if !playlist_raw_path(line,work[3],work[4]) || !(playlist_raw_eq(line,work[6],work[7],"binary") || playlist_raw_eq(line,work[6],work[7],"motorola")){return -1}
+                files+=1
+                file_has_track=false
+                in_track=false
+                prev_file_has_time=false
+            } else if playlist_raw_eq(line,a,b,"track") {
+                if files==0 || (in_track && !index_one) || track_count>=99{return -1}
+                if !playlist_raw_token(line,next,mut work[3..6]) || !playlist_raw_token(line,work[5],mut work[6..9]) || !playlist_raw_end(line,work[8]) || !playlist_raw_eq(line,work[6],work[7],"audio"){return -1}
+                let number=playlist_raw_uint(line,work[3],work[4])
+                if number==0 || number>99 || number<=prev_track{return -1}
+                prev_track=number
+                track_count+=1
+                file_has_track=true
+                in_track=true
+                index_one=false
+                index_zero=false
+                pregap=false
+                has_index=false
+            } else if playlist_raw_eq(line,a,b,"pregap") {
+                if !in_track || index_one || index_zero || pregap{return -1}
+                if !playlist_raw_token(line,next,mut work[3..6]) || !playlist_raw_end(line,work[5]) || playlist_raw_time(line,work[3],work[4])==std.u64.MAX{return -1}
+                pregap=true
+            } else if playlist_raw_eq(line,a,b,"index") {
+                if !in_track || !playlist_raw_token(line,next,mut work[3..6]) || !playlist_raw_token(line,work[5],mut work[6..9]) || !playlist_raw_end(line,work[8]) {return -1}
+                let n=playlist_raw_uint(line,work[3],work[4])
+                let t=playlist_raw_time(line,work[6],work[7])
+                if n>99 || t==std.u64.MAX || (has_index && (n<=last_index || t<last_time)) {return -1}
+                if !has_index && prev_file_has_time && t<=prev_file_time{return -1}
+                if n==0 {if index_zero || index_one || pregap{return -1};index_zero=true}
+                else if n==1 {if index_one{return -1};index_one=true}
+                else if !index_one{return -1}
+                has_index=true
+                last_index=n
+                last_time=t
+                prev_file_time=t
+                prev_file_has_time=true
+            } else {return -1}
+        } else if !playlist_raw_end(line,0){return -1}
+        pos=if end<data.len(){end+1}else{end}
+    }
+    if files==0 || track_count==0 || !file_has_track || !in_track || !index_one{return -1}
+    return 1
+}
+
+@export("redux_playlist_raw_cue_validate")
+pub fn playlist_raw_cue_validate(data:[u8],mut work:[u64])->i32 {return playlist_raw_cue_impl(data,mut work)}
+@budget(max_heap_allocs: 0)
+priv fn playlist_raw_cue_noalloc(data:[u8],mut work:[u64])->i32 {return playlist_raw_cue_impl(data,mut work)}
+
+test "raw CUE validates tracks without treating binaries as media" {
+    let cue=std.bytes.of_str("FILE one.bin BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\nFILE \"音.img\" MOTOROLA\n TRACK 02 AUDIO\n PREGAP 00:00:02\n INDEX 01 00:00:00\n")
+    let work=Vec.filled<u64>(9,0)
+    assert(playlist_raw_cue_noalloc(cue.view_of(),mut work.items.slice_mut(0,9))==1)
+    let mixed=std.bytes.of_str("FILE one.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nFILE two.wav WAVE\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n")
+    assert(playlist_raw_cue_validate(mixed.view_of(),mut work.items.slice_mut(0,9)) == -1)
+    let bad=std.bytes.of_str("FILE ../one.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n")
+    assert(playlist_raw_cue_validate(bad.view_of(),mut work.items.slice_mut(0,9)) == -1)
+    let wav=std.bytes.of_str("FILE \"one.wav\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n")
+    assert(playlist_raw_cue_validate(wav.view_of(),mut work.items.slice_mut(0,9)) == 0)
+}
+test "raw CUE rejects device names before any backing file is opened" {
+    let data=std.bytes.of_str("FILE CON.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n")
+    let work=Vec.filled<u64>(9,0)
+    assert(playlist_raw_cue_noalloc(data.view_of(),mut work.items.slice_mut(0,9)) == -1)
+}

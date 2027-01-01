@@ -1,0 +1,218 @@
+// Stereo rematrixing and DSP. The downmix matrix follows the common native
+// FFmpeg speaker order and MPC-BE's centre/surround levels; other layouts are
+// rejected rather than guessed. A mono centre channel expands at unity.
+// Channel IDs: 0 FL, 1 FR, 2 FC, 3 LFE, 4 BL, 5 BR, 8 BC, 9 SL, 10 SR.
+@export("redux_mixer_matrix")
+pub fn mixer_matrix(channels: [i32], mut matrix: [f32], center: f32, surround: f32, lfe: f32, normalize: u32) -> u32 {
+    let n = channels.len()
+    if (n == 0 || n > 9 || matrix.len() < n * 2 || normalize > 1 || center != center || surround != surround || lfe != lfe || center < 0.0 || center > 4.0 || surround < 0.0 || surround > 4.0 || lfe < 0.0 || lfe > 4.0) { return 0 }
+    for i in 0..n {
+        let c = channels[i]
+        if (c != 0 && c != 1 && c != 2 && c != 3 && c != 4 && c != 5 && c != 8 && c != 9 && c != 10) { return 0 }
+        for j in 0..i { if (channels[j] == c) { return 0 } }
+    }
+    let mono = n == 1 && channels[0] == 2
+    let front_pair = false
+    let has_left = false
+    let has_right = false
+    for c in channels {
+        if (c == 0) { has_left = true }
+        if (c == 1) { has_right = true }
+    }
+    front_pair = has_left && has_right
+    for i in 0..n {
+        let c = channels[i]
+        let left: f32 = 0.0
+        let right: f32 = 0.0
+        if (c == 0) { left = 1.0 }
+        if (c == 1) { right = 1.0 }
+        if (c == 2) { left = if (mono) { 1.0 } else if (front_pair) { 0.7071067811865476 * center } else { 0.7071067811865476 }; right = left }
+        if (c == 3) { left = 0.7071067811865476 * lfe; right = left }
+        if (c == 4 || c == 9) { left = 0.7071067811865476 * surround }
+        if (c == 5 || c == 10) { right = 0.7071067811865476 * surround }
+        if (c == 8) { left = 0.5 * surround; right = left }
+        matrix[i] = left
+        matrix[n + i] = right
+    }
+    if (normalize != 0) {
+        let left: f32 = 0.0
+        let right: f32 = 0.0
+        for i in 0..n { left += matrix[i]; right += matrix[n + i] }
+        let maximum = std.num.max(left, right)
+        if (maximum > 1.0) { for i in 0..n * 2 { matrix[i] = matrix[i] / maximum } }
+    }
+    1
+}
+
+priv fn mixer_finite_sample(sample: f32) -> f32 {
+    if (sample != sample || sample > 3.4028234e38 || sample < -3.4028234e38) { return 0.0 }
+    std.num.clamp(sample, -1000000.0, 1000000.0)
+}
+
+// Separate buffers. Inputs and outputs contain interleaved frames; matrix has
+// left row followed by right row, as generated above. Returns frames or -1.
+@export("redux_mixer_downmix")
+pub fn mixer_downmix(input: [f32], mut output: [f32], matrix: [f32], channels: u32) -> i64 {
+    let n = channels.to_u64()
+    if (n == 0 || n > 9 || input.len() % n != 0 || matrix.len() < n * 2) { return -1 }
+    let frames = input.len() / n
+    if (output.len() / 2 < frames) { return -1 }
+    for i in 0..n * 2 {
+        if (matrix[i] != matrix[i] || matrix[i] > 3.4028234e38 || matrix[i] < -3.4028234e38) { return -1 }
+    }
+    for f in 0..frames {
+        let left: f32 = 0.0
+        let right: f32 = 0.0
+        for c in 0..n {
+            let sample = mixer_finite_sample(input[f * n + c])
+            left += sample * matrix[c]
+            right += sample * matrix[n + c]
+        }
+        output[f * 2] = mixer_finite_sample(left)
+        output[f * 2 + 1] = mixer_finite_sample(right)
+    }
+    frames.to_i64()
+}
+
+// Two shelf biquads use transposed direct form II. Coefficients follow the
+// RBJ shelf equations at 48kHz with slope 1, 200Hz low and 6000Hz high.
+priv fn mixer_shelf(mut samples: [f32], mut state: [f32], offset: u64, db: i32, high: bool) {
+    if (db == 0) { return }
+    let a = std.f32.pow(10.0, db.to_f32() / 40.0)
+    let w = if (high) { 0.7853981633974483 } else { 0.02617993877991494 }
+    let cs = std.f32.cos(w)
+    let sn = std.f32.sin(w)
+    let beta = std.f32.sqrt(2.0 * a) * sn
+    let b0: f32 = 0.0
+    let b1: f32 = 0.0
+    let b2: f32 = 0.0
+    let a0: f32 = 0.0
+    let a1: f32 = 0.0
+    let a2: f32 = 0.0
+    if (high) {
+        b0 = a * ((a + 1.0) + (a - 1.0) * cs + beta)
+        b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cs)
+        b2 = a * ((a + 1.0) + (a - 1.0) * cs - beta)
+        a0 = (a + 1.0) - (a - 1.0) * cs + beta
+        a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cs)
+        a2 = (a + 1.0) - (a - 1.0) * cs - beta
+    } else {
+        b0 = a * ((a + 1.0) - (a - 1.0) * cs + beta)
+        b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cs)
+        b2 = a * ((a + 1.0) - (a - 1.0) * cs - beta)
+        a0 = (a + 1.0) + (a - 1.0) * cs + beta
+        a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cs)
+        a2 = (a + 1.0) + (a - 1.0) * cs - beta
+    }
+    let k0 = b0 / a0
+    let k1 = b1 / a0
+    let k2 = b2 / a0
+    let k3 = a1 / a0
+    let k4 = a2 / a0
+    for i in 0..samples.len() {
+        let index = offset + (i % 2) * 2
+        let x = samples[i]
+        let y = k0 * x + state[index]
+        state[index] = k1 * x - k3 * y + state[index + 1]
+        state[index + 1] = k2 * x - k4 * y
+        samples[i] = y
+    }
+}
+
+// state 0..7 shelf delay, 8..9 crossfeed low-pass, 10..13 previous
+// config, 14 initialized. Configuration changes reset filter history.
+@export("redux_mixer_process")
+pub fn mixer_process(mut samples: [f32], mut state: [f32], width: i32, bass: i32, treble: i32, crossfeed: i32) -> u32 {
+    if (samples.len() % 2 != 0 || state.len() < 15 || width < 0 || width > 200 || bass < -12 || bass > 12 || treble < -12 || treble > 12 || crossfeed < 0 || crossfeed > 100) { return 0 }
+    for i in 0..samples.len() { samples[i] = mixer_finite_sample(samples[i]) }
+    for i in 0..10 {
+        if (state[i] != state[i] || state[i] > 3.4028234e38 || state[i] < -3.4028234e38) {
+            for j in 0..10 { state[j] = 0.0 }
+            break
+        }
+    }
+    if (state[14] != 1.0 || state[10] != width.to_f32() || state[11] != bass.to_f32() || state[12] != treble.to_f32() || state[13] != crossfeed.to_f32()) {
+        for i in 0..10 { state[i] = 0.0 }
+        state[10] = width.to_f32()
+        state[11] = bass.to_f32()
+        state[12] = treble.to_f32()
+        state[13] = crossfeed.to_f32()
+        state[14] = 1.0
+    }
+    if (width == 100 && bass == 0 && treble == 0 && crossfeed == 0) { return 1 }
+    mixer_shelf(mut samples, mut state, 0, bass, false)
+    mixer_shelf(mut samples, mut state, 4, treble, true)
+    let w = width.to_f32() / 100.0
+    let cross = crossfeed.to_f32() / 100.0
+    let f: u64 = 0
+    while (f < samples.len()) {
+        let l = samples[f]
+        let r = samples[f + 1]
+        let mid = (l + r) * 0.5
+        let side = (l - r) * 0.5 * w
+        let left = mid + side
+        let right = mid - side
+        if (crossfeed != 0) {
+            state[8] += 0.087576 * (left - state[8])
+            state[9] += 0.087576 * (right - state[9])
+            samples[f] = (left + cross * state[9]) / (1.0 + cross)
+            samples[f + 1] = (right + cross * state[8]) / (1.0 + cross)
+        } else {
+            samples[f] = left
+            samples[f + 1] = right
+        }
+        f += 2
+    }
+    1
+}
+
+test "matrix maps explicit order and rejects ambiguous channels" {
+    let matrix = Vec.filled<f32>(12, 0.0)
+    assert mixer_matrix([5, 3, 2, 0, 4, 1], mut matrix.items.slice_mut(0, 12), 1.0, 1.0, 1.0, 0) == 1
+    assert matrix[0] == 0.0
+    assert matrix[3] == 1.0
+    assert matrix[5] == 0.0
+    assert matrix[6] > 0.707 && matrix[6] < 0.708
+    assert matrix[11] == 1.0
+    assert mixer_matrix([0, 0], mut matrix.items.slice_mut(0, 12), 1.0, 1.0, 1.0, 0) == 0
+    assert mixer_matrix([99], mut matrix.items.slice_mut(0, 12), 1.0, 1.0, 1.0, 0) == 0
+    assert mixer_matrix([0], mut matrix.items.slice_mut(0, 12), -1.0, 1.0, 1.0, 0) == 0
+}
+test "mono expansion normalization and complete downmix" {
+    let matrix = Vec.filled<f32>(12, 0.0)
+    let output = Vec.filled<f32>(4, 0.0)
+    assert mixer_matrix([2], mut matrix.items.slice_mut(0, 2), 1.0, 1.0, 1.0, 0) == 1
+    assert mixer_downmix([0.25, -0.5], mut output.items.slice_mut(0, 4), matrix.items.slice_mut(0, 2), 1) == 2
+    assert output[0] == 0.25 && output[1] == 0.25 && output[2] == -0.5 && output[3] == -0.5
+    assert mixer_matrix([0, 1, 2, 3, 4, 5], mut matrix.items.slice_mut(0, 12), 1.0, 1.0, 1.0, 1) == 1
+    assert mixer_downmix([1.0, 1.0, 1.0, 1.0, 1.0, 1.0], mut output.items.slice_mut(0, 2), matrix.items.slice_mut(0, 12), 6) == 1
+    assert output[0] > 0.9999 && output[0] < 1.0001
+    assert output[1] > 0.9999 && output[1] < 1.0001
+    assert mixer_downmix([1.0], mut output.items.slice_mut(0, 2), matrix.items.slice_mut(0, 12), 6) == -1
+}
+test "stereo bypass width and crossfeed" {
+    let state = Vec.filled<f32>(15, 0.0)
+    let samples = Vec.filled<f32>(4, 0.0)
+    samples[0] = 0.5
+    samples[1] = -0.25
+    samples[2] = 0.75
+    samples[3] = 0.25
+    assert mixer_process(mut samples.items.slice_mut(0, 4), mut state.items.slice_mut(0, 15), 100, 0, 0, 0) == 1
+    assert samples[0] == 0.5 && samples[1] == -0.25
+    assert mixer_process(mut samples.items.slice_mut(0, 4), mut state.items.slice_mut(0, 15), 0, 0, 0, 0) == 1
+    assert samples[0] == 0.125 && samples[1] == 0.125
+    samples[0] = 1.0
+    samples[1] = 0.0
+    assert mixer_process(mut samples.items.slice_mut(0, 2), mut state.items.slice_mut(0, 15), 100, 0, 0, 100) == 1
+    assert samples[0] == 0.5 && samples[1] > 0.043 && samples[1] < 0.045
+    assert mixer_process(mut samples.items.slice_mut(0, 2), mut state.items.slice_mut(0, 15), 201, 0, 0, 0) == 0
+}
+
+test "center without front pair and normalization preserve attenuation" {
+    let matrix = Vec.filled<f32>(4, 0.0)
+    assert mixer_matrix([2, 8], mut matrix.items.slice_mut(0, 4), 0.0, 0.0, 1.0, 1) == 1
+    assert matrix[0] > 0.707 && matrix[0] < 0.708
+    assert matrix[2] == matrix[0]
+    assert matrix[1] == 0.0 && matrix[3] == 0.0
+}
+

@@ -1,0 +1,807 @@
+// IVF packetization for VP8, VP9 profile 0 and selected AV1 streams.
+// Output records: payload offset, size, timestamp,
+// duration and key flag. Reject unsupported codecs and malformed containers.
+priv fn demux_rawvideo_le16(b: [u8], p: u64) -> u64 { b[p].to_u64() + b[p + 1].to_u64() * 256 }
+priv fn demux_rawvideo_le32(b: [u8], p: u64) -> u64 { demux_rawvideo_le16(b, p) + demux_rawvideo_le16(b, p + 2) * 65536 }
+priv fn demux_rawvideo_time(t: u64, scale: u64, rate: u64) -> u64 {
+    let factor = scale * 1000000
+    let q = t / rate
+    let rem = t % rate
+    if q > 9223372036854775807 / factor { return 9223372036854775808 }
+    let base = q * factor
+    let extra = (rem * factor + rate / 2) / rate
+    if extra > 9223372036854775807 - base { return 9223372036854775808 }
+    base + extra
+}
+@export("redux_demux_rawvideo_ivf")
+pub fn demux_rawvideo_ivf(b: [u8], mut out: [u64]) -> u64 {
+    if b.len() < 32 || b.len() > 268435456 { return 0 }
+    if b[0] != 68 || b[1] != 75 || b[2] != 73 || b[3] != 70 || demux_rawvideo_le16(b, 4) != 0 || demux_rawvideo_le16(b, 6) != 32 { return 0 }
+    let av1 = b[8] == 65 && b[9] == 86 && b[10] == 48 && b[11] == 49
+    let vp = b[8] == 86 && b[9] == 80 && (b[10] == 56 || b[10] == 57) && b[11] == 48
+    if (!av1 && !vp) || demux_rawvideo_le16(b, 12) == 0 || demux_rawvideo_le16(b, 14) == 0 { return 0 }
+    let rate = demux_rawvideo_le32(b, 16)
+    let scale = demux_rawvideo_le32(b, 20)
+    // Keep timestamp multiplication bounded, including the fractional part.
+    if rate == 0 || scale == 0 || rate > 1000000 || scale > 1000000 { return 0 }
+    let duration = demux_rawvideo_time(1, scale, rate)
+    let pos: u64 = 32
+    let count: u64 = 0
+    let av1_state: Vec<u64> = [0]
+    while pos < b.len() {
+        if b.len() - pos < 12 || count >= 524288 || out.len() / 5 <= count { return 0 }
+        let size = demux_rawvideo_le32(b, pos)
+        if size < 3 || size > 67108864 || size > b.len() - pos - 12 { return 0 }
+        let start = pos + 12
+        let key: u64 = 0
+        if av1 {
+            key = demux_rawvideo_av1_key(b, start, start + size, mut av1_state)
+            if key > 1 { return 0 }
+        } else if b[10] == 56 {
+            key = if b[start] & 1 == 0 { 1 } else { 0 }
+            if key == 1 && (size < 10 || b[start + 3] != 157 || b[start + 4] != 1 || b[start + 5] != 42) { return 0 }
+        } else {
+            // VP9 profile 0, normal frame header; reject show-existing frames.
+            if b[start] & 248 != 128 { return 0 }
+            key = if b[start] & 4 == 0 { 1 } else { 0 }
+            if key == 1 && (size < 10 || b[start + 1] != 73 || b[start + 2] != 131 || b[start + 3] != 66) { return 0 }
+        }
+        if count == 0 && key == 0 { return 0 }
+        let lo = demux_rawvideo_le32(b, pos + 4)
+        let hi = demux_rawvideo_le32(b, pos + 8)
+        if hi > 2147483647 { return 0 }
+        let pts = demux_rawvideo_time(hi * 4294967296 + lo, scale, rate)
+        if pts > 9223372036854775807 { return 0 }
+        out[count * 5] = start
+        out[count * 5 + 1] = size
+        out[count * 5 + 2] = pts
+        out[count * 5 + 3] = duration
+        out[count * 5 + 4] = key
+        count += 1
+        pos = start + size
+    }
+    if count == 0 || (demux_rawvideo_le32(b, 24) != 0 && count != demux_rawvideo_le32(b, 24)) { return 0 }
+    count
+}
+// MPEG elementary video. Records are offset, size, PTS, DTS, duration, key.
+// UINT64_MAX is the ABI representation of an unknown timestamp.
+@export("redux_demux_rawvideo_mpeg")
+pub fn demux_rawvideo_mpeg(b: [u8], mut out: [u64]) -> u64 {
+    if b.len() < 12 || b.len() > 268435456 || b[0] != 0 || b[1] != 0 || b[2] != 1 || b[3] != 179 { return 0 }
+    let rate: u64 = 0
+    let scale: u64 = 1
+    let base_rate: u64 = 0
+    let base_scale: u64 = 0
+    let ext_rate: u64 = 0
+    let ext_scale: u64 = 0
+    let mpeg2 = false
+    let pos: u64 = 0
+    let start: u64 = 0
+    let pending: u64 = 0
+    let have_pending = false
+    let picture: u64 = 0
+    let slice = false
+    let count: u64 = 0
+    while pos + 4 <= b.len() {
+        if b[pos] != 0 || b[pos + 1] != 0 || b[pos + 2] != 1 { pos += 1
+            continue }
+        let code = b[pos + 3].to_u64()
+        if code == 179 {
+            if pos + 8 > b.len() { return 0 }
+            let kind = b[pos + 7].to_u64() % 16
+            let new_rate: u64 = 0
+            let new_scale: u64 = 1
+            if kind == 1 { new_rate = 24000
+                new_scale = 1001 } else if kind == 2 { new_rate = 24 } else if kind == 3 { new_rate = 25 } else if kind == 4 { new_rate = 30000
+                new_scale = 1001 } else if kind == 5 { new_rate = 30 } else if kind == 6 { new_rate = 50 } else if kind == 7 { new_rate = 60000
+                new_scale = 1001 } else if kind == 8 { new_rate = 60 } else { return 0 }
+            if base_rate != 0 && (base_rate != new_rate || base_scale != new_scale) { return 0 }
+            base_rate = new_rate
+            base_scale = new_scale
+            rate = new_rate
+            scale = new_scale
+        }
+        if code == 181 && pos + 5 > b.len() { return 0 }
+        if code == 181 && pos + 5 <= b.len() && b[pos + 4] / 16 == 1 {
+            if pos + 10 > b.len() || base_rate == 0 || (count > 0 && !mpeg2) { return 0 }
+            mpeg2 = true
+            let nr = b[pos + 9].to_u64() / 32 % 4 + 1
+            let ns = b[pos + 9].to_u64() % 32 + 1
+            if ext_rate != 0 && (ext_rate != nr || ext_scale != ns) { return 0 }
+            ext_rate = nr
+            ext_scale = ns
+            rate = base_rate * nr
+            scale = base_scale * ns
+        }
+        if code == 181 && pos + 5 <= b.len() && b[pos + 4] / 16 == 8 {
+            if pos + 9 > b.len() || b[pos + 6] % 4 != 3 || b[pos + 7] & 2 != 0 { return 0 }
+        }
+        if (code == 179 || code == 184) && picture != 0 && !have_pending { pending = pos
+            have_pending = true }
+        if code == 0 {
+            if pos + 6 > b.len() || rate == 0 { return 0 }
+            if picture != 0 {
+                let end = if have_pending { pending } else { pos }
+                if !slice || end <= start || count >= 524288 || out.len() / 6 <= count { return 0 }
+                let timestamp = demux_rawvideo_time(count, scale, rate)
+                let duration = demux_rawvideo_time(1, scale, rate)
+                out[count * 6] = start
+                out[count * 6 + 1] = end - start
+                out[count * 6 + 2] = if picture == 3 || (count == 0 && !mpeg2) { timestamp } else { 18446744073709551615 }
+                out[count * 6 + 3] = timestamp
+                out[count * 6 + 4] = duration
+                out[count * 6 + 5] = if picture == 1 { 1 } else { 0 }
+                count += 1
+                start = end
+            }
+            picture = (b[pos + 5].to_u64() / 8) % 8
+            if picture < 1 || picture > 3 { return 0 }
+            slice = false
+            have_pending = false
+        } else if code >= 1 && code <= 175 && picture != 0 { slice = true }
+        pos += 4
+    }
+    if picture == 0 || !slice || have_pending || count >= 524288 || out.len() / 6 <= count || b.len() <= start { return 0 }
+    let timestamp = demux_rawvideo_time(count, scale, rate)
+    out[count * 6] = start
+    out[count * 6 + 1] = b.len() - start
+    out[count * 6 + 2] = if picture == 3 || (count == 0 && !mpeg2) { timestamp } else { 18446744073709551615 }
+    out[count * 6 + 3] = timestamp
+    out[count * 6 + 4] = demux_rawvideo_time(1, scale, rate)
+    out[count * 6 + 5] = if picture == 1 { 1 } else { 0 }
+    count + 1
+}
+// Small RBSP reader for AVC syntax. MAX signals truncated or unsupported syntax.
+priv fn demux_rawvideo_bits(b: [u8], mut cursor: [u64], n: u64) -> u64 {
+    if n > 32 || cursor[0] > b.len() * 8 || n > b.len() * 8 - cursor[0] { return 18446744073709551615 }
+    let x: u64 = 0
+    for i in 0..n {
+        let bit = cursor[0] + i
+        x = x * 2 + (b[bit / 8].to_u64() / (1 << (7 - bit % 8))) % 2
+    }
+    cursor[0] += n
+    x
+}
+priv fn demux_rawvideo_ue(b: [u8], mut cursor: [u64]) -> u64 {
+    let zeros: u64 = 0
+    while true {
+        let x = demux_rawvideo_bits(b, mut cursor, 1)
+        if x > 1 { return 18446744073709551615 }
+        if x == 1 { break }
+        zeros += 1
+        if zeros > 31 { return 18446744073709551615 }
+    }
+    let suffix = demux_rawvideo_bits(b, mut cursor, zeros)
+    if suffix == 18446744073709551615 { return suffix }
+    (1 << zeros) - 1 + suffix
+}
+priv fn demux_rawvideo_rbsp(b: [u8], start: u64, end: u64, max: u64) -> Vec<u8> {
+    let r: Vec<u8> = []
+    let zeros: u64 = 0
+    let p = start
+    while p < end && r.len() < max {
+        let x = b[p]
+        if zeros >= 2 && x == 3 { zeros = 0
+            p += 1
+            continue }
+        r.push(x)
+        if x == 0 { zeros += 1 } else { zeros = 0 }
+        p += 1
+    }
+    r
+}
+priv fn demux_rawvideo_avc_duration(b: [u8]) -> u64 {
+    let c: Vec<u64> = [0]
+    let profile = demux_rawvideo_bits(b, mut c, 8)
+    demux_rawvideo_bits(b, mut c, 16)
+    if demux_rawvideo_ue(b, mut c) > 31 { return 0 }
+    if profile == 100 || profile == 110 || profile == 122 || profile == 244 || profile == 44 || profile == 83 || profile == 86 || profile == 118 || profile == 128 || profile == 138 || profile == 139 || profile == 134 || profile == 135 {
+        let chroma = demux_rawvideo_ue(b, mut c)
+        if chroma > 3 { return 0 }
+        if chroma == 3 { demux_rawvideo_bits(b, mut c, 1) }
+        if demux_rawvideo_ue(b, mut c) > 6 || demux_rawvideo_ue(b, mut c) > 6 { return 0 }
+        demux_rawvideo_bits(b, mut c, 1)
+        if demux_rawvideo_bits(b, mut c, 1) != 0 { return 0 }
+    } else if profile != 66 && profile != 77 && profile != 88 { return 0 }
+    if demux_rawvideo_ue(b, mut c) > 12 { return 0 }
+    let poc = demux_rawvideo_ue(b, mut c)
+    if poc == 0 { if demux_rawvideo_ue(b, mut c) > 12 { return 0 } } else if poc == 1 {
+        demux_rawvideo_bits(b, mut c, 1)
+        if demux_rawvideo_ue(b, mut c) == 18446744073709551615 || demux_rawvideo_ue(b, mut c) == 18446744073709551615 { return 0 }
+        let n = demux_rawvideo_ue(b, mut c)
+        if n > 255 { return 0 }
+        for i in 0..n { if demux_rawvideo_ue(b, mut c) == 18446744073709551615 { return 0 } }
+    } else if poc != 2 { return 0 }
+    if demux_rawvideo_ue(b, mut c) > 64 { return 0 }
+    demux_rawvideo_bits(b, mut c, 1)
+    if demux_rawvideo_ue(b, mut c) > 65535 || demux_rawvideo_ue(b, mut c) > 65535 { return 0 }
+    if demux_rawvideo_bits(b, mut c, 1) != 1 { return 0 }
+    demux_rawvideo_bits(b, mut c, 1)
+    let crop = demux_rawvideo_bits(b, mut c, 1)
+    if crop > 1 { return 0 }
+    if crop == 1 { for i in 0..4 { if demux_rawvideo_ue(b, mut c) > 65535 { return 0 } } }
+    if demux_rawvideo_bits(b, mut c, 1) != 1 { return 0 }
+    let aspect = demux_rawvideo_bits(b, mut c, 1)
+    if aspect > 1 { return 0 }
+    if aspect == 1 { let idc = demux_rawvideo_bits(b, mut c, 8)
+        if idc == 255 { demux_rawvideo_bits(b, mut c, 32) } }
+    let overscan = demux_rawvideo_bits(b, mut c, 1)
+    if overscan > 1 { return 0 }
+    if overscan == 1 { demux_rawvideo_bits(b, mut c, 1) }
+    let video = demux_rawvideo_bits(b, mut c, 1)
+    if video > 1 { return 0 }
+    if video == 1 {
+        demux_rawvideo_bits(b, mut c, 4)
+        let colour = demux_rawvideo_bits(b, mut c, 1)
+        if colour > 1 { return 0 }
+        if colour == 1 { demux_rawvideo_bits(b, mut c, 24) }
+    }
+    let chromaloc = demux_rawvideo_bits(b, mut c, 1)
+    if chromaloc > 1 { return 0 }
+    if chromaloc == 1 { if demux_rawvideo_ue(b, mut c) > 65535 || demux_rawvideo_ue(b, mut c) > 65535 { return 0 } }
+    if demux_rawvideo_bits(b, mut c, 1) != 1 { return 0 }
+    let units = demux_rawvideo_bits(b, mut c, 32)
+    let timescale = demux_rawvideo_bits(b, mut c, 32)
+    let fixed = demux_rawvideo_bits(b, mut c, 1)
+    if units == 0 || units > 500000 || timescale == 0 || timescale > 1000000 || fixed > 1 { return 0 }
+    demux_rawvideo_time(1, units * 2, timescale)
+}
+priv fn demux_rawvideo_start(b: [u8], from: u64) -> u64 {
+    let p = from
+    while p + 3 <= b.len() {
+        if b[p] == 0 && b[p + 1] == 0 && (b[p + 2] == 1 || (p + 4 <= b.len() && b[p + 2] == 0 && b[p + 3] == 1)) { return p }
+        p += 1
+    }
+    b.len()
+}
+// AVC Annex B: progressive pictures, no FMO, explicit SPS timing.
+// Output records: byte offset, size, frame duration, key flag.
+@export("redux_demux_rawvideo_avc")
+pub fn demux_rawvideo_avc(b: [u8], mut out: [u64]) -> u64 {
+    if b.len() < 8 || b.len() > 268435456 || demux_rawvideo_start(b, 0) != 0 { return 0 }
+    let pos: u64 = 0
+    let begin: u64 = 0
+    let pending: u64 = 0
+    let has_pending = false
+    let has_picture = false
+    let is_key = false
+    let has_sps = false
+    let has_pps = false
+    let duration: u64 = 0
+    let count: u64 = 0
+    while pos < b.len() {
+        let prefix: u64 = if b[pos + 2] == 1 { 3 } else { 4 }
+        let h = pos + prefix
+        if h >= b.len() { return 0 }
+        let next = demux_rawvideo_start(b, h + 1)
+        let header = b[h].to_u64()
+        let typ = header % 32
+        if header >= 128 || typ == 0 || typ > 23 || typ == 2 || typ == 3 || typ == 4 { return 0 }
+        if has_picture && (typ == 6 || typ == 7 || typ == 8 || typ == 9 || (typ >= 14 && typ <= 18)) && !has_pending { pending = pos
+            has_pending = true }
+        if typ == 6 && !demux_rawvideo_sei_ok(b, h + 1, next) { return 0 }
+        if typ == 7 {
+            if next - h > 65536 { return 0 }
+            let rb = demux_rawvideo_rbsp(b, h + 1, next, 65536)
+            let d = demux_rawvideo_avc_duration(rb)
+            if d == 0 || (duration != 0 && duration != d) { return 0 }
+            duration = d
+            has_sps = true
+        } else if typ == 8 {
+            let rb = demux_rawvideo_rbsp(b, h + 1, next, 64)
+            let c: Vec<u64> = [0]
+            if demux_rawvideo_ue(rb, mut c) > 255 || demux_rawvideo_ue(rb, mut c) > 31 { return 0 }
+            if demux_rawvideo_bits(rb, mut c, 1) > 1 || demux_rawvideo_bits(rb, mut c, 1) > 1 || demux_rawvideo_ue(rb, mut c) != 0 { return 0 }
+            has_pps = true
+        } else if typ == 1 || typ == 5 {
+            if !has_sps || !has_pps || h + 1 >= next { return 0 }
+            let rb = demux_rawvideo_rbsp(b, h + 1, next, 64)
+            let c: Vec<u64> = [0]
+            let first = demux_rawvideo_ue(rb, mut c)
+            if first == 18446744073709551615 || demux_rawvideo_ue(rb, mut c) > 9 || demux_rawvideo_ue(rb, mut c) > 255 { return 0 }
+            if first == 0 && has_picture {
+                let end = if has_pending { pending } else { pos }
+                if end <= begin || count >= 524288 || out.len() / 4 <= count { return 0 }
+                out[count * 4] = begin
+                out[count * 4 + 1] = end - begin
+                out[count * 4 + 2] = duration
+                out[count * 4 + 3] = if is_key { 1 } else { 0 }
+                count += 1
+                begin = end
+                has_picture = false
+                has_pending = false
+            }
+            if !has_picture && first != 0 { return 0 }
+            if !has_picture { is_key = typ == 5
+                if count == 0 && !is_key { return 0 }
+                has_picture = true }
+            if has_pending { return 0 }
+        }
+        pos = next
+    }
+    if !has_picture || has_pending || count >= 524288 || out.len() / 4 <= count || b.len() <= begin { return 0 }
+    out[count * 4] = begin
+    out[count * 4 + 1] = b.len() - begin
+    out[count * 4 + 2] = duration
+    out[count * 4 + 3] = if is_key { 1 } else { 0 }
+    count + 1
+}
+priv fn demux_rawvideo_hevc_duration(b: [u8]) -> u64 {
+    let c: Vec<u64> = [0]
+    if demux_rawvideo_bits(b, mut c, 4) > 15 { return 0 }
+    let layers = demux_rawvideo_bits(b, mut c, 3)
+    if layers > 6 || demux_rawvideo_bits(b, mut c, 1) > 1 { return 0 }
+    // general_profile_tier_level: 96 bits
+    for i in 0..3 { if demux_rawvideo_bits(b, mut c, 32) == 18446744073709551615 { return 0 } }
+    let profiles: Vec<u64> = [0,0,0,0,0,0,0]
+    let levels: Vec<u64> = [0,0,0,0,0,0,0]
+    for i in 0..layers { profiles[i] = demux_rawvideo_bits(b, mut c, 1)
+        levels[i] = demux_rawvideo_bits(b, mut c, 1)
+        if profiles[i] > 1 || levels[i] > 1 { return 0 } }
+    if layers > 0 { for i in layers..8 { if demux_rawvideo_bits(b, mut c, 2) == 18446744073709551615 { return 0 } } }
+    for i in 0..layers {
+        if profiles[i] == 1 { if demux_rawvideo_bits(b, mut c, 32) == 18446744073709551615 || demux_rawvideo_bits(b, mut c, 32) == 18446744073709551615 || demux_rawvideo_bits(b, mut c, 24) == 18446744073709551615 { return 0 } }
+        if levels[i] == 1 && demux_rawvideo_bits(b, mut c, 8) > 255 { return 0 }
+    }
+    if demux_rawvideo_ue(b, mut c) > 15 { return 0 }
+    let chroma = demux_rawvideo_ue(b, mut c)
+    if chroma > 3 { return 0 }
+    if chroma == 3 { if demux_rawvideo_bits(b, mut c, 1) > 1 { return 0 } }
+    if demux_rawvideo_ue(b, mut c) > 65535 || demux_rawvideo_ue(b, mut c) > 65535 { return 0 }
+    let crop = demux_rawvideo_bits(b, mut c, 1)
+    if crop > 1 { return 0 }
+    if crop == 1 { for i in 0..4 { if demux_rawvideo_ue(b, mut c) > 65535 { return 0 } } }
+    if demux_rawvideo_ue(b, mut c) > 8 || demux_rawvideo_ue(b, mut c) > 8 { return 0 }
+    let poc_bits = demux_rawvideo_ue(b, mut c)
+    if poc_bits > 12 { return 0 }
+    let ordering = demux_rawvideo_bits(b, mut c, 1)
+    if ordering > 1 { return 0 }
+    let first = if ordering == 1 { 0 } else { layers }
+    for i in first..(layers + 1) { for j in 0..3 { if demux_rawvideo_ue(b, mut c) > 65535 { return 0 } } }
+    for i in 0..6 { if demux_rawvideo_ue(b, mut c) > 65535 { return 0 } }
+    let scaling = demux_rawvideo_bits(b, mut c, 1)
+    if scaling > 1 { return 0 }
+    if scaling == 1 && demux_rawvideo_bits(b, mut c, 1) != 0 { return 0 }
+    if demux_rawvideo_bits(b, mut c, 1) > 1 || demux_rawvideo_bits(b, mut c, 1) > 1 { return 0 }
+    let pcm = demux_rawvideo_bits(b, mut c, 1)
+    if pcm > 1 { return 0 }
+    if pcm == 1 { if demux_rawvideo_bits(b, mut c, 8) > 255 || demux_rawvideo_ue(b, mut c) > 65535 || demux_rawvideo_ue(b, mut c) > 65535 || demux_rawvideo_bits(b, mut c, 1) > 1 { return 0 } }
+    let nsets = demux_rawvideo_ue(b, mut c)
+    if nsets > 64 { return 0 }
+    let counts: Vec<u64> = Vec.filled<u64>(64, 0)
+    for i in 0..nsets {
+        let predicted: u64 = 0
+        if i > 0 { predicted = demux_rawvideo_bits(b, mut c, 1) }
+        if predicted > 1 { return 0 }
+        if predicted == 1 {
+            if demux_rawvideo_bits(b, mut c, 1) > 1 || demux_rawvideo_ue(b, mut c) > 65535 { return 0 }
+            let n = counts[i - 1]
+            let used: u64 = 0
+            for j in 0..(n + 1) {
+                let flag = demux_rawvideo_bits(b, mut c, 1)
+                if flag > 1 { return 0 }
+                let include = if flag == 1 { 1 } else { demux_rawvideo_bits(b, mut c, 1) }
+                if include > 1 { return 0 }
+                if include == 1 { used += 1 }
+            }
+            if used > 64 { return 0 }
+            counts[i] = used
+        } else {
+            let neg = demux_rawvideo_ue(b, mut c)
+            let pos = demux_rawvideo_ue(b, mut c)
+            if neg > 64 || pos > 64 || neg + pos > 64 { return 0 }
+            counts[i] = neg + pos
+            for j in 0..(neg + pos) { if demux_rawvideo_ue(b, mut c) > 65535 || demux_rawvideo_bits(b, mut c, 1) > 1 { return 0 } }
+        }
+    }
+    let longterm = demux_rawvideo_bits(b, mut c, 1)
+    if longterm > 1 { return 0 }
+    if longterm == 1 {
+        let n = demux_rawvideo_ue(b, mut c)
+        if n > 32 { return 0 }
+        for i in 0..n { if demux_rawvideo_bits(b, mut c, poc_bits + 4) == 18446744073709551615 || demux_rawvideo_bits(b, mut c, 1) > 1 { return 0 } }
+    }
+    if demux_rawvideo_bits(b, mut c, 1) > 1 || demux_rawvideo_bits(b, mut c, 1) > 1 || demux_rawvideo_bits(b, mut c, 1) != 1 { return 0 }
+    let aspect = demux_rawvideo_bits(b, mut c, 1)
+    if aspect > 1 { return 0 }
+    if aspect == 1 { let idc = demux_rawvideo_bits(b, mut c, 8)
+        if idc == 255 { if demux_rawvideo_bits(b, mut c, 32) == 18446744073709551615 { return 0 } } }
+    let over = demux_rawvideo_bits(b, mut c, 1)
+    if over > 1 { return 0 }
+    if over == 1 { if demux_rawvideo_bits(b, mut c, 1) > 1 { return 0 } }
+    let video = demux_rawvideo_bits(b, mut c, 1)
+    if video > 1 { return 0 }
+    if video == 1 {
+        if demux_rawvideo_bits(b, mut c, 4) > 15 { return 0 }
+        let color = demux_rawvideo_bits(b, mut c, 1)
+        if color > 1 { return 0 }
+        if color == 1 && demux_rawvideo_bits(b, mut c, 24) > 16777215 { return 0 }
+    }
+    let loc = demux_rawvideo_bits(b, mut c, 1)
+    if loc > 1 { return 0 }
+    if loc == 1 { if demux_rawvideo_ue(b, mut c) > 65535 || demux_rawvideo_ue(b, mut c) > 65535 { return 0 } }
+    if demux_rawvideo_bits(b, mut c, 1) > 1 { return 0 }
+    if demux_rawvideo_bits(b, mut c, 1) != 0 { return 0 }
+    if demux_rawvideo_bits(b, mut c, 1) > 1 { return 0 }
+    let window = demux_rawvideo_bits(b, mut c, 1)
+    if window > 1 { return 0 }
+    if window == 1 { for i in 0..4 { if demux_rawvideo_ue(b, mut c) > 65535 { return 0 } } }
+    if demux_rawvideo_bits(b, mut c, 1) != 1 { return 0 }
+    let units = demux_rawvideo_bits(b, mut c, 32)
+    let timescale = demux_rawvideo_bits(b, mut c, 32)
+    if units == 0 || units > 1000000 || timescale == 0 || timescale > 1000000 { return 0 }
+    demux_rawvideo_time(1, units, timescale)
+}
+// HEVC Annex B, single-layer progressive streams with explicit SPS timing.
+@export("redux_demux_rawvideo_hevc")
+pub fn demux_rawvideo_hevc(b: [u8], mut out: [u64]) -> u64 {
+    if b.len() < 8 || b.len() > 268435456 || demux_rawvideo_start(b, 0) != 0 { return 0 }
+    let pos: u64 = 0
+    let begin: u64 = 0
+    let pending: u64 = 0
+    let has_pending = false
+    let has_picture = false
+    let is_key = false
+    let has_vps = false
+    let has_sps = false
+    let has_pps = false
+    let duration: u64 = 0
+    let count: u64 = 0
+    while pos < b.len() {
+        let prefix: u64 = if b[pos + 2] == 1 { 3 } else { 4 }
+        let h = pos + prefix
+        if h + 2 > b.len() { return 0 }
+        let next = demux_rawvideo_start(b, h + 2)
+        let first = b[h].to_u64()
+        let second = b[h + 1].to_u64()
+        let typ = first / 2 % 64
+        if first >= 128 || first % 2 != 0 || second / 8 != 0 || second % 8 == 0 { return 0 }
+        if has_picture && (typ == 32 || typ == 33 || typ == 34 || typ == 35 || typ == 39 || (typ >= 41 && typ <= 44)) && !has_pending { pending = pos
+            has_pending = true }
+        if (typ == 39 || typ == 40) && !demux_rawvideo_sei_ok(b, h + 2, next) { return 0 }
+        if typ == 32 { if next <= h + 2 { return 0 }
+            has_vps = true } else if typ == 33 {
+            if next - h > 65536 { return 0 }
+            let rb = demux_rawvideo_rbsp(b, h + 2, next, 65536)
+            let d = demux_rawvideo_hevc_duration(rb)
+            if d == 0 || (duration != 0 && duration != d) { return 0 }
+            duration = d
+            has_sps = true
+        } else if typ == 34 { if next <= h + 2 { return 0 }
+            has_pps = true } else if typ <= 31 {
+            if !has_vps || !has_sps || !has_pps || h + 2 >= next { return 0 }
+            let rb = demux_rawvideo_rbsp(b, h + 2, next, 64)
+            let c: Vec<u64> = [0]
+            let first_flag = demux_rawvideo_bits(rb, mut c, 1)
+            if first_flag > 1 { return 0 }
+            if typ >= 16 && typ <= 23 { if demux_rawvideo_bits(rb, mut c, 1) > 1 { return 0 } }
+            if demux_rawvideo_ue(rb, mut c) > 63 { return 0 }
+            let starts = first_flag == 1
+            if starts && has_picture {
+                let end = if has_pending { pending } else { pos }
+                if end <= begin || count >= 524288 || out.len() / 4 <= count { return 0 }
+                out[count * 4] = begin
+                out[count * 4 + 1] = end - begin
+                out[count * 4 + 2] = duration
+                out[count * 4 + 3] = if is_key { 1 } else { 0 }
+                count += 1
+                begin = end
+                has_picture = false
+                has_pending = false
+            }
+            if !has_picture && !starts { return 0 }
+            if !has_picture { is_key = typ >= 16 && typ <= 23
+                if count == 0 && !is_key { return 0 }
+                has_picture = true }
+            if has_pending { return 0 }
+        }
+        pos = next
+    }
+    if !has_picture || has_pending || count >= 524288 || out.len() / 4 <= count || b.len() <= begin { return 0 }
+    out[count * 4] = begin
+    out[count * 4 + 1] = b.len() - begin
+    out[count * 4 + 2] = duration
+    out[count * 4 + 3] = if is_key { 1 } else { 0 }
+    count + 1
+}
+// Inspect bounded AV1 low-overhead OBUs inside a single IVF frame. State is
+// whether a non-reduced sequence header has previously been observed.
+priv fn demux_rawvideo_av1_key(b: [u8], start: u64, end: u64, mut state: [u64]) -> u64 {
+    let p = start
+    let result: u64 = 2
+    while p < end {
+        let h = b[p].to_u64()
+        p += 1
+        if h >= 128 || h % 2 != 0 || h / 2 % 2 == 0 { return 3 }
+        let typ = h / 8 % 16
+        if h / 4 % 2 == 1 { if p >= end { return 3 }
+            if b[p] % 8 != 0 { return 3 }
+            p += 1 }
+        let length: u64 = 0
+        let factor: u64 = 1
+        let ended = false
+        let i: u64 = 0
+        while i < 8 && !ended {
+            i += 1
+            if p >= end { return 3 }
+            let x = b[p].to_u64()
+            p += 1
+            if x % 128 > (268435456 - length) / factor { return 3 }
+            length += (x % 128) * factor
+            if x < 128 { ended = true
+                break }
+            if factor > 268435456 / 128 { return 3 }
+            factor *= 128
+        }
+        if !ended || length > end - p { return 3 }
+        if typ == 1 {
+            if length < 1 || b[p] & 8 != 0 { return 3 }
+            state[0] = 1
+        } else if typ == 3 || typ == 6 {
+            if state[0] == 0 || length < 1 || result != 2 || b[p] & 128 != 0 { return 3 }
+            let frame_type = b[p].to_u64() / 32 % 4
+            if frame_type > 1 { return 3 }
+            if frame_type == 0 && b[p] & 16 == 0 { return 3 }
+            result = if frame_type == 0 { 1 } else { 0 }
+        }
+        p += length
+    }
+    result
+}
+priv fn demux_rawvideo_sei_ok(b: [u8], start: u64, end: u64) -> bool {
+    if end <= start || end - start > 65536 { return false }
+    let rb = demux_rawvideo_rbsp(b, start, end, 65536)
+    let p: u64 = 0
+    while p < rb.len() {
+        if rb[p] == 128 && p + 1 == rb.len() { return true }
+        let typ: u64 = 0
+        while p < rb.len() && rb[p] == 255 { typ += 255
+            p += 1 }
+        if p >= rb.len() { return false }
+        typ += rb[p].to_u64()
+        p += 1
+        let size: u64 = 0
+        while p < rb.len() && rb[p] == 255 { size += 255
+            p += 1 }
+        if p >= rb.len() { return false }
+        size += rb[p].to_u64()
+        p += 1
+        if size > rb.len() - p || typ == 6 { return false }
+        p += size
+    }
+    false
+}
+// Read dimensions from an AV1 sequence-header OBU payload.
+priv fn demux_rawvideo_av1_dimensions(b: [u8], start: u64, end: u64, mut dims: [u64]) -> bool {
+    let c: Vec<u64> = [start * 8]
+    let bound = end * 8
+    if demux_rawvideo_bits(b, mut c, 3) > 2 || demux_rawvideo_bits(b, mut c, 1) > 1 { return false }
+    let reduced = demux_rawvideo_bits(b, mut c, 1)
+    if reduced > 1 { return false }
+    if reduced == 1 {
+        if demux_rawvideo_bits(b, mut c, 5) > 31 { return false }
+    } else {
+        let timing = demux_rawvideo_bits(b, mut c, 1)
+        if timing > 1 { return false }
+        let decoder: u64 = 0
+        let delay_len: u64 = 0
+        if timing == 1 {
+            if demux_rawvideo_bits(b, mut c, 32) == 18446744073709551615 || demux_rawvideo_bits(b, mut c, 32) == 18446744073709551615 { return false }
+            let equal = demux_rawvideo_bits(b, mut c, 1)
+            if equal > 1 { return false }
+            if equal == 1 && demux_rawvideo_ue(b, mut c) == 18446744073709551615 { return false }
+            decoder = demux_rawvideo_bits(b, mut c, 1)
+            if decoder > 1 { return false }
+            if decoder == 1 {
+                let raw_delay = demux_rawvideo_bits(b, mut c, 5)
+                if raw_delay > 31 { return false }
+                delay_len = raw_delay + 1
+                if delay_len > 32 || demux_rawvideo_bits(b, mut c, 32) == 18446744073709551615 || demux_rawvideo_bits(b, mut c, 5) > 31 || demux_rawvideo_bits(b, mut c, 5) > 31 { return false }
+            }
+        }
+        let display = demux_rawvideo_bits(b, mut c, 1)
+        if display > 1 { return false }
+        let count = demux_rawvideo_bits(b, mut c, 5)
+        if count > 31 { return false }
+        for i in 0..(count + 1) {
+            if demux_rawvideo_bits(b, mut c, 12) > 4095 { return false }
+            let level = demux_rawvideo_bits(b, mut c, 5)
+            if level > 31 { return false }
+            if level > 7 && demux_rawvideo_bits(b, mut c, 1) > 1 { return false }
+            if decoder == 1 {
+                let present = demux_rawvideo_bits(b, mut c, 1)
+                if present > 1 { return false }
+                if present == 1 && (demux_rawvideo_bits(b, mut c, delay_len) == 18446744073709551615 || demux_rawvideo_bits(b, mut c, delay_len) == 18446744073709551615 || demux_rawvideo_bits(b, mut c, 1) > 1) { return false }
+            }
+            if display == 1 {
+                let present = demux_rawvideo_bits(b, mut c, 1)
+                if present > 1 { return false }
+                if present == 1 && demux_rawvideo_bits(b, mut c, 4) > 15 { return false }
+            }
+        }
+    }
+    let raw_wb = demux_rawvideo_bits(b, mut c, 4)
+    let raw_hb = demux_rawvideo_bits(b, mut c, 4)
+    if raw_wb > 15 || raw_hb > 15 { return false }
+    let wb = raw_wb + 1
+    let hb = raw_hb + 1
+    if wb > 16 || hb > 16 || c[0] > bound || wb + hb > bound - c[0] { return false }
+    dims[0] = demux_rawvideo_bits(b, mut c, wb) + 1
+    dims[1] = demux_rawvideo_bits(b, mut c, hb) + 1
+    true
+}
+// Finds AV1 sequence header in a bounded IVF payload; returns its full OBU
+// offset and length and verifies all sequence headers' declared dimensions.
+priv fn demux_rawvideo_av1_sequence(b: [u8], start: u64, end: u64, width: u64, height: u64, mut extra: [u64]) -> bool {
+    let p = start
+    while p < end {
+        let begin = p
+        let h = b[p].to_u64()
+        p += 1
+        if h >= 128 || h % 2 != 0 || h / 2 % 2 == 0 { return false }
+        let typ = h / 8 % 16
+        if h / 4 % 2 == 1 { if p >= end || b[p] % 8 != 0 { return false }
+            p += 1 }
+        let size: u64 = 0
+        let factor: u64 = 1
+        let done = false
+        let i: u64 = 0
+        while i < 8 && !done {
+            i += 1
+            if p >= end { return false }
+            let v = b[p].to_u64()
+            p += 1
+            if v % 128 > (268435456 - size) / factor { return false }
+            size += v % 128 * factor
+            if v < 128 { done = true } else {
+                if factor > 268435456 / 128 { return false }
+                factor *= 128
+            }
+        }
+        if !done || size > end - p { return false }
+        if typ == 1 {
+            let d: Vec<u64> = [0,0]
+            if !demux_rawvideo_av1_dimensions(b, p, p + size, mut d) || d[0] != width || d[1] != height { return false }
+            if extra[1] == 0 { extra[0] = begin
+                extra[1] = p + size - begin }
+        }
+        p += size
+    }
+    true
+}
+priv fn demux_rawvideo_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 { let r = x % y
+        x = y
+        y = r }
+    x
+}
+// IVF metadata: kind, dimensions, fps numerator/denominator, fourcc,
+// sequence-header offset/length, origin and duration (MAX means unknown).
+@export("redux_demux_rawvideo_ivf_metadata")
+pub fn demux_rawvideo_ivf_metadata(b: [u8], mut out: [u64]) -> u32 {
+    if b.len() < 44 || out.len() < 10 || b[0] != 68 || b[1] != 75 || b[2] != 73 || b[3] != 70 || demux_rawvideo_le16(b, 4) != 0 || demux_rawvideo_le16(b, 6) != 32 { return 0 }
+    let tag = demux_rawvideo_le32(b, 8)
+    let kind: u64 = if tag == 808996950 { 1 } else if tag == 809062486 { 2 } else if tag == 825251393 { 3 } else { 0 }
+    let w = demux_rawvideo_le16(b, 12)
+    let h = demux_rawvideo_le16(b, 14)
+    let rate = demux_rawvideo_le32(b, 16)
+    let scale = demux_rawvideo_le32(b, 20)
+    if kind == 0 || w == 0 || h == 0 || rate == 0 || scale == 0 || rate > 1000000 || scale > 1000000 { return 0 }
+    let extra: Vec<u64> = [0,0]
+    let pos: u64 = 32
+    let count: u64 = 0
+    let origin: u64 = 0
+    while pos < b.len() {
+        if b.len() - pos < 12 { return 0 }
+        let size = demux_rawvideo_le32(b, pos)
+        if size < 3 || size > 67108864 || size > b.len() - pos - 12 { return 0 }
+        let start = pos + 12
+        if count == 0 {
+            let hi = demux_rawvideo_le32(b, pos + 8)
+            if hi > 2147483647 { return 0 }
+            origin = demux_rawvideo_time(hi * 4294967296 + demux_rawvideo_le32(b, pos + 4), scale, rate)
+            if origin > 9223372036854775807 { return 0 }
+        }
+        if kind == 1 && b[start] & 1 == 0 {
+            if size < 10 || demux_rawvideo_le16(b, start + 6) % 16384 != w || demux_rawvideo_le16(b, start + 8) % 16384 != h { return 0 }
+        } else if kind == 2 && b[start] & 4 == 0 {
+            if size < 10 { return 0 }
+            let c: Vec<u64> = [(start + 4) * 8]
+            let color = demux_rawvideo_bits(b, mut c, 3)
+            if color == 7 || color > 7 || demux_rawvideo_bits(b, mut c, 1) > 1 { return 0 }
+            if demux_rawvideo_bits(b, mut c, 16) + 1 != w || demux_rawvideo_bits(b, mut c, 16) + 1 != h { return 0 }
+        } else if kind == 3 {
+            if !demux_rawvideo_av1_sequence(b, start, start + size, w, h, mut extra) { return 0 }
+        }
+        count += 1
+        pos = start + size
+    }
+    if count == 0 || (demux_rawvideo_le32(b, 24) != 0 && count != demux_rawvideo_le32(b, 24)) || (kind == 3 && extra[1] == 0) { return 0 }
+    let div = demux_rawvideo_gcd(rate, scale)
+    out[0] = kind
+    out[1] = w
+    out[2] = h
+    out[3] = rate / div
+    out[4] = scale / div
+    out[5] = tag
+    out[6] = extra[0]
+    out[7] = extra[1]
+    out[8] = origin
+    out[9] = if demux_rawvideo_le32(b, 24) == 0 { 18446744073709551615 } else { demux_rawvideo_time(count, scale, rate) }
+    1
+}
+// Marker-aware MJPEG packetization, returning offset, size, PTS, duration;
+// metadata holds constant picture width and height. Raw MJPEG uses 25 fps.
+@export("redux_demux_rawvideo_mjpeg")
+pub fn demux_rawvideo_mjpeg(b: [u8], mut out: [u64], mut meta: [u64]) -> u64 {
+    if b.len() < 16 || b.len() > 268435456 || meta.len() < 2 { return 0 }
+    let pos: u64 = 0
+    let count: u64 = 0
+    let width: u64 = 0
+    let height: u64 = 0
+    while pos < b.len() {
+        let begin = pos
+        if b.len() - pos < 4 || b[pos] != 255 || b[pos + 1] != 216 || count >= 524288 || out.len() / 4 <= count { return 0 }
+        pos += 2
+        let found_sof = false
+        let found_scan = false
+        let ended = false
+        while pos < b.len() && !ended {
+            if b[pos] != 255 { return 0 }
+            while pos < b.len() && b[pos] == 255 { pos += 1 }
+            if pos >= b.len() { return 0 }
+            let marker = b[pos].to_u64()
+            pos += 1
+            if marker == 217 {
+                if !found_sof || !found_scan { return 0 }
+                ended = true
+            } else {
+                if marker == 0 || marker == 1 || marker == 216 || (marker >= 208 && marker <= 215) || pos + 2 > b.len() { return 0 }
+                let length = b[pos].to_u64() * 256 + b[pos + 1].to_u64()
+                if length < 2 || length > b.len() - pos { return 0 }
+                if marker == 192 || marker == 193 || marker == 194 {
+                    if found_sof || length < 11 || b[pos + 2] != 8 { return 0 }
+                    let h = b[pos + 3].to_u64() * 256 + b[pos + 4].to_u64()
+                    let w = b[pos + 5].to_u64() * 256 + b[pos + 6].to_u64()
+                    let components = b[pos + 7].to_u64()
+                    if w == 0 || h == 0 || (components != 1 && components != 3) || length != 8 + components * 3 { return 0 }
+                    if count != 0 && (w != width || h != height) { return 0 }
+                    width = w
+                    height = h
+                    found_sof = true
+                } else if (marker >= 195 && marker <= 207) && marker != 196 && marker != 200 && marker != 204 { return 0 }
+                pos += length
+                if marker == 218 {
+                    if !found_sof || length < 6 || pos >= b.len() { return 0 }
+                    found_scan = true
+                    let entropy = false
+                    while pos < b.len() {
+                        if b[pos] != 255 { entropy = true
+                            pos += 1
+                            continue }
+                        let marker_pos = pos
+                        while pos < b.len() && b[pos] == 255 { pos += 1 }
+                        if pos >= b.len() { return 0 }
+                        let c = b[pos].to_u64()
+                        if c == 0 || (c >= 208 && c <= 215) { entropy = true
+                            pos += 1 } else { pos = marker_pos
+                            break }
+                    }
+                    if !entropy || pos >= b.len() { return 0 }
+                }
+            }
+        }
+        if !ended || pos - begin > 67108864 { return 0 }
+        out[count * 4] = begin
+        out[count * 4 + 1] = pos - begin
+        out[count * 4 + 2] = count * 40000
+        out[count * 4 + 3] = 40000
+        count += 1
+    }
+    if count == 0 { return 0 }
+    meta[0] = width
+    meta[1] = height
+    count
+}

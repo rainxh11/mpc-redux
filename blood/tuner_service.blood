@@ -1,0 +1,97 @@
+// Selected-service capture section policy. All outputs are caller-owned.
+@export("redux_tuner_service_pmt")
+pub fn tuner_service_pmt(b:[u8],pid:u32,service:u32,mut pids:[u8])->u32 {
+    if pids.len()!=8192 {return 0}
+    let info:Vec<u64>=[0,0,0]
+    if dvb_live_pmt(b,pid,service,mut info)==0 {return 0}
+    let head:Vec<u64>=[0,0,0]
+    if dvb_pmt_header(b,mut head)==0 || head[1]>8191 || (head[1]<32 && head[1]!=8191) || head[1]==pid.to_u64() {return 0}
+    for i in 0..8192 {pids[i]=0}
+    if head[1]<8191 {pids[head[1]]=2}
+    let p=head[2]
+    let count:u32=0
+    while p<b.len()-4 {
+        let stream:Vec<u64>=[0,0,0,0]
+        let next=dvb_stream(b,p,mut stream)
+        if next<=p || stream[0]>=8191 || stream[0]<32 || stream[0]==pid.to_u64() {return 0}
+        if pids[stream[0]]==1 {return 0}
+        pids[stream[0]]=1
+        count+=1
+        p=next
+    }
+    return if count>0 {1} else {0}
+}
+// Build one valid PAT section for the selected service, retaining TS id/version.
+@export("redux_tuner_service_pat")
+pub fn tuner_service_pat(b:[u8],service:u32,transport:u32,mut out:[u8])->u32 {
+    if out.len()<16 {return 0}
+    let info:Vec<u64>=[0,0,0,0]
+    if dvb_live_pat(b,service,transport,mut info)==0 || info[3]>=8191 || info[3]<32 {return 0}
+    out[0]=0;out[1]=176;out[2]=13
+    out[3]=(transport/256).to_u8();out[4]=(transport%256).to_u8()
+    out[5]=b[5];out[6]=0;out[7]=0
+    out[8]=(service/256).to_u8();out[9]=(service%256).to_u8()
+    out[10]=(224+info[3]/256).to_u8();out[11]=(info[3]%256).to_u8()
+    let crc:u64=4294967295
+    for i in 0..12 {
+        crc=crc ^ (out[i].to_u64()*16777216)
+        for _ in 0..8 {
+            if crc & 2147483648 != 0 {crc=((crc*2)^79764919)&4294967295}
+            else {crc=(crc*2)&4294967295}
+        }
+    }
+    out[12]=(crc/16777216).to_u8();out[13]=((crc/65536)&255).to_u8()
+    out[14]=((crc/256)&255).to_u8();out[15]=(crc&255).to_u8()
+    return 1
+}
+
+test "selected service PAT excludes other programs and retains a valid CRC" {
+    let pat:Vec<u8>=[0,176,17,0,1,193,0,0,0,1,225,0,0,2,225,16,7,115,33,10]
+    let out:Vec<u8>=Vec.filled(16,0)
+    assert(tuner_service_pat(pat,1,1,mut out)==1)
+    assert(dvb_section_valid(out)==1)
+    let selected:Vec<u64>=[0,0,0,0]
+    assert(dvb_live_pat(out,1,1,mut selected)==1 && selected[3]==256)
+    assert(dvb_live_pat(out,2,1,mut selected)==1 && selected[3]==8191)
+    assert(tuner_service_pat(pat,3,1,mut out)==0)
+    assert(tuner_service_pat(pat,1,2,mut out)==0)
+}
+test "PMT map keeps PCR and all elementary PIDs and rejects wrong service" {
+    let pmt:Vec<u8>=[2,176,23,0,1,193,0,0,225,1,240,0,27,225,1,240,0,15,225,2,240,0,158,40,198,221]
+    let pids:Vec<u8>=Vec.filled(8192,0)
+    assert(tuner_service_pmt(pmt,256,1,mut pids)==1)
+    assert(pids[257]==1 && pids[258]==1 && pids[259]==0)
+    assert(tuner_service_pmt(pmt,256,2,mut pids)==0)
+    let duplicate:Vec<u8>=[2,176,23,0,1,193,0,0,225,1,240,0,27,225,1,240,0,15,225,1,240,0,156,65,51,84]
+    assert(tuner_service_pmt(duplicate,256,1,mut pids)==0)
+    pmt[12]=28
+    assert(tuner_service_pmt(pmt,256,1,mut pids)==0)
+}
+
+// Validate SDT actual identity, report whether this section contains service.
+@export("redux_tuner_service_sdt")
+pub fn tuner_service_sdt(b:[u8],service:u32,transport:u32,network:u32,mut out:[u64])->u32 {
+    if service==0 || service>65535 || transport>65535 || network>65535 || out.len()<4 {return 0}
+    let header:Vec<u64>=[0,0,0,0,0,0]
+    if dvb_table(b,17,mut header)!=3 || header[4]!=transport.to_u64() || header[5]!=network.to_u64() {return 0}
+    let p:u64=11
+    let found:u64=0
+    while p<b.len()-4 {
+        let item:Vec<u64>=[0,0,0,0,0,0,0]
+        let next=dvb_service(b,p,mut item)
+        if next<=p || next>b.len()-4 {return 0}
+        if item[0]==service.to_u64() {found=1}
+        p=next
+    }
+    if p!=b.len()-4 {return 0}
+    out[0]=header[2];out[1]=header[3];out[2]=b[7].to_u64();out[3]=found
+    return 1
+}
+test "actual service and original network identity are checked" {
+    let sdt:Vec<u8>=[66,176,17,0,1,193,0,0,0,2,255,0,1,0,0,0,216,13,55,172]
+    let out:Vec<u64>=[0,0,0,0]
+    assert(tuner_service_sdt(sdt,1,1,2,mut out)==1 && out[3]==1)
+    assert(tuner_service_sdt(sdt,2,1,2,mut out)==1 && out[3]==0)
+    assert(tuner_service_sdt(sdt,1,1,3,mut out)==0)
+    assert(tuner_service_sdt(sdt,1,2,2,mut out)==0)
+}

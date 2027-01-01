@@ -89,7 +89,7 @@ fn scale(
 // SAFETY: CanopyBridge holds the displayed DIB or WIC pixels for this call.
 // The dimensions and byte count are checked before constructing either slice.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn canopy_submit_thumbnail(
+pub(crate) unsafe extern "C" fn canopy_submit_thumbnail(
     hwnd: *mut c_void,
     live: i32,
     max_w: u32,

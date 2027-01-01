@@ -1,0 +1,92 @@
+test "asf rejects truncated input and decodes bounded little endian fields" {
+    let out: Vec<u64> = Vec.filled<u64>(20, 0)
+    let b: Vec<u8> = [48,38,178,117,142,102,207,17,166,217,0,170,0,98,206,108]
+    for i in 0..b.len() {
+        let part = b.slice(0,i)
+        assert(demux_asf_parse(part, mut out) == 0)
+    }
+    assert(demux_asf_le(b, 0, 4) == 1974609456)
+    assert(demux_asf_width(0) == 0)
+    assert(demux_asf_width(1) == 1)
+    assert(demux_asf_width(2) == 2)
+    assert(demux_asf_width(3) == 4)
+}
+
+test "asf video bitmap header validates dimensions and bounds" {
+    let b: Vec<u8> = [96,0,0,0,64,0,0,0,2,44,0,44,0,0,0,96,0,0,0,64,0,0,0,1,0,24,0,87,77,86,50,0,72,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,80,195,180,128]
+    assert(demux_asf_video_header(b,0,b.len()))
+    for i in 0..51 { assert(!demux_asf_video_header(b,0,i)) }
+    b[15] = 97
+    assert(!demux_asf_video_header(b,0,b.len()))
+    b[15] = 96
+    b[11] = 56
+    assert(!demux_asf_video_header(b,0,b.len()))
+    b[11] = 44
+    b[25] = 0
+    assert(!demux_asf_video_header(b,0,b.len()))
+}
+
+test "asf av pair accepts either stream order and rejects duplicates" {
+    assert(demux_asf_av_pair(0x32564d57,353))
+    assert(demux_asf_av_pair(352,0x31564d57))
+    assert(!demux_asf_av_pair(353,352))
+    assert(!demux_asf_av_pair(0x32564d57,0x31564d57))
+    assert(!demux_asf_av_pair(353,0))
+}
+
+
+// One unencrypted WMA object in an ASF packet, with 743 synthetic payload bytes.
+test "asf parses a complete media object and negative preroll" {
+    let b: Vec<u8> = [
+        48,38,178,117,142,102,207,17,166,217,0,170,0,98,206,108,248,0,0,0,0,0,0,0,
+        2,0,0,0,1,2,161,220,171,140,71,169,207,17,142,228,0,192,12,32,83,101,104,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,44,4,
+        0,0,0,0,0,0,0,128,62,213,222,177,157,1,1,0,0,0,0,0,0,0,64,156,
+        113,2,0,0,0,0,128,150,152,0,0,0,0,0,28,12,0,0,0,0,0,0,2,0,
+        0,0,2,3,0,0,2,3,0,0,0,244,1,0,145,7,220,183,183,169,207,17,142,230,
+        0,192,12,32,83,101,114,0,0,0,0,0,0,0,64,158,105,248,77,91,207,17,168,253,
+        0,128,95,92,68,43,80,205,195,191,143,97,207,17,139,178,0,170,0,180,226,32,0,0,
+        0,0,0,0,0,0,28,0,0,0,8,0,0,0,1,0,0,0,0,0,97,1,1,0,
+        68,172,0,0,128,62,0,0,231,2,16,0,10,0,0,0,0,0,1,0,0,0,0,0,
+        1,231,2,231,2,1,0,0,54,38,178,117,142,102,207,17,166,217,0,170,0,98,206,108,
+        52,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        1,0,0,0,0,0,0,0,1,1,130,0,0,8,93,0,0,0,0,0,0,0,129,1,
+        0,0,0,0,8,231,2,0,0,28,12,0,0
+    ]
+    for _ in 0..743 { b.push(0) }
+    let out: Vec<u64> = Vec.filled<u64>(20,0)
+    assert(demux_asf_parse(b, mut out) == 1)
+    assert(out[0] == 0)
+    assert(out[1] == 325)
+    assert(out[2] == 743)
+    assert(out[3] == 0)
+    assert(out[4] == 46000)
+    assert(out[5] == 1)
+    assert(out[6] == 743)
+    assert(out[7] == 1)
+    assert(out[8] == 1)
+    assert(out[9] == 0)
+    b[110] = 78
+    b[111] = 12
+    assert(demux_asf_parse(b, mut out) == 1)
+    assert(out[3] == 50000)
+    assert(out[9] == 1)
+    let info: Vec<u64> = Vec.filled<u64>(18,0)
+    let meta: Vec<u64> = Vec.filled<u64>(60,0)
+    assert(demux_asf_direct(b, mut info, mut out, mut meta) == 1)
+    assert(info[0] == 353)
+    assert(info[1] == 44100)
+    assert(info[2] == 1)
+    assert(info[3] == 16)
+    assert(info[4] == 743)
+    assert(info[5] == 128000)
+    assert(info[7] == 10)
+    assert(info[9] == 950000)
+    assert(info[10] == 50000)
+    assert(info[11] == 1)
+    b[207] = 128
+    assert(demux_asf_direct(b, mut info, mut out, mut meta) == 0)
+    b[207] = 0
+    let short = b.slice(0,b.len() - 1)
+    assert(demux_asf_parse(short, mut out) == 0)
+}

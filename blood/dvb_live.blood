@@ -1,0 +1,324 @@
+// Live SI policy: only exact actual-transport SDT and present/following EIT.
+// Returns 1 for SDT, 2 for present EIT, 3 for following EIT.
+@export("redux_dvb_live_section")
+pub fn dvb_live_section(b:[u8], pid:u32, service:u32, transport:u32, network:u32, mut out:[u64]) -> u32 {
+    if service == 0 || service > 65535 || transport > 65535 || network > 65535 || out.len() < 3 { return 0 }
+    let header:Vec<u64> = [0,0,0,0,0,0]
+    let kind=dvb_table(b,pid,mut header)
+    if kind == 3 {
+        if header[4] != transport.to_u64() || header[5] != network.to_u64() || b[6] > b[7] { return 0 }
+        out[0]=header[2]
+        out[1]=header[3]
+        out[2]=b[7].to_u64()
+        return 1
+    }
+    if kind == 5 && b[0] == 78 {
+        if header[1] != service.to_u64() || header[4] != transport.to_u64() || header[5] != network.to_u64() || b[6] > b[7] || b[7] > 1 { return 0 }
+        out[0]=header[2]
+        out[1]=header[3]
+        out[2]=b[7].to_u64()
+        return if b[6] == 0 { 2 } else { 3 }
+    }
+    0
+}
+// Validated actual-transport EIT schedule segment. Output is version,
+// absolute section, segment last, table id, and segment first.
+@export("redux_dvb_live_schedule")
+pub fn dvb_live_schedule(b:[u8], service:u32, transport:u32, network:u32, mut out:[u64]) -> u32 {
+    if service==0 || service>65535 || transport>65535 || network>65535 || out.len()<5 { return 0 }
+    let h:Vec<u64>=[0,0,0,0,0,0]
+    if dvb_table(b,18,mut h)!=5 || b[0]<80 || b[0]>95 { return 0 }
+    if h[1]!=service.to_u64() || h[4]!=transport.to_u64() || h[5]!=network.to_u64() { return 0 }
+    if b[12]<b[6] || b[12]>b[7] || b[12]/8!=b[6]/8 || b[13]<b[0] || b[13]>95 { return 0 }
+    out[0]=h[2];out[1]=h[3];out[2]=b[12].to_u64();out[3]=b[0].to_u64();out[4]=(b[6]/8*8).to_u64()
+    1
+}
+// DVB TDT is eight bytes without CRC. TOT carries a descriptor loop and CRC.
+// UTC uses MJD plus packed BCD and is returned as signed Unix seconds.
+@export("redux_dvb_live_clock")
+pub fn dvb_live_clock(b:[u8], mut out:[i64]) -> u32 {
+    if out.len()<1 || b.len()<8 || b[1]&128!=0 { return 0 }
+    let n=(b[1]&15).to_u64()*256+b[2].to_u64()
+    if n+3!=b.len() { return 0 }
+    if b[0]==112 { if n!=5 { return 0 } }
+    else if b[0]==115 {
+        if n<11 || b.len()<14 { return 0 }
+        let desc=(b[8]&15).to_u64()*256+b[9].to_u64()
+        if 10+desc+4!=b.len() { return 0 }
+        let p:u64=10
+        while p<10+desc {
+            if 10+desc-p<2 || b[p+1].to_u64()>10+desc-p-2 { return 0 }
+            p+=2+b[p+1].to_u64()
+        }
+        let crc:u64=4294967295
+        for byte in b {
+            crc=crc^(byte.to_u64()*16777216)
+            for _ in 0..8 {
+                if crc&2147483648!=0 { crc=((crc*2)^79764919)&4294967295 }
+                else { crc=(crc*2)&4294967295 }
+            }
+        }
+        if crc!=0 { return 0 }
+    } else { return 0 }
+    let hour=dvb_bcd(b[5],23);let minute=dvb_bcd(b[6],59);let second=dvb_bcd(b[7],59)
+    if hour<0 || minute<0 || second<0 { return 0 }
+    out[0]=(dvb_be16(b,3).to_i64()-40587)*86400+hour*3600+minute*60+second
+    1
+}
+// Half-open UTC intervals; zero-duration or reversed events are unusable.
+@export("redux_dvb_live_time_rank")
+pub fn dvb_live_time_rank(now:i64,start:i64,end:i64) -> u32 {
+    if end<=start { return 0 }
+    if start<=now && now<end { return 1 }
+    if start>now { return 2 }
+    0
+}
+test "clock and event boundaries use exact UTC seconds" {
+    let out:Vec<i64>=[0]
+    let clock:Vec<u8>=[112,112,5,158,139,35,89,89]
+    assert(dvb_live_clock(clock,mut out)==1 && out[0]==86399)
+    assert(dvb_live_time_rank(86399,86340,86460)==1)
+    assert(dvb_live_time_rank(86460,86340,86460)==0)
+    assert(dvb_live_time_rank(86400,86460,86500)==2)
+    clock[5]=36
+    assert(dvb_live_clock(clock,mut out)==0)
+}
+// Result: -1 stale or ambiguous, 0 equal, 1 forward including wrap.
+@export("redux_dvb_live_version")
+pub fn dvb_live_version(old:u32, new:u32) -> i32 {
+    if old > 31 || new > 31 { return -1 }
+    let delta=(new+32-old)%32
+    if delta == 0 { return 0 }
+    if delta < 16 { return 1 }
+    -1
+}
+// Stateful table admission: 32 denotes no prior version. Slot 0 is absent,
+// 1 is an identical repeat, and 2 is conflicting content. Result 0 rejects,
+// 1 accepts the same version, 2 starts a newer version, 3 is a repeat.
+@export("redux_dvb_live_table_action")
+pub fn dvb_live_table_action(old:u32, old_last:u32, version:u32, number:u32, last:u32, slot:u32) -> u32 {
+    if old>32 || old_last>255 || version>31 || last>255 || number>last || slot>2 { return 0 }
+    if old==32 { return 2 }
+    let order=dvb_live_version(old,version)
+    if order<0 { return 0 }
+    if order>0 { return 2 }
+    if old_last!=last || slot==2 { return 0 }
+    if slot==1 { return 3 }
+    1
+}
+// 1 starts a fresh SI epoch after packet loss, corrupt input or conflict.
+@export("redux_dvb_live_reset_epoch")
+pub fn dvb_live_reset_epoch(duplicate:u32, continuity_ok:u32, discontinuity:u32) -> u32 {
+    if duplicate==0 || duplicate==3 || continuity_ok==0 || discontinuity!=0 { return 1 }
+    0
+}
+// A service may occur in only one section of a table version. Deletion is
+// authoritative only after every section has arrived.
+@export("redux_dvb_live_service_section")
+pub fn dvb_live_service_section(changed:u32, found:u32, previous:u32, number:u32) -> u32 {
+    if changed>1 || found>1 || previous>256 || number>255 { return 0 }
+    if changed==0 && found==1 && previous<256 && previous!=number { return 0 }
+    1
+}
+@export("redux_dvb_live_service_removed")
+pub fn dvb_live_service_removed(complete:u32, seen:u32) -> u32 {
+    if complete==1 && seen==0 { return 1 }
+    0
+}
+test "service renumber and deletion require a complete version" {
+    assert(dvb_live_service_section(0,1,1,0)==0)
+    assert(dvb_live_service_section(1,1,1,0)==1)
+    assert(dvb_live_service_section(0,1,256,0)==1)
+    assert(dvb_live_service_removed(0,0)==0)
+    assert(dvb_live_service_removed(1,1)==0)
+    assert(dvb_live_service_removed(1,0)==1)
+}
+test "table admission handles repeat conflicts reordering and wrap" {
+    assert(dvb_live_table_action(32,0,31,1,1,0)==2)
+    assert(dvb_live_table_action(31,1,31,0,1,0)==1)
+    assert(dvb_live_table_action(31,1,31,0,1,1)==3)
+    assert(dvb_live_table_action(31,1,31,0,1,2)==0)
+    assert(dvb_live_table_action(31,1,31,0,2,0)==0)
+    assert(dvb_live_table_action(31,1,0,0,0,2)==2)
+    assert(dvb_live_table_action(0,0,31,0,0,0)==0)
+    assert(dvb_live_table_action(0,0,1,2,1,0)==0)
+}
+test "live epoch resets on gap malformed or conflicting repeat" {
+    assert(dvb_live_reset_epoch(1,1,0)==0)
+    assert(dvb_live_reset_epoch(2,1,0)==0)
+    assert(dvb_live_reset_epoch(3,1,0)==1)
+    assert(dvb_live_reset_epoch(1,1,1)==1)
+    assert(dvb_live_reset_epoch(1,0,0)==1)
+}
+// PAT result 1 is a valid section. out is version, section number,
+// last section, selected PMT PID (8191 means absent in this section).
+@export("redux_dvb_live_pat")
+pub fn dvb_live_pat(b:[u8], service:u32, transport:u32, mut out:[u64]) -> u32 {
+    if service==0 || service>65535 || transport>65535 || out.len()<4 { return 0 }
+    let h:Vec<u64>=[0,0,0,0,0,0]
+    if dvb_table(b,0,mut h)!=1 || h[1]!=transport.to_u64() { return 0 }
+    let pos:u64=8
+    let selected:u64=8191
+    while pos<b.len()-4 {
+        let entry:Vec<u64>=[0,0]
+        let next=dvb_pat_entry(b,pos,mut entry)
+        if next<=pos || next>b.len()-4 { return 0 }
+        if entry[0]==service.to_u64() {
+            if selected!=8191 || entry[1]>=8191 || entry[1]==0 { return 0 }
+            selected=entry[1]
+        }
+        pos=next
+    }
+    if pos!=b.len()-4 { return 0 }
+    out[0]=h[2]; out[1]=h[3]; out[2]=b[7].to_u64(); out[3]=selected
+    1
+}
+// Validate the entire selected PMT before advancing its version.
+@export("redux_dvb_live_pmt")
+pub fn dvb_live_pmt(b:[u8], pid:u32, service:u32, mut out:[u64]) -> u32 {
+    if service==0 || service>65535 || out.len()<3 { return 0 }
+    let h:Vec<u64>=[0,0,0,0,0,0]
+    if dvb_table(b,pid,mut h)!=2 || h[1]!=service.to_u64() { return 0 }
+    let head:Vec<u64>=[0,0,0]
+    if dvb_pmt_header(b,mut head)==0 { return 0 }
+    let pos=head[2]
+    while pos<b.len()-4 {
+        let stream:Vec<u64>=[0,0,0,0]
+        let next=dvb_stream(b,pos,mut stream)
+        if next<=pos || next>b.len()-4 { return 0 }
+        pos=next
+    }
+    if pos!=b.len()-4 { return 0 }
+    out[0]=h[2]; out[1]=h[3]; out[2]=b[7].to_u64()
+    1
+}
+// 8192 means unknown; 8191 means absent; 0..8190 is a selected PID.
+@export("redux_dvb_live_program_change")
+pub fn dvb_live_program_change(old:u32, new:u32) -> u32 {
+    if old>8192 || new>8191 { return 0 }
+    if old==new || (old==8192 && new<8191) { return 0 }
+    1
+}
+@export("redux_dvb_live_pmt_change")
+pub fn dvb_live_pmt_change(old:u32, new:u32) -> u32 {
+    if old>32 || new>31 || old==32 || old==new { return 0 }
+    if dvb_live_version(old,new)==1 { return 1 }
+    0
+}
+test "program and PMT transition rules" {
+    assert(dvb_live_program_change(8192,256)==0)
+    assert(dvb_live_program_change(8192,8191)==1)
+    assert(dvb_live_program_change(256,257)==1)
+    assert(dvb_live_program_change(256,8191)==1)
+    assert(dvb_live_program_change(256,256)==0)
+    assert(dvb_live_pmt_change(32,31)==0)
+    assert(dvb_live_pmt_change(31,0)==1)
+    assert(dvb_live_pmt_change(0,31)==0)
+}
+// 1 process; 2 exact duplicate; 3 conflicting duplicate; 0 invalid header.
+@export("redux_dvb_live_duplicate")
+pub fn dvb_live_duplicate(packet:[u8], previous:[u8]) -> u32 {
+    if packet.len()!=188 || packet[0]!=71 { return 0 }
+    if previous.len()!=188 || previous[0]!=71 { return 1 }
+    let mode=(packet[3]/16)&3
+    if mode==0 || packet[1]&128!=0 || packet[3]&192!=0 { return 1 }
+    if mode==2 { return 1 }
+    if mode==3 && packet[4]>0 && packet[4]<183 && packet[5]&128!=0 { return 1 }
+    if (packet[3]&15)!=(previous[3]&15) { return 1 }
+    for i in 0..188 { if packet[i]!=previous[i] { return 3 } }
+    2
+}
+test "live versions handle wrap and reject stale data" {
+    assert(dvb_live_version(0,0)==0)
+    assert(dvb_live_version(31,0)==1)
+    assert(dvb_live_version(0,31)==-1)
+    assert(dvb_live_version(3,19)==-1)
+    assert(dvb_live_version(32,0)==-1)
+}
+test "live duplicate packet policy checks exact bytes" {
+    let a:Vec<u8> = Vec.filled(188,0)
+    a[0]=71
+    a[3]=16
+    let b=a.clone()
+    assert(dvb_live_duplicate(a,b)==2)
+    b[5]=1
+    assert(dvb_live_duplicate(a,b)==3)
+    b[3]=17
+    assert(dvb_live_duplicate(a,b)==1)
+}
+
+// UI-facing SI text keeps printable characters and normalizes whitespace.
+@export("redux_dvb_live_text_char")
+pub fn dvb_live_text_char(c:u32) -> u32 {
+    if c == 9 || c == 10 || c == 13 { return 2 }
+    if c < 32 || (c >= 127 && c <= 159) { return 0 }
+    if c == 0x061c || c == 0x200e || c == 0x200f || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x206f) || c == 0xfeff { return 0 }
+    1
+}
+@export("redux_dvb_live_text_limit")
+pub fn dvb_live_text_limit(kind:u32) -> u64 {
+    if kind == 0 { return 128 }
+    if kind == 1 { return 1024 }
+    0
+}
+test "live text strips formatting controls and bounds fields" {
+    assert(dvb_live_text_char(10)==2)
+    assert(dvb_live_text_char(0)==0)
+    assert(dvb_live_text_char(0x202e)==0)
+    assert(dvb_live_text_char(0x206f)==0)
+    assert(dvb_live_text_char(0x0627)==1)
+    assert(dvb_live_text_limit(0)==128)
+    assert(dvb_live_text_limit(1)==1024)
+    assert(dvb_live_text_limit(2)==0)
+}
+
+// Return first offset with three consecutive packet sync bytes, or -1.
+@export("redux_dvb_live_find_sync")
+pub fn dvb_live_find_sync(b:[u8]) -> i32 {
+    if b.len()<377 { return -1 }
+    let end=b.len()-376
+    for i in 0..end { if b[i]==71 && b[i+188]==71 && b[i+376]==71 { return i.to_i32() } }
+    -1
+}
+// Update the payload continuity state for a watched SI PID.
+// out[0] is the next counter (16 = unknown), out[1] signals discontinuity.
+@export("redux_dvb_live_continuity")
+pub fn dvb_live_continuity(b:[u8], previous:u32, mut out:[u32]) -> u32 {
+    if out.len()<2 || previous>16 { return 0 }
+    out[0]=16
+    out[1]=1
+    if b.len()!=188 || b[0]!=71 || b[1]&128!=0 || b[3]&192!=0 { return 1 }
+    let mode=(b[3]/16)&3
+    if mode==0 { return 1 }
+    let reset=false
+    if mode==2 || mode==3 {
+        let n=b[4].to_u64()
+        if n>183 || (mode==3 && n>=183) { return 1 }
+        if n>0 && b[5]&128!=0 { reset=true }
+    }
+    if mode==2 {
+        if !reset { out[0]=previous; out[1]=0 }
+        return 1
+    }
+    let cc=(b[3]&15).to_u32()
+    out[0]=cc
+    if reset || (previous<16 && cc!=previous && cc!=(previous+1)%16) { return 1 }
+    out[1]=0
+    1
+}
+test "live alignment and continuity policy" {
+    let data:Vec<u8>=Vec.filled(380,0)
+    data[2]=71
+    data[190]=71
+    data[378]=71
+    assert(dvb_live_find_sync(data)==2)
+    let packet:Vec<u8>=Vec.filled(188,0)
+    let out:Vec<u32>=[0,0]
+    packet[0]=71
+    packet[3]=16
+    assert(dvb_live_continuity(packet,16,mut out)==1 && out[0]==0 && out[1]==0)
+    packet[3]=18
+    assert(dvb_live_continuity(packet,0,mut out)==1 && out[0]==2 && out[1]==1)
+    packet[3]=32
+    assert(dvb_live_continuity(packet,2,mut out)==1 && out[0]==2 && out[1]==0)
+}

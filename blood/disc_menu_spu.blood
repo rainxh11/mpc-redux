@@ -1,0 +1,147 @@
+// Bounded DVD menu SPU timing and composition. Reuses the shared VobSub
+// packet and bitmap decoder; this subset admits one timed SPU in stream zero.
+@export("redux_disc_menu_spu_pts")
+pub fn disc_menu_spu_pts(data:[u8])->u64 {
+    let at:u64=0
+    let found:u64=0
+    while at+4<=data.len() {
+        if data[at]!=0 || data[at+1]!=0 || data[at+2]!=1 {at+=1;continue}
+        let id=data[at+3]
+        if id==186 {
+            if at+14>data.len() {return std.u64.MAX}
+            if data[at+4]/64==1 {at+=14+data[at+13].to_u64()%8} else {at+=12}
+            continue
+        }
+        if id==185 {at+=4;continue}
+        if at+6>data.len() {return std.u64.MAX}
+        let size=data[at+4].to_u64()*256+data[at+5].to_u64()
+        let end=at+6+size
+        if size==0 || end>data.len() {return std.u64.MAX}
+        if id==189 {
+            let p=at+6
+            if p+3>end || data[p]/64!=2 {return std.u64.MAX}
+            let flags=data[p+1]
+            let h=data[p+2].to_u64()
+            let sub=p+3+h
+            if sub>=end {return std.u64.MAX}
+            if data[sub]==32 && flags>=128 {
+                if found!=0 || h<5 {return std.u64.MAX}
+                let q=p+3
+                let a=data[q].to_u64();let b=data[q+1].to_u64();let c=data[q+2].to_u64();let d=data[q+3].to_u64();let e=data[q+4].to_u64()
+                if (a/16!=2 && a/16!=3) || a%2!=1 || c%2!=1 || e%2!=1 {return std.u64.MAX}
+                found=((a/2)%8)*1073741824+b*4194304+(c/2)*32768+d*128+e/2+1
+            }
+        }
+        at=end
+    }
+    return found
+}
+// Conservative cross-cell subset: complete PES packets contained in DVD
+// packs, with one timed stream-zero start and untimed continuations. Return
+// the exclusive byte offset of the last SPU byte, or zero on any uncertainty.
+@export("redux_disc_menu_spu_fragment_end")
+pub fn disc_menu_spu_fragment_end(data:[u8])->u64 {
+    if data.len()==0 || data.len()>16777216 || data.len()%2048!=0 {return 0}
+    if disc_menu_spu_pts(data)==0 || disc_menu_spu_pts(data)==std.u64.MAX {return 0}
+    for s in 0..data.len()/2048 {
+        let p=s*2048
+        if data[p]!=0 || data[p+1]!=0 || data[p+2]!=1 || data[p+3]!=186 {return 0}
+    }
+    let at:u64=0
+    let count:u64=0
+    let expected:u64=0
+    let first:u64=0
+    while at+4<=data.len() {
+        if data[at]!=0 || data[at+1]!=0 || data[at+2]!=1 {at+=1;continue}
+        let id=data[at+3]
+        if id==186 {
+            if at+14>data.len() {return 0}
+            if data[at+4]/64==1 {at+=14+data[at+13].to_u64()%8} else {at+=12}
+            continue
+        }
+        if id==185 {at+=4;continue}
+        if at+6>data.len() {return 0}
+        let size=data[at+4].to_u64()*256+data[at+5].to_u64()
+        let end=at+6+size
+        if size==0 || end>data.len() || (at/2048)!=(end-1)/2048 {return 0}
+        if id==189 {
+            let p=at+6
+            if p+3>end || data[p]/64!=2 || (data[p].to_u64()/16)%4!=0 {return 0}
+            let flags=data[p+1]
+            let sub=p+3+data[p+2].to_u64()
+            if sub>=end {return 0}
+            if data[sub]==32 {
+                // PTS-only start and genuinely untimed continuations. Other
+                // timestamp forms are outside this conservative subset.
+                if count==0 && (flags/64!=2 || data[p+3]/16!=2) {return 0}
+                if count!=0 && flags/64!=0 {return 0}
+                let q=sub+1
+                while q<end {
+                    if count==0 {first=data[q].to_u64()}
+                    if count==1 {expected=first*256+data[q].to_u64();if expected<4 {return 0}}
+                    count+=1;q+=1
+                    if expected!=0 && count==expected {return q}
+                }
+            }
+        }
+        at=end
+    }
+    return 0
+}
+priv fn disc_menu_spu_le(d:[u8],p:u64)->u64 {
+    let n:u64=0
+    for i in 0..8 {n+=d[p+i].to_u64()*(1 << (i*8))}
+    return n
+}
+priv fn disc_menu_spu_clip(n:i64)->u8 {
+    return if n<0 {0} else if n>255 {255} else {n.to_u8()}
+}
+// Frame is the redux_vobsub_decode output. CLUT consists of sixteen 0YCrCb
+// words; selected controls override only pixels within the authored rectangle.
+@export("redux_disc_menu_spu_blend")
+pub fn disc_menu_spu_blend(frame:[u8],clut:[u32],sw:u64,sh:u64,rect:[u32],control:u32,mut dst:[u8],dw:u64,dh:u64)->i32 {
+    if frame.len()<72 || clut.len()!=16 || rect.len()!=4 || sw==0 || sh==0 || sw>4096 || sh>4096 || dw==0 || dh==0 || dw>8192 || dh>8192 || dw*dh>33554432 || dst.len()!=dw*dh*4 {return 0}
+    let x0=disc_menu_spu_le(frame,0);let y0=disc_menu_spu_le(frame,8);let w=disc_menu_spu_le(frame,16);let h=disc_menu_spu_le(frame,24)
+    if w==0 || h==0 || w>4096 || h>4096 || w*h>4194304 || frame.len()!=72+w*h || x0>=sw || y0>=sh || w>sw-x0 || h>sh-y0 {return 0}
+    if rect[0]>rect[2] || rect[1]>rect[3] || rect[2].to_u64()>=sw || rect[3].to_u64()>=sh {return 0}
+    for i in 72..frame.len() {if frame[i]>3 {return 0}}
+    let colors=disc_menu_spu_le(frame,48);let alphas=disc_menu_spu_le(frame,56)
+    let changed=false
+    for y in 0..dh {
+        let sy=y*sh/dh
+        if sy<y0 || sy>=y0+h {continue}
+        for x in 0..dw {
+            let sx=x*sw/dw
+            if sx<x0 || sx>=x0+w {continue}
+            let code=frame[72+(sy-y0)*w+sx-x0].to_u64()
+            let selected=sx>=rect[0].to_u64() && sx<=rect[2].to_u64() && sy>=rect[1].to_u64() && sy<=rect[3].to_u64()
+            let cs=if selected {control.to_u64()/65536} else {colors}
+            let as_=if selected {control.to_u64()%65536} else {alphas}
+            let color=(cs >> (code*4))%16
+            let alpha=((as_ >> (code*4))%16)*17
+            if alpha==0 {continue}
+            let entry=clut[color].to_u64();let yy=((entry/65536)%256).to_i64()-16;let cr=((entry/256)%256).to_i64()-128;let cb=(entry%256).to_i64()-128
+            let blue=disc_menu_spu_clip((298*yy+516*cb+128)/256).to_u64()
+            let green=disc_menu_spu_clip((298*yy-100*cb-208*cr+128)/256).to_u64()
+            let red=disc_menu_spu_clip((298*yy+409*cr+128)/256).to_u64()
+            let dest=(y*dw+x)*4
+            dst[dest]=std.num.min(255,blue*alpha/255+(dst[dest].to_u64()*(255-alpha)+127)/255).to_u8()
+            dst[dest+1]=std.num.min(255,green*alpha/255+(dst[dest+1].to_u64()*(255-alpha)+127)/255).to_u8()
+            dst[dest+2]=std.num.min(255,red*alpha/255+(dst[dest+2].to_u64()*(255-alpha)+127)/255).to_u8()
+            dst[dest+3]=std.num.min(255,alpha+(dst[dest+3].to_u64()*(255-alpha)+127)/255).to_u8()
+            changed=true
+        }
+    }
+    return if changed {1} else {0}
+}
+
+test "disc menu SPU rejects malformed PTS and frame before mutation" {
+    let bad:Vec<u8>=[0,0,1,189,0,9,128,128,5,0,0,0,0,0,32]
+    assert(disc_menu_spu_pts(bad.view_of())==std.u64.MAX)
+    let frame=Vec.filled<u8>(72,0)
+    let clut=Vec.filled<u32>(16,0)
+    let rect:Vec<u32>=[0,0,0,0]
+    let out:Vec<u8>=[3,4,5,6]
+    assert(disc_menu_spu_blend(frame.view_of(),clut.view_of(),1,1,rect.view_of(),0,mut out.items.slice_mut(0,4),1,1)==0)
+    assert(out[0]==3 && out[1]==4 && out[2]==5 && out[3]==6)
+}

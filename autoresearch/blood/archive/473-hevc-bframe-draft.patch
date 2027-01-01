@@ -1,0 +1,161 @@
+diff --git a/avc/blood/demux_ts.blood b/private/blood/demux_ts.blood
+index e609059..6b4967a 100644
+--- a/avc/blood/demux_ts.blood
++++ b/private/blood/demux_ts.blood
+@@ -902,6 +902,12 @@ priv fn demux_ts_one(b: [u8], mut bytes: [u8], mut rec: [u64], select: u64, mut
+     let avc_nonmonotonic = false
+     let hevc_have_pts = false
+     let hevc_last_pts: u64 = 0
++    let hevc_nonmonotonic = false
++    let hevc_distinct_dts = false
++    let hevc_missing_dts = false
++    let hevc_have_dts = false
++    let hevc_last_dts: u64 = 0
++    let hevc_bad_dts = false
+     let pgs_have_pts = false
+     let pgs_last_pts: u64 = 0
+     let pcr_pid: u64 = if explicit && meta.len() >= 7 { meta[6] } else { 8192 }
+@@ -1037,9 +1043,16 @@ priv fn demux_ts_one(b: [u8], mut bytes: [u8], mut rec: [u64], select: u64, mut
+                 }
+                 if stream_type == 36 {
+                     let now = demux_ts_time(tmp[1])
+-                    if (tmp[2] != 8589934592 && tmp[2] != tmp[1]) || (hevc_have_pts && (now ^ 9223372036854775808) <= (hevc_last_pts ^ 9223372036854775808)) { return 0 }
++                    if hevc_have_pts && (now ^ 9223372036854775808) <= (hevc_last_pts ^ 9223372036854775808) { hevc_nonmonotonic = true }
+                     hevc_last_pts = now
+                     hevc_have_pts = true
++                    if tmp[2] == 8589934592 { hevc_missing_dts = true }
++                    let decode = if tmp[2] == 8589934592 { now } else { demux_ts_time(tmp[2]) }
++                    if tmp[2] != 8589934592 && tmp[2] != tmp[1] { hevc_distinct_dts = true }
++                    if (now ^ 9223372036854775808) < (decode ^ 9223372036854775808) ||
++                        (hevc_have_dts && (decode ^ 9223372036854775808) <= (hevc_last_dts ^ 9223372036854775808)) { hevc_bad_dts = true }
++                    hevc_last_dts = decode
++                    hevc_have_dts = true
+                 }
+                 if stream_type == 144 {
+                     let now = demux_ts_time(tmp[1])
+@@ -1094,6 +1107,10 @@ priv fn demux_ts_one(b: [u8], mut bytes: [u8], mut rec: [u64], select: u64, mut
+     if next == 0 { return 0 }
+     // A mixed or non-monotonic timeline cannot safely infer DTS from PTS.
+     if audio_carry[0] != 0 || (stream_type == 27 && rate[2] == 2 && avc_pts_only && (avc_distinct_dts || avc_nonmonotonic)) { return 0 }
++    if stream_type == 36 {
++        if rate[13] == 0 || hevc_bad_dts { return 0 }
++        if rate[13] == 1 && (hevc_distinct_dts || hevc_nonmonotonic) { return 0 }
++    }
+     if stream_type == 129 {
+         let event = if limited { completion } else { b.len() }
+         if count > 0 && (!explicit || ac3_held) { rec[(count - 1) * 8 + 6] = event }
+diff --git a/avc/blood/demux_ts_hevc.blood b/private/blood/demux_ts_hevc.blood
+index d800875..0c448a7 100644
+--- a/avc/blood/demux_ts_hevc.blood
++++ b/private/blood/demux_ts_hevc.blood
+@@ -98,6 +98,7 @@ priv fn demux_ts_hevc_annex_sar(b: [u8], mut c: [u64], mut m: [u64]) -> bool {
+ }
+ 
+ priv fn demux_ts_hevc_annex_hevc_sps(b: [u8], mut m: [u64]) -> u64 {
++    if m.len() < 11 { return 0 }
+     let c: Vec<u64> = [0]
+     let vps = demux_ts_hevc_bits(b, mut c, 4)
+     if vps > 15 { return 0 }
+@@ -142,9 +143,10 @@ priv fn demux_ts_hevc_annex_hevc_sps(b: [u8], mut m: [u64]) -> u64 {
+     if ordering > 1 { return 0 }
+     let first = if ordering == 1 { 0 } else { layers }
+     for i in first..(layers + 1) {
+-        if demux_ts_hevc_ue(b, mut c) > 65535 { return 0 }
+-        if demux_ts_hevc_ue(b, mut c) != 0 { return 0 }
+-        if demux_ts_hevc_ue(b, mut c) > 65535 { return 0 }
++        let buffering = demux_ts_hevc_ue(b, mut c)
++        let reorder = demux_ts_hevc_ue(b, mut c)
++        if buffering > 16 || reorder > buffering || reorder > 16 || demux_ts_hevc_ue(b, mut c) > 65535 { return 0 }
++        m[10] = reorder
+     }
+     // slice_segment_address is measured in coding tree blocks, using the
+     // coded dimensions before applying the conformance window.
+@@ -363,7 +365,8 @@ priv fn demux_ts_hevc_sei_ok(b: [u8], start: u64, end: u64) -> bool {
+ }
+ 
+ // One complete Annex-B access unit per PES, single independent slice and no
+-// reordered pictures. `state` carries parameter identities and VUI timing.
++// reordered pictures only when explicit decode timestamps are present.
++// `state` carries parameter identities and VUI timing.
+ priv fn demux_ts_hevc_au(b: [u8], mut state: [u64], mut extra: [u8], collect: bool, mut result: [u64]) -> bool {
+     if b.len() < 8 || state.len() < 16 || result.len() < 2 || demux_ts_hevc_start(b, 0) != 0 { return false }
+     let pos: u64 = 0
+@@ -398,9 +401,9 @@ priv fn demux_ts_hevc_au(b: [u8], mut state: [u64], mut extra: [u8], collect: bo
+                 vps_seen = true
+             } else if typ == 33 {
+                 if sps_seen || pps_seen || state[3] == 0 { return false }
+-                let details = Vec.filled<u64>(10, 0)
++                let details = Vec.filled<u64>(11, 0)
+                 if demux_ts_hevc_annex_hevc_sps(rb, mut details) == 0 || details[7] + 1 != state[3] { return false }
+-                if state[4] != 0 && (state[4] != details[0] + 1 || state[0] != details[3] || state[1] != details[4] || state[6] != details[8] || state[7] != details[9] || state[8] != details[1] || state[9] != details[2] || state[10] != details[5] || state[11] != details[6]) { return false }
++                if state[4] != 0 && (state[4] != details[0] + 1 || state[0] != details[3] || state[1] != details[4] || state[6] != details[8] || state[7] != details[9] || state[8] != details[1] || state[9] != details[2] || state[10] != details[5] || state[11] != details[6] || state[13] != details[10] + 1) { return false }
+                 state[4] = details[0] + 1
+                 state[0] = details[3]
+                 state[1] = details[4]
+@@ -410,6 +413,7 @@ priv fn demux_ts_hevc_au(b: [u8], mut state: [u64], mut extra: [u8], collect: bo
+                 state[9] = details[2]
+                 state[10] = details[5]
+                 state[11] = details[6]
++                state[13] = details[10] + 1
+                 sps_seen = true
+             } else {
+                 if pps_seen || state[4] == 0 { return false }
+@@ -429,8 +433,9 @@ priv fn demux_ts_hevc_au(b: [u8], mut state: [u64], mut extra: [u8], collect: bo
+             if state[5] == 0 || pictures != 0 { return false }
+             let rb = demux_ts_hevc_rbsp(b, h + 2, end, 128)
+             let segment: Vec<u64> = [0,0,0]
+-            if !demux_ts_hevc_annex_hevc_segment(rb, typ, state[5] - 1, state[6], state[7], mut segment) || segment[0] != 1 || segment[2] == 0 { return false }
++            if !demux_ts_hevc_annex_hevc_segment(rb, typ, state[5] - 1, state[6], state[7], mut segment) || segment[0] != 1 || (segment[2] == 0 && state[13] <= 1) { return false }
+             if typ >= 16 && segment[2] != 2 { return false }
++            state[14] = segment[2] + 1
+             key = if typ >= 16 { 1 } else { 0 }
+             if state[12] == 0 && key == 0 { return false }
+             pictures += 1
+@@ -454,15 +459,20 @@ priv fn demux_ts_hevc_au(b: [u8], mut state: [u64], mut extra: [u8], collect: bo
+ }
+ 
+ priv fn demux_ts_hevc_frame(b: [u8], start: u64, stop: u64, pts: u64, dts: u64, mut state: [u64], mut rec: [u64], count: u64) -> bool {
+-    if start >= stop || stop > b.len() || count >= rec.len() / 8 || !demux_ts_valid_time(pts) || (dts != 8589934592 && dts != pts) { return false }
++    if start >= stop || stop > b.len() || count >= rec.len() / 8 || !demux_ts_valid_time(pts) || (!demux_ts_valid_time(dts) && dts != 8589934592) { return false }
+     let result: Vec<u64> = [0,0]
+     let empty: Vec<u8> = []
+     if !demux_ts_hevc_au(b[start..stop], mut state, mut empty, false, mut result) { return false }
++    // A B slice with no PES DTS has decode time equal to its PTS. Other
++    // missing DTS in a reordered stream remain ambiguous and fail closed.
++    if state[13] > 1 && dts == 8589934592 && state[14] != 1 { return false }
++    let actual_dts = if dts == 8589934592 { pts } else { dts }
++    if (demux_ts_time(pts) ^ 9223372036854775808) < (demux_ts_time(actual_dts) ^ 9223372036854775808) { return false }
+     let at = count * 8
+     rec[at] = start
+     rec[at + 1] = stop - start
+     rec[at + 2] = demux_ts_time(pts)
+-    rec[at + 3] = rec[at + 2]
++    rec[at + 3] = demux_ts_time(actual_dts)
+     let ticks = 90000 * state[1] / state[0]
+     rec[at + 4] = (ticks * 100 + 4) / 9
+     rec[at + 5] = result[0]
+diff --git a/avc/blood/demux_ts_tests.blood b/private/blood/demux_ts_tests.blood
+index 68902f3..be02404 100644
+--- a/avc/blood/demux_ts_tests.blood
++++ b/private/blood/demux_ts_tests.blood
+@@ -343,7 +343,7 @@ test "demux ts PGS composition dimensions" {
+ 
+ test "demux ts HEVC10 SPS timing and malformed input" {
+     let sps: Vec<u8> = [1,2,32,0,0,0,144,0,0,0,0,0,30,160,16,32,97,54,91,164,164,194,240,22,128,128,0,0,0,128,0,0,12,132]
+-    let info = Vec.filled<u64>(10, 0)
++    let info = Vec.filled<u64>(11, 0)
+     assert(demux_ts_hevc_annex_hevc_sps(sps, mut info) == 40000)
+     assert(info[1] == 128 && info[2] == 96 && info[3] == 25 && info[4] == 1)
+     assert(demux_ts_hevc_annex_hevc_sps(sps.slice(0, 3), mut info) == 0)
+@@ -372,3 +372,11 @@ test "demux ts high profile zero reorder must be explicitly signalled" {
+     assert demux_ts_sps(reordered,mut b) && b[2] == 1
+     assert !demux_ts_sps(zero.slice(0,zero.len()-3),mut a)
+ }
++
++test "demux ts HEVC SPS bounded reorder depth" {
++    let sps: Vec<u8> = [1,2,32,0,0,0,144,0,0,0,0,0,30,160,20,32,97,54,89,89,82,147,11,192,90,2,0,0,0,2,0,0,0,48,16]
++    let info = Vec.filled<u64>(11,0)
++    assert demux_ts_hevc_annex_hevc_sps(sps,mut info) != 0
++    assert info[10] == 2
++    assert demux_ts_hevc_annex_hevc_sps(sps.slice(0,4),mut info) == 0
++}

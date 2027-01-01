@@ -1,0 +1,157 @@
+// Scheduling policy. The host owns the Windows devices and storage. All times
+// crossing this boundary are in milliseconds, relative to the media origin.
+// A seek to a non-keyframe must decode and discard its preroll.
+// An explicit start, including zero, wins over history. A stale position
+// from another edition must not suppress the active manifest's suggestion.
+// A precise manifest seek must drop even the overlapping video frame.
+@export("redux_graph_start")
+pub fn graph_start(request: i64, resume: i64, preferred: i64, precise: i64, duration: i64, mut out: [i64]) {
+    if out.len() < 2 { return }
+    out[0] = 0
+    out[1] = 0
+    if request >= 0 {
+        if duration == 0 || request < duration { out[0] = request }
+        return
+    }
+    if resume > 0 && (duration == 0 || resume < duration) {
+        out[0] = resume
+        return
+    }
+    if preferred > 0 {
+        out[0] = if duration > 0 { std.num.min(preferred, duration) } else { preferred }
+        if precise != 0 { out[1] = 1 }
+    }
+}
+
+// The renderer supports right angles. Limit rounding to matrix quantization,
+// so arbitrary-angle display matrices never become a different orientation.
+@export("redux_graph_rotation")
+pub fn graph_rotation(milli: i64) -> u32 {
+    if milli >= 89950 && milli <= 90050 { return 90 }
+    if milli >= -90050 && milli <= -89950 { return 270 }
+    if (milli >= 179950 && milli <= 180050) ||
+        (milli >= -180050 && milli <= -179950) { return 180 }
+    0
+}
+
+@export("redux_graph_resync")
+pub fn graph_resync(mut s: TransportState) {
+    if s.load == 2 {
+        s.serial = if s.serial == std.i64.MAX { 1 } else { s.serial + 1 }
+    }
+}
+
+@export("redux_graph_finish")
+pub fn graph_finish(mut s: TransportState) {
+    if s.load == 2 {
+        s.ended = 1
+        s.play = 0
+        s.remainder = 0
+    }
+}
+
+@export("redux_graph_video")
+pub fn graph_video(pts: i64, position: i64, target: i64, priming: i32, running: i32, frame: i64) -> i32 {
+    if position < 0 || target < 0 || frame < 1 || frame > 1000 { return -1 }
+    if pts < target && pts < target - frame + 1 { return 0 }
+    if priming != 0 { return 1 }
+    if running == 0 || pts > position + 6 { return 2 }
+    if pts < position - std.num.max(90, frame * 2) { return 0 }
+    return 1
+}
+
+// Number of 48 kHz stereo sample frames to skip, or -1 to retain the packet.
+// Queue only a short lookahead so mute, rate and seek take effect promptly.
+@export("redux_graph_audio")
+pub fn graph_audio(pts: i64, position: i64, target: i64, frames: i64, buffered: i64, rate: i64) -> i64 {
+    graph_audio_limit(pts, position, target, frames, buffered, rate, 7200)
+}
+
+@export("redux_graph_audio_limit")
+pub fn graph_audio_limit(pts: i64, position: i64, target: i64, frames: i64, buffered: i64, rate: i64, limit: i64) -> i64 {
+    if frames < 0 || frames > 4800000 || position < 0 || target < 0 || buffered < 0 || buffered > 12000 || rate <= 0 || rate > 400 { return -1 }
+    let ahead = (buffered * rate) / 960
+    if pts > position + ahead + 20 || buffered >= limit || limit < 960 || limit > 12000 { return -1 }
+    let lower = std.num.max(target, position + ahead - 55)
+    if pts >= lower { return 0 }
+    if pts < lower - 100000 { return frames }
+    return std.num.min(frames, (lower - pts) * 48)
+}
+
+// Only unaccepted samples are eligible for PCM retry. The first failure
+// permits one immediate reopen. Subsequent attempts obey the device backoff.
+// While the device is absent the video clock keeps running, so use the same
+// 55 ms lateness tolerance as graph_audio_limit. Return frames to drop, -1
+// to keep the queue intact, or -2 if ownership cannot be resolved by retry.
+@export("redux_graph_pcm_retry")
+pub fn graph_pcm_retry(position: i64, duration: i64, end: i64, frames: i64, rate: i64, state: i32, ready: i32) -> i64 {
+    if state < 0 || state > 2 { return -2 }
+    if frames < 0 || frames > 48000000 || rate < 3 || rate > 80 || position < 0 { return -2 }
+    if state == 0 || state == 1 { return 0 }
+    if ready == 0 { return -1 }
+    if end < 0 || (duration > 0 && position >= duration) || end <= position { return frames }
+    let available = std.num.min(10000000, end - position)
+    let keep = (available + 55) * 960 / rate
+    std.num.max(0, frames - keep)
+}
+
+@export("redux_graph_keyframe_from")
+pub fn graph_keyframe_from(position: i64, playing: i32, forward: i32) -> i64 {
+    // The decoder searches strictly below this anchor. During playback
+    // allow a second to elapse before returning to the current keyframe.
+    if forward != 0 || playing == 0 || position <= 0 { return std.num.max(0, position) }
+    std.num.max(1, position - 999)
+}
+
+// The decoded stream ends after both decoder drain and presentation. Live
+// inputs have no declared duration, and malformed metadata can be too long.
+@export("redux_graph_eof")
+pub fn graph_eof(duration: i64, position: i64, last_end: i64, drained: i32, queued: i32, running: i32) -> i32 {
+    if drained == 0 || queued != 0 || running == 0 || position < 0 { return 0 }
+    if duration > 0 && position >= duration { return 1 }
+    if position >= last_end { return 1 }
+    return 0
+}
+
+// Return 1 for a subsequent pass of this item, 2 to advance to the next
+// playlist entry, 3 to rewind and pause, or zero to retain the last frame.
+@export("redux_graph_end_action")
+pub fn graph_end_action(iteration: i32, count: i32, forever: i32, following: i32, rewind: i32) -> i32 {
+    if forever != 0 || iteration < count { return 1 }
+    if following != 0 { return 2 }
+    if rewind != 0 { return 3 }
+    return 0
+}
+
+// A DVD cell or a Blu-ray play item has an independent decoder clock. The
+// controls and the loop count address the entire authored title.
+@export("redux_graph_title_position")
+pub fn graph_title_position(local: i64, offset: i64, total: i64) -> i64 {
+    if local < 0 || offset < 0 || total <= 0 || offset >= total { return -1 }
+    offset + std.num.min(local, total - offset)
+}
+
+@export("redux_graph_title_target")
+pub fn graph_title_target(request: i64, delta: i64, total: i64) -> i64 {
+    if request < 0 || request > total || total < 1 || total > 1000000000000 || delta < -1000000 || delta > 1000000 { return -1 }
+    std.num.max(0, std.num.min(request + delta, total - 1))
+}
+
+@export("redux_graph_title_end")
+pub fn graph_title_end(iteration: i32, count: i32, forever: i32, following: i32, rewind: i32) -> i32 {
+    if following != 0 { return 2 }
+    graph_end_action(iteration,count,forever,0,rewind)
+}
+
+@export("redux_graph_track")
+pub fn graph_track(total: i32, selected: i32, direction: i32, off: i32) -> i32 {
+    if total <= 0 || total > 1000000 || selected < -1 || selected >= total { return -1 }
+    if direction > 0 {
+        if selected + 1 < total { return selected + 1 }
+        if off != 0 { return -1 }
+        return 0
+    }
+    if selected > 0 { return selected - 1 }
+    if selected == 0 && off != 0 { return -1 }
+    return total - 1
+}

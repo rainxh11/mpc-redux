@@ -1,0 +1,192 @@
+969	524369	0	Quick Open File
+800	524367	0	Open File/URL
+801	524356	0	Open DVD/Blu-ray
+802	0	0	Open Device
+1016	0	0	Open Directory
+1090	0	0	Open Iso image
+976	524357	0	Reopen File
+805	0	0	Save As
+806	524404	0	Save Image
+807	116	0	Save Image (auto)
+996	262260	0	Save displayed image (auto)
+997	0	0	Copy image to clipboard
+808	0	0	Save thumbnails
+809	524364	0	Load Ext Subtitle...
+810	524371	0	Save Subtitle
+804	524355	0	Close
+814	262265	0	Properties
+816	1048664	0	Exit
+889	32	14	Play/Pause
+887	0	46	Play
+888	0	47	Pause
+890	190	13	Stop
+1001	1048659	0	Menu Subtitle Language
+1000	1048641	0	Menu Audio Language
+1002	1048647	0	Menu Jump To...
+891	524327	0	Framestep
+892	524325	0	Framestep back
+893	524359	0	Go To
+895	524326	0	Increase Rate
+894	524328	0	Decrease Rate
+896	524370	0	Reset Rate
+905	107	0	Audio Delay +10ms
+906	109	0	Audio Delay -10ms
+995	0	0	Audio Delay On/Off
+900	0	0	Jump Forward (small)
+899	0	0	Jump Backward (small)
+902	39	0	Jump Forward (medium)
+901	37	0	Jump Backward (medium)
+904	0	0	Jump Forward (large)
+903	0	0	Jump Backward (large)
+898	262183	0	Jump Forward (keyframe)
+897	262181	0	Jump Backward (keyframe)
+1085	36	0	Jump to Beginning
+922	34	11	Next
+921	33	12	Previous
+920	524322	0	Next File
+919	524321	0	Previous File
+967	0	0	Repeat forever
+1201	0	0	A-B Repeat: Reset Positions
+1202	219	0	A-B Repeat: Mark A Position
+1203	221	0	A-B Repeat: Mark B Position
+974	262228	0	Tuner scan
+1006	0	0	Recent Files menu
+1018	0	0	Show history
+975	262225	0	Quick add favorite
+936	0	0	Favorites menu
+817	524336	0	Toggle Caption&Menu
+818	524337	0	Toggle Seeker
+819	524338	0	Toggle Controls
+820	524339	0	Toggle Information
+821	524340	0	Toggle Statistics
+822	524341	0	Toggle Status
+823	524342	0	Toggle Subresync Bar
+824	524343	0	Toggle Playlist Bar
+825	524344	0	Toggle Capture Bar
+826	524345	0	Toggle Shader Editor Bar
+827	49	0	View Minimal
+828	50	0	View Compact
+829	51	0	View Normal
+830	524301	0	Fullscreen
+831	1048589	0	Fullscreen (w/o res.change)
+832	1048625	0	Zoom 50%
+833	1048626	0	Zoom 100%
+834	1048627	0	Zoom 200%
+968	1048628	0	Zoom Auto Fit
+859	0	0	Next AR Preset
+835	0	0	VidFrm Half
+836	0	0	VidFrm Normal
+837	0	0	VidFrm Double
+838	0	0	VidFrm Stretch
+839	0	0	VidFrm Inside
+841	0	0	VidFrm Zoom 1
+842	0	0	VidFrm Zoom 2
+840	0	0	VidFrm Outside
+843	80	0	VidFrm Switch Zoom
+884	524353	0	Always On Top
+861	101	0	PnS Reset
+862	105	0	PnS Inc Size
+864	102	0	PnS Inc Width
+866	104	0	PnS Inc Height
+863	97	0	PnS Dec Size
+865	100	0	PnS Dec Width
+867	98	0	PnS Dec Height
+876	524389	0	PnS Center
+868	524388	0	PnS Left
+869	524390	0	PnS Right
+870	524392	0	PnS Up
+871	524386	0	PnS Down
+872	524391	0	PnS Up/Left
+873	524393	0	PnS Up/Right
+874	524385	0	PnS Down/Left
+875	524387	0	PnS Down/Right
+881	1048673	0	PnS Rotate Counterclockwise
+882	1048675	0	PnS Rotate Clockwise
+880	0	0	PnS Flip Horizontally
+907	38	0	Volume Up
+908	40	0	Volume Down
+909	524365	0	Volume Mute
+970	0	0	Volume gain increase
+971	0	0	Volume gain decrease
+972	0	0	Volume gain Off
+973	0	0	Volume gain Max
+1150	0	0	Center level increase
+1151	0	0	Center level decrease
+994	0	0	Toggle auto volume control
+984	0	0	Brightness increase
+985	0	0	Brightness decrease
+986	0	0	Contrast increase
+987	0	0	Contrast decrease
+990	0	0	Saturation increase
+991	0	0	Saturation decrease
+992	0	0	Reset color settings
+923	1048660	0	DVD Title Menu
+924	1048658	0	DVD Root Menu
+925	0	0	DVD Subtitle Menu
+926	0	0	DVD Audio Menu
+927	0	0	DVD Angle Menu
+928	0	0	DVD Chapter Menu
+929	1048613	0	DVD Menu Left
+930	1048615	0	DVD Menu Right
+931	1048614	0	DVD Menu Up
+932	1048616	0	DVD Menu Down
+933	0	0	DVD Menu Activate
+934	0	0	DVD Menu Back
+935	0	0	DVD Menu Leave
+944	66	0	Boss key
+949	93	0	Player Menu (long)
+950	0	0	Player Menu (short)
+951	0	0	Filters Menu
+815	79	0	Options
+961	0	0	Next Video/DVD Angle
+962	0	0	Prev Video/DVD Angle
+952	65	0	Next Audio
+953	262209	0	Prev Audio
+954	83	0	Next Subtitle
+955	262227	0	Prev Subtitle
+956	87	0	On/Off Subtitle
+1173	0	0	Reload Subtitles
+1100	786470	0	Subtitle shift positions up
+1101	786472	0	Subtitle shift positions down
+1102	786469	0	Subtitle shift positions left
+1103	786471	0	Subtitle shift positions right
+1104	786478	0	Restore the position of subtitles
+1107	0	0	Decrease subtitle text size
+1108	0	0	Increase subtitle text size
+1106	0	0	Copy the displayed subtitles to the clipboard
+1041	524372	0	Tearing Test
+1043	524361	0	OSD: Remaining Time
+1036	1048649	0	OSD: Local Time
+1037	262217	0	OSD: File Name
+1021	524368	0	Toggle Pixel Shaders
+1022	1572944	0	Toggle Screen Space Pixel Shaders
+1039	0	0	Select Shaders
+1023	524358	0	Toggle Exclusive Fullscreen
+1014	89	1	Goto Prev Subtitle
+1015	85	2	Goto Next Subtitle
+1012	1048610	0	Shift Subtitle Left
+1013	1048609	0	Shift Subtitle Right
+1042	524362	0	Display Stats
+1040	1572946	0	EVR Sync reset stats
+1066	0	0	VSync
+1067	0	0	Internal VSync
+1070	0	0	Decrease VSync Offset
+1071	0	0	Increase VSync Offset
+1053	0	0	Enable Frame Time Correction
+24000	112	0	Subtitle Delay -
+24001	113	0	Subtitle Delay +
+1003	0	0	Menu After Playback
+912	0	0	After Playback: Exit
+913	0	0	After Playback: Stand By
+914	0	0	After Playback: Hibernate
+915	0	0	After Playback: Shutdown
+916	0	0	After Playback: Log Off
+917	0	0	After Playback: Lock
+1077	0	0	After Playback: Always exit
+948	0	0	After Playback: Do Nothing
+947	0	0	After Playback: Play next in the folder
+1038	1572913	0	Move Window to PrimaryScreen
+1210	524374	0	Add to playlist from clipboard
+1211	0	0	Move window by the video area: On/Off
+1212	0	0	Open containing folder
+1035	0	0	Load Ext Audio...

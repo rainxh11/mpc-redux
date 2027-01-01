@@ -1,0 +1,299 @@
+// Classify only operations owned by this adapter. Other IDs are offered to
+// the framing and track adapters, which report whether they can perform them.
+@export("redux_commands_route")
+pub fn commands_route(id: i64) -> i32 {
+    if id == 1173 { return 20 }
+    if (id >= 817 && id <= 822) || (id >= 827 && id <= 829) { return 14 }
+    if id >= 1012 && id <= 1015 { return 13 }
+    if (id >= 835 && id <= 844) || (id >= 850 && id <= 855) || id == 859 || (id >= 861 && id <= 876) || (id >= 880 && id <= 882) || (id >= 4100 && id <= 4198) || id == 1040 || id == 1042 { return 15 }
+    if id >= 923 && id <= 935 { return 16 }
+    if id >= 913 && id <= 917 { return 10 }
+    if id >= 2400 && id <= 2499 { return 8 }
+    if (id >= 919 && id <= 922) || (id >= 4400 && id <= 4699) || id == 905 || id == 906 || id == 995 { return 11 }
+    if id == 24000 || id == 24001 { return 12 }
+    if id == 1200 { return 9 }
+    if id == 803 { return 1 }
+    if id == 807 { return 2 }
+    if id == 891 || id == 892 { return 3 }
+    if id == 893 { return 4 }
+    if id == 1085 { return 17 }
+    if id == 967 { return 18 }
+    if id >= 1201 && id <= 1203 { return 19 }
+    if id >= 899 && id <= 904 { return 6 }
+    if id == 907 || id == 908 { return 7 }
+    if (id >= 887 && id <= 890) || (id >= 894 && id <= 896) || id == 909 || id == 910 { return 5 }
+    return 0
+}
+
+@export("redux_commands_volume")
+pub fn commands_volume(current: i64, step: i64, direction: i64) -> i64 {
+    if direction == 0 { return current }
+    let amount = std.num.clamp(step, 1, 100)
+    if direction > 0 { return std.num.min(100, current + amount) }
+    return std.num.max(0, current - amount)
+}
+
+@export("redux_commands_goto_ms")
+pub fn commands_goto_ms(ticks: i64, duration: i64) -> i64 {
+    if ticks < 0 || duration < 0 || ticks / 10000 > duration || (ticks / 10000 == duration && ticks % 10000 != 0) { return -1 }
+    return ticks / 10000
+}
+
+@export("redux_commands_rate_valid")
+pub fn commands_rate_valid(ticks: i32) -> i32 {
+    if ticks >= 3 && ticks <= 80 { return 1 }
+    return 0
+}
+
+// The two native after-playback menus are independent: once and every time.
+// OS power/session actions and folder traversal are deliberately unsupported.
+@export("redux_commands_after_select")
+pub fn commands_after_select(id: i64) -> i32 {
+    if id == 912 || id == 948 { return 1 }
+    if id == 1077 || id == 1078 || id == 1080 || id == 1081 { return 2 }
+    return 0
+}
+
+// The one-shot exit takes precedence and is cleared by the caller after use.
+// 1 = exit, 2 = close, 3 = close and minimize, 0 = no action.
+@export("redux_commands_after_action")
+pub fn commands_after_action(once: i64, every: i64) -> i32 {
+    if once == 912 { return 1 }
+    if every == 1077 { return 1 }
+    if every == 1078 { return 2 }
+    if every == 1080 { return 3 }
+    return 0
+}
+
+
+// A negative result means that no seek should be issued. Distances are ms.
+@export("redux_commands_seek_target")
+pub fn commands_seek_target(id: i64, position: i64, duration: i64, small: i64, medium: i64, large: i64) -> i64 {
+    if id < 899 || id > 904 || position < 0 || position > 1000000000000 || duration < 0 || duration > 1000000000000 { return -1 }
+    let amount = if id <= 900 { small } else if id <= 902 { medium } else { large }
+    if amount <= 0 || amount > 1000000000000 { return -1 }
+    let target = if id % 2 == 1 { std.num.max(0, position - amount) } else { std.num.min(1000000000000, position + amount) }
+    if duration > 0 { target = std.num.min(target, duration) }
+    return target
+}
+
+@export("redux_commands_direction")
+pub fn commands_direction(id: i64) -> i32 {
+    if id == 891 || id == 907 { return 1 }
+    if id == 892 || id == 908 { return -1 }
+    return 0
+}
+
+@export("redux_commands_disc_fallback")
+pub fn commands_disc_fallback(id: i64) -> i32 {
+    if id >= 4400 && id <= 4699 { return 0 }
+    return 1
+}
+
+
+
+
+// Timestamps must be sorted strictly and use the same title clock as anchor.
+// Return the first later or last earlier decoded frame, or -1 if unknown.
+@export("redux_commands_frame_index")
+pub fn commands_frame_index(points: [i64], anchor: i64, duration: i64, forward: i32) -> i64 {
+    if anchor < 0 || duration < 0 || (duration > 0 && anchor > duration) || (forward != 0 && forward != 1) { return -1 }
+    let previous: i64 = -1
+    let found: i64 = -1
+    let index: i64 = 0
+    for point in points {
+        if point < 0 || point <= previous || (duration > 0 && point > duration) { return -1 }
+        if forward == 1 && point > anchor && found < 0 { found = index }
+        if forward == 0 && point < anchor { found = index }
+        previous = point
+        index += 1
+    }
+    return found
+}
+
+// MPC-BE FindNearestSub rules, including its 1 ms threshold and skipping
+// the current cue on backward navigation. Arrays are edited cue times.
+@export("redux_commands_caption_index")
+pub fn commands_caption_index(starts: [i64], ends: [i64], position: i64, forward: i32) -> i64 {
+    if starts.len() == 0 || starts.len() != ends.len() || position < 0 || position > 1000000000000 || (forward != 0 && forward != 1) { return -1 }
+    let n = starts.len()
+    let i: u64 = 0
+    let last: i64 = -1000000000001
+    while i < n {
+        if starts[i] < -1000000000000 || starts[i] > 1000000000000 || starts[i] < last || ends[i] < starts[i] || ends[i] > 1000000000000 { return -1 }
+        last = starts[i]
+        i += 1
+    }
+    let threshold = position + if forward == 1 { 1 } else { -1 }
+    if threshold < starts[0] { return if forward == 1 { 0 } else { -1 } }
+    if threshold > starts[n - 1] { return if forward == 0 { (n - 1).to_i64() } else { -1 } }
+    i = 1
+    while i < n {
+        if threshold >= starts[i - 1] && threshold < starts[i] {
+            if forward == 1 { return i.to_i64() }
+            let selected = i - 1
+            if selected >= 1 && ends[selected] >= threshold { selected -= 1 }
+            return selected.to_i64()
+        }
+        i += 1
+    }
+    return -1
+}
+
+
+
+@repr(C)
+@derive(Copy)
+pub struct CommandsTiming {
+    pub start: i64
+    pub end: i64
+    pub original_start: i64
+    pub original_end: i64
+    pub flags: i64
+    pub layer: i64
+    pub preview_start: i64
+    pub preview_end: i64
+}
+
+// Plan a +/-100ms tail shift atomically; never overlap the preceding cue.
+@export("redux_commands_caption_shift")
+pub fn commands_caption_shift(mut cues: [CommandsTiming], selected: u64, delta: i64) -> i32 {
+    if selected >= cues.len() || (delta != -100 && delta != 100) { return 0 }
+    for i in 0..cues.len() {
+        let c = cues[i]
+        if c.start < -359999899 || c.start > 359999899 || c.end < -359999899 || c.end > 359999899 || c.original_start < -359999899 || c.original_start > 359999899 || c.original_end < -359999899 || c.original_end > 359999899 || c.preview_start < -359999899 || c.preview_start > 359999899 || c.preview_end < -359999899 || c.preview_end > 359999899 || c.end < c.start || c.original_end < c.original_start || c.preview_end < c.preview_start { return 0 }
+    }
+    if selected > 0 && cues[selected - 1].preview_end >= cues[selected].preview_start + delta { return 0 }
+    for i in selected..cues.len() {
+        cues[i].start += delta
+        cues[i].end += delta
+        cues[i].original_start += delta
+        cues[i].original_end += delta
+        cues[i].preview_start += delta
+        cues[i].preview_end += delta
+    }
+    return 1
+}
+
+
+
+// Policy helpers used by the Rust player adapter; unsupported IDs stay closed.
+@export("redux_commands_valid")
+pub fn commands_valid(id: i64) -> i32 {
+    if id < 0 || id > 65535 { return 0 }
+    return 1
+}
+
+@export("redux_commands_wheel")
+pub fn commands_wheel(delta: i32) -> i32 {
+    if delta > 0 { return 907 }
+    if delta < 0 { return 908 }
+    return 0
+}
+
+// 1/2 navigate prev/next; 3/4 shift selected tail earlier/later.
+@export("redux_commands_caption_action")
+pub fn commands_caption_action(id: i64) -> i32 {
+    if id == 1014 { return 1 }
+    if id == 1015 { return 2 }
+    if id == 1012 { return 3 }
+    if id == 1013 { return 4 }
+    return 0
+}
+
+@export("redux_commands_after_checked")
+pub fn commands_after_checked(id: i64, once: i64, every: i64) -> i32 {
+    if (id == 912 || id == 948) && id == once { return 1 }
+    let selected = if every == 0 { 1081 } else { every }
+    if (id == 1077 || id == 1078 || id == 1080 || id == 1081) && id == selected { return 1 }
+    return 0
+}
+
+@export("redux_commands_after_once")
+pub fn commands_after_once(id: i64, group: i32) -> i64 {
+    if group == 1 && (id == 912 || id == 948) { return id }
+    return 948
+}
+
+@export("redux_commands_after_event")
+pub fn commands_after_event(action: i32) -> i32 {
+    if action == 1 { return 816 }
+    if action == 2 { return 65553 }
+    if action == 3 { return 65552 }
+    return 0
+}
+
+// -1 unavailable; otherwise the new seek preview option value.
+@export("redux_commands_preview")
+pub fn commands_preview(loaded: i32, video: i32, enabled: i32) -> i32 {
+    if loaded == 0 || video == 0 { return -1 }
+    return if enabled == 0 { 1 } else { 0 }
+}
+
+@export("redux_commands_caption_delta")
+pub fn commands_caption_delta(action: i32) -> i64 {
+    if action == 3 { return -100 }
+    if action == 4 { return 100 }
+    return 0
+}
+
+// Shared enablement for command handlers. Rust still performs the side effect.
+// 1 close, 4 goto dialog, 6 jump, 12 subtitle, 13 caption,
+// 17 frame index, 18 caption cue, 19 goto seek, 20 renderer.
+@export("redux_commands_enabled")
+pub fn commands_enabled(kind: i32, load: i64, video: i32, subtitle: i32, disc: i32) -> i32 {
+    if kind == 1 { if load != 0 { return 1 }; return 0 }
+    if kind == 12 { if subtitle != 0 { return 1 }; return 0 }
+    if kind == 13 { if load == 2 && disc == 0 { return 1 }; return 0 }
+    if kind == 17 { if load == 2 && video != 0 { return 1 }; return 0 }
+    if kind == 18 { if load == 2 && subtitle != 0 && disc == 0 { return 1 }; return 0 }
+    if kind == 20 { if load == 2 && video != 0 { return 1 }; return 0 }
+    if kind == 4 || kind == 6 || kind == 19 { if load == 2 { return 1 }; return 0 }
+    return 0
+}
+
+// Native DVD menu command IDs use a capability mask based at 923.
+@export("redux_commands_optical_enabled")
+pub fn commands_optical_enabled(id: i64, mask: i64) -> i32 {
+    let bit = if id == 923 { 1 } else if id == 924 { 2 } else if id == 929 { 64 } else if id == 930 { 128 } else if id == 931 { 256 } else if id == 932 { 512 } else if id == 933 { 1024 } else if id == 935 { 4096 } else { return 0 }
+    if mask < 0 { return 0 }
+    if (mask / bit) % 2 == 1 { return 1 }
+    return 0
+}
+
+
+// Native play and play/pause open the current playlist item when closed.
+// 1 = normal transport, 2 = open the current item.
+@export("redux_commands_transport_route")
+pub fn commands_transport_route(id: i64, load: i64) -> i32 {
+    if load == 0 && (id == 887 || id == 889) { return 2 }
+    return 1
+}
+
+// Seek to the title beginning only when there is a position to change.
+@export("redux_commands_seek_begin")
+pub fn commands_seek_begin(load: i64, position: i64) -> i32 {
+    if load == 2 && position > 0 { return 1 }
+    return 0
+}
+
+// Loop preference is persistent; segment clocks never loop optical/live sources.
+@export("redux_commands_loop_value")
+pub fn commands_loop_value(current: i32) -> i32 {
+    if current == 0 { return 1 }
+    return 0
+}
+
+// The current A/B transport uses one decoder segment; authored titles and live
+// sources need a title-clock / seekability-aware engine before accepting it.
+@export("redux_commands_ab_allowed")
+pub fn commands_ab_allowed(id: i64, load: i64, disc: i32, live: i32) -> i32 {
+    if id < 1201 || id > 1203 || load != 2 || disc != 0 || live != 0 { return 0 }
+    return 1
+}
+
+@export("redux_commands_loop_transport")
+pub fn commands_loop_transport(enabled: i32, disc: i32, live: i32) -> i32 {
+    if enabled != 0 && disc == 0 && live == 0 { return 1 }
+    return 0
+}

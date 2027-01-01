@@ -1,0 +1,39 @@
+test "wav reject unrelated and truncated" {
+    let wav: Vec<u8> = [82,73,70,70,4,0,0,0,87,65,86,69]
+    let meta = Vec.filled<u64>(14,0)
+    assert(adpcm_wav_inspect(wav,mut meta) == 0)
+    for n in 0..wav.len() { let part = wav.slice(0,n); assert(adpcm_wav_inspect(part,mut meta) == 0) }
+}
+test "wav packet trim and timestamps" {
+    let meta: Vec<u64> = [1,8000,1,4,8,0,0,2,100,16,12,9,2,1500]
+    let packet = Vec.filled<u64>(5,0)
+    assert(adpcm_wav_packet(meta,1,mut packet) == 1)
+    assert(packet[0] == 108 && packet[1] == 8 && packet[2] == 1125 && packet[3] == 375 && packet[4] == 6)
+    assert(adpcm_wav_packet(meta,2,mut packet) == 0)
+}
+test "wav ima direct metadata fact and malformed data" {
+    let wav: Vec<u8> = [82,73,70,70,60,0,0,0,87,65,86,69,102,109,116,32,20,0,0,0,17,0,1,0,64,31,0,0,160,15,0,0,8,0,4,0,2,0,9,0,102,97,99,116,4,0,0,0,5,0,0,0,100,97,116,97,8,0,0,0,0,0,0,0,0,0,0,0]
+    let meta = Vec.filled<u64>(14,0)
+    assert(adpcm_wav_inspect(wav,mut meta) == 1)
+    assert(meta[0] == 1 && meta[1] == 8000 && meta[2] == 1 && meta[4] == 8 && meta[10] == 5 && meta[11] == 9 && meta[12] == 1)
+    let packet = Vec.filled<u64>(5,0)
+    assert(adpcm_wav_packet(meta,0,mut packet) == 1 && packet[0] == 60 && packet[4] == 4)
+    wav[62] = 89
+    assert(adpcm_wav_inspect(wav,mut meta) == 0)
+}
+
+test "wav short final packet exposes original byte length and logical discard" {
+    let m: Vec<u64> = [1,48000,1,4,16,0,0,2,60,24,30,25,2,625]
+    let out=Vec.filled<u64>(5,0)
+    assert(adpcm_wav_packet(m,1,mut out)==1)
+    assert(out[0]==76 && out[1]==8 && out[4]==20)
+}
+test "wav seek chooses middle and final blocks and rejects late corruption" {
+    let r: Vec<i64> = [0,1,16,0,0,20833,1,0,0,0,0,2,16,20833,20833,10417,1,0,500,16]
+    let out: Vec<i64> = [99,99]
+    assert(adpcm_wav_seek_index(r,1000,16,21,mut out)==1 && out[0]==1000 && out[1]==1500)
+    assert(adpcm_wav_seek_index(r,1000,16,32,mut out)==2 && out[0]==1500)
+    r[18]=1000
+    out[0]=99
+    assert(adpcm_wav_seek_index(r,1000,16,21,mut out)==-1 && out[0]==99)
+}

@@ -1,0 +1,1137 @@
+// Non-fragmented ISO BMFF sample tables. ABI records hold nine i64 values:
+// stream, offset, size, PTS, DTS, duration, key, skip and discard.
+priv fn demux_mp4_be(b: [u8], p: u64, n: u64) -> u64 {
+    let x: u64 = 0
+    for i in 0..n { x = x * 256 + b[p + i].to_u64() }
+    x
+}
+
+// Find a unique child. out is payload offset and payload size. 0 missing,
+// 1 found, 2 malformed or duplicate.
+priv fn demux_mp4_child(b: [u8], start: u64, end: u64, typ: u64, mut out: [u64]) -> u32 {
+    if end > b.len() || start > end { return 2 }
+    let p = start
+    let found: u32 = 0
+    while p < end {
+        if end - p < 8 { return 2 }
+        let size = demux_mp4_be(b, p, 4)
+        let header: u64 = 8
+        if size == 1 {
+            if end - p < 16 { return 2 }
+            size = demux_mp4_be(b, p + 8, 8)
+            header = 16
+        } else if size == 0 { size = end - p }
+        if size < header || size > end - p { return 2 }
+        if demux_mp4_be(b, p + 4, 4) == typ {
+            if found != 0 { return 2 }
+            found = 1
+            out[0] = p + header
+            out[1] = size - header
+        }
+        p += size
+    }
+    found
+}
+
+// Select a single sample description used by every chunk. Entries not used
+// by this track remain bounded but do not need to describe the same codec.
+priv fn demux_mp4_description(b: [u8], stbl: u64, end: u64, mut out: [u64]) -> bool {
+    if out.len() < 3 { return false }
+    let h: Vec<u64> = [0, 0]
+    if demux_mp4_child(b, stbl, end, 1937011555, mut h) != 1 || h[1] < 20 { return false }
+    let sc = h[0]
+    let count = demux_mp4_be(b, sc + 4, 4)
+    if count == 0 || count > (h[1] - 8) / 12 { return false }
+    let selected = demux_mp4_be(b, sc + 16, 4)
+    if selected == 0 { return false }
+    for i in 0..count { if demux_mp4_be(b, sc + 16 + i * 12, 4) != selected { return false } }
+    if demux_mp4_child(b, stbl, end, 1937011556, mut h) != 1 || h[1] < 24 { return false }
+    let sd = h[0]
+    let length = h[1]
+    let n = demux_mp4_be(b, sd + 4, 4)
+    if n == 0 || n > 1024 || n > (length - 8) / 16 || selected > n { return false }
+    let cursor = sd + 8
+    let limit = sd + length
+    for i in 1..=n {
+        if cursor > limit || limit - cursor < 16 { return false }
+        let size = demux_mp4_be(b, cursor, 4)
+        if size < 16 || size > limit - cursor { return false }
+        if i == selected {
+            out[0] = cursor - 8
+            out[1] = size
+            out[2] = selected
+        }
+        cursor += size
+    }
+    cursor == limit
+}
+
+priv fn demux_mp4_scale(v: i64, scale: u64) -> i64 {
+    let n = v * 1000000
+    if n >= 0 { (n + (scale / 2).to_i64()) / scale.to_i64() } else { -((-n + (scale / 2).to_i64()) / scale.to_i64()) }
+}
+
+// The audio time base is the sample grid. Recover exact ticks after the
+// microsecond ABI rounding before summing timestamps and packet durations.
+priv fn demux_mp4_audio_ticks(us: i64, rate: i64) -> i64 {
+    let n = us * rate
+    if n >= 0 { (n + 500000) / 1000000 } else { -((-n + 500000) / 1000000) }
+}
+
+// Validate that a final edited AAC packet covers a positive sample interval.
+priv fn demux_mp4_aac_tail(end: i64, dts: i64, frame: u64, delta: u64) -> i64 {
+    let stop = std.num.min(end, dts + delta.to_i64())
+    if frame == 0 || delta > frame || stop <= dts || stop - dts > frame.to_i64() { return -1 }
+    frame.to_i64() - (stop - dts)
+}
+
+// Read an MPEG-4 descriptor with a bounded, at-most-four-byte length.
+priv fn demux_mp4_desc(b: [u8], start: u64, end: u64, tag: u8, mut out: [u64]) -> bool {
+    if start >= end || end > b.len() || b[start] != tag { return false }
+    let p = start + 1
+    let len: u64 = 0
+    let done = for unused in 0..4 {
+        if p >= end { return false }
+        let v = b[p]
+        p += 1
+        len = len * 128 + (v & 127).to_u64()
+        if v & 128 == 0 { break true }
+    } else { false }
+    if !done || len > end - p { return false }
+    out[0] = p
+    out[1] = p + len
+    true
+}
+
+// Version-0 sample entries use a 16.16 rate field. For high rates FFmpeg's
+// ISO writer stores half the actual sample rate; the codec record and mdhd
+// must independently agree on the full rate before accepting this form.
+priv fn demux_mp4_entry_rate(b:[u8], stsd:u64, scale:u64)->bool {
+    if stsd > b.len() || b.len()-stsd < 44 || scale == 0 { return false }
+    let raw=demux_mp4_be(b,stsd+40,4)
+    if raw % 65536 != 0 { return false }
+    let entry=raw/65536
+    entry==scale || (scale>65535 && scale%2==0 && entry==scale/2)
+}
+
+// AAC DecoderSpecificInfo in an ISO v0 entry or QuickTime v1 wave wrapper.
+priv fn demux_mp4_aac_info(b: [u8], stsd: u64, entry_size: u64, scale: u64, mut info: [u64]) -> bool {
+    if entry_size < 36 || !demux_mp4_entry_rate(b, stsd, scale) { return false }
+    let version = demux_mp4_be(b, stsd + 24, 2)
+    let start = stsd + 44
+    let end = stsd + 8 + entry_size
+    if version == 1 {
+        if entry_size < 52 { return false }
+        start = stsd + 60
+        if demux_mp4_child(b, start, end, 2002876005, mut info) != 1 { return false }
+        start = info[0]
+        end = start + info[1]
+    } else if version != 0 { return false }
+    if demux_mp4_child(b, start, end, 1702061171, mut info) != 1 || info[1] < 5 { return false }
+    let desc: Vec<u64> = [0,0]
+    if !demux_mp4_desc(b, info[0] + 4, info[0] + info[1], 3, mut desc) || desc[1] - desc[0] < 4 || b[desc[0] + 2] != 0 { return false }
+    let decoder = desc[0] + 3
+    let desc_end = desc[1]
+    if !demux_mp4_desc(b, decoder, desc_end, 4, mut desc) || desc[1] - desc[0] < 13 || b[desc[0]] != 64 { return false }
+    let config = desc[0] + 13
+    let decoder_end = desc[1]
+    if !demux_mp4_desc(b, config, decoder_end, 5, mut desc) || desc[1] - desc[0] < 2 || desc[1] - desc[0] > 1048576 { return false }
+    let a = b[desc[0]].to_u64()
+    let c = b[desc[0] + 1].to_u64()
+    let frequency = (a & 7) * 2 + c / 128
+    let rates: Vec<u64> = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350]
+    if a / 8 == 31 || frequency >= rates.len() || rates[frequency] != scale { return false }
+    info[0] = desc[0]
+    info[1] = desc[1] - desc[0]
+    true
+}
+
+// Validate a unique referenced chapter track without consuming visible tracks.
+// out = chapter ordinal + 1 (or zero), track count, chapter body and end,
+// and a flag for other unsupported track-reference types.
+priv fn demux_mp4_chapter_ref(b: [u8], mut out: [u64]) -> bool {
+    if out.len() < 5 || b.len() > 1099511627776 { return false }
+    let h: Vec<u64> = [0,0]
+    if demux_mp4_child(b, 0, b.len(), 1836019574, mut h) != 1 { return false }
+    let p = h[0]
+    let end = p + h[1]
+    let ids = Vec.filled<u64>(32, 0)
+    let starts = Vec.filled<u64>(32, 0)
+    let ends = Vec.filled<u64>(32, 0)
+    let count: u64 = 0
+    let target: u64 = 0
+    while p < end {
+        if end - p < 8 { return false }
+        let size = demux_mp4_be(b, p, 4)
+        let head: u64 = 8
+        if size == 1 {
+            if end - p < 16 { return false }
+            size = demux_mp4_be(b, p + 8, 8)
+            head = 16
+        } else if size == 0 { size = end - p }
+        if size < head || size > end - p { return false }
+        if demux_mp4_be(b, p + 4, 4) == 1953653099 {
+            if count >= 32 { return false }
+            let start = p + head
+            let stop = p + size
+            if demux_mp4_child(b, start, stop, 1953196132, mut h) != 1 || h[1] < 24 { return false }
+            let tk = h[0]
+            let id_pos: u64 = if b[tk] == 0 { 12 } else if b[tk] == 1 { 20 } else { return false }
+            if h[1] < id_pos + 4 { return false }
+            let id = demux_mp4_be(b, tk + id_pos, 4)
+            if id == 0 { return false }
+            for i in 0..count { if ids[i] == id { return false } }
+            ids[count] = id
+            starts[count] = start
+            ends[count] = stop
+            let ref_result = demux_mp4_child(b, start, stop, 1953654118, mut h)
+            if ref_result == 2 { return false }
+            if ref_result == 1 {
+                let ref_pos = h[0]
+                let ref_len = h[1]
+                let chap = demux_mp4_child(b, ref_pos, ref_pos + ref_len, 1667785072, mut h)
+                if chap == 0 { out[4] = 1 } else {
+                    if chap != 1 || h[1] != 4 || ref_len != 12 { return false }
+                    let ref_id = demux_mp4_be(b, h[0], 4)
+                    if ref_id == 0 || ref_id == id || (target != 0 && target != ref_id) { return false }
+                    target = ref_id
+                }
+            }
+            count += 1
+        }
+        p += size
+    }
+    out[1] = count
+    if target != 0 {
+        let found = false
+        for i in 0..count {
+            if ids[i] == target {
+                out[0] = i + 1
+                out[2] = starts[i]
+                out[3] = ends[i]
+                found = true
+            }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+// Obtain only the exact declared sample count for bounded output allocation.
+// The full parser independently verifies these counts and every sample.
+@export("redux_demux_mp4_count")
+pub fn demux_mp4_count(b: [u8]) -> u64 {
+    if b.len() < 16 || b.len() > 1099511627776 { return 0 }
+    let h: Vec<u64> = [0,0]
+    if demux_mp4_child(b, 0, b.len(), 1836019574, mut h) != 1 { return 0 }
+    let pos = h[0]
+    let end = pos + h[1]
+    let total: u64 = 0
+    let tracks: u64 = 0
+    while pos < end {
+        if end - pos < 8 { return 0 }
+        let size = demux_mp4_be(b, pos, 4)
+        let head: u64 = 8
+        if size == 1 {
+            if end - pos < 16 { return 0 }
+            size = demux_mp4_be(b, pos + 8, 8)
+            head = 16
+        } else if size == 0 { size = end - pos }
+        if size < head || size > end - pos { return 0 }
+        if demux_mp4_be(b, pos + 4, 4) == 1953653099 {
+            tracks += 1
+            if tracks > 32 { return 0 }
+            if demux_mp4_child(b, pos + head, pos + size, 1835297121, mut h) != 1 { return 0 }
+            let mdia = h[0]
+            let mdia_end = mdia + h[1]
+            if demux_mp4_child(b, mdia, mdia_end, 1835626086, mut h) != 1 { return 0 }
+            let minf = h[0]
+            let minf_end = minf + h[1]
+            if demux_mp4_child(b, minf, minf_end, 1937007212, mut h) != 1 { return 0 }
+            let stbl = h[0]
+            let stbl_end = stbl + h[1]
+            if demux_mp4_child(b, stbl, stbl_end, 1937011578, mut h) != 1 || h[1] < 12 { return 0 }
+            let n = demux_mp4_be(b, h[0] + 8, 4)
+            let fixed = demux_mp4_be(b, h[0] + 4, 4)
+            if n == 0 || n > 524288 - total || n > b.len() - total || (fixed == 0 && n > (h[1] - 12) / 4) { return 0 }
+            total += n
+        }
+        pos += size
+    }
+    total
+}
+
+// Parse each track in movie order and merge its packet sequence in Blood.
+// The records are stream, offset, size, PTS, DTS, duration, key, skip, discard.
+@export("redux_demux_mp4_parse")
+pub fn demux_mp4_parse(b: [u8], mut out: [i64]) -> u64 {
+    if b.len() < 16 || b.len() > 1099511627776 { return 0 }
+    let chapter: Vec<u64> = [0,0,0,0,0]
+    if !demux_mp4_chapter_ref(b, mut chapter) { return 0 }
+    let h: Vec<u64> = [0, 0]
+    if demux_mp4_child(b, 0, b.len(), 1836019574, mut h) != 1 { return 0 }
+    let moov = h[0]
+    let moov_end = moov + h[1]
+    if demux_mp4_child(b, moov, moov_end, 1836476516, mut h) != 1 || h[1] < 20 { return 0 }
+    let mvhd = h[0]
+    let mv_scale_pos: u64 = if b[mvhd] == 0 { 12 } else if b[mvhd] == 1 { 20 } else { return 0 }
+    if h[1] < mv_scale_pos + 4 { return 0 }
+    let movie_scale = demux_mp4_be(b, mvhd + mv_scale_pos, 4)
+    if movie_scale == 0 { return 0 }
+    if demux_mp4_child(b, 0, b.len(), 1835295092, mut h) != 1 { return 0 }
+    let mdat = h[0]
+    let mdat_end = mdat + h[1]
+    if demux_mp4_child(b, 0, b.len(), 1836019558, mut h) != 0 { return 0 }
+    if demux_mp4_child(b, moov, moov_end, 1836475768, mut h) != 0 { return 0 }
+    let pos = moov
+    let total: u64 = 0
+    let tracks: u64 = 0
+    let ordinal: u64 = 0
+    let begins = Vec.filled<u64>(32, 0)
+    let ends = Vec.filled<u64>(32, 0)
+    while pos < moov_end {
+        if moov_end - pos < 8 { return 0 }
+        let size = demux_mp4_be(b, pos, 4)
+        let head: u64 = 8
+        if size == 1 {
+            if moov_end - pos < 16 { return 0 }
+            size = demux_mp4_be(b, pos + 8, 8)
+            head = 16
+        } else if size == 0 { size = moov_end - pos }
+        if size < head || size > moov_end - pos { return 0 }
+        if demux_mp4_be(b, pos + 4, 4) == 1953653099 {
+            if chapter[0] != 0 && ordinal + 1 == chapter[0] {
+                let rows = Vec.filled<i64>(255 * 9, 0)
+                if demux_mp4_track(b, pos + head, pos + size, mdat, mdat_end, movie_scale, ordinal, true, mut rows) == 0 { return 0 }
+                ordinal += 1
+                pos += size
+                continue
+            }
+            if tracks >= 32 || total >= 524288 || total * 9 > out.len() { return 0 }
+            let output_len = out.len()
+            begins[tracks] = total
+            let n = demux_mp4_track(b, pos + head, pos + size, mdat, mdat_end, movie_scale, ordinal, false, mut out[total * 9..output_len])
+            if n == 0 || n > 524288 - total { return 0 }
+            total += n
+            ends[tracks] = total
+            tracks += 1
+            ordinal += 1
+        }
+        pos += size
+    }
+    if tracks == 0 { return 0 }
+    if tracks > 1 {
+        // FFmpeg chooses by byte position for candidates within one second;
+        // more distant candidates are selected by DTS instead.
+        let merged = Vec.filled<i64>(total * 9, 0)
+        for k in 0..total {
+            let chosen = tracks
+            for track in 0..tracks {
+                if begins[track] < ends[track] {
+                    let row = begins[track] * 9
+                    if chosen == tracks { chosen = track } else {
+                        let best = begins[chosen] * 9
+                        let dts = out[row + 4]
+                        let best_dts = out[best + 4]
+                        let near = dts <= best_dts + 1000000 && best_dts <= dts + 1000000
+                        if (near && out[row + 1] < out[best + 1]) || (!near && dts < best_dts) { chosen = track }
+                    }
+                }
+            }
+            if chosen == tracks { return 0 }
+            let src = begins[chosen]
+            for field in 0..9 { merged[k * 9 + field] = out[src * 9 + field] }
+            begins[chosen] += 1
+        }
+        for k in 0..total * 9 { out[k] = merged[k] }
+    }
+    total
+}
+
+priv fn demux_mp4_track(b: [u8], trak: u64, trak_end: u64, mdat: u64, mdat_end: u64, movie_scale: u64, stream: u64, chapter: bool, mut out: [i64]) -> u64 {
+    let h: Vec<u64> = [0, 0]
+    let edit_media: i64 = 0
+    let edit_duration: i64 = 0
+    let edit_gap: u64 = 0
+    let edit = demux_mp4_child(b, trak, trak_end, 1701082227, mut h)
+    if edit == 2 { return 0 }
+    if edit == 1 {
+        let edts = h[0]
+        let edts_end = edts + h[1]
+        if demux_mp4_child(b, edts, edts_end, 1701606260, mut h) != 1 || h[1] < 20 { return 0 }
+        let elst = h[0]
+        let edits = demux_mp4_be(b, elst + 4, 4)
+        if edits == 0 || edits > 2 { return 0 }
+        let version = b[elst]
+        let entry_len: u64 = if version == 0 { 12 } else if version == 1 { 20 } else { return 0 }
+        if h[1] < 8 + edits * entry_len { return 0 }
+        let entry = elst + 8
+        if edits == 2 {
+            if version == 0 {
+                edit_gap = demux_mp4_be(b, entry, 4)
+                if demux_mp4_be(b, entry + 4, 4) != 4294967295 || demux_mp4_be(b, entry + 8, 4) != 65536 { return 0 }
+            } else {
+                edit_gap = demux_mp4_be(b, entry, 8)
+                if edit_gap > 9000000000000 || demux_mp4_be(b, entry + 8, 8) != 18446744073709551615 || demux_mp4_be(b, entry + 16, 4) != 65536 { return 0 }
+            }
+            entry += entry_len
+        }
+        if version == 0 {
+            edit_duration = demux_mp4_be(b, entry, 4).to_i64()
+            let media = demux_mp4_be(b, entry + 4, 4)
+            if media >= 2147483648 || demux_mp4_be(b, entry + 8, 4) != 65536 { return 0 }
+            edit_media = media.to_i64()
+        } else if version == 1 {
+            let duration = demux_mp4_be(b, entry, 8)
+            let media = demux_mp4_be(b, entry + 8, 8)
+            if duration > 9000000000000 || media > 9000000000000 || demux_mp4_be(b, entry + 16, 4) != 65536 { return 0 }
+            edit_duration = duration.to_i64()
+            edit_media = media.to_i64()
+        } else { return 0 }
+        if edit_duration == 0 { return 0 }
+    }
+    if demux_mp4_child(b, trak, trak_end, 1835297121, mut h) != 1 { return 0 }
+    let mdia = h[0]
+    let mdia_end = mdia + h[1]
+    if demux_mp4_child(b, mdia, mdia_end, 1751411826, mut h) != 1 || h[1] < 12 { return 0 }
+    let handler = demux_mp4_be(b, h[0] + 8, 4)
+    let audio = handler == 1936684398
+    let subtitle = handler == 1935832172 || handler == 1937072756 || handler == 1952807028
+    if !audio && !subtitle && handler != 1986618469 { return 0 }
+    if chapter && !subtitle { return 0 }
+    if demux_mp4_child(b, mdia, mdia_end, 1835296868, mut h) != 1 || h[1] < 20 { return 0 }
+    let mdhd = h[0]
+    let version = b[mdhd]
+    let scale_pos = if version == 0 { 12 } else if version == 1 { 20 } else { return 0 }
+    if h[1] < scale_pos + 4 { return 0 }
+    let scale = demux_mp4_be(b, mdhd + scale_pos, 4)
+    if scale == 0 { return 0 }
+    if edit_gap > 9000000000000000000 / scale { return 0 }
+    let gap_ticks = ((edit_gap * scale + movie_scale / 2) / movie_scale).to_i64()
+    if gap_ticks > 1000000000 { return 0 }
+    let edit_end: i64 = 0
+    if edit == 1 {
+        if edit_duration.to_u64() > 9000000000000000000 / scale { return 0 }
+        let ticks = (edit_duration.to_u64() * scale + movie_scale / 2) / movie_scale
+        if ticks == 0 || ticks > 9000000000000 || edit_media > 9000000000000 - ticks.to_i64() { return 0 }
+        edit_end = edit_media + ticks.to_i64()
+    }
+    if demux_mp4_child(b, mdia, mdia_end, 1835626086, mut h) != 1 { return 0 }
+    let minf = h[0]
+    let minf_end = minf + h[1]
+    if demux_mp4_child(b, minf, minf_end, 1684631142, mut h) != 1 { return 0 }
+    let dinf = h[0]
+    let dinf_end = dinf + h[1]
+    if demux_mp4_child(b, dinf, dinf_end, 1685218662, mut h) != 1 || h[1] < 20 { return 0 }
+    let dref = h[0]
+    if demux_mp4_be(b, dref + 4, 4) != 1 || demux_mp4_be(b, dref + 8, 4) != h[1] - 8 || demux_mp4_be(b, dref + 12, 4) != 1970433056 || demux_mp4_be(b, dref + 16, 4) != 1 { return 0 }
+    if demux_mp4_child(b, minf, minf_end, 1937007212, mut h) != 1 { return 0 }
+    let stbl = h[0]
+    let stbl_end = stbl + h[1]
+    let description: Vec<u64> = [0, 0, 0]
+    if !demux_mp4_description(b, stbl, stbl_end, mut description) { return 0 }
+    let stsd = description[0]
+    let entry_size = description[1]
+    if demux_mp4_be(b, stsd + 22, 2) != 1 { return 0 }
+    let codec = demux_mp4_be(b, stsd + 12, 4)
+    let aac = audio && codec == 1836069985
+    let aac_frame: u64 = 0
+    if audio {
+        if (!aac && codec != 1634492771) || entry_size < 36 { return 0 }
+        let info: Vec<u64> = [0, 0]
+        if aac {
+            if !demux_mp4_aac_info(b, stsd, entry_size, scale, mut info) { return 0 }
+            let asc = b[info[0]].to_u64()
+            if asc / 8 == 2 { aac_frame = if b[info[0] + 1] & 4 != 0 { 960 } else { 1024 } }
+        } else {
+            if demux_mp4_be(b, stsd + 24, 2) != 0 || !demux_mp4_entry_rate(b,stsd,scale) { return 0 }
+            if demux_mp4_child(b, stsd + 44, stsd + 8 + entry_size, 1634492771, mut info) != 1 || info[1] < 28 || demux_mp4_be(b,info[0]+24,4) != scale || demux_mp4_be(b,info[0]+4,4) == 0 || demux_mp4_be(b,info[0]+4,4) > 1048576 { return 0 }
+        }
+    } else if subtitle {
+        if (codec != 1954034535 && (!chapter || codec != 1952807028)) || entry_size < 38 { return 0 }
+    } else if codec != 1635148593 && codec != 1635148595 && codec != 1752589105 && codec != 1751479857 && codec != 1836070006 && codec != 1987063865 && codec != 1635135537 { return 0 }
+    if demux_mp4_child(b, stbl, stbl_end, 1937011578, mut h) != 1 || h[1] < 12 { return 0 }
+    let stsz = h[0]
+    let stsz_len = h[1]
+    let fixed = demux_mp4_be(b, stsz + 4, 4)
+    let count = demux_mp4_be(b, stsz + 8, 4)
+    if count == 0 || count > 524288 || out.len() / 9 < count { return 0 }
+    if fixed == 0 && count > (stsz_len - 12) / 4 { return 0 }
+    if demux_mp4_child(b, stbl, stbl_end, 1937011827, mut h) != 1 || h[1] < 8 { return 0 }
+    let stts = h[0]
+    let stts_n = demux_mp4_be(b, stts + 4, 4)
+    if stts_n == 0 || stts_n > (h[1] - 8) / 8 { return 0 }
+    if demux_mp4_child(b, stbl, stbl_end, 1937011555, mut h) != 1 || h[1] < 8 { return 0 }
+    let stsc = h[0]
+    let stsc_n = demux_mp4_be(b, stsc + 4, 4)
+    if stsc_n == 0 || stsc_n > (h[1] - 8) / 12 { return 0 }
+    if demux_mp4_be(b, stsc + 8, 4) != 1 { return 0 }
+    let co64 = false
+    let co = demux_mp4_child(b, stbl, stbl_end, 1937007471, mut h)
+    if co == 0 { co64 = true
+        if demux_mp4_child(b, stbl, stbl_end, 1668232756, mut h) != 1 { return 0 }
+    } else if co != 1 { return 0 } else {
+        let other: Vec<u64> = [0, 0]
+        if demux_mp4_child(b, stbl, stbl_end, 1668232756, mut other) != 0 { return 0 }
+    }
+    let stco = h[0]
+    if h[1] < 8 { return 0 }
+    let chunks = demux_mp4_be(b, stco + 4, 4)
+    let co_width: u64 = if co64 { 8 } else { 4 }
+    if chunks == 0 || chunks > (h[1] - 8) / co_width { return 0 }
+    let ctts: u64 = 0
+    let ctts_n: u64 = 0
+    let ctts_version: u8 = 0
+    let dts_shift: i64 = 0
+    let cr = demux_mp4_child(b, stbl, stbl_end, 1668576371, mut h)
+    if cr == 2 { return 0 }
+    if (audio || subtitle) && cr != 0 { return 0 }
+    if cr == 1 {
+        if h[1] < 8 { return 0 }
+        ctts = h[0]
+        ctts_version = b[ctts]
+        ctts_n = demux_mp4_be(b, ctts + 4, 4)
+        if ctts_version > 1 || ctts_n == 0 || ctts_n > (h[1] - 8) / 8 { return 0 }
+        if ctts_version == 1 {
+            for i in 0..ctts_n {
+                let raw = demux_mp4_be(b, ctts + 12 + i * 8, 4)
+                if raw >= 2147483648 {
+                    let shift = 4294967296 - raw
+                    if shift.to_i64() > dts_shift { dts_shift = shift.to_i64() }
+                }
+            }
+        }
+    }
+    let stss: u64 = 0
+    let stss_n: u64 = 0
+    let sr = demux_mp4_child(b, stbl, stbl_end, 1937011571, mut h)
+    if sr == 2 { return 0 }
+    if sr == 1 {
+        if h[1] < 8 { return 0 }
+        stss = h[0]
+        stss_n = demux_mp4_be(b, stss + 4, 4)
+        if stss_n == 0 || stss_n > (h[1] - 8) / 4 { return 0 }
+    }
+    let sample: u64 = 0
+    let emitted: u64 = 0
+    let sc: u64 = 0
+    let ts: u64 = 0
+    let ts_left: u64 = 0
+    let ts_delta: u64 = 0
+    let ct: u64 = 0
+    let ct_left: u64 = 0
+    let ct_delta: i64 = 0
+    let sync: u64 = 0
+    let dts: i64 = 0
+    let min_pts: i64 = 9000000000000
+    let max_pts: i64 = -9000000000000
+    let max_end: i64 = -9000000000000
+    let omit_last = false
+    for chunk in 1..=chunks {
+        if sc + 1 < stsc_n {
+            let next = demux_mp4_be(b, stsc + 8 + (sc + 1) * 12, 4)
+            if next <= demux_mp4_be(b, stsc + 8 + sc * 12, 4) { return 0 }
+            if chunk == next { sc += 1 }
+        }
+        let row = stsc + 8 + sc * 12
+        let per = demux_mp4_be(b, row + 4, 4)
+        if per == 0 || per > count - sample || demux_mp4_be(b, row + 8, 4) != description[2] { return 0 }
+        let pos = demux_mp4_be(b, stco + 8 + (chunk - 1) * co_width, co_width)
+        for unused in 0..per {
+            if ts_left == 0 {
+                if ts >= stts_n { return 0 }
+                ts_left = demux_mp4_be(b, stts + 8 + ts * 8, 4)
+                ts_delta = demux_mp4_be(b, stts + 12 + ts * 8, 4)
+                ts += 1
+                if ts_left == 0 || (ts_delta == 0 && (!subtitle || ts_left != 1 || ts != stts_n || sample + 1 != count)) { return 0 }
+            }
+            if aac && edit == 1 && (aac_frame == 0 || (sample + 1 < count && ts_delta != aac_frame) || ts_delta > aac_frame) { return 0 }
+            if ctts_n != 0 && ct_left == 0 {
+                if ct >= ctts_n { return 0 }
+                ct_left = demux_mp4_be(b, ctts + 8 + ct * 8, 4)
+                let raw = demux_mp4_be(b, ctts + 12 + ct * 8, 4)
+                ct_delta = if ctts_version == 1 && raw >= 2147483648 { raw.to_i64() - 4294967296 } else { raw.to_i64() }
+                ct += 1
+                if ct_left == 0 { return 0 }
+            }
+            let size = if fixed == 0 { demux_mp4_be(b, stsz + 12 + sample * 4, 4) } else { fixed }
+            if size == 0 || size > 67108864 || pos < mdat || pos > mdat_end || size > mdat_end - pos { return 0 }
+            if subtitle && (size < 2 || demux_mp4_be(b, pos, 2) > size - 2) { return 0 }
+            if subtitle && ts_delta == 0 {
+                if size != 2 || demux_mp4_be(b, pos, 2) != 0 || sample == 0 { return 0 }
+                omit_last = true
+            }
+            if dts > 9000000000000 || dts + ct_delta > 9000000000000 || dts + ct_delta < -9000000000000 { return 0 }
+            let pts = dts + ct_delta
+            if pts < min_pts { min_pts = pts }
+            if pts > max_pts { max_pts = pts }
+            if pts + ts_delta.to_i64() > max_end { max_end = pts + ts_delta.to_i64() }
+            let key = sr == 0
+            if sr == 1 && sync < stss_n {
+                let sn = demux_mp4_be(b, stss + 8 + sync * 4, 4)
+                if sn == sample + 1 { key = true
+                    sync += 1
+                } else if sn <= sample + 1 || sn > count { return 0 }
+            }
+            let keep = !(aac && edit == 1 && dts >= edit_end)
+            if keep {
+                let discard: i64 = 0
+                if aac && edit == 1 && (sample + 1 == count || dts + ts_delta.to_i64() >= edit_end) {
+                    discard = demux_mp4_aac_tail(edit_end, dts, aac_frame, ts_delta)
+                    if discard < 0 { return 0 }
+                    if sample == 0 && edit_media + discard >= aac_frame.to_i64() { return 0 }
+                }
+                let p = emitted * 9
+                out[p] = stream.to_i64()
+                out[p + 1] = pos.to_i64()
+                out[p + 2] = size.to_i64()
+                out[p + 3] = demux_mp4_scale(pts - edit_media + gap_ticks, scale)
+                out[p + 4] = demux_mp4_scale(dts - dts_shift - edit_media + gap_ticks, scale)
+                out[p + 5] = demux_mp4_scale(ts_delta.to_i64(), scale)
+                out[p + 6] = if key { 1 } else { 0 }
+                out[p + 7] = if aac && edit == 1 && sample == 0 { edit_media } else { 0 }
+                // Match libavformat: the edit bounds select packets but do not
+                // synthesize decoder tail-discard side data from movie duration.
+                out[p + 8] = 0
+                emitted += 1
+            }
+            pos += size
+            dts += ts_delta.to_i64()
+            sample += 1
+            ts_left -= 1
+            if ctts_n != 0 { ct_left -= 1 }
+        }
+    }
+    if sample != count || ts_left != 0 || ts != stts_n || (ctts_n != 0 && (ct_left != 0 || ct != ctts_n)) || (sr == 1 && sync != stss_n) || sc + 1 != stsc_n { return 0 }
+    if edit == 1 {
+        // Movie durations are quantized to movie ticks; allow one tick when
+        // validating full coverage without dropping a trailing sample.
+        let edit_end_us = demux_mp4_scale(edit_duration, movie_scale) + (1000000 / movie_scale).to_i64() + 1
+        if aac {
+            // The skip on the first packet can cover several AAC frames.
+            if min_pts != 0 || edit_media > 65535 || max_end <= edit_media || emitted == 0 { return 0 }
+        } else if subtitle {
+            if min_pts < edit_media || demux_mp4_scale(max_end - edit_media, scale) > edit_end_us { return 0 }
+        } else if min_pts != edit_media || max_pts >= edit_end { return 0 }
+    }
+    if omit_last { emitted - 1 } else { emitted }
+}
+
+// Direct excludes the chapter-only stream; compact playable stream ordinals.
+// parse() retains original libavformat ordinals in its returned Index.
+@export("redux_demux_mp4_compact")
+pub fn demux_mp4_compact(b: [u8], mut records: [i64]) -> u32 {
+    if records.len() % 9 != 0 { return 0 }
+    let chapter: Vec<u64> = [0,0,0,0,0]
+    if !demux_mp4_chapter_ref(b, mut chapter) || chapter[4] != 0 { return 0 }
+    for i in 0..records.len() / 9 {
+        let p = i * 9
+        if records[p] < 0 || records[p].to_u64() >= chapter[1] { return 0 }
+        if chapter[0] != 0 {
+            let omitted = chapter[0] - 1
+            if records[p].to_u64() == omitted { return 0 }
+            if records[p].to_u64() > omitted { records[p] -= 1 }
+        }
+    }
+    1
+}
+
+// Euclid reduction keeps the average frame rate in AVCodec's integer range.
+priv fn demux_mp4_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 { let t = x % y
+        x = y
+        y = t }
+    x
+}
+
+// Validate decoder configuration before allowing it to be copied to libavcodec.
+priv fn demux_mp4_config(b: [u8], p: u64, len: u64, hevc: bool) -> bool {
+    if len > 1048576 || p > b.len() || len > b.len() - p { return false }
+    let end = p + len
+    if hevc {
+        if len < 23 || b[p] != 1 { return false }
+        let arrays = b[p + 22].to_u64()
+        let q = p + 23
+        let kinds: u64 = 0
+        for unused in 0..arrays {
+            if q > end || end - q < 3 { return false }
+            let typ = (b[q] & 63).to_u64()
+            let n = demux_mp4_be(b, q + 1, 2)
+            q += 3
+            if typ >= 32 && typ <= 34 && n > 0 { kinds = kinds | (1 << (typ - 32)) }
+            for unused_n in 0..n {
+                if q > end || end - q < 2 { return false }
+                let size = demux_mp4_be(b, q, 2)
+                q += 2
+                if size < 2 || size > end - q { return false }
+                if typ >= 32 && typ <= 34 && ((b[q] / 2) & 63).to_u64() != typ { return false }
+                q += size
+            }
+        }
+        return q == end && kinds == 7
+    }
+    if len < 7 || b[p] != 1 || b[p + 4] & 3 == 2 { return false }
+    let q = p + 6
+    let nsps = (b[p + 5] & 31).to_u64()
+    if nsps == 0 { return false }
+    for unused in 0..nsps {
+        if q > end || end - q < 2 { return false }
+        let n = demux_mp4_be(b, q, 2)
+        q += 2
+        if n == 0 || n > end - q || b[q] & 31 != 7 { return false }
+        q += n
+    }
+    if q >= end { return false }
+    let npps = b[q].to_u64()
+    q += 1
+    if npps == 0 { return false }
+    for unused in 0..npps {
+        if q > end || end - q < 2 { return false }
+        let n = demux_mp4_be(b, q, 2)
+        q += 2
+        if n == 0 || n > end - q || b[q] & 31 != 8 { return false }
+        q += n
+    }
+    true
+}
+
+// AV1CodecConfigurationRecord: preserve the full record for libavcodec.
+priv fn demux_mp4_av1_config(b: [u8], p: u64, len: u64) -> bool {
+    if p > b.len() || len > b.len() - p || len < 4 || len > 1048576 { return false }
+    if b[p] != 129 || b[p + 1] / 32 > 2 || b[p + 1] & 31 > 23 { return false }
+    if b[p + 3] & 224 != 0 || (b[p + 3] & 16 == 0 && b[p + 3] & 15 != 0) { return false }
+    // twelve_bit is only valid when high_bitdepth is set.
+    if b[p + 2] & 32 != 0 && b[p + 2] & 64 == 0 { return false }
+    true
+}
+
+// Canonical matrices only; result is clockwise degrees + 1, zero if unknown.
+priv fn demux_mp4_matrix(b: [u8], tk: u64, len: u64) -> u32 {
+    if tk >= b.len() || len > b.len() - tk { return 0 }
+    let matrix: u64 = if b[tk] == 0 { 40 } else if b[tk] == 1 { 52 } else { return 0 }
+    if len < matrix + 36 { return 0 }
+    let a = demux_mp4_be(b, tk + matrix, 4)
+    let c = demux_mp4_be(b, tk + matrix + 4, 4)
+    let d = demux_mp4_be(b, tk + matrix + 12, 4)
+    let e = demux_mp4_be(b, tk + matrix + 16, 4)
+    if demux_mp4_be(b, tk + matrix + 8, 4) != 0 || demux_mp4_be(b, tk + matrix + 20, 4) != 0 || demux_mp4_be(b, tk + matrix + 24, 4) != 0 || demux_mp4_be(b, tk + matrix + 28, 4) != 0 || demux_mp4_be(b, tk + matrix + 32, 4) != 1073741824 { return 0 }
+    if a == 65536 && c == 0 && d == 0 && e == 65536 { return 1 }
+    if a == 0 && c == 65536 && d == 4294901760 && e == 0 { return 91 }
+    if a == 4294901760 && c == 0 && d == 0 && e == 4294901760 { return 181 }
+    if a == 0 && c == 4294901760 && d == 65536 && e == 0 { return 271 }
+    0
+}
+
+// Per-track rows: kind, codec, extra offset/size, dimensions, frame rate,
+// pixel aspect, audio rate/channels/layout, codec tag, language, disposition,
+// track id, title offset/size, and one reserved slot.
+priv fn demux_mp4_direct_track(b: [u8], trak: u64, end: u64, movie_scale: u64, mut out: [i64]) -> bool {
+    if out.len() < 20 { return false }
+    let h: Vec<u64> = [0,0]
+    if demux_mp4_child(b, trak, end, 1953196132, mut h) != 1 || h[1] < 84 { return false }
+    let tk = h[0]
+    let v = b[tk]
+    let id_pos: u64 = if v == 0 { 12 } else if v == 1 { 20 } else { return false }
+    let matrix = demux_mp4_matrix(b, tk, h[1])
+    if matrix == 0 { return false }
+    let id = demux_mp4_be(b, tk + id_pos, 4)
+    if id == 0 || id > 2147483647 { return false }
+    out[15] = (demux_mp4_be(b, tk, 4) & 1).to_i64()
+    out[16] = id.to_i64()
+    let udta = demux_mp4_child(b, trak, end, 1969517665, mut h)
+    if udta == 2 { return false }
+    if udta == 1 {
+        let u = h[0]
+        let ulen = h[1]
+        if demux_mp4_child(b, u, u + ulen, 1851878757, mut h) != 1 || h[1] > 4096 || h[1] + 8 != ulen { return false }
+        out[17] = h[0].to_i64()
+        out[18] = h[1].to_i64()
+    }
+    if demux_mp4_child(b, trak, end, 1835297121, mut h) != 1 { return false }
+    let mdia = h[0]
+    let mdia_end = mdia + h[1]
+    if demux_mp4_child(b, mdia, mdia_end, 1751411826, mut h) != 1 || h[1] < 12 { return false }
+    let handler = demux_mp4_be(b, h[0] + 8, 4)
+    let subtitle = handler == 1935832172 || handler == 1937072756 || handler == 1952807028
+    if handler != 1986618469 && handler != 1936684398 && !subtitle { return false }
+    if handler != 1986618469 && matrix != 1 { return false }
+    let audio = handler == 1936684398
+    out[0] = if audio { 2 } else if subtitle { 3 } else { 1 }
+    if demux_mp4_child(b, mdia, mdia_end, 1835296868, mut h) != 1 || h[1] < 22 { return false }
+    let mdhd = h[0]
+    let mdv = b[mdhd]
+    let scale_pos: u64 = if mdv == 0 { 12 } else if mdv == 1 { 20 } else { return false }
+    let lang_pos: u64 = if mdv == 0 { 20 } else { 32 }
+    if h[1] < lang_pos + 2 { return false }
+    let scale = demux_mp4_be(b, mdhd + scale_pos, 4)
+    if scale == 0 { return false }
+    let edits = demux_mp4_child(b, trak, end, 1701082227, mut h)
+    if edits == 2 { return false }
+    if edits == 1 {
+        let edts = h[0]
+        let edts_end = edts + h[1]
+        if demux_mp4_child(b, edts, edts_end, 1701606260, mut h) != 1 || h[1] < 20 { return false }
+        let elst = h[0]
+        let version = b[elst]
+        let entry_size: u64 = if version == 0 { 12 } else if version == 1 { 20 } else { return false }
+        let n = demux_mp4_be(b, elst + 4, 4)
+        if n == 0 || n > 2 || h[1] < 8 + n * entry_size { return false }
+        let d = demux_mp4_be(b, elst + 8 + (n - 1) * entry_size, if version == 0 { 4 } else { 8 })
+        if d == 0 || d > 9000000000000000000 / scale { return false }
+        let ticks = (d * scale + movie_scale / 2) / movie_scale
+        if ticks == 0 || ticks > 9000000000000 { return false }
+        out[19] = demux_mp4_scale(ticks.to_i64(), scale)
+    }
+    let lang = demux_mp4_be(b, mdhd + lang_pos, 2)
+    let l1 = (lang / 1024) & 31
+    let l2 = (lang / 32) & 31
+    let l3 = lang & 31
+    if lang != 32767 {
+        if l1 == 0 || l1 > 26 || l2 == 0 || l2 > 26 || l3 == 0 || l3 > 26 { return false }
+        out[14] = ((l1 + 96) * 65536 + (l2 + 96) * 256 + l3 + 96).to_i64()
+    }
+    if demux_mp4_child(b, mdia, mdia_end, 1835626086, mut h) != 1 { return false }
+    let minf = h[0]
+    let minf_end = minf + h[1]
+    if demux_mp4_child(b, minf, minf_end, 1937007212, mut h) != 1 { return false }
+    let stbl = h[0]
+    let stbl_end = stbl + h[1]
+    let description: Vec<u64> = [0, 0, 0]
+    if !demux_mp4_description(b, stbl, stbl_end, mut description) { return false }
+    let stsd = description[0]
+    let entry_size = description[1]
+    let codec = demux_mp4_be(b, stsd + 12, 4)
+    let tag = b[stsd + 12].to_u64() + b[stsd + 13].to_u64() * 256 + b[stsd + 14].to_u64() * 65536 + b[stsd + 15].to_u64() * 16777216
+    out[13] = tag.to_i64()
+    if audio {
+        if entry_size < 36 { return false }
+        let d: Vec<u64> = [0,0]
+        let channels: u64 = 0
+        if codec == 1836069985 {
+            if !demux_mp4_aac_info(b, stsd, entry_size, scale, mut d) { return false }
+            let a = b[d[0]].to_u64()
+            let c = b[d[0] + 1].to_u64()
+            let object = a / 8
+            let frequency = (a & 7) * 2 + c / 128
+            channels = (c / 8) & 15
+            if object != 2 || frequency > 12 || channels == 0 || channels > 2 { return false }
+            let rates: Vec<u64> = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350]
+            if rates[frequency] != scale { return false }
+            out[1] = 3
+            out[2] = d[0].to_i64()
+            out[3] = d[1].to_i64()
+        } else if codec == 1634492771 {
+            if demux_mp4_be(b, stsd + 24, 2) != 0 || !demux_mp4_entry_rate(b,stsd,scale) { return false }
+            if demux_mp4_child(b, stsd + 44, stsd + 8 + entry_size, 1634492771, mut d) != 1 || d[1] != 28 || demux_mp4_be(b, d[0] - 8, 4) != 36 { return false }
+            let config = d[0]
+            channels = b[config + 13].to_u64()
+            let bits = b[config + 9].to_u64()
+            if demux_mp4_be(b, config, 4) != 0 || demux_mp4_be(b,config+4,4) == 0 || demux_mp4_be(b,config+4,4) > 1048576 || b[config + 8] != 0 || channels == 0 || channels > 2 || (bits != 16 && bits != 20 && bits != 24 && bits != 32) || demux_mp4_be(b, config + 24, 4) != scale { return false }
+            out[1] = 5
+            out[2] = (config - 8).to_i64()
+            out[3] = 36
+        } else { return false }
+        out[10] = scale.to_i64()
+        out[11] = channels.to_i64()
+        out[12] = if channels == 1 { 4 } else { 3 }
+    } else if subtitle {
+        if codec != 1954034535 || entry_size < 38 || entry_size > 1048592 { return false }
+        out[1] = 4
+        out[2] = (stsd + 24).to_i64()
+        out[3] = (entry_size - 16).to_i64()
+    } else {
+        let hevc = codec == 1752589105 || codec == 1751479857
+        let av1 = codec == 1635135537
+        if !hevc && !av1 && codec != 1635148593 && codec != 1635148595 { return false }
+        if entry_size < 86 { return false }
+        let width = demux_mp4_be(b, stsd + 40, 2)
+        let height = demux_mp4_be(b, stsd + 42, 2)
+        if width == 0 || height == 0 { return false }
+        let config = if av1 { 1635135811 } else if hevc { 1752589123 } else { 1635148611 }
+        if demux_mp4_child(b, stsd + 94, stsd + 8 + entry_size, config, mut h) != 1 { return false }
+        if av1 {
+            if !demux_mp4_av1_config(b, h[0], h[1]) { return false }
+        } else if !demux_mp4_config(b, h[0], h[1], hevc) { return false }
+        out[1] = if av1 { 6 } else if hevc { 2 } else { 1 }
+        out[2] = h[0].to_i64()
+        out[3] = h[1].to_i64()
+        out[4] = width.to_i64()
+        out[5] = height.to_i64()
+        // The direct interface has no container color-description fields.
+        if av1 && demux_mp4_child(b, stsd + 94, stsd + 8 + entry_size, 1668246642, mut h) != 0 { return false }
+        // Clean aperture needs a crop transform that this description cannot
+        // express, even when the track display matrix is canonical.
+        if demux_mp4_child(b, stsd + 94, stsd + 8 + entry_size, 1668047216, mut h) != 0 { return false }
+        let pasp = demux_mp4_child(b, stsd + 94, stsd + 8 + entry_size, 1885434736, mut h)
+        if pasp == 2 { return false }
+        if pasp == 1 {
+            if h[1] != 8 { return false }
+            let a = demux_mp4_be(b, h[0], 4)
+            let c = demux_mp4_be(b, h[0] + 4, 4)
+            if a == 0 || c == 0 { return false }
+            let g = demux_mp4_gcd(a, c)
+            out[8] = (a / g).to_i64()
+            out[9] = (c / g).to_i64()
+        }
+        if demux_mp4_child(b, stbl, stbl_end, 1937011827, mut h) != 1 || h[1] < 8 { return false }
+        let ts = h[0]
+        let n = demux_mp4_be(b, ts + 4, 4)
+        if n == 0 || n > (h[1] - 8) / 8 { return false }
+        let frames: u64 = 0
+        let ticks: u64 = 0
+        for i in 0..n {
+            let cnt = demux_mp4_be(b, ts + 8 + i * 8, 4)
+            let delta = demux_mp4_be(b, ts + 12 + i * 8, 4)
+            if cnt == 0 || delta == 0 || cnt > 524288 - frames || delta > (9000000000000 - ticks) / cnt { return false }
+            frames += cnt
+            ticks += cnt * delta
+        }
+        let num = frames * scale
+        let gcd = demux_mp4_gcd(num, ticks)
+        if gcd == 0 || num / gcd > 4294967295 || ticks / gcd > 4294967295 { return false }
+        out[6] = (num / gcd).to_i64()
+        out[7] = (ticks / gcd).to_i64()
+    }
+    true
+}
+
+// Called only after the full packetizer has succeeded. Rows borrow ranges in b.
+@export("redux_demux_mp4_direct")
+pub fn demux_mp4_direct(b: [u8], packets: [i64], mut out: [i64]) -> u32 {
+    if out.len() < 4 + 32 * 20 || packets.len() == 0 || packets.len() % 9 != 0 || b.len() > 1099511627776 { return 0 }
+    let chapter: Vec<u64> = [0,0,0,0,0]
+    if !demux_mp4_chapter_ref(b, mut chapter) || chapter[4] != 0 { return 0 }
+    let h: Vec<u64> = [0,0]
+    if demux_mp4_child(b, 0, b.len(), 1836019574, mut h) != 1 { return 0 }
+    let moov = h[0]
+    let end = moov + h[1]
+    if demux_mp4_child(b, moov, end, 1836476516, mut h) != 1 || h[1] < 20 { return 0 }
+    let mvhd = h[0]
+    let v = b[mvhd]
+    let scale_pos: u64 = if v == 0 { 12 } else if v == 1 { 20 } else { return 0 }
+    let duration_pos: u64 = if v == 0 { 16 } else { 24 }
+    let duration_width: u64 = if v == 0 { 4 } else { 8 }
+    if h[1] < duration_pos + duration_width { return 0 }
+    let scale = demux_mp4_be(b, mvhd + scale_pos, 4)
+    if scale == 0 { return 0 }
+    let p = moov
+    let tracks: u64 = 0
+    let ordinal: u64 = 0
+    while p < end {
+        if end - p < 8 { return 0 }
+        let size = demux_mp4_be(b, p, 4)
+        let head: u64 = 8
+        if size == 1 {
+            if end - p < 16 { return 0 }
+            size = demux_mp4_be(b, p + 8, 8)
+            head = 16
+        } else if size == 0 { size = end - p }
+        if size < head || size > end - p { return 0 }
+        if demux_mp4_be(b, p + 4, 4) == 1953653099 {
+            if chapter[0] != 0 && ordinal + 1 == chapter[0] {
+                ordinal += 1
+                p += size
+                continue
+            }
+            if tracks >= 32 { return 0 }
+            let start = 4 + tracks * 20
+            if !demux_mp4_direct_track(b, p + head, p + size, scale, mut out[start..start + 20]) { return 0 }
+            tracks += 1
+            ordinal += 1
+        }
+        p += size
+    }
+    if tracks == 0 { return 0 }
+    let origin: i64 = 9000000000000000000
+    let starts = Vec.filled<i64>(tracks, 9000000000000000000)
+    let ends = Vec.filled<i64>(tracks, -9000000000000000000)
+    let skip_until = Vec.filled<i64>(tracks, -9000000000000000000)
+    let skip_time = Vec.filled<i64>(tracks, 0)
+    for i in 0..packets.len() / 9 {
+        let q = i * 9
+        let stream = packets[q]
+        if stream < 0 || stream.to_u64() >= tracks { return 0 }
+        let meta = 4 + stream.to_u64() * 20
+        let pts = packets[q + 3]
+        let skip = packets[q + 7]
+        let duration = packets[q + 5]
+        if skip < 0 || skip > 65535 || duration < 0 || duration > 100000000000000000 || pts < -4000000000000000000 || pts > 4000000000000000000 { return 0 }
+        let finish = pts + duration
+        let audio_pts: i64 = 0
+        if out[meta] == 2 {
+            let rate = out[meta + 10]
+            if rate <= 0 || rate > 131070 || pts > 9000000000000000000 / rate || pts < -9000000000000000000 / rate || duration > 9000000000000000000 / rate { return 0 }
+            audio_pts = demux_mp4_audio_ticks(pts, rate)
+            let audio_duration = demux_mp4_audio_ticks(duration, rate)
+            if audio_pts > 9000000000000 - audio_duration || audio_pts < -9000000000000 { return 0 }
+            finish = demux_mp4_scale(audio_pts + audio_duration, rate.to_u64())
+        }
+        if skip != 0 {
+            if out[meta] != 2 || out[meta + 10] <= 0 { return 0 }
+            if skip_until[stream.to_u64()] != -9000000000000000000 { return 0 }
+            skip_time[stream.to_u64()] = demux_mp4_scale(skip, out[meta + 10].to_u64())
+            skip_until[stream.to_u64()] = demux_mp4_scale(audio_pts + skip, out[meta + 10].to_u64())
+        }
+        if finish > ends[stream.to_u64()] { ends[stream.to_u64()] = finish }
+        if pts < skip_until[stream.to_u64()] {
+            if finish <= skip_until[stream.to_u64()] { continue }
+            pts = skip_until[stream.to_u64()]
+        }
+        if pts < starts[stream.to_u64()] { starts[stream.to_u64()] = pts }
+        if pts < origin { origin = pts }
+    }
+    let end_time = origin
+    let have_av = false
+    for i in 0..tracks { if out[4 + i * 20] == 1 || out[4 + i * 20] == 2 { have_av = true } }
+    for i in 0..tracks {
+        if starts[i] == 9000000000000000000 || ends[i] < starts[i] { return 0 }
+        let limit = out[4 + i * 20 + 19]
+        let track_end = ends[i]
+        if limit > 0 && limit < track_end - starts[i] { track_end = starts[i] + limit }
+        // A referenced QuickTime chapter stream makes FFmpeg derive the
+        // container duration from playable A/V streams when present.
+        if !(chapter[0] != 0 && have_av && out[4 + i * 20] == 3) && track_end > end_time { end_time = track_end }
+    }
+    // A delayed, primed audio track can advertise an end beyond its final
+    // sample. Do not guess its container duration if that end could dominate.
+    for i in 0..tracks {
+        if skip_time[i] > 0 && skip_until[i] > 0 && ends[i] + skip_time[i] > end_time { return 0 }
+    }
+    out[0] = tracks.to_i64()
+    out[1] = origin
+    out[2] = end_time - origin
+    1
+}
+
+// A partial skipped AAC frame requires AVCodecContext.pkt_timebase to update
+// the decoded frame timestamp. Return 2 for that integration prerequisite.
+@export("redux_demux_mp4_timebase_required")
+pub fn demux_mp4_timebase_required(b: [u8], packets: [i64], meta: [i64]) -> u32 {
+    if meta.len() < 4 + 32 * 20 || packets.len() % 9 != 0 || meta[0] <= 0 || meta[0] > 32 { return 0 }
+    for i in 0..packets.len() / 9 {
+        let p = i * 9
+        let stream = packets[p]
+        let skip = packets[p + 7]
+        if stream < 0 || stream >= meta[0] || skip < 0 || skip > 65535 { return 0 }
+        if skip != 0 {
+            let s = 4 + stream.to_u64() * 20
+            if meta[s + 1] != 3 || meta[s + 2] < 0 || meta[s + 3] < 2 { return 0 }
+            let offset = meta[s + 2].to_u64()
+            if offset > b.len() || b.len() - offset < 2 { return 0 }
+            let frame: i64 = if b[offset + 1] & 4 != 0 { 960 } else { 1024 }
+            if skip % frame != 0 { return 2 }
+        }
+    }
+    1
+}
+
+// Nero/iTunes chpl chapter list. Returns count + 1, or zero on malformed data.
+@export("redux_demux_mp4_chapters")
+pub fn demux_mp4_chapters(b: [u8], mut out: [i64]) -> u64 {
+    if b.len() > 1099511627776 || out.len() < 255 * 3 { return 0 }
+    let h: Vec<u64> = [0, 0]
+    let refs: Vec<u64> = [0,0,0,0,0]
+    if !demux_mp4_chapter_ref(b, mut refs) { return 0 }
+    if demux_mp4_child(b, 0, b.len(), 1836019574, mut h) != 1 { return 0 }
+    let moov = h[0]
+    let end = moov + h[1]
+    if refs[0] != 0 {
+        if demux_mp4_child(b, moov, end, 1836476516, mut h) != 1 || h[1] < 20 { return 0 }
+        let mvhd = h[0]
+        let scale_pos: u64 = if b[mvhd] == 0 { 12 } else if b[mvhd] == 1 { 20 } else { return 0 }
+        if h[1] < scale_pos + 4 { return 0 }
+        let scale = demux_mp4_be(b, mvhd + scale_pos, 4)
+        if scale == 0 || demux_mp4_child(b, 0, b.len(), 1835295092, mut h) != 1 { return 0 }
+        let mdat = h[0]
+        let mdat_end = mdat + h[1]
+        let rows = Vec.filled<i64>(255 * 9, 0)
+        let count = demux_mp4_track(b, refs[2], refs[3], mdat, mdat_end, scale, refs[0] - 1, true, mut rows)
+        if count == 0 || count > 255 { return 0 }
+        let previous: i64 = -9000000000000000000
+        for i in 0..count {
+            let row = i * 9
+            let pos = rows[row + 1].to_u64()
+            let size = rows[row + 2].to_u64()
+            let time = rows[row + 3]
+            if pos > b.len() || size > b.len() - pos || size < 2 || time < previous { return 0 }
+            let length = demux_mp4_be(b, pos, 2)
+            if length > size - 2 { return 0 }
+            out[i * 3] = time
+            out[i * 3 + 1] = (pos + 2).to_i64()
+            out[i * 3 + 2] = length.to_i64()
+            previous = time
+        }
+        return count + 1
+    }
+    let u = demux_mp4_child(b, moov, end, 1969517665, mut h)
+    if u == 0 { return 1 }
+    if u != 1 { return 0 }
+    let udta = h[0]
+    let udta_end = udta + h[1]
+    let c = demux_mp4_child(b, udta, udta_end, 1667788908, mut h)
+    if c == 0 { return 1 }
+    if c != 1 || h[1] < 9 { return 0 }
+    let start = h[0]
+    let chapter_end = start + h[1]
+    if b[start] > 1 { return 0 }
+    let count = b[start + 8].to_u64()
+    let p = start + 9
+    let previous: u64 = 0
+    for i in 0..count {
+        if p > chapter_end || chapter_end - p < 9 { return 0 }
+        let ticks = demux_mp4_be(b, p, 8)
+        let length = b[p + 8].to_u64()
+        p += 9
+        if length > chapter_end - p || ticks > 9000000000000000000 || (i > 0 && ticks < previous) { return 0 }
+        out[i * 3] = ((ticks + 5) / 10).to_i64()
+        out[i * 3 + 1] = p.to_i64()
+        out[i * 3 + 2] = length.to_i64()
+        previous = ticks
+        p += length
+    }
+    if p != chapter_end { return 0 }
+    count + 1
+}
+
+// Canonical orthogonal video track matrix, encoded as clockwise degrees + 1.
+@export("redux_demux_mp4_rotation")
+pub fn demux_mp4_rotation(b: [u8], stream: u64) -> u32 {
+    if b.len() > 1099511627776 || stream >= 32 { return 0 }
+    let chapter: Vec<u64> = [0,0,0,0,0]
+    if !demux_mp4_chapter_ref(b, mut chapter) || chapter[4] != 0 { return 0 }
+    let wanted = stream
+    if chapter[0] != 0 && stream >= chapter[0] - 1 { wanted += 1 }
+    let h: Vec<u64> = [0, 0]
+    if demux_mp4_child(b, 0, b.len(), 1836019574, mut h) != 1 { return 0 }
+    let p = h[0]
+    let end = p + h[1]
+    let index: u64 = 0
+    while p < end {
+        if end - p < 8 { return 0 }
+        let size = demux_mp4_be(b, p, 4)
+        let head: u64 = 8
+        if size == 1 {
+            if end - p < 16 { return 0 }
+            size = demux_mp4_be(b, p + 8, 8)
+            head = 16
+        } else if size == 0 { size = end - p }
+        if size < head || size > end - p { return 0 }
+        if demux_mp4_be(b, p + 4, 4) == 1953653099 {
+            if index == wanted {
+                let trak = p + head
+                let stop = p + size
+                if demux_mp4_child(b, trak, stop, 1835297121, mut h) != 1 { return 0 }
+                let mdia = h[0]
+                let mdia_end = mdia + h[1]
+                if demux_mp4_child(b, mdia, mdia_end, 1751411826, mut h) != 1 || h[1] < 12 || demux_mp4_be(b, h[0] + 8, 4) != 1986618469 { return 0 }
+                if demux_mp4_child(b, trak, stop, 1953196132, mut h) != 1 || h[1] < 76 { return 0 }
+                return demux_mp4_matrix(b, h[0], h[1])
+            }
+            index += 1
+        }
+        p += size
+    }
+    0
+}

@@ -1,0 +1,222 @@
+// Strict decimal parsing for profile numbers, matching Rust i32 syntax.
+@export("redux_settings_storage_parse_i32")
+pub fn settings_storage_parse_i32(input: [u8], mut result: [i32]) -> i32 {
+    if input.len() == 0 || result.len() == 0 { return 0 }
+    let at: u64 = 0
+    let negative = false
+    if input[0] == 45 { negative = true; at = 1 }
+    else if input[0] == 43 { at = 1 }
+    if at == input.len() { return 0 }
+    let value: i64 = 0
+    let limit: i64 = if negative { 2147483648 } else { 2147483647 }
+    while at < input.len() {
+        let c = input[at]
+        if c < 48 || c > 57 { return 0 }
+        let digit = (c - 48).to_i64()
+        if value > (limit - digit) / 10 { return 0 }
+        value = value * 10 + digit
+        at += 1
+    }
+    result[0] = (if negative { 0 - value } else { value }).to_i32()
+    return 1
+}
+priv fn settings_storage_int(mut output: [u8], start: u64, value: i32) -> u64 {
+    let pos = start
+    let n = value.to_i64()
+    if n < 0 {
+        output[pos] = 45
+        pos += 1
+        n = 0 - n
+    }
+    let digits: [u8; 10] = [0,0,0,0,0,0,0,0,0,0]
+    let count: u64 = 0
+    loop {
+        digits[count] = (n % 10).to_u8() + 48
+        count += 1
+        n /= 10
+        if n == 0 { break }
+    }
+    while count > 0 {
+        count -= 1
+        output[pos] = digits[count]
+        pos += 1
+    }
+    return pos
+}
+// kind: 0 option, 1 binding, 2 sidecar, 3 mouse, 4 endpoint,
+// 5 global shortcut, 6 format, 7 lirc, 8 opaque passthrough.
+@export("redux_settings_storage_record")
+pub fn settings_storage_record(kind: i32, values: [i32], text: [u8], mut output: [u8]) -> i64 {
+    if kind < 0 || kind > 8 { return -1 }
+    let needed: u64 = if kind == 0 || kind == 2 || kind == 5 || kind == 6 { 1 } else if kind == 1 { 4 } else if kind == 3 { 36 } else { 0 }
+    if values.len() != needed || text.len() > output.len() { return -1 }
+    if output.len() - text.len() < needed * 12 + 8 { return -1 }
+    let pos: u64 = 0
+    if kind != 8 {
+        output[pos] = match kind { 0=>111, 1=>98, 2=>115, 3=>109, 4=>101, 5=>103, 6=>102, 7=>108, _=>0 }
+        pos += 1
+        output[pos] = 9
+        pos += 1
+    }
+    if kind == 0 {
+        for c in text { output[pos] = c; pos += 1 }
+        output[pos] = 9
+        pos += 1
+        pos = settings_storage_int(mut output,pos,values[0])
+    } else if kind == 1 {
+        for v in values {
+            pos = settings_storage_int(mut output,pos,v)
+            output[pos] = 9
+            pos += 1
+        }
+        for c in text { output[pos] = c; pos += 1 }
+    } else if kind == 2 || kind == 6 {
+        pos = settings_storage_int(mut output,pos,values[0])
+        output[pos] = 9
+        pos += 1
+        for c in text { output[pos] = c; pos += 1 }
+    } else if kind == 3 {
+        let index: u64 = 0
+        for v in values {
+            if index != 0 { output[pos] = 44; pos += 1 }
+            pos = settings_storage_int(mut output,pos,v)
+            index += 1
+        }
+    } else if kind == 5 {
+        pos = settings_storage_int(mut output,pos,values[0])
+    } else {
+        for c in text { output[pos] = c; pos += 1 }
+    }
+    output[pos] = 10
+    pos += 1
+    return pos.to_i64()
+}
+test "profile storage decimal parsing and deterministic record bytes" {
+    let value: [i32; 1] = [7]
+    assert(settings_storage_parse_i32(std.bytes.of_str("-2147483648"),mut value) == 1 && value[0] == -2147483647 - 1)
+    assert(settings_storage_parse_i32(std.bytes.of_str("+00023"),mut value) == 1 && value[0] == 23)
+    assert(settings_storage_parse_i32(std.bytes.of_str("2147483648"),mut value) == 0 && value[0] == 23)
+    assert(settings_storage_parse_i32(std.bytes.of_str(" 1"),mut value) == 0)
+    let out: [u8; 40] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    assert(settings_storage_record(0,[-42],std.bytes.of_str("gain"),mut out) == 11)
+    assert(out[0] == 111 && out[1] == 9 && out[6] == 9 && out[7] == 45 && out[10] == 10)
+    assert(settings_storage_record(1,[889,65,14,5],std.bytes.of_str("a"),mut out) == -1)
+}
+// Parse a complete 36-value mouse record without exposing partial updates.
+@export("redux_settings_storage_mouse")
+pub fn settings_storage_mouse(input: [u8], mut output: [i32]) -> i32 {
+    if output.len() != 36 { return 0 }
+    let values: [i32; 36] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    let start: u64 = 0
+    let index: u64 = 0
+    while start <= input.len() {
+        if index >= 36 { return 0 }
+        let end = start
+        while end < input.len() && input[end] != 44 { end += 1 }
+        let parsed: [i32; 1] = [0]
+        if settings_storage_parse_i32(input[start..end],mut parsed) == 0 { return 0 }
+        values[index] = parsed[0]
+        index += 1
+        if end == input.len() { break }
+        start = end + 1
+    }
+    if index != 36 || settings_mouse_valid(values) == 0 { return 0 }
+    for i in 0..36 { output[i] = values[i] }
+    return 1
+}
+test "mouse profile parsing rejects partial and invalid values without mutation" {
+    let out: [i32; 36] = [9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9]
+    assert(settings_storage_mouse(std.bytes.of_str("1,2"),mut out) == 0)
+    assert(out[0] == 9 && out[35] == 9)
+}
+
+priv fn settings_storage_copy(mut output: [u8], start: u64, text: [u8]) -> u64 {
+    let pos = start
+    for c in text { output[pos] = c; pos += 1 }
+    return pos
+}
+priv fn settings_storage_quoted(mut output: [u8], start: u64, text: [u8]) -> u64 {
+    let pos = start
+    output[pos] = 34
+    pos += 1
+    for c in text {
+        if c == 34 || c == 92 || c == 10 || c == 13 { output[pos] = 92; pos += 1 }
+        output[pos] = if c == 10 { 110 } else if c == 13 { 114 } else { c }
+        pos += 1
+    }
+    output[pos] = 34
+    return pos + 1
+}
+// Human-readable backup records. Headers and persistence I/O remain host-owned.
+// kind: 0 numeric option, 1 quoted sidecar, 2 mouse array, 3 endpoint,
+// 4 format category, 5 global shortcut, 6 lirc address, 7 binding.
+@export("redux_settings_storage_export")
+pub fn settings_storage_export(kind: i32, format: i32, values: [i32], key: [u8], text: [u8], mut output: [u8]) -> i64 {
+    if (format != 0 && format != 2) || kind < 0 || kind > 7 { return -1 }
+    let needed: u64 = if kind == 0 || kind == 4 || kind == 5 { 1 } else if kind == 2 { 36 } else if kind == 7 { 4 } else { 0 }
+    if values.len() != needed || key.len() > output.len() { return -1 }
+    if text.len() > (output.len() - key.len()) / 2 { return -1 }
+    if output.len() - key.len() - text.len() * 2 < needed * 12 + 128 { return -1 }
+    let pos: u64 = 0
+    if kind == 0 || kind == 1 {
+        pos = settings_storage_copy(mut output,pos,key)
+        pos = settings_storage_copy(mut output,pos,std.bytes.of_str(" = "))
+        if kind == 0 { pos = settings_storage_int(mut output,pos,values[0]) }
+        else { pos = settings_storage_quoted(mut output,pos,text) }
+    } else if kind == 2 {
+        pos = settings_storage_copy(mut output,pos,std.bytes.of_str("values = "))
+        if format == 2 { output[pos] = 91; pos += 1 }
+        let i: u64 = 0
+        for v in values {
+            if i > 0 {
+                output[pos] = 44
+                pos += 1
+                if format == 2 { output[pos] = 32; pos += 1 }
+            }
+            pos = settings_storage_int(mut output,pos,v)
+            i += 1
+        }
+        if format == 2 { output[pos] = 93; pos += 1 }
+    } else if kind == 3 || kind == 6 {
+        pos = settings_storage_copy(mut output,pos,if kind == 3 { std.bytes.of_str("endpoint = ") } else { std.bytes.of_str("address = ") })
+        if format == 2 { pos = settings_storage_quoted(mut output,pos,text) }
+        else { pos = settings_storage_copy(mut output,pos,text) }
+    } else if kind == 4 || kind == 5 {
+        pos = settings_storage_copy(mut output,pos,if kind == 4 { std.bytes.of_str("category_") } else { std.bytes.of_str("command_") })
+        pos = settings_storage_int(mut output,pos,values[0])
+        pos = settings_storage_copy(mut output,pos,std.bytes.of_str(" = "))
+        if kind == 5 { pos = settings_storage_copy(mut output,pos,if format == 2 { std.bytes.of_str("true") } else { std.bytes.of_str("1") }) }
+        else if format == 2 { pos = settings_storage_quoted(mut output,pos,text) }
+        else { pos = settings_storage_copy(mut output,pos,text) }
+    } else if format == 2 {
+        pos = settings_storage_copy(mut output,pos,std.bytes.of_str("\n[[bindings]]\nid = "))
+        pos = settings_storage_int(mut output,pos,values[0])
+        pos = settings_storage_copy(mut output,pos,std.bytes.of_str("\nkey = "))
+        pos = settings_storage_int(mut output,pos,values[1])
+        pos = settings_storage_copy(mut output,pos,std.bytes.of_str("\nmedia = "))
+        pos = settings_storage_int(mut output,pos,values[2])
+        pos = settings_storage_copy(mut output,pos,std.bytes.of_str("\nrepeat = "))
+        pos = settings_storage_int(mut output,pos,values[3])
+        pos = settings_storage_copy(mut output,pos,std.bytes.of_str("\nalias = "))
+        pos = settings_storage_quoted(mut output,pos,text)
+    } else {
+        pos = settings_storage_int(mut output,pos,values[0])
+        pos = settings_storage_copy(mut output,pos,std.bytes.of_str(" = "))
+        for i in 1..4 {
+            pos = settings_storage_int(mut output,pos,values[i])
+            output[pos] = 44
+            pos += 1
+        }
+        pos = settings_storage_copy(mut output,pos,text)
+    }
+    output[pos] = 10
+    return (pos + 1).to_i64()
+}
+test "backup export fields are formatted deterministically" {
+    let out: Vec<u8> = Vec.filled(256,0)
+    let n = settings_storage_export(0,2,[-7],std.bytes.of_str("gain"),[],mut out)
+    assert(n == 10 && out[0] == 103 && out[7] == 45 && out[9] == 10)
+    let m = settings_storage_export(3,2,[],[],std.bytes.of_str("a\"b"),mut out)
+    assert(m == 18 && out[0] == 101 && out[13] == 92 && out[17] == 10)
+    assert(settings_storage_export(7,1,[1,2,3,4],[],[],mut out) == -1)
+}

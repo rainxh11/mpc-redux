@@ -1,0 +1,176 @@
+// Uncompressed packed pixel conversion. No file headers or codec parsing.
+priv fn raw_pixel_name(layout: [u8], value: str) -> bool {
+    if (layout.len() != value.len()) { return false }
+    for i in 0..layout.len() { if (layout[i] != value.byte(i)) { return false } }
+    true
+}
+
+priv fn raw_pixel_clip_scaled(value: i64, denominator: i64) -> u8 {
+    let scale = denominator * 65536
+    if (value <= 0) { return 0 }
+    if (value >= 255 * scale) { return 255 }
+    ((value + scale / 2) / scale).to_u8()
+}
+// C ABI: layout bytes; actual dimensions; signed physical stride; matrix
+// 601 or 709 and range 0 limited / 1 full for YUV; packed top-down BGRA output.
+// Positive stride means top-down, negative means bottom-up from lowest address.
+// Zero stride picks tight top-down, except dib24/dib32/dib32a use 4-byte aligned
+// bottom-up Windows DIB rows. A negative stride never points before src.
+@export("redux_raw_pixel_convert")
+pub fn raw_pixel_convert(layout: [u8], width: u32, height: u32, stride: i64, matrix: i32, range: i32, src: [u8], mut dst: [u8]) -> i32 {
+    if (layout.len() == 0 || layout.len() > 16 || width == 0 || height == 0 || width > 32768 || height > 32768) { return 0 }
+    let pixels = width.to_u64() * height.to_u64()
+    if (pixels > 67108864 || dst.len() != pixels * 4) { return 0 }
+    let dib = raw_pixel_name(layout, "dib24") || raw_pixel_name(layout, "dib32") || raw_pixel_name(layout, "dib32a")
+    let bgr24 = raw_pixel_name(layout, "bgr24") || raw_pixel_name(layout, "dib24")
+    let rgb24 = raw_pixel_name(layout, "rgb24")
+    let bgrx = raw_pixel_name(layout, "bgr0") || raw_pixel_name(layout, "bgrx") || raw_pixel_name(layout, "dib32")
+    let bgra = raw_pixel_name(layout, "bgra") || raw_pixel_name(layout, "dib32a")
+    let yuy2 = raw_pixel_name(layout, "yuy2") || raw_pixel_name(layout, "yuyv422")
+    let uyvy = raw_pixel_name(layout, "uyvy") || raw_pixel_name(layout, "uyvy422")
+    if (!bgr24 && !rgb24 && !bgrx && !bgra && !yuy2 && !uyvy) { return 0 }
+    if ((yuy2 || uyvy) && ((matrix != 601 && matrix != 709) || (range != 0 && range != 1))) { return 0 }
+    let row = if (bgr24 || rgb24) { width.to_u64() * 3 } else if (bgrx || bgra) { width.to_u64() * 4 } else { ((width.to_u64() + 1) / 2) * 4 }
+    if (stride < -1073741824 || stride > 1073741824) { return 0 }
+    let pitch = if (stride < 0) { (-stride).to_u64() } else if (stride > 0) { stride.to_u64() } else if (dib) { ((row + 3) / 4) * 4 } else { row }
+    if (pitch < row) { return 0 }
+    let required = (height.to_u64() - 1) * pitch + row
+    if (required > src.len()) { return 0 }
+    let bottom_up = stride < 0 || (stride == 0 && dib)
+    let cy: i64 = if (range == 0) { 76309 } else { 65536 }
+    let cr: i64 = if (range == 0) { if (matrix == 709) { 117489 } else { 104597 } } else { if (matrix == 709) { 103206 } else { 91881 } }
+    let cgu: i64 = if (range == 0) { if (matrix == 709) { -13975 } else { -25675 } } else { if (matrix == 709) { -12276 } else { -22553 } }
+    let cgv: i64 = if (range == 0) { if (matrix == 709) { -34925 } else { -53279 } } else { if (matrix == 709) { -30679 } else { -46802 } }
+    let cb: i64 = if (range == 0) { if (matrix == 709) { 138438 } else { 132201 } } else { if (matrix == 709) { 121609 } else { 116130 } }
+    for y in 0..height.to_u64() {
+        let sy = if (bottom_up) { height.to_u64() - 1 - y } else { y }
+        let base = sy * pitch
+        let target = y * width.to_u64() * 4
+        for x in 0..width.to_u64() {
+            let di = target + x * 4
+            if (bgr24 || rgb24) {
+                let si = base + x * 3
+                dst[di] = if (rgb24) { src[si + 2] } else { src[si] }
+                dst[di + 1] = src[si + 1]
+                dst[di + 2] = if (rgb24) { src[si] } else { src[si + 2] }
+                dst[di + 3] = 255
+            } else if (bgrx || bgra) {
+                let si = base + x * 4
+                dst[di] = src[si]
+                dst[di + 1] = src[si + 1]
+                dst[di + 2] = src[si + 2]
+                dst[di + 3] = if (bgra) { src[si + 3] } else { 255 }
+            } else {
+                let si = base + (x / 2) * 4
+                let yy = if (yuy2) { if (x % 2 == 0) { src[si] } else { src[si + 2] } } else { if (x % 2 == 0) { src[si + 1] } else { src[si + 3] } }
+                // Center-sited 4:2:2 reconstruction. Small widths use nearest
+                // chroma; larger widths use bilinear sampling with edge clamps.
+                let chroma_width = (width.to_u64() + 1) / 2
+                let den = width.to_i64() * 2
+                let point = ((2 * x + 1) * chroma_width).to_i64() - width.to_i64()
+                let left: u64 = 0
+                let right: u64 = 0
+                let weight: i64 = 0
+                let scale: i64 = den
+                if (width < 7) {
+                    left = ((2 * x + 1) * chroma_width) / (2 * width.to_u64())
+                    right = left
+                    scale = 1
+                } else if (point > 0) {
+                    let last = (chroma_width - 1).to_i64() * den
+                    if (point >= last) { left = chroma_width - 1; right = left } else {
+                        left = (point / den).to_u64()
+                        right = left + 1
+                        weight = point % den
+                    }
+                }
+                let uo: u64 = if (yuy2) { 1 } else { 0 }
+                let vo: u64 = if (yuy2) { 3 } else { 2 }
+                let a = base + left * 4
+                let b = base + right * 4
+                let c = yy.to_i64() - if (range == 0) { 16 } else { 0 }
+                let d = src[a + uo].to_i64() * (scale - weight) + src[b + uo].to_i64() * weight - 128 * scale
+                let e = src[a + vo].to_i64() * (scale - weight) + src[b + vo].to_i64() * weight - 128 * scale
+                dst[di] = raw_pixel_clip_scaled(scale * cy * c + cb * d, scale)
+                dst[di + 1] = raw_pixel_clip_scaled(scale * cy * c + cgu * d + cgv * e, scale)
+                dst[di + 2] = raw_pixel_clip_scaled(scale * cy * c + cr * e, scale)
+                dst[di + 3] = 255
+            }
+        }
+    }
+    1
+}
+
+test "raw pixel DIB padding and bottom up" {
+    let name = std.bytes.of_str("dib24")
+    let src: Vec<u8> = [10, 20, 30, 11, 21, 31, 99, 99, 40, 50, 60, 41, 51, 61]
+    let dst = Vec.filled<u8>(16, 0)
+    assert raw_pixel_convert(name.view_of(), 2, 2, 0, 0, 0, src.view_of(), mut dst.items.slice_mut(0, 16)) == 1
+    assert dst[0] == 40 && dst[1] == 50 && dst[2] == 60 && dst[3] == 255
+    assert dst[8] == 10 && dst[9] == 20 && dst[10] == 30 && dst[11] == 255
+}
+
+test "raw pixel RGB and BGR alpha variants" {
+    let rgb = std.bytes.of_str("rgb24")
+    let bgra = std.bytes.of_str("bgra")
+    let bgrx = std.bytes.of_str("bgrx")
+    let dst = Vec.filled<u8>(4, 0)
+    assert raw_pixel_convert(rgb.view_of(), 1, 1, 0, 0, 0, [1, 2, 3], mut dst.items.slice_mut(0, 4)) == 1
+    assert dst[0] == 3 && dst[1] == 2 && dst[2] == 1 && dst[3] == 255
+    assert raw_pixel_convert(bgra.view_of(), 1, 1, 0, 0, 0, [1, 2, 3, 4], mut dst.items.slice_mut(0, 4)) == 1
+    assert dst[3] == 4
+    assert raw_pixel_convert(bgrx.view_of(), 1, 1, 0, 0, 0, [1, 2, 3, 4], mut dst.items.slice_mut(0, 4)) == 1
+    assert dst[3] == 255
+}
+
+test "raw pixel packed YUV handles odd width" {
+    let name = std.bytes.of_str("yuy2")
+    let dst = Vec.filled<u8>(12, 0)
+    assert raw_pixel_convert(name.view_of(), 3, 1, 0, 601, 0, [16, 128, 235, 128, 81, 128, 0, 128], mut dst.items.slice_mut(0, 12)) == 1
+    assert dst[0] == 0 && dst[1] == 0 && dst[2] == 0
+    assert dst[4] == 255 && dst[5] == 255 && dst[6] == 255
+    assert dst[8] == 76 && dst[9] == 76 && dst[10] == 76 && dst[11] == 255
+}
+
+test "raw pixel malformed input does not alter output" {
+    let name = std.bytes.of_str("bgr24")
+    let dst = Vec.filled<u8>(8, 42)
+    assert raw_pixel_convert(name.view_of(), 2, 1, 5, 0, 0, [1, 2, 3, 4, 5, 6], mut dst.items.slice_mut(0, 8)) == 0
+    assert dst[0] == 42 && dst[7] == 42
+    assert raw_pixel_convert(name.view_of(), 2, 1, 0, 0, 0, [1, 2, 3], mut dst.items.slice_mut(0, 8)) == 0
+    assert dst[0] == 42 && dst[7] == 42
+}
+
+test "raw pixel negative stride and UYVY" {
+    let bgr = std.bytes.of_str("bgr24")
+    let uyvy = std.bytes.of_str("uyvy")
+    let dst = Vec.filled<u8>(8, 0)
+    assert raw_pixel_convert(bgr.view_of(), 1, 2, -4, 0, 0, [1, 2, 3, 99, 4, 5, 6], mut dst.items.slice_mut(0, 8)) == 1
+    assert dst[0] == 4 && dst[1] == 5 && dst[2] == 6 && dst[4] == 1 && dst[7] == 255
+    assert raw_pixel_convert(uyvy.view_of(), 2, 1, 0, 709, 1, [128, 0, 128, 255], mut dst.items.slice_mut(0, 8)) == 1
+    assert dst[0] == 0 && dst[1] == 0 && dst[2] == 0 && dst[4] == 255 && dst[5] == 255 && dst[6] == 255
+}
+
+test "raw pixel rejects unknown layout matrix and odd packed truncation" {
+    let yuv = std.bytes.of_str("yuyv422")
+    let unknown = std.bytes.of_str("nv12")
+    let dst = Vec.filled<u8>(12, 123)
+    assert raw_pixel_convert(yuv.view_of(), 3, 1, 0, 601, 0, [0, 0, 0, 0, 0, 0], mut dst.items.slice_mut(0, 12)) == 0
+    assert raw_pixel_convert(yuv.view_of(), 3, 1, 0, 2020, 0, [0, 0, 0, 0, 0, 0, 0, 0], mut dst.items.slice_mut(0, 12)) == 0
+    assert raw_pixel_convert(unknown.view_of(), 3, 1, 0, 601, 0, [0, 0, 0, 0, 0, 0, 0, 0], mut dst.items.slice_mut(0, 12)) == 0
+    assert dst[0] == 123 && dst[11] == 123
+}
+
+
+
+
+test "raw pixel BT601 and BT709 matrix selected explicitly" {
+    let yuy2 = std.bytes.of_str("yuy2")
+    let dst = Vec.filled<u8>(4, 0)
+    assert raw_pixel_convert(yuy2.view_of(), 1, 1, 0, 601, 0, [81, 90, 81, 240], mut dst.items.slice_mut(0, 4)) == 1
+    assert dst[0] == 0 && dst[1] == 0 && dst[2] == 254 && dst[3] == 255
+    assert raw_pixel_convert(yuy2.view_of(), 1, 1, 0, 709, 0, [81, 90, 81, 240], mut dst.items.slice_mut(0, 4)) == 1
+    assert dst[0] == 0 && dst[1] == 24 && dst[2] == 255 && dst[3] == 255
+    assert raw_pixel_convert(yuy2.view_of(), 1, 1, 0, 601, 1, [128, 128, 128, 128], mut dst.items.slice_mut(0, 4)) == 1
+    assert dst[0] == 128 && dst[1] == 128 && dst[2] == 128 && dst[3] == 255
+}

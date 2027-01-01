@@ -1,0 +1,12 @@
+// Selection is permitted only while idle and after both inputs are chosen.
+@export("redux_capture_ui_can_select")
+pub fn capture_ui_can_select(recording: i32, source: i32, destination: i32) -> i32 {
+    if recording != 0 || source == 0 || destination == 0 { return 0 }
+    return 1
+}
+test "selection requires idle complete inputs" {
+    assert(capture_ui_can_select(0, 1, 1) == 1)
+    assert(capture_ui_can_select(1, 1, 1) == 0)
+    assert(capture_ui_can_select(0, 0, 1) == 0)
+    assert(capture_ui_can_select(0, 1, 0) == 0)
+}

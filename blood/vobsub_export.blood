@@ -1,0 +1,76 @@
+// The decoder validates the pair at load. Keep all streams and their original
+// file offsets, changing only the default language in the IDX snapshot.
+priv fn vobsub_export_lang(data: [u8], requested: i32, query: bool) -> i32 {
+    let text = std.text.from_utf8_slice(data) ?? { return -1 }
+    let selected: i32 = -1
+    let found = false
+    let present = Vec.filled<bool>(32, false)
+    let any_id = false
+    let any_timestamp = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("timestamp:") { any_timestamp = true }
+        if line.starts_with("langidx:") {
+            let n = std.num.parse_i64(line[8..line.len()].trim()) ?? { return -1 }
+            if n < -1 || n > 31 { return -1 }
+            selected = n.to_i32()
+        } else if line.starts_with("id:") {
+            any_id = true
+            let fields = line.split(",")
+            if fields.len() < 2 { return -1 }
+            let field = fields[1].trim()
+            if !field.starts_with("index:") { return -1 }
+            let n = std.num.parse_u64(field[6..field.len()].trim()) ?? { return -1 }
+            if n > 31 { return -1 }
+            present[n] = true
+        }
+    }
+    if !any_id && any_timestamp { present[0] = true }
+    let value = if query { selected } else { requested }
+    if value >= 0 && value <= 31 { found = present[value.to_u64()] }
+    return if found { value } else { -1 }
+}
+
+@export("redux_vobsub_export_default")
+pub fn vobsub_export_default(data: [u8]) -> i32 {
+    return vobsub_export_lang(data, 0, true)
+}
+
+@export("redux_vobsub_export_idx")
+pub fn vobsub_export_idx(data: [u8], selected: i32, mut out: [u8]) -> u64 {
+    if vobsub_export_lang(data, selected, false) < 0 { return std.u64.MAX }
+    let text = std.text.from_utf8_slice(data) ?? { return std.u64.MAX }
+    let result = std.bytes.Bytes.new()
+    let replaced = false
+    for raw in text.lines() {
+        if raw.trim().starts_with("langidx:") {
+            result.push_str("langidx: ")
+            result.push_u64(selected.to_u64())
+            replaced = true
+        } else { result.push_str(raw) }
+        result.push_str("\n")
+    }
+    if !replaced {
+        result.push_str("langidx: ")
+        result.push_u64(selected.to_u64())
+        result.push_str("\n")
+    }
+    let bytes = result.view_of()
+    for i in 0..std.num.min(bytes.len(), out.len()) { out[i] = bytes[i] }
+    return bytes.len()
+}
+
+test "export default is validated and all languages survive" {
+    let idx = "# VobSub index file, v7\nlangidx: 0\nid: en, index: 0\ntimestamp: 00:00:01:000, filepos: 000000000\nid: fr, index: 1\ntimestamp: 00:00:02:000, filepos: 00000002e\n"
+    let data = std.bytes.of_str(idx)
+    let out = Vec.filled<u8>(512, 0)
+    let n = vobsub_export_idx(data, 1, mut out.items.slice_mut(0, 512))
+    assert(n < 512)
+    let exported = std.text.from_utf8_slice(out.view_of()[0..n]) ?? { assert(false); return }
+    assert(exported.contains("langidx: 1"))
+    assert(exported.contains("id: en, index: 0"))
+    assert(exported.contains("id: fr, index: 1"))
+    assert(vobsub_export_default(out.view_of()[0..n]) == 1)
+    assert(vobsub_export_idx(data, 2, mut out.items.slice_mut(0, 512)) == std.u64.MAX)
+    assert(vobsub_export_idx(std.bytes.of_str("timestamp: 00:00:01:000, filepos: 000000000\n"), 0, mut out.items.slice_mut(0, 512)) != std.u64.MAX)
+}

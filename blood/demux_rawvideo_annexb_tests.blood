@@ -1,0 +1,69 @@
+test "Annex B SPS metadata dimensions and timing" {
+    let avc: Vec<u8> = [100,0,10,172,178,8,77,128,136,0,0,0,8,0,0,0,80,120,145,50,64]
+    let hevc: Vec<u8> = [1,1,96,0,0,0,144,0,0,0,0,0,30,160,32,129,5,150,74,146,76,175,1,104,8,0,0,0,8,0,0,0,40,64]
+    let m: Vec<u64> = [0,0,0,0,0,0,0,0,0,0]
+    assert(demux_rawvideo_annex_avc_sps(avc, mut m) == 200000)
+    assert(m[1] > 0 && m[2] > 0 && m[3] == 5 && m[4] == 1)
+    assert(demux_rawvideo_annex_hevc_sps(hevc, mut m) == 200000)
+    assert(m[1] > 0 && m[2] > 0 && m[3] == 5 && m[4] == 1)
+    for i in 0..4 { assert(demux_rawvideo_annex_avc_sps(avc.slice(0,i), mut m) == 0); assert(demux_rawvideo_annex_hevc_sps(hevc.slice(0,i), mut m) == 0) }
+}
+test "Annex B parameter set IDs and truncated syntax" {
+    let avc: Vec<u8> = [206,15,200]
+    let hevc: Vec<u8> = [192,115,193,137]
+    let vps: Vec<u8> = [12,1,255,255,1,96,0,0,0,144,0,0,0,0,0,30,149,144,9]
+    let ids: Vec<u64> = [0,0,0,0]
+    assert(demux_rawvideo_annex_avc_pps(avc,mut ids) && ids[0] == 0 && ids[1] == 0)
+    assert(demux_rawvideo_annex_hevc_pps(hevc,mut ids) && ids[0] == 0 && ids[1] == 0)
+    assert(demux_rawvideo_annex_hevc_vps(vps) == 0)
+    for i in 0..avc.len() { assert(!demux_rawvideo_annex_avc_pps(avc.slice(0,i),mut ids)) }
+    for i in 0..hevc.len() { assert(!demux_rawvideo_annex_hevc_pps(hevc.slice(0,i),mut ids)) }
+}
+test "Annex B real SPS headers and bounds" {
+    let avc: Vec<u8> = [77,64,10,236,163,19,96,34,0,0,0,2,0,0,0,100,30,36,75,44]
+    let hevc: Vec<u8> = [1,1,96,0,0,0,144,0,0,0,0,0,30,160,48,129,5,150,86,68,164,194,240,22,128,128,0,0,0,128,0,0,12,132]
+    let m: Vec<u64> = [0,0,0,0,0,0,0,0,0,0]
+    assert(demux_rawvideo_annex_avc_sps(avc,mut m) == 40000)
+    assert(m[1] == 96 && m[2] == 64 && m[3] == 25 && m[4] == 1 && m[5] == 1 && m[6] == 1)
+    assert(demux_rawvideo_annex_hevc_sps(hevc,mut m) == 40000)
+    assert(m[1] == 96 && m[2] == 64 && m[3] == 25 && m[4] == 1 && m[5] == 1 && m[6] == 1)
+    for i in 0..avc.len() { assert(demux_rawvideo_annex_avc_sps(avc.slice(0,i),mut m) == 0) }
+    for i in 0..hevc.len() { assert(demux_rawvideo_annex_hevc_sps(hevc.slice(0,i),mut m) == 0) }
+}
+test "Annex B rejects invalid emulation prevention and trailing bits" {
+    let good: Vec<u8> = [22,0,0,3,1,128]
+    let bad: Vec<u8> = [22,0,0,3,4,128]
+    let missing: Vec<u8> = [22,0,0,2,128]
+    assert(demux_rawvideo_annex_ebsp(good,0,good.len()))
+    assert(!demux_rawvideo_annex_ebsp(bad,0,bad.len()))
+    assert(!demux_rawvideo_annex_ebsp(missing,0,missing.len()))
+    let bits: Vec<u8> = [128]
+    assert(demux_rawvideo_annex_trailing(bits,0))
+    assert(!demux_rawvideo_annex_trailing(bits,1))
+}
+test "HEVC independent slice segment address and bounds" {
+    let state: Vec<u64> = [0,0,0]
+    // IDR first-slice header: first=1, no-output=0, PPS 0, I slice.
+    let first: Vec<u8> = [172,255]
+    assert(demux_rawvideo_annex_hevc_segment(first,19,0,64,6,mut state))
+    assert(state[0] == 1 && state[1] == 0 && state[2] == 2)
+    // Non-first independent slice: PPS 0, address 32, I slice.
+    let next: Vec<u8> = [48,48,255]
+    assert(demux_rawvideo_annex_hevc_segment(next,19,0,64,6,mut state))
+    assert(state[0] == 0 && state[1] == 32 && state[2] == 2)
+    assert(!demux_rawvideo_annex_hevc_segment(next,19,0,32,6,mut state))
+    assert(!demux_rawvideo_annex_hevc_segment(next.slice(0,2),19,0,64,6,mut state))
+    assert(!demux_rawvideo_annex_hevc_segment(next,19,1,64,6,mut state))
+}
+
+test "HEVC Main10 SPS depth and mismatch validation" {
+    let good: Vec<u8> = [1,2,32,0,0,0,144,0,0,0,0,0,30,160,48,129,4,217,101,100,74,76,47,1,104,8,0,0,0,8,0,0,0,200,64]
+    let bad_y: Vec<u8> = [1,2,32,0,0,0,144,0,0,0,0,0,30,160,48,129,4,153,101,100,74,76,47,1,104,8,0,0,0,8,0,0,0,200,64]
+    let bad_c: Vec<u8> = [1,2,32,0,0,0,144,0,0,0,0,0,30,160,48,129,4,209,101,100,74,76,47,1,104,8,0,0,0,8,0,0,0,200,64]
+    let m: Vec<u64> = [0,0,0,0,0,0,0,0,0,0]
+    assert(demux_rawvideo_annex_hevc_sps(good,mut m) == 40000)
+    assert(m[1] == 96 && m[2] == 64 && m[3] == 25 && m[4] == 1)
+    assert(demux_rawvideo_annex_hevc_sps(bad_y,mut m) == 0)
+    assert(demux_rawvideo_annex_hevc_sps(bad_c,mut m) == 0)
+    for i in 0..good.len() { assert(demux_rawvideo_annex_hevc_sps(good.slice(0,i),mut m) == 0) }
+}

@@ -1,0 +1,98 @@
+test "bounded 206 reads and strong entity continuity" {
+    let s:Vec<u64>=Vec.filled(15,0)
+    let plan:Vec<u64>=[0,0,0]
+    let out:Vec<u64>=[0,0,0]
+    let empty:Vec<u8>=[]
+    let tag=std.bytes.of_str("\"a\"")
+    assert(reader_http_init(mut s)==1 && reader_http_plan(mut s,4,0,mut plan)==1)
+    let h=std.bytes.of_str("Content-Range: bytes 0-3/10\r\nContent-Length: 4\r\nETag: \"a\"\r\n")
+    assert(reader_http_validate(mut s,plan[0],206,h,empty,0,mut out)==1 && out[0]==4 && out[2]==3)
+    assert(reader_http_commit(mut s,plan[0],4,0)==1 && s[0]==4 && s[1]==10 && s[2]==1)
+    assert(reader_http_plan(mut s,4,0,mut plan)==1 && plan[1]==4 && plan[2]==7)
+    let next=std.bytes.of_str("content-range: bytes 4-5/10\r\ncontent-length: 2\r\netag: \"a\"\r\n")
+    assert(reader_http_validate(mut s,plan[0],206,next,tag,0,mut out)==1 && out[0]==2)
+    assert(reader_http_commit(mut s,plan[0],2,0)==1 && s[0]==6)
+    assert(reader_http_plan(mut s,4,0,mut plan)==1)
+    let changed=std.bytes.of_str("Content-Range: bytes 6-9/10\r\nContent-Length: 4\r\nETag: \"b\"\r\n")
+    assert(reader_http_validate(mut s,plan[0],206,changed,tag,0,mut out)==6 && s[7]==1)
+    assert(reader_http_plan(mut s,4,0,mut plan)==3)
+}
+test "200, 416, stale and cancellation" {
+    let s:Vec<u64>=Vec.filled(15,0)
+    let p:Vec<u64>=[0,0,0]
+    let o:Vec<u64>=[0,0,0]
+    let empty:Vec<u8>=[]
+    assert(reader_http_init(mut s)==1 && reader_http_plan(mut s,8,0,mut p)==1)
+    let ok=std.bytes.of_str("Content-Length: 3\r\nETag: \"x\"\r\n")
+    assert(reader_http_validate(mut s,p[0]+1,200,ok,empty,0,mut o)==4)
+    assert(reader_http_validate(mut s,p[0],200,ok,empty,1,mut o)==3)
+    assert(reader_http_validate(mut s,p[0],200,ok,empty,0,mut o)==1 && o[0]==3)
+    assert(reader_http_commit(mut s,p[0],2,0)==0 && reader_http_commit(mut s,p[0],3,0)==1)
+    assert(reader_http_plan(mut s,1,0,mut p)==0)
+    assert(reader_http_init(mut s)==1)
+    let pos:Vec<u64>=[0]
+    assert(reader_http_seek(mut s,0,10,0,0,mut pos)==1 && reader_http_plan(mut s,1,0,mut p)==1)
+    let eof=std.bytes.of_str("Content-Range: bytes */5\r\n")
+    assert(reader_http_validate(mut s,p[0],416,eof,empty,0,mut o)==2)
+    assert(reader_http_commit(mut s,p[0],0,0)==1 && s[1]==5 && s[2]==1)
+}
+test "bad framing, weakened validation and stale cached EOF fail closed" {
+    let s:Vec<u64>=Vec.filled(15,0)
+    let p:Vec<u64>=[0,0,0]
+    let o:Vec<u64>=[0,0,0]
+    let empty:Vec<u8>=[]
+    let bad1=std.bytes.of_str("Content-Range: bytes 1-3/10\r\nContent-Length: 3\r\nETag: \"x\"\r\n")
+    let bad2=std.bytes.of_str("Content-Range: bytes 0-3/10\r\nContent-Length: 4\r\nContent-Length: 4\r\nETag: \"x\"\r\n")
+    let bad3=std.bytes.of_str("Content-Range: bytes 0-3/10\r\nContent-Length: 4\r\nETag: W/\"x\"\r\n")
+    let bad4=std.bytes.of_str("Content-Range: bytes 0-3/10\r\nContent-Length: 4\r\nContent-Encoding: gzip\r\nETag: \"x\"\r\n")
+    assert(reader_http_init(mut s)==1 && reader_http_plan(mut s,4,0,mut p)==1)
+    assert(reader_http_validate(mut s,p[0],206,bad1,empty,0,mut o)==5)
+    assert(reader_http_validate(mut s,p[0],206,bad2,empty,0,mut o)==5)
+    assert(reader_http_validate(mut s,p[0],206,bad3,empty,0,mut o)==5)
+    assert(reader_http_validate(mut s,p[0],206,bad4,empty,0,mut o)==5)
+    let rows:Vec<u64>=[0,8,1,80,8,2]
+    assert(reader_http_cache_eof(rows,60)==1 && reader_http_cache_eof(rows,88)==0)
+}
+test "unknown length, unsatisfied end and changed length" {
+    let s:Vec<u64>=Vec.filled(15,0)
+    let p:Vec<u64>=[0,0,0]
+    let o:Vec<u64>=[0,0,0]
+    let empty:Vec<u8>=[]
+    let tag=std.bytes.of_str("\"v\"")
+    let unknown=std.bytes.of_str("Content-Range: bytes 0-1/*\r\nContent-Length: 2\r\nETag: \"v\"\r\n")
+    assert(reader_http_init(mut s)==1 && reader_http_plan(mut s,2,0,mut p)==1)
+    assert(reader_http_validate(mut s,p[0],206,unknown,empty,0,mut o)==1)
+    assert(reader_http_commit(mut s,p[0],2,0)==1 && s[2]==0)
+    assert(reader_http_plan(mut s,2,0,mut p)==1)
+    let end=std.bytes.of_str("Content-Range: bytes */2\r\n")
+    assert(reader_http_validate(mut s,p[0],416,end,tag,0,mut o)==2)
+    assert(reader_http_commit(mut s,p[0],0,0)==1 && s[1]==2 && s[2]==1)
+    assert(reader_http_init(mut s)==1 && reader_http_plan(mut s,2,0,mut p)==1)
+    let first=std.bytes.of_str("Content-Range: bytes 0-1/10\r\nContent-Length: 2\r\nETag: \"v\"\r\n")
+    assert(reader_http_validate(mut s,p[0],206,first,empty,0,mut o)==1 && reader_http_commit(mut s,p[0],2,0)==1)
+    let pos:Vec<u64>=[0]
+    assert(reader_http_seek(mut s,0,5,0,0,mut pos)==1 && reader_http_plan(mut s,1,0,mut p)==1)
+    let smaller=std.bytes.of_str("Content-Range: bytes */3\r\n")
+    assert(reader_http_validate(mut s,p[0],416,smaller,tag,0,mut o)==6 && s[7]==1)
+}
+test "truncated and oversized headers stay bounded" {
+    let h=std.bytes.of_str("Content-Range: bytes 0-3/10\r\nContent-Length: 4\r\nETag: \"x\"\r\n")
+    for i in 0..h.len() {
+        let part=h.slice(0,i)
+        let s:Vec<u64>=Vec.filled(15,0)
+        let p:Vec<u64>=[0,0,0]
+        let o:Vec<u64>=[0,0,0]
+        let empty:Vec<u8>=[]
+        assert(reader_http_init(mut s)==1 && reader_http_plan(mut s,4,0,mut p)==1)
+        reader_http_validate(mut s,p[0],206,part,empty,0,mut o)
+    }
+    let huge:Vec<u8>=Vec.filled(16385,65)
+    let s:Vec<u64>=Vec.filled(15,0)
+    let p:Vec<u64>=[0,0,0]
+    let o:Vec<u64>=[0,0,0]
+    let empty:Vec<u8>=[]
+    assert(reader_http_init(mut s)==1 && reader_http_plan(mut s,4,0,mut p)==1)
+    assert(reader_http_validate(mut s,p[0],206,huge,empty,0,mut o)==5)
+    let overflow=std.bytes.of_str("Content-Range: bytes 0-3/18446744073709551616\r\nContent-Length: 4\r\nETag: \"x\"\r\n")
+    assert(reader_http_validate(mut s,p[0],206,overflow,empty,0,mut o)==5)
+}

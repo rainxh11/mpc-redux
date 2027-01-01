@@ -1,0 +1,331 @@
+// AVI2AC3 transformations. DVD private-stream headers are removable without
+// copying; IEC 61937 bursts require 16-bit byte swapping into owned storage.
+priv fn avi_ac3_le16(b: [u8], p: u64) -> u64 { b[p].to_u64() + b[p + 1].to_u64() * 256 }
+priv fn avi_ac3_channels(b: [u8]) -> u64 {
+    if b.len() < 8 || b[0] != 11 || b[1] != 119 { return 0 }
+    let mode = (b[6] / 32).to_u64()
+    let flags: Vec<u8> = [16,16,4,4,4,1,4,1]
+    let channels: Vec<u64> = [2,1,2,3,3,4,4,5]
+    channels[mode] + (if b[6] & flags[mode] != 0 { 1 } else { 0 })
+}
+// type 1 = AC-3, type 2 = DTS core. Only complete standard frames.
+priv fn avi_ac3_frame(b: [u8], kind: u64, carrier: u64, samples: u64) -> bool {
+    if b.len() < 10 { return false }
+    if kind == 1 {
+        if b[0] != 11 || b[1] != 119 || b[5] / 8 > 10 || samples != 1536 { return false }
+        let code = (b[4] & 63).to_u64()
+        let fs = b[4] / 64
+        if code >= 38 || fs >= 3 { return false }
+        let rates: Vec<u64> = [32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640]
+        let bit = rates[code / 2]
+        let size: u64 = if fs == 0 { 4 * bit } else if fs == 1 { 2 * (320 * bit / 147 + code % 2) } else { 6 * bit }
+        let rate: u64 = if fs == 0 { 48000 } else if fs == 1 { 44100 } else { 32000 }
+        let bsid = b[5] / 8
+        if bsid > 8 { for i in 8..bsid { rate /= 2 } }
+        return size == b.len() && rate == carrier
+    }
+    if kind == 2 {
+        if b[0] != 127 || b[1] != 254 || b[2] != 128 || b[3] != 1 { return false }
+        let n = (b[5] & 3).to_u64() * 4096 + b[6].to_u64() * 16 + (b[7] / 16).to_u64() + 1
+        let s = (((b[4] & 1).to_u64() * 64 + (b[5] / 4).to_u64()) + 1) * 32
+        let rates: Vec<u64> = [0,8000,16000,32000,0,0,11025,22050,44100,0,0,12000,24000,48000,96000,192000]
+        let hz = rates[((b[8] & 60) / 4).to_u64()]
+        return n == b.len() && n >= 96 && s == samples && hz == carrier && (b[7] & 15) < 4
+    }
+    false
+}
+// Input is a complete concatenation of carrier bursts for one AVI PCM stream.
+// Output records: byte offset, byte length, PTS, duration, codec (1 AC3/2 DTS).
+// Returns zero on a non-burst, partial, mixed-codec or malformed input.
+@export("redux_avi_ac3_iec")
+pub fn avi_ac3_iec(b: [u8], carrier: u64, start: i64, mut out: [u8], mut rows: [i64]) -> u64 {
+    if b.len() == 0 || b.len() > 268435456 || carrier < 8000 || carrier > 192000 { return 0 }
+    let p: u64 = 0
+    let written: u64 = 0
+    let count: u64 = 0
+    let ticks: u64 = 0
+    let previous: u64 = 0
+    while p < b.len() {
+        if b.len() - p < 8 || b[p] != 114 || b[p + 1] != 248 || b[p + 2] != 31 || b[p + 3] != 78 { return 0 }
+        let typ = avi_ac3_le16(b,p + 4)
+        let kind: u64 = if typ == 1 { 1 } else if typ >= 11 && typ <= 13 { 2 } else { 0 }
+        let samples: u64 = if typ == 1 { 1536 } else if typ == 11 { 512 } else if typ == 12 { 1024 } else if typ == 13 { 2048 } else { 0 }
+        if kind == 0 || (previous != 0 && previous != kind) { return 0 }
+        let period = samples * 4
+        let bits = avi_ac3_le16(b,p + 6)
+        if bits == 0 || bits % 16 != 0 { return 0 }
+        let len = bits / 8
+        if period > b.len() - p || len > period - 8 || written > out.len() || len > out.len() - written || count >= rows.len() / 5 || count >= 524288 { return 0 }
+        for j in 0..len { out[written + j] = b[p + 8 + (j ^ 1)] }
+        if !avi_ac3_frame(out[written..(written + len)],kind,carrier,samples) { return 0 }
+        for j in (8 + len)..period { if b[p + j] != 0 { return 0 } }
+        let pts = (ticks * 1000000 + carrier / 2) / carrier
+        let dur = (samples * 1000000 + carrier / 2) / carrier
+        if pts > 9223372036854775807 || start > 9223372036854775807 - pts.to_i64() { return 0 }
+        let row = count * 5
+        rows[row] = written.to_i64()
+        rows[row + 1] = len.to_i64()
+        rows[row + 2] = start + pts.to_i64()
+        rows[row + 3] = dur.to_i64()
+        rows[row + 4] = kind.to_i64()
+        p += period
+        written += len
+        count += 1
+        ticks += samples
+        previous = kind
+    }
+    count
+}
+// Strip the optional MPEG-2 pack header and private_stream_1 header used by
+// AVI2AC3Filter. It preserves the elementary payload, including timestamps
+// supplied by the caller. Returns offset and length in out.
+@export("redux_avi_ac3_pes")
+pub fn avi_ac3_pes(b: [u8], mut out: [u64]) -> u32 {
+    avi_ac3_pes_read(b,mut out)
+}
+priv fn avi_ac3_pes_read(b: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 3 || b.len() < 13 { return 0 }
+    let p: u64 = 0
+    if b.len() >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 186 {
+        if b.len() < 14 || b[13] & 7 != 0 { return 0 }
+        p = 14
+    }
+    if p > b.len() || b.len() - p < 13 || b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 || b[p + 3] != 189 { return 0 }
+    let plen = b[p + 4].to_u64() * 256 + b[p + 5].to_u64()
+    if plen == 0 || plen != b.len() - p - 6 || b[p + 6] & 192 != 128 { return 0 }
+    let hdr = b[p + 8].to_u64()
+    if hdr > b.len() - p - 13 { return 0 }
+    let id = b[p + 9 + hdr]
+    let kind: u64 = if id >= 128 && id <= 135 { 1 } else if id >= 136 && id <= 143 { 2 } else { 0 }
+    if kind == 0 { return 0 }
+    let off = p + 13 + hdr
+    if b.len() - off < 4 { return 0 }
+    if kind == 1 && (b[off] != 11 || b[off + 1] != 119) { return 0 }
+    if kind == 2 && (b[off] != 127 || b[off + 1] != 254 || b[off + 2] != 128 || b[off + 3] != 1) { return 0 }
+    out[0] = off
+    out[1] = b.len() - off
+    out[2] = kind
+    1
+}
+// Construct the fixed MPEG-2 private stream / optional pack headers used by
+// AVI2AC3Filter. Larger payloads must be split by the caller before wrapping.
+@export("redux_avi_ac3_write_pes")
+pub fn avi_ac3_write_pes(b: [u8], kind: u32, pack: u32, mut out: [u8]) -> u64 {
+    if b.len() < 4 || b.len() > 65520 || (kind != 1 && kind != 2) || pack > 1 { return 0 }
+    if kind == 1 && (b[0] != 11 || b[1] != 119) { return 0 }
+    if kind == 2 && (b[0] != 127 || b[1] != 254 || b[2] != 128 || b[3] != 1) { return 0 }
+    let extra: u64 = if pack == 1 { 14 } else { 0 }
+    let total = extra + 21 + b.len()
+    if total > out.len() { return 0 }
+    let packheader: Vec<u8> = [0,0,1,186,68,0,4,0,4,1,1,137,195,248]
+    if pack == 1 { for i in 0..14 { out[i] = packheader[i] } }
+    let header: Vec<u8> = [0,0,1,189,0,0,129,128,8,33,0,1,0,1,255,255,255,128,1,0,1]
+    let packetlen = b.len() + 15
+    header[4] = (packetlen / 256).to_u8()
+    header[5] = (packetlen % 256).to_u8()
+    if kind == 2 { header[17] = 136 }
+    for i in 0..21 { out[extra + i] = header[i] }
+    for i in 0..b.len() { out[extra + 21 + i] = b[i] }
+    total
+}
+priv fn avi_ac3_sync(b: [u8], offset: u64) -> u32 {
+    if offset > b.len() || b.len() - offset < 4 { return 0 }
+    if b[offset] == 114 && b[offset + 1] == 248 && b[offset + 2] == 31 && b[offset + 3] == 78 { return 1 }
+    if (b[offset] == 254 && b[offset + 1] == 127 && b[offset + 2] == 1 && b[offset + 3] == 128) || (b[offset] == 127 && b[offset + 1] == 254 && b[offset + 2] == 128 && b[offset + 3] == 1) || (b[offset] == 31 && b[offset + 1] == 255 && b[offset + 2] == 232 && b[offset + 3] == 0) || (b[offset] == 255 && b[offset + 1] == 31 && b[offset + 2] == 0 && b[offset + 3] == 232) { return 3 }
+    0
+}
+// Status: 0 ordinary PCM, 1 initial IEC, 2 malformed rows, 3 raw DTS,
+// 4 IEC preamble later in the sample stream (not a complete carrier).
+@export("redux_avi_ac3_probe")
+pub fn avi_ac3_probe(b: [u8], packets: [u64], stream: u64) -> u32 {
+    if packets.len() % 7 != 0 { return 2 }
+    let found = false
+    for i in 0..(packets.len() / 7) {
+        let at = i * 7
+        if packets[at] == stream {
+            let offset = packets[at + 1]
+            let len = packets[at + 2]
+            if offset > b.len() || len > b.len() - offset || len < 4 { return 2 }
+            if !found {
+                let initial = avi_ac3_sync(b,offset)
+                if initial != 0 { return initial }
+                found = true
+            }
+            let j: u64 = 0
+            while j + 4 <= len {
+                if avi_ac3_sync(b,offset + j) == 1 {
+                    if len - j < 8 { return 4 }
+                    let typ = avi_ac3_le16(b,offset + j + 4)
+                    let bits = avi_ac3_le16(b,offset + j + 6)
+                    let samples: u64 = if typ == 1 { 1536 } else if typ == 11 { 512 } else if typ == 12 { 1024 } else if typ == 13 { 2048 } else { 0 }
+                    if samples != 0 && bits != 0 && bits % 16 == 0 && bits / 8 <= samples * 4 - 8 { return 4 }
+                }
+                j += 4
+            }
+        }
+    }
+    0
+}
+// Only 16-bit stereo PCM stream rows can represent an IEC carrier. The
+// codec/layout decision uses the AVI metadata row, not host-side probing.
+@export("redux_avi_ac3_probe_stream")
+pub fn avi_ac3_probe_stream(b: [u8], packets: [u64], stream: u64, meta: [u64]) -> u32 {
+    if meta.len() < 2 || stream >= meta[0] || stream >= (meta.len() - 2) / 18 { return 2 }
+    let row = 2 + stream * 18
+    if meta[row] != 2 || meta[row + 1] != 12 || meta[row + 7] != 2 || meta[row + 9] != 16 { return 0 }
+    avi_ac3_probe(b,packets,stream)
+}
+// Scan clipped movi/rec bounds without trusting the final RIFF to be whole.
+priv fn avi_ac3_scan_movi(b: [u8], start: u64, stop: u64) -> u32 {
+    let ends: Vec<u64> = Vec.filled<u64>(33,0)
+    let resumes: Vec<u64> = Vec.filled<u64>(33,0)
+    ends[0] = stop
+    let depth: u64 = 0
+    let q = start
+    while true {
+        let end = ends[depth]
+        if q == end {
+            if depth == 0 { return 0 }
+            q = resumes[depth]
+            depth -= 1
+            continue
+        }
+        if q > end || end - q < 8 { return 0 }
+        let len = demux_avi_u32(b,q + 4)
+        let available = std.num.min(end,q + 8 + len)
+        let next = q + 8 + len + len % 2
+        if demux_avi_u32(b,q) == 1414744396 && len >= 4 && available - q >= 12 && demux_avi_u32(b,q + 8) == 543384946 {
+            if depth == 32 { return 0 }
+            depth += 1
+            ends[depth] = available
+            resumes[depth] = std.num.min(end,next)
+            q += 12
+            continue
+        }
+        if b[q] >= 48 && b[q] <= 57 && b[q + 1] >= 48 && b[q + 1] <= 57 && b[q + 2] == 119 && b[q + 3] == 98 && available - q >= 12 && avi_ac3_sync(b,q + 8) != 0 { return 1 }
+        if next > end { return 0 }
+        q = next
+    }
+    0
+}
+// Fail-closed fallback classifier for structurally readable AVI movi chunks,
+// including nested rec lists and truncated final RIFF/list data. It is
+// intentionally independent of the complete AVI index/codec subset.
+@export("redux_avi_ac3_scan")
+pub fn avi_ac3_scan(b: [u8]) -> u32 {
+    if b.len() < 12 || b.len() > 268435456 || demux_avi_u32(b,0) != 1179011410 || demux_avi_u32(b,8) != 541677121 { return 0 }
+    let riff: u64 = 0
+    while riff <= b.len() && b.len() - riff >= 12 {
+        if demux_avi_u32(b,riff) != 1179011410 { return 0 }
+        let size = demux_avi_u32(b,riff + 4)
+        if size < 4 { return 0 }
+        let end = std.num.min(b.len(),riff + 8 + size)
+        let p = riff + 12
+        while p <= end && end - p >= 8 {
+            let n = demux_avi_u32(b,p + 4)
+            let stop = std.num.min(end,p + 8 + n)
+            if demux_avi_u32(b,p) == 1414744396 && n >= 4 && stop - p >= 12 && demux_avi_u32(b,p + 8) == 1769369453 {
+                if avi_ac3_scan_movi(b,p + 12,stop) != 0 { return 1 }
+            }
+            if p + 8 + n + n % 2 > end { break }
+            p += 8 + n + n % 2
+        }
+        if riff + 8 + size + size % 2 > b.len() { break }
+        riff += 8 + size + size % 2
+    }
+    0
+}
+// Decode core audio layout from a frame already validated by avi_ac3_iec.
+priv fn avi_ac3_layout(b: [u8], kind: u64, mut info: [u64]) -> bool {
+    if b.len() < 16 || info.len() < 2 { return false }
+    if kind == 1 {
+        let mode = (b[6] / 32).to_u64()
+        let flags: Vec<u8> = [16,16,4,4,4,1,4,1]
+        let channels: Vec<u64> = [2,1,2,3,3,4,4,5]
+        let masks: Vec<u64> = [3,4,3,7,259,263,1539,1543]
+        let lfe: u64 = if b[6] & flags[mode] != 0 { 1 } else { 0 }
+        info[0] = channels[mode] + lfe
+        info[1] = masks[mode] + lfe * 8
+        return true
+    }
+    if kind == 2 {
+        let mode = (b[7] & 15).to_u64() * 4 + (b[8] / 64).to_u64()
+        let lfe = ((b[10] / 2) & 3).to_u64()
+        if mode > 9 || lfe == 3 { return false }
+        let channels: Vec<u64> = [1,2,2,2,2,3,3,4,4,5]
+        let masks: Vec<u64> = [4,3,3,3,3,7,259,263,1539,1543]
+        let l = if lfe == 0 { 0 } else { 1 }
+        info[0] = channels[mode] + l
+        info[1] = masks[mode] + l * 8
+        return true
+    }
+    false
+}
+// Reconstruct one candidate stream only after checking every original PCM
+// timestamp against its sample grid and validating all complete IEC bursts.
+// Returned rows: owned buffer offset, size, PTS, duration, codec, AVI row slot.
+// meta: count, codec kind (1 AC3 / 2 DTS), channels, channel mask.
+@export("redux_avi_ac3_from_avi")
+pub fn avi_ac3_from_avi(b: [u8], packets: [u64], stream: u64, carrier_rate: u64, mut bytes: [u8], mut records: [i64], mut meta: [u64]) -> u32 {
+    if packets.len() % 7 != 0 || meta.len() < 4 || carrier_rate < 8000 || carrier_rate > 192000 || avi_ac3_probe(b,packets,stream) != 1 { return 0 }
+    let carrier: Vec<u8> = []
+    let samples: u64 = 0
+    let origin: u64 = std.u64.MAX
+    for i in 0..(packets.len() / 7) {
+        let row = i * 7
+        if packets[row] == stream {
+            let offset = packets[row + 1]
+            let len = packets[row + 2]
+            let pts = packets[row + 3]
+            let dts = packets[row + 4]
+            if len == 0 || len > 268435456 || len % 4 != 0 || offset > b.len() || len > b.len() - offset || pts == std.u64.MAX || pts != dts { return 0 }
+            if origin == std.u64.MAX { origin = pts }
+            if samples > 1000000000 || samples * 1000000 > 9223372036854775807 { return 0 }
+            let time = (samples * 1000000 + carrier_rate / 2) / carrier_rate
+            let duration = ((len / 4) * 1000000 + carrier_rate / 2) / carrier_rate
+            if origin > 9223372036854775807 - time || pts != origin + time || packets[row + 5] != duration || carrier.len() > 268435456 - len { return 0 }
+            for j in 0..len { carrier.push(b[offset + j]) }
+            samples += len / 4
+        }
+    }
+    if origin == std.u64.MAX || records.len() / 6 == 0 { return 0 }
+    let capacity = records.len() / 6
+    let temp: Vec<i64> = Vec.filled<i64>(capacity * 5,0)
+    let count = avi_ac3_iec(carrier,carrier_rate,origin.to_i64(),mut bytes,mut temp)
+    if count == 0 { return 0 }
+    let first: Vec<u64> = [0,0]
+    let frame: u64 = 0
+    let cursor: u64 = 0
+    let consumed: u64 = 0
+    for i in 0..(packets.len() / 7) {
+        let row = i * 7
+        if packets[row] == stream {
+            let end = consumed + packets[row + 2]
+            while frame < count && cursor < end {
+                let src = frame * 5
+                let target = frame * 6
+                let offset = temp[src].to_u64()
+                let len = temp[src + 1].to_u64()
+                let kind = temp[src + 4].to_u64()
+                let info: Vec<u64> = [0,0]
+                if !avi_ac3_layout(bytes[offset..(offset + len)],kind,mut info) { return 0 }
+                if frame == 0 { first[0] = info[0]; first[1] = info[1] }
+                else if info[0] != first[0] || info[1] != first[1] { return 0 }
+                for j in 0..5 { records[target + j] = temp[src + j] }
+                records[target + 5] = i.to_i64()
+                let typ = avi_ac3_le16(carrier,cursor + 4)
+                let frame_samples: u64 = if typ == 1 { 1536 } else if typ == 11 { 512 } else if typ == 12 { 1024 } else if typ == 13 { 2048 } else { 0 }
+                if frame_samples == 0 { return 0 }
+                cursor += frame_samples * 4
+                frame += 1
+            }
+            consumed = end
+        }
+    }
+    if frame != count || cursor != carrier.len() || first[0] == 0 { return 0 }
+    meta[0] = count
+    meta[1] = temp[4].to_u64()
+    meta[2] = first[0]
+    meta[3] = first[1]
+    1
+}

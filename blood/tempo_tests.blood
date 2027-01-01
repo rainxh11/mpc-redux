@@ -1,0 +1,40 @@
+test "tempo hop copies the first stereo window" {
+    let input = Vec.filled<f32>(1920, 0.0)
+    for i in 0..960 {
+        input[i * 2] = i.to_f32() / 960.0
+        input[i * 2 + 1] = -input[i * 2]
+    }
+    let tail = Vec.filled<f32>(960, 0.0)
+    let out = Vec.filled<f32>(960, 0.0)
+    assert tempo_hop(input.view_of(), mut tail.items.slice_mut(0, 960), mut out.items.slice_mut(0, 960), 0, 0) == 1
+    assert out[200] == input[200]
+    assert tail[200] == input[1160]
+}
+
+test "tempo search aligns periodic stereo and crossfades" {
+    let input = Vec.filled<f32>(2400, 0.0)
+    for i in 0..1200 {
+        let v = (i % 40).to_f32() / 40.0
+        input[i * 2] = v
+        input[i * 2 + 1] = -v
+    }
+    let tail = Vec.filled<f32>(960, 0.0)
+    for i in 0..480 {
+        let v = (i % 40).to_f32() / 40.0
+        tail[i * 2] = v
+        tail[i * 2 + 1] = -v
+    }
+    let out = Vec.filled<f32>(960, 0.0)
+    assert tempo_hop(input.view_of(), mut tail.items.slice_mut(0, 960), mut out.items.slice_mut(0, 960), 105, 1) == 121
+    assert out[200] == 0.5
+    assert out[201] == -0.5
+}
+
+test "tempo duration and search history planning" {
+    assert tempo_valid_rate(0.1) == 0
+    assert tempo_valid_rate(4.0) == 1
+    assert tempo_target(44100, 1.5) == 29400
+    assert tempo_advance(0.0, 1.5) == 720.0
+    assert tempo_retain(720.0) == 600
+    assert tempo_retain(30.0) == 0
+}

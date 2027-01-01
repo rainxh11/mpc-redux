@@ -1,0 +1,75 @@
+test "graph initial position respects explicit seeks, valid history and HLS accuracy" {
+    let start: Vec<i64> = [99, 99]
+    graph_start(0, 750, 1550, 1, 4000, mut start)
+    assert(start[0] == 0 && start[1] == 0)
+    graph_start(500, 750, 1550, 1, 4000, mut start)
+    assert(start[0] == 500 && start[1] == 0)
+    graph_start(-1, 750, 1550, 1, 4000, mut start)
+    assert(start[0] == 750 && start[1] == 0)
+    graph_start(-1, 4000, 1550, 1, 4000, mut start)
+    assert(start[0] == 1550 && start[1] == 1)
+    graph_start(-1, 0, 1000, 0, 0, mut start)
+    assert(start[0] == 1000 && start[1] == 0)
+    graph_start(-1, 0, 5000, 1, 4000, mut start)
+    assert(start[0] == 4000 && start[1] == 1)
+    graph_start(-1, 0, -1, 0, 4000, mut start)
+    assert(start[0] == 0 && start[1] == 0)
+}
+
+test "PCM recovery protects rejected and unacknowledged writes" {
+    assert(graph_pcm_retry(400, 1000, 392, 1536, 20, 1, 0) == 0)
+    assert(graph_pcm_retry(400, 1000, 392, 1536, 20, 2, 0) == -1)
+    assert(graph_pcm_retry(400, 1000, 392, 1536, 20, 2, 1) == 1536)
+    assert(graph_pcm_retry(1000, 1000, 1030, 1536, 20, 2, 1) == 1536)
+    assert(graph_pcm_retry(400, 1000, 450, 7200, 20, 2, 1) == 2160)
+    assert(graph_pcm_retry(400, 1000, 450, 7200, 40, 2, 1) == 4680)
+    assert(graph_pcm_retry(400, 1000, 450, 7200, 20, 3, 1) == -2)
+}
+
+test "graph rotates display matrices only at right angles" {
+    assert(graph_rotation(89999) == 90)
+    assert(graph_rotation(-90000) == 270)
+    assert(graph_rotation(180000) == 180)
+    assert(graph_rotation(-179999) == 180)
+    assert(graph_rotation(-45000) == 0)
+    assert(graph_rotation(0) == 0)
+}
+
+test "graph video preroll, paused seek and late frames" {
+    assert(graph_video(1600, 2000, 2000, 1, 0, 40) == 0)
+    assert(graph_video(1960, 2000, 2000, 1, 0, 40) == 0)
+    assert(graph_video(1985, 2000, 2000, 1, 0, 40) == 1)
+    assert(graph_video(2025, 2000, 2000, 0, 0, 40) == 2)
+    assert(graph_video(2010, 2000, 0, 0, 1, 40) == 2)
+    assert(graph_video(1950, 2000, 0, 0, 1, 40) == 1)
+    assert(graph_video(1700, 2000, 0, 0, 1, 40) == 0)
+}
+
+test "graph prefetch and keyframe bounds" {
+    assert(graph_audio_limit(1080,1000,0,1024,4000,20,960) == -1)
+    assert(graph_audio_limit(1180,1000,0,1024,8640,20,9600) == 0)
+    assert(graph_audio_limit(1000,1000,0,1024,0,20,12001) == -1)
+    assert(graph_keyframe_from(3000,1,0) == 2001)
+    assert(graph_keyframe_from(3000,0,0) == 3000)
+    assert(graph_keyframe_from(3000,1,1) == 3000)
+}
+
+test "graph audio uses sample-accurate preroll and bounded buffering" {
+    assert(graph_audio(990, 1000, 1000, 1024, 0, 20) == 480)
+    assert(graph_audio(-400, 1000, 1000, 1024, 0, 20) == 1024)
+    assert(graph_audio(1150, 1000, 0, 1024, 0, 20) == -1)
+    assert(graph_audio(1100, 1000, 0, 1024, 4800, 20) == 0)
+    assert(graph_audio(1100, 1000, 0, 1024, 7200, 20) == -1)
+}
+
+test "graph variable duration drain, playlist and track choices" {
+    assert(graph_eof(0, 1200, 1200, 1, 0, 1) == 1)
+    assert(graph_eof(9000, 1200, 1200, 1, 1, 1) == 0)
+    assert(graph_eof(0, 1200, 1200, 1, 0, 0) == 0)
+    assert(graph_end_action(1, 2, 0, 1, 1) == 1)
+    assert(graph_end_action(2, 2, 0, 1, 1) == 2)
+    assert(graph_end_action(2, 2, 0, 0, 1) == 3)
+    assert(graph_track(3, 2, 1, 0) == 0)
+    assert(graph_track(3, 2, 1, 1) == -1)
+    assert(graph_track(3, -1, -1, 1) == 2)
+}

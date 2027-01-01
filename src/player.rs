@@ -271,6 +271,75 @@ impl CaptionBatch {
     }
 }
 
+// BLOOD_LAUNCH_POLICY_BEGIN
+#[cfg(feature = "blood-backend")]
+#[derive(Debug, PartialEq, Eq)]
+enum BloodLaunchRoute {
+    None,
+    Captions,
+    Replace,
+    Append,
+    AppendAndPlay,
+    PlayCurrent,
+    UnsupportedCompanions,
+    Invalid,
+}
+
+#[cfg(feature = "blood-backend")]
+fn blood_launch_route(selection: i32, groups: i32, first_groups: i32, sources: usize, audio: usize, subtitles: usize) -> BloodLaunchRoute {
+    if sources == 0 && audio != 0 {
+        return BloodLaunchRoute::UnsupportedCompanions;
+    }
+    if sources != 0 {
+        let wanted = i32::from(audio != 0) | (i32::from(subtitles != 0) << 1);
+        if groups < 0 || first_groups < 0 { return BloodLaunchRoute::Invalid; }
+        // Multi-file native mode does not group tracks. Preserve explicitly
+        // requested companions by grouping them with the first source instead.
+        if groups != wanted && !(sources > 1 && groups == 0 && first_groups == wanted) {
+            return BloodLaunchRoute::UnsupportedCompanions;
+        }
+    }
+    match selection {
+        0 if sources == 0 && subtitles != 0 => BloodLaunchRoute::Captions,
+        0 => BloodLaunchRoute::None,
+        1 if sources > 0 => BloodLaunchRoute::Replace,
+        2 if sources > 0 => BloodLaunchRoute::Append,
+        3 if sources > 0 => BloodLaunchRoute::AppendAndPlay,
+        4 if sources == 0 => BloodLaunchRoute::PlayCurrent,
+        _ => BloodLaunchRoute::Invalid,
+    }
+}
+
+#[cfg(feature = "blood-backend")]
+fn blood_valid_source(source: &str) -> bool {
+    !source.trim().trim_matches('"').is_empty()
+}
+
+#[cfg(feature = "blood-backend")]
+fn blood_first_added(before: &[(u32, String, String, bool)], after: &[(u32, String, String, bool)]) -> Option<u32> {
+    let old: std::collections::HashSet<u32> = before.iter().map(|row| row.0).collect();
+    after.iter().find(|row| !row.3 && !old.contains(&row.0)).map(|row| row.0)
+}
+
+#[cfg(feature = "blood-backend")]
+#[derive(Default)]
+struct BloodLaunchLease { pending: bool }
+#[cfg(feature = "blood-backend")]
+impl BloodLaunchLease {
+    fn hold(&mut self) { self.pending = true; }
+    fn consumed(&mut self) { self.pending = false; }
+    fn supersede(&mut self) { self.pending = false; }
+    fn discard(&mut self) {
+        self.pending = false;
+        mpc_blood_ui::discard_launch_mode();
+    }
+    fn cancel(&mut self) {
+        if self.pending { mpc_blood_ui::discard_launch_mode(); }
+        self.pending = false;
+    }
+}
+// BLOOD_LAUNCH_POLICY_END
+
 #[derive(Default)]
 struct SourceSession {
     generation: u64,
@@ -287,6 +356,8 @@ struct SourceSession {
     opening_item: Option<u32>,
     recent_member: Option<String>,
     pending_tracks: Option<open_media::Tracks>,
+    #[cfg(feature = "blood-backend")]
+    blood_launch: BloodLaunchLease,
 }
 
 impl SourceSession {
@@ -330,6 +401,8 @@ impl SourceSession {
     // A picker belongs to the source and its first choice, even when the
     // native graph starts or finishes opening while the dialog is visible.
     fn reset(&mut self) {
+        #[cfg(feature = "blood-backend")]
+        self.blood_launch.cancel();
         *self = Self {
             generation: self.generation + 1,
             ..Self::default()
@@ -488,6 +561,8 @@ fn tray_needs_player(command: Option<&Command>) -> bool {
 }
 
 struct Player {
+    #[cfg(feature = "blood-backend")]
+    surface: mpc_blood_ui::Surface,
     services: Services,
     overlay: Overlay,
     focus: FocusHandle,
@@ -571,6 +646,7 @@ impl Player {
         let theme = services.prefs.read(cx).theme().clone();
         crate::alerts::set_theme(&theme);
         let playlist_theme = services.prefs.read(cx).themes().player.clone();
+        #[cfg(not(feature = "blood-backend"))]
         mpc_osd::set_theme(&playlist_theme, services.prefs.read(cx).appearance().reduce_transparency);
         let playlist_search = cx.new(Input::new);
         playlist_search.update(cx, |input, cx| {
@@ -623,6 +699,7 @@ impl Player {
             let theme = store.read(cx).theme().clone();
             crate::alerts::set_theme(&theme);
             let playlist_theme = store.read(cx).themes().player.clone();
+            #[cfg(not(feature = "blood-backend"))]
             mpc_osd::set_theme(&playlist_theme, store.read(cx).appearance().reduce_transparency);
             this.link.update(cx, |i, cx| i.set_theme(&theme, cx));
             this.playlist_search
@@ -633,6 +710,8 @@ impl Player {
         })
         .detach();
         let mut player = Self {
+            #[cfg(feature = "blood-backend")]
+            surface: Default::default(),
             services,
             overlay: Overlay::default(),
             focus,
@@ -710,7 +789,7 @@ impl Player {
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(30))
+                    .timer(Duration::from_millis(if cfg!(feature = "blood-backend") { 10 } else { 30 }))
                     .await;
                 if !matches!(
                     cx.update(|w, cx| weak.update(cx, |p, cx| p.tick(w, cx))),
@@ -838,6 +917,143 @@ impl Player {
             }
         }
     }
+    #[cfg(feature = "blood-backend")]
+    pub(super) fn supersede_blood_launch(&mut self) {
+        // mpc_take_launch has already installed the new mode. Retire only the
+        // old session's ownership without clearing that newly installed mode.
+        self.session.blood_launch.supersede();
+    }
+
+    #[cfg(feature = "blood-backend")]
+    fn blood_launch_error(&mut self, message: &str) {
+        self.session.blood_launch.discard();
+        self.error = message.into();
+    }
+
+    #[cfg(feature = "blood-backend")]
+    fn blood_play_launch_item(&mut self, id: u32, captions: Vec<PathBuf>) {
+        let path = self.services.engine.item_path(id);
+        if path.is_empty() {
+            self.blood_launch_error("The playlist item is no longer available.");
+            return;
+        }
+        let title = Path::new(&path).file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.replace_source(path);
+        let started = self.services.engine.play_item(id);
+        if !started { self.session.blood_launch.discard(); }
+        self.started(title, started);
+        if started { self.session.queue_local(captions); }
+    }
+
+    #[cfg(feature = "blood-backend")]
+    pub(super) fn open_blood_launch(&mut self, paths: &[PathBuf], append: bool, mut tracks: open_media::Tracks) {
+        let (sources, captions) = media::split_selection(paths);
+        if sources.first().is_some_and(|p| !blood_valid_source(&p.to_string_lossy())) {
+            self.blood_launch_error("Enter a file or link to open.");
+            return;
+        }
+        tracks.add_subtitles(captions);
+        let (audio_count, subtitle_count) = tracks.companion_counts();
+        let (before, _) = self.services.engine.playlist();
+        let selection = mpc_blood_ui::launch_selection(append, sources.len(), before.len());
+        let groups = if sources.is_empty() { 0 } else {
+            mpc_blood_ui::launch_group_fields(sources.len(), audio_count, subtitle_count)
+        };
+        let first_groups = if sources.len() > 1 {
+            mpc_blood_ui::launch_group_fields(1, audio_count, subtitle_count)
+        } else { groups };
+        match blood_launch_route(selection, groups, first_groups, sources.len(), audio_count, subtitle_count) {
+            BloodLaunchRoute::None => self.session.blood_launch.discard(),
+            BloodLaunchRoute::Captions => {
+                self.session.blood_launch.discard();
+                let captions = tracks.into_subtitles();
+                let _ = self.load_captions(CaptionBatch::Local(captions));
+            }
+            BloodLaunchRoute::UnsupportedCompanions => self.blood_launch_error(
+                "Choose one media file for external audio or subtitles."
+            ),
+            BloodLaunchRoute::Invalid => self.blood_launch_error("Could not process the launch selection."),
+            BloodLaunchRoute::PlayCurrent => {
+                let Some(id) = mpc_blood_ui::current_launch_entry() else {
+                    self.blood_launch_error("There is no playable playlist item.");
+                    return;
+                };
+                self.blood_play_launch_item(id, tracks.into_subtitles());
+            }
+            BloodLaunchRoute::Replace => {
+                if sources.len() == 1 {
+                    let source = sources[0].to_string_lossy().into_owned();
+                    let needs_tracks = tracks.has_companions() || tracks.start >= 0;
+                    self.open_with_tracks(source, needs_tracks.then_some(tracks));
+                    if matches!(self.session.opening, Opening::Resolving | Opening::Choosing | Opening::Waiting(_)) {
+                        self.session.blood_launch.hold();
+                    } else if !self.error.is_empty() {
+                        self.session.blood_launch.discard();
+                    }
+                } else {
+                    let source = sources[0].to_string_lossy().into_owned();
+                    if sources.iter().any(|p| media::is_torrent(&p.to_string_lossy()) || media::http(&p.to_string_lossy()) || media::is_archive(&p.to_string_lossy())) {
+                        self.blood_launch_error("Open an archive, torrent or URL separately from other videos.");
+                        return;
+                    }
+                    if tracks.has_companions() {
+                        // The group ABI accepts one primary source. Open the
+                        // first with its companions, then append remaining items.
+                        self.open_with_tracks(source, Some(tracks));
+                        if self.error.is_empty() && !self.services.engine.files(&sources[1..], true, -1) {
+                            self.show_notice("The first item opened, but the remaining files could not be added.".into());
+                        }
+                    } else {
+                        self.replace_source(source);
+                        let started = self.services.engine.files(&sources, false, tracks.start);
+                        if !started { self.session.blood_launch.discard(); }
+                        self.started(sources[0].file_name().unwrap_or_default().to_string_lossy().into_owned(), started);
+                    }
+                }
+            }
+            route @ (BloodLaunchRoute::Append | BloodLaunchRoute::AppendAndPlay) => {
+                if self.selected.is_some() || !self.entries.is_empty() {
+                    self.blood_launch_error("Turn off Append while playing a temporary stream.");
+                    return;
+                }
+                if sources.iter().any(|p| media::is_torrent(&p.to_string_lossy()) || media::http(&p.to_string_lossy()) || media::is_archive(&p.to_string_lossy())) {
+                    self.blood_launch_error("Turn off Append to open a link, archive or torrent.");
+                    return;
+                }
+                let grouped = tracks.has_companions();
+                let added = if sources.len() == 1 || grouped {
+                    tracks.append_to_playlist(&sources[0].to_string_lossy())
+                } else {
+                    self.services.engine.files(&sources, true, -1)
+                };
+                if !added {
+                    self.blood_launch_error("Could not add these files to the playlist.");
+                    return;
+                }
+                if grouped && sources.len() > 1 && !self.services.engine.files(&sources[1..], true, -1) {
+                    self.blood_launch_error("The first item was added, but the remaining files could not be added.");
+                    self.read_playlist();
+                    return;
+                }
+                if route == BloodLaunchRoute::Append {
+                    self.session.blood_launch.discard();
+                    self.read_playlist();
+                    self.set_panel(Panel::Playlist);
+                    return;
+                }
+                let (after, _) = self.services.engine.playlist();
+                let first_added = blood_first_added(&before, &after);
+                let Some(id) = first_added else {
+                    self.blood_launch_error("Files were added, but no playable new item was found.");
+                    self.read_playlist();
+                    return;
+                };
+                self.read_playlist();
+                self.blood_play_launch_item(id, Vec::new());
+            }
+        }
+    }
+
     fn open(&mut self, source: String) {
         self.open_with_tracks(source, None);
     }
@@ -879,6 +1095,11 @@ impl Player {
             Some(tracks) => tracks.open(path),
             None => self.services.engine.open(path),
         };
+        #[cfg(feature = "blood-backend")]
+        {
+            self.session.blood_launch.consumed();
+            if !started { self.session.blood_launch.discard(); }
+        }
         self.started(title, started);
     }
     fn started(&mut self, title: String, started: bool) {
@@ -1148,6 +1369,14 @@ impl Player {
             }
         }
         let next = self.services.engine.state();
+        #[cfg(feature = "blood-backend")]
+        {
+            if next.load != 2 || next.audio_only != 0 {
+                self.surface.clear(w);
+            } else {
+                dirty |= self.surface.changed(w);
+            }
+        }
         if self.state.logo_revision != next.logo_revision {
             if let Some(old) = self.logo.take() {
                 let _ = w.drop_image(old);
@@ -1244,7 +1473,7 @@ impl Player {
         );
         self.services.engine.update_taskbar(&next);
         let opened = self.session.opening.opened(&self.state, &next);
-        if opened {
+        if opened && !cfg!(feature = "blood-backend") {
             self.web_video = online_video::Video::read();
         } else if !loaded && self.state.load == 2 {
             self.web_video = Default::default();
@@ -2108,6 +2337,8 @@ impl Player {
             }
             _ => {
                 self.wake();
+                #[cfg(feature = "blood-backend")]
+                if matches!(id, 919..=922) { self.session.blood_launch.cancel(); }
                 self.services.engine.command(id as u32);
                 return;
             }
@@ -2226,8 +2457,20 @@ impl Player {
                 Action::TogglePlay => {
                     self.toggle_playback(cx);
                 }
+                #[cfg(not(feature = "blood-backend"))]
                 Action::Next => self.services.engine.command(922),
+                #[cfg(feature = "blood-backend")]
+                Action::Next => {
+                    self.session.blood_launch.cancel();
+                    self.services.engine.command(922)
+                }
+                #[cfg(not(feature = "blood-backend"))]
                 Action::Previous => self.services.engine.command(921),
+                #[cfg(feature = "blood-backend")]
+                Action::Previous => {
+                    self.session.blood_launch.cancel();
+                    self.services.engine.command(921)
+                }
                 Action::Seek(ms) => self.services.engine.seek(ms as i64),
                 Action::Back10 => self.services.engine.seek(self.state.pos - 10000),
                 Action::Forward10 => self
@@ -2632,6 +2875,8 @@ impl Player {
                     self.show(Panel::Playlist, w, cx);
                     return;
                 }
+                #[cfg(feature = "blood-backend")]
+                if self.selected.is_none() { self.session.blood_launch.cancel(); }
                 if self.selected.is_some() {
                     self.services.engine.seek(0);
                     self.services.engine.command(887);
@@ -2730,6 +2975,43 @@ impl Player {
     }
 }
 
+// BLOOD_LAUNCH_TESTS_BEGIN
+#[cfg(all(test, feature = "blood-backend"))]
+mod blood_launch_dispatch_tests {
+    use super::{BloodLaunchRoute, blood_first_added, blood_launch_route, blood_valid_source};
+    #[test]
+    fn routes_append_current_and_caption_only_without_losing_companions() {
+        assert_eq!(blood_launch_route(0, 0, 0, 0, 0, 1), BloodLaunchRoute::Captions);
+        assert_eq!(blood_launch_route(4, 0, 0, 0, 0, 1), BloodLaunchRoute::PlayCurrent);
+        assert_eq!(blood_launch_route(0, 0, 0, 0, 0, 0), BloodLaunchRoute::None);
+        assert_eq!(blood_launch_route(1, 3, 3, 1, 1, 1), BloodLaunchRoute::Replace);
+        assert_eq!(blood_launch_route(2, 3, 3, 1, 1, 1), BloodLaunchRoute::Append);
+        assert_eq!(blood_launch_route(3, 0, 0, 2, 0, 0), BloodLaunchRoute::AppendAndPlay);
+        assert_eq!(blood_launch_route(1, 0, 3, 2, 1, 1), BloodLaunchRoute::Replace);
+        assert_eq!(blood_launch_route(0, 0, 0, 0, 1, 0), BloodLaunchRoute::UnsupportedCompanions);
+        assert_eq!(blood_launch_route(-1, 0, 0, 1, 0, 0), BloodLaunchRoute::Invalid);
+        assert_eq!(blood_launch_route(1, 0, 0, 0, 0, 0), BloodLaunchRoute::Invalid);
+        assert_eq!(blood_launch_route(3, 0, 0, 0, 0, 0), BloodLaunchRoute::Invalid);
+        assert_eq!(blood_launch_route(4, 0, 0, 1, 0, 0), BloodLaunchRoute::Invalid);
+        assert_eq!(blood_launch_route(1, 0, 0, 2, 1, 0), BloodLaunchRoute::UnsupportedCompanions);
+    }
+    #[test]
+    fn blank_source_cannot_leave_a_pending_launch_mode() {
+        assert!(!blood_valid_source("   "));
+        assert!(!blood_valid_source("\"\""));
+        assert!(blood_valid_source("C:\\movie.mkv"));
+    }
+    #[test]
+    fn first_added_uses_stable_ids_and_ignores_folders() {
+        let row = |id, folder| (id, String::new(), String::new(), folder);
+        let before = vec![row(10, false), row(12, false)];
+        let after = vec![row(12, false), row(20, true), row(10, false), row(22, false), row(21, false)];
+        assert_eq!(blood_first_added(&before, &after), Some(22));
+        assert_eq!(blood_first_added(&before, &before), None);
+    }
+}
+// BLOOD_LAUNCH_TESTS_END
+
 #[cfg_attr(not(test), unsafe(no_mangle))]
 #[cfg_attr(test, allow(dead_code))]
 pub extern "C" fn canopy_run() -> i32 {
@@ -2765,6 +3047,11 @@ pub extern "C" fn canopy_run() -> i32 {
             mpc_typography::fonts::register(cx);
             let mut size0 = size(px(1120.), px(630.));
             let display_id = Backend::startup_display(cx);
+            #[cfg(feature = "blood-backend")]
+            if mpc_blood_ui::secondary_required() && display_id.is_none() {
+                cx.quit();
+                return;
+            }
             if let Some(display) = display_id
                 .and_then(|id| cx.find_display(id))
                 .or_else(|| cx.primary_display())

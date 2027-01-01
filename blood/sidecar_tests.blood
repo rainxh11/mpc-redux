@@ -1,0 +1,42 @@
+test "sidecar names extensions and preferences" {
+    assert sidecar_kind([70u8,105,108,109], [109u8,107,118], [102u8,105,108,109,46,101,110,46,115,114,116],0) == 1
+    assert sidecar_kind([70u8,105,108,109], [109u8,107,118], [102u8,105,108,109,50,46,115,114,116],0) == 0
+    assert sidecar_kind([70u8,105,108,109], [109u8,107,118], [70u8,105,108,109,46,97,99,51],0) == 2
+    assert sidecar_kind([70u8,105,108,109], [102u8,108,97,99], [70u8,105,108,109,46,97,99,51],0) == 0
+    assert sidecar_kind([70u8,105,108,109], [109u8,107,118], [120u8,46,115,114,116],1) == 1
+    assert sidecar_conflict([70u8,105,108,109,46,101,110,46,115,114,116], [70u8,105,108,109,46,101,110,46,109,107,118]) == 1
+    assert sidecar_score([102u8,46,102,111,114,99,101,100,46,101,110,46,115,114,116],[101u8,110,44,102,114],1) == 10040
+    assert sidecar_score([102u8,46,101,110,46,115,114,116],[101u8,110],1) == -1
+    assert sidecar_glob([42u8,115,117,98,115], [69u8,110,103,108,105,115,104,83,85,66,83]) == 1
+}
+test "sidecar cue rejects malformed data" {
+    let out = Vec.filled<i64>(1536,0)
+    assert sidecar_cue([],mut out.items.slice_mut(0,1536)) == -1
+    assert sidecar_cue([70u8,73,76,69,32,120],mut out.items.slice_mut(0,1536)) == -1
+}
+test "sidecar cue parses tracks titles and frames" {
+    let cue = std.bytes.of_str("FILE \"music.flac\" WAVE\n  PERFORMER \"Artist\"\n  TRACK 01 AUDIO\n    TITLE \"Intro\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Song\"\n    INDEX 00 01:00:00\n    INDEX 01 01:02:37\n")
+    let out = Vec.filled<i64>(1536,0)
+    assert sidecar_cue(cue.view_of(),mut out.items.slice_mut(0,1536)) == 2
+    assert out[0] == 0
+    assert out[6] == 62493
+    assert out[7] == 2
+    assert out[9] == 4
+}
+test "sidecar cue rejects multiple files bad times and descending tracks" {
+    let out = Vec.filled<i64>(1536,0)
+    let multiple = std.bytes.of_str("FILE \"a.flac\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:01:00\nFILE \"b.flac\" WAVE\nTRACK 02 AUDIO\nINDEX 01 00:02:00\n")
+    assert sidecar_cue(multiple.view_of(),mut out.items.slice_mut(0,1536)) == -1
+    let bad = std.bytes.of_str("FILE \"a.flac\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:01:75\n")
+    assert sidecar_cue(bad.view_of(),mut out.items.slice_mut(0,1536)) == -1
+    let reverse = std.bytes.of_str("FILE \"a.flac\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:03:00\nTRACK 02 AUDIO\nINDEX 01 00:02:00\n")
+    assert sidecar_cue(reverse.view_of(),mut out.items.slice_mut(0,1536)) == -1
+}
+test "sidecar parses ogm chapter names and timestamps" {
+    let data = std.bytes.of_str("CHAPTER01=00:00:00.000\nCHAPTER01NAME=Intro\nCHAPTER02=01:02:03.45\nCHAPTER02NAME=Final\n")
+    let out = Vec.filled<i64>(1536,0)
+    assert sidecar_ogm(data.view_of(),mut out.items.slice_mut(0,1536)) == 2
+    assert out[0] == 0
+    assert out[6] == 3723450
+    assert out[3] == 5
+}

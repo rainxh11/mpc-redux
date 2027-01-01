@@ -1,0 +1,328 @@
+// Direct AVI stream parameters. The caller supplies only rows already accepted
+// by redux_demux_avi_parse; all format policy and metadata parsing stays here.
+priv fn demux_avi_direct_bits(b: [u8], end: u64, mut state: [u64], n: u64) -> u64 {
+    if n > 32 || state[0] > end * 8 || n > end * 8 - state[0] { return std.u64.MAX }
+    let v: u64 = 0
+    for i in 0..n {
+        let p = state[0]
+        let byte = b[p / 8].to_u64()
+        let shift = 7 - p % 8
+        v = v * 2 + (byte / (1 << shift)) % 2
+        state[0] += 1
+    }
+    v
+}
+priv fn demux_avi_direct_vol(b: [u8], start: u64, end: u64, mut result: [u64]) -> bool {
+    if start > end || end > b.len() || end - start < 8 { return false }
+    let vol: u64 = 0
+    let p = start
+    while p + 4 < end {
+        if b[p] == 0 && b[p + 1] == 0 && b[p + 2] == 1 && b[p + 3] >= 32 && b[p + 3] <= 47 {
+            if vol != 0 { return false }
+            vol = p + 4
+        }
+        p += 1
+    }
+    if vol == 0 { return false }
+    let st: Vec<u64> = [vol * 8]
+    let v = demux_avi_direct_bits(b,end,mut st,1)
+    if v > 1 || demux_avi_direct_bits(b,end,mut st,8) == std.u64.MAX { return false }
+    let id = demux_avi_direct_bits(b,end,mut st,1)
+    if id > 1 { return false }
+    if id == 1 && demux_avi_direct_bits(b,end,mut st,7) == std.u64.MAX { return false }
+    let aspect = demux_avi_direct_bits(b,end,mut st,4)
+    let an: u64 = 0
+    let ad: u64 = 0
+    if aspect == 1 { an = 1; ad = 1 }
+    else if aspect == 2 { an = 12; ad = 11 }
+    else if aspect == 3 { an = 10; ad = 11 }
+    else if aspect == 4 { an = 16; ad = 11 }
+    else if aspect == 5 { an = 40; ad = 33 }
+    else if aspect == 15 { an = demux_avi_direct_bits(b,end,mut st,8); ad = demux_avi_direct_bits(b,end,mut st,8) }
+    if an == 0 || ad == 0 || an == std.u64.MAX || ad == std.u64.MAX { return false }
+    let control = demux_avi_direct_bits(b,end,mut st,1)
+    if control > 1 { return false }
+    if control == 1 {
+        if demux_avi_direct_bits(b,end,mut st,2) != 1 || demux_avi_direct_bits(b,end,mut st,1) > 1 { return false }
+        let vbv = demux_avi_direct_bits(b,end,mut st,1)
+        if vbv > 1 { return false }
+        if vbv == 1 {
+            if demux_avi_direct_bits(b,end,mut st,32) == std.u64.MAX || demux_avi_direct_bits(b,end,mut st,32) == std.u64.MAX || demux_avi_direct_bits(b,end,mut st,15) == std.u64.MAX { return false }
+        }
+    }
+    if demux_avi_direct_bits(b,end,mut st,2) != 0 || demux_avi_direct_bits(b,end,mut st,1) != 1 { return false }
+    let resolution = demux_avi_direct_bits(b,end,mut st,16)
+    if resolution == 0 || resolution == std.u64.MAX || demux_avi_direct_bits(b,end,mut st,1) != 1 { return false }
+    let fixed = demux_avi_direct_bits(b,end,mut st,1)
+    if fixed > 1 { return false }
+    if fixed == 1 {
+        let bits: u64 = 0
+        let n = resolution - 1
+        while n > 0 { n = n / 2; bits += 1 }
+        if bits == 0 { bits = 1 }
+        if demux_avi_direct_bits(b,end,mut st,bits) == std.u64.MAX { return false }
+    }
+    if demux_avi_direct_bits(b,end,mut st,1) != 1 { return false }
+    let width = demux_avi_direct_bits(b,end,mut st,13)
+    if width == 0 || width == std.u64.MAX || demux_avi_direct_bits(b,end,mut st,1) != 1 { return false }
+    let height = demux_avi_direct_bits(b,end,mut st,13)
+    if height == 0 || height == std.u64.MAX || demux_avi_direct_bits(b,end,mut st,1) != 1 { return false }
+    result[0] = width
+    result[1] = height
+    result[2] = an
+    result[3] = ad
+    true
+}
+priv fn demux_avi_direct_jpeg(b: [u8], start: u64, size: u64, w: u64, h: u64) -> bool {
+    if size < 4 || start > b.len() || size > b.len() - start || b[start] != 255 || b[start + 1] != 216 || b[start + size - 2] != 255 || b[start + size - 1] != 217 { return false }
+    let p = start + 2
+    let end = start + size
+    let found = false
+    let jfif = false
+    while p < end {
+        if b[p] != 255 { return false }
+        while p < end && b[p] == 255 { p += 1 }
+        if p >= end { return false }
+        let marker = b[p]
+        p += 1
+        if marker == 218 { return found && jfif }
+        if marker == 225 { return false }
+        if marker == 216 || marker == 217 || marker == 1 || (marker >= 208 && marker <= 215) { return false }
+        if end - p < 2 { return false }
+        let len = b[p].to_u64() * 256 + b[p + 1].to_u64()
+        if len < 2 || len > end - p { return false }
+        if marker == 224 && len >= 16 && b[p + 2] == 74 && b[p + 3] == 70 && b[p + 4] == 73 && b[p + 5] == 70 && b[p + 6] == 0 {
+            let x = b[p + 10].to_u64() * 256 + b[p + 11].to_u64()
+            let y = b[p + 12].to_u64() * 256 + b[p + 13].to_u64()
+            if x == 0 || y == 0 || x != y { return false }
+            jfif = true
+        }
+        if marker == 192 || marker == 193 || marker == 194 {
+            if len < 8 || b[p + 2] != 8 || b[p + 3].to_u64() * 256 + b[p + 4].to_u64() != h || b[p + 5].to_u64() * 256 + b[p + 6].to_u64() != w || found { return false }
+            found = true
+        }
+        p += len
+    }
+    false
+}
+priv fn demux_avi_direct_gcd(a0: u64, b0: u64) -> u64 {
+    let a = a0
+    let b = b0
+    while b != 0 { let r = a % b; a = b; b = r }
+    a
+}
+// AVI's format duration includes compressed audio stream lengths, but
+// libavformat does not expose PCM stream length as an AVI duration.
+priv fn demux_avi_direct_duration(current: u64, kind: u64, tag: u64, duration: u64) -> u64 {
+    if kind == 1 || (kind == 2 && (tag == 8192 || tag == 255 || tag == 85)) {
+        std.num.max(current,duration)
+    } else { current }
+}
+// out[0] = stream count; out[1] = duration in microseconds. Each row has
+// kind, codec, width, height, frame numerator, denominator, sample rate,
+// channels, channel mask, bits, block alignment, bit rate, codec tag,
+// extra offset, extra length, stream duration, title offset and length.
+@export("redux_demux_avi_direct")
+pub fn demux_avi_direct(b: [u8], packets: [u64], mut out: [u64]) -> u64 {
+    if b.len() < 12 || packets.len() == 0 || packets.len() % 7 != 0 || out.len() < 20 { return 0 }
+    let rootend = demux_avi_chunk(b,0,b.len())
+    if rootend == 0 || demux_avi_u32(b,0) != 1179011410 || demux_avi_u32(b,8) != 541677121 { return 0 }
+    let limit = 8 + demux_avi_u32(b,4)
+    let p: u64 = 12
+    let count: u64 = 0
+    let declared: u64 = 0
+    let duration: u64 = 0
+    let videos: u64 = 0
+    while p < limit {
+        let next = demux_avi_chunk(b,p,limit)
+        if next == 0 { return 0 }
+        if demux_avi_u32(b,p) == 1414744396 && demux_avi_u32(b,p + 4) >= 4 && demux_avi_u32(b,p + 8) == 1819436136 {
+            let q = p + 12
+            let end = p + 8 + demux_avi_u32(b,p + 4)
+            while q < end {
+                let qnext = demux_avi_chunk(b,q,end)
+                if qnext == 0 { return 0 }
+                let qid = demux_avi_u32(b,q)
+                let qsize = demux_avi_u32(b,q + 4)
+                if qid == 1751742049 && qsize >= 40 { declared = demux_avi_u32(b,q + 32) }
+                if qid == 1414744396 && qsize >= 4 && demux_avi_u32(b,q + 8) == 1819440243 {
+                    if count >= 100 || out.len() - 2 < (count + 1) * 18 { return 0 }
+                    let row = 2 + count * 18
+                    let r = q + 12
+                    let rend = q + 8 + qsize
+                    let header: u64 = 0
+                    let format: u64 = 0
+                    let size: u64 = 0
+                    while r < rend {
+                        let rn = demux_avi_chunk(b,r,rend)
+                        if rn == 0 { return 0 }
+                        let id = demux_avi_u32(b,r)
+                        if id == 1752331379 { if header != 0 || demux_avi_u32(b,r + 4) < 48 { return 0 }; header = r }
+                        if id == 1718776947 { if format != 0 { return 0 }; format = r; size = demux_avi_u32(b,r + 4) }
+                        if id == 1852994675 {
+                            let n = demux_avi_u32(b,r + 4)
+                            if out[row + 16] != 0 || n > 4096 { return 0 }
+                            let titlelen: u64 = 0
+                            while titlelen < n && b[r + 8 + titlelen] != 0 { titlelen += 1 }
+                            let k = titlelen
+                            while k < n { if b[r + 8 + k] != 0 { return 0 }; k += 1 }
+                            out[row + 16] = r + 8
+                            out[row + 17] = titlelen
+                        }
+                        r = rn
+                    }
+                    if header == 0 || format == 0 { return 0 }
+                    let typ = demux_avi_u32(b,header + 8)
+                    let scale = demux_avi_u32(b,header + 28)
+                    let rate = demux_avi_u32(b,header + 32)
+                    let start = demux_avi_u32(b,header + 36)
+                    let length = demux_avi_u32(b,header + 40)
+                    if demux_avi_u32(b,header + 16) != 0 { return 0 }
+                    if scale == 0 || scale > 1000000 || rate == 0 || rate > 1000000000 || start != 0 || length == 0 || length * scale > 1000000000000 { return 0 }
+                    let dur = demux_avi_time(length,scale,rate)
+                    out[row + 15] = dur
+                    if typ == 1935960438 {
+                        videos += 1
+                        duration = demux_avi_direct_duration(duration,1,0,dur)
+                        if size < 40 || demux_avi_u32(b,format + 8) != 40 { return 0 }
+                        let width = demux_avi_u32(b,format + 12)
+                        let height = demux_avi_u32(b,format + 16)
+                        let planes = b[format + 20].to_u64() + b[format + 21].to_u64() * 256
+                        let bits = b[format + 22].to_u64() + b[format + 23].to_u64() * 256
+                        let tag = demux_avi_u32(b,format + 24)
+                        if width == 0 || width > 8192 || height == 0 || height > 8192 || planes != 1 || bits != 24 || tag != demux_avi_u32(b,header + 12) { return 0 }
+                        let codec: u64 = 0
+                        if tag == 1196444237 { codec = 1 }
+                        else if tag == 877677894 || tag == 1145656920 || tag == 1684633208 || tag == 1482049860 || tag == 808802372 || tag == 1446269005 || tag == 1983148141 { codec = 2 }
+                        if codec == 0 { return 0 }
+                        out[row] = 1
+                        out[row + 1] = codec
+                        out[row + 2] = width
+                        out[row + 3] = height
+                        let divisor = demux_avi_direct_gcd(rate,scale)
+                        out[row + 4] = rate / divisor
+                        out[row + 5] = scale / divisor
+                        out[row + 9] = bits
+                        out[row + 12] = tag
+                        if size > 40 {
+                            if size - 40 > 1048576 || codec != 2 { return 0 }
+                            out[row + 13] = format + 48
+                            out[row + 14] = size - 40
+                        }
+                    } else if typ == 1935963489 {
+                        if size < 16 { return 0 }
+                        let tag = b[format + 8].to_u64() + b[format + 9].to_u64() * 256
+                        if tag == 8192 || tag == 255 || tag == 85 {
+                            duration = demux_avi_direct_duration(duration,2,tag,dur)
+                            let channels = b[format + 10].to_u64() + b[format + 11].to_u64() * 256
+                            let hz = demux_avi_u32(b,format + 12)
+                            let bytes = demux_avi_u32(b,format + 16)
+                            let align = b[format + 20].to_u64() + b[format + 21].to_u64() * 256
+                            if channels == 0 || channels > 2 || hz == 0 || hz > 384000 { return 0 }
+                            out[row] = 2
+                            out[row + 1] = if tag == 8192 { 15 } else if tag == 255 { 16 } else { 17 }
+                            out[row + 6] = hz
+                            out[row + 7] = channels
+                            out[row + 8] = if channels == 1 { 4 } else { 3 }
+                            out[row + 10] = align
+                            out[row + 11] = bytes * 8
+                            out[row + 12] = tag
+                            if tag == 255 {
+                                if size < 20 { return 0 }
+                                let extra = b[format + 24].to_u64() + b[format + 25].to_u64() * 256
+                                if extra > size - 18 { return 0 }
+                                out[row + 13] = format + 26
+                                out[row + 14] = extra
+                            }
+                        } else {
+                        let ext = demux_avi_pcm_ext(b,format,size)
+                        if !ext {
+                            if size != 16 && size != 18 { return 0 }
+                            if b[format + 8] != 1 || b[format + 9] != 0 || (size == 18 && (b[format + 24] != 0 || b[format + 25] != 0)) { return 0 }
+                        }
+                        let channels = b[format + 10].to_u64() + b[format + 11].to_u64() * 256
+                        let hz = demux_avi_u32(b,format + 12)
+                        let bytes = demux_avi_u32(b,format + 16)
+                        let align = b[format + 20].to_u64() + b[format + 21].to_u64() * 256
+                        let bits = b[format + 22].to_u64() + b[format + 23].to_u64() * 256
+                        if channels == 0 || channels > 2 || hz == 0 || hz > 384000 || (bits != 8 && bits != 16 && bits != 24 && bits != 32) || align != channels * bits / 8 || bytes != hz * align || demux_avi_u32(b,header + 52) != align || rate != hz * scale { return 0 }
+                        out[row] = 2
+                        out[row + 1] = 10 + bits / 8
+                        out[row + 6] = hz
+                        out[row + 7] = channels
+                        out[row + 8] = if channels == 1 { 4 } else { 3 }
+                        out[row + 9] = bits
+                        out[row + 10] = align
+                        out[row + 11] = bytes * 8
+                        out[row + 12] = 1
+                        }
+                    } else { return 0 }
+                    count += 1
+                }
+                q = qnext
+            }
+        }
+        p = next
+    }
+    if count == 0 || count != declared || videos != 1 || duration == 0 { return 0 }
+    let seen: Vec<u64> = Vec.filled<u64>(100,0)
+    let i: u64 = 0
+    while i < packets.len() / 7 {
+        let o = i * 7
+        let stream = packets[o]
+        let at = packets[o + 1]
+        let n = packets[o + 2]
+        if stream >= count || at > b.len() || n > b.len() - at || n == 0 { return 0 }
+        let row = 2 + stream * 18
+        if packets[o + 4] > out[row + 15] || packets[o + 5] > out[row + 15] + 1 - packets[o + 4] { return 0 }
+        if out[row] == 1 {
+            if out[row + 1] == 1 {
+                if !demux_avi_direct_jpeg(b,at,n,out[row + 2],out[row + 3]) { return 0 }
+                out[row + 6] = 1
+                out[row + 7] = 1
+            } else if seen[stream] == 0 {
+                if out[row + 14] == 0 {
+                    let stop = at
+                    while stop + 4 <= at + n {
+                        if b[stop] == 0 && b[stop + 1] == 0 && b[stop + 2] == 1 && (b[stop + 3] == 179 || b[stop + 3] == 182) { break }
+                        stop += 1
+                    }
+                    if stop == at || stop + 4 > at + n || stop - at > 1048576 { return 0 }
+                    out[row + 13] = at
+                    out[row + 14] = stop - at
+                }
+                let prefix = at
+                while prefix + 4 <= at + n {
+                    if b[prefix] == 0 && b[prefix + 1] == 0 && b[prefix + 2] == 1 && (b[prefix + 3] == 179 || b[prefix + 3] == 182) { break }
+                    prefix += 1
+                }
+                if prefix > at {
+                    if prefix + 4 > at + n || prefix - at != out[row + 14] { return 0 }
+                    for k in 0..out[row + 14] { if b[at + k] != b[out[row + 13] + k] { return 0 } }
+                }
+                let vol: Vec<u64> = [0,0,0,0]
+                if !demux_avi_direct_vol(b,out[row + 13],out[row + 13] + out[row + 14],mut vol) || vol[0] != out[row + 2] || vol[1] != out[row + 3] { return 0 }
+                out[row + 6] = vol[2]
+                out[row + 7] = vol[3]
+            }
+            if out[row + 1] == 2 {
+                let q = at
+                let found = false
+                while q + 4 < at + n {
+                    if b[q] == 0 && b[q + 1] == 0 && b[q + 2] == 1 && b[q + 3] >= 32 && b[q + 3] <= 47 { found = true; break }
+                    q += 1
+                }
+                if found {
+                    let vol: Vec<u64> = [0,0,0,0]
+                    if !demux_avi_direct_vol(b,at,at + n,mut vol) || vol[0] != out[row + 2] || vol[1] != out[row + 3] || vol[2] * out[row + 7] != vol[3] * out[row + 6] { return 0 }
+                }
+            }
+        }
+        seen[stream] += 1
+        i += 1
+    }
+    for stream in 0..count { if seen[stream] == 0 { return 0 } }
+    out[0] = count
+    out[1] = duration
+    count
+}

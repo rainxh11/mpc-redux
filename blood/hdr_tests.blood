@@ -1,0 +1,43 @@
+test "hdr transfer reference points" {
+    assert(std.f64.abs(hdr_decode(0.0, 16)) < 0.000001)
+    assert(std.f64.abs(hdr_decode(1.0, 16) - 100.0) < 0.0001)
+    assert(std.f64.abs(hdr_decode(0.5080784215, 16) - 1.0) < 0.0001)
+    assert(std.f64.abs(hdr_decode(0.5, 18) - 1.0 / 12.0) < 0.000001)
+    assert(std.f64.abs(hdr_decode(1.0, 18) - 1.0) < 0.000001)
+    assert(std.f64.abs(hdr_srgb(1.0) - 1.0) < 0.000001)
+}
+test "hdr black white alpha and rejection" {
+    let src: Vec<u8> = [0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 0, 128]
+    let dst: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0]
+    assert(hdr_bgra64(src, mut dst, 16, 9) == 1)
+    assert(dst[0] == 0 && dst[1] == 0 && dst[2] == 0 && dst[3] == 255)
+    assert(dst[4] >= 253 && dst[5] >= 253 && dst[6] >= 253 && dst[7] == 128)
+    assert(hdr_bgra64(src, mut dst, 2, 9) == 0)
+    assert(hdr_bgra64(src, mut dst, 16, 2) == 0)
+}
+test "hdr reusable tables and bad buffers" {
+    let lut: Vec<f64> = Vec.filled(139266, 0.0)
+    let input: Vec<u8> = [0, 128, 0, 128, 0, 128, 255, 255]
+    let cached: Vec<u8> = [0, 0, 0, 0]
+    let single: Vec<u8> = [0, 0, 0, 0]
+    assert(hdr_prepare(mut lut, 18) == 1)
+    assert(hdr_bgra64_lut(input, mut cached, 18, 9, lut) == 1)
+    assert(hdr_bgra64(input, mut single, 18, 9) == 1)
+    assert(cached[0] == single[0] && cached[1] == single[1] && cached[2] == single[2] && cached[3] == 255)
+    let short: Vec<u8> = [0, 0, 0]
+    assert(hdr_bgra64_lut(input, mut short, 18, 9, lut) == 0)
+    assert(hdr_prepare(mut lut, 0) == 0)
+}
+// Independently computed ST 2084/HLG, BT.2020 matrix and Reinhard vectors.
+test "hdr saturated color reference" {
+    let pixels: Vec<u8> = [16, 39, 32, 78, 64, 156, 255, 255, 48, 117, 64, 156, 32, 78, 255, 255, 16, 39, 80, 195, 80, 195, 255, 255]
+    let out: Vec<u8> = Vec.filled(12, 0)
+    assert(hdr_bgra64(pixels, mut out, 16, 9) == 1)
+    assert(out[0] == 0 && out[1] == 0 && out[2] == 255)
+    assert(out[4] >= 103 && out[4] <= 105 && out[5] == 255 && out[6] == 0)
+    assert(out[8] == 0 && out[9] >= 252 && out[9] <= 254 && out[10] == 255)
+    assert(hdr_bgra64(pixels, mut out, 18, 9) == 1)
+    assert(out[0] >= 29 && out[0] <= 31 && out[1] >= 78 && out[1] <= 80 && out[2] >= 239 && out[2] <= 241)
+    assert(out[4] >= 135 && out[4] <= 137 && out[5] >= 197 && out[5] <= 199 && out[6] == 0)
+    assert(out[8] == 0 && out[9] >= 219 && out[9] <= 221 && out[10] >= 225 && out[10] <= 227)
+}

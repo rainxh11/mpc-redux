@@ -1,0 +1,9 @@
+test "independent APE frames seek without generic audio preroll" {
+    let rows: Vec<i64> = [
+        0,1,20,0,0,6144000,1,0,0,-1,
+        0,1,20,6144000,6144000,21,1,0,0,-1
+    ]
+    assert(splitter_seek_mode(rows,-1,0,-1,6144000,0) == 0)
+    assert(splitter_seek_mode(rows,-1,0,-1,6144000,4) == 1)
+    assert(splitter_seek_mode(rows,-1,0,-1,1000000,4) == 0)
+}

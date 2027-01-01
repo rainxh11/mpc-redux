@@ -1,0 +1,97 @@
+// Shared PCM renderer state: accepted, played, dropped, queued, epoch,
+// recovery-needed, paused. Device writes and device handles stay in Rust.
+// Events return 0 on invalid transition; route and pump results are offset by 1.
+@export("redux_pcm_renderer_step")
+pub fn pcm_renderer_step(mut state: [u64], event: u32, a: u64, b: u64, c: u64) -> u64 {
+    if state.len() != 7 { return 0 }
+    if event == 1 {
+        if a > std.u64.MAX - state[0] || a > std.u64.MAX - state[3] { return 0 }
+        if endpoints_admit(state[3], a, b) == 0 { return 2 }
+        return endpoints_accept(mut state[0..5], a).to_u64()
+    }
+    if event == 2 { return endpoints_observe(mut state[0..5], a).to_u64() }
+    if event == 3 {
+        if endpoints_discontinuity(mut state[0..5], a) == 0 { return 0 }
+        state[5] = 0
+        return 1
+    }
+    if event == 4 {
+        let action = endpoints_route(a.to_u32(), b.to_u32(), (c & 1).to_u32(), if state[5] != 0 || c & 2 != 0 { 1 } else { 0 })
+        return action.to_u64() + 1
+    }
+    if event == 5 { state[5] = 1; return 1 }
+    if event == 6 { state[6] = 1; return 1 }
+    if event == 7 { state[6] = 0; return 1 }
+    if event == 8 {
+        let frames = endpoints_pump_frames(a, b, c)
+        if frames == std.u64.MAX { return 0 }
+        return frames + 1
+    }
+    if event == 9 { return endpoints_worker_wait_ms(if state[5] != 0 { 2 } else { a.to_u32() }).to_u64() }
+    if event == 11 { return endpoints_discontinuity(mut state[0..5], a).to_u64() }
+    if event == 10 {
+        if a > state[3] || a > std.u64.MAX - state[2] { return 0 }
+        state[3] -= a
+        state[2] += a
+        state[5] = 1
+        return 1
+    }
+    0
+}
+
+// Copy exactly the samples reserved with GetBuffer; no scaling or conversion.
+@export("redux_pcm_renderer_copy")
+pub fn pcm_renderer_copy(src: [u8], mut dst: [u8]) -> u32 {
+    if src.len() != dst.len() || src.len() % 4 != 0 { return 0 }
+    for i in 0..src.len() { dst[i] = src[i] }
+    1
+}
+
+test "renderer state drives admission observation recovery and pause" {
+    let s = Vec.filled<u64>(7, 0)
+    assert pcm_renderer_step(mut s.items.slice_mut(0,7), 1, 100, 120, 0) == 1
+    assert pcm_renderer_step(mut s.items.slice_mut(0,7), 1, 21, 120, 0) == 2
+    assert pcm_renderer_step(mut s.items.slice_mut(0,7), 2, 60, 0, 0) == 1
+    assert s[0] == 100 && s[1] == 40 && s[3] == 60
+    assert pcm_renderer_step(mut s.items.slice_mut(0,7), 5, 0, 0, 0) == 1
+    assert pcm_renderer_step(mut s.items.slice_mut(0,7), 4, 0, 1, 1) == 2
+    assert pcm_renderer_step(mut s.items.slice_mut(0,7), 3, 20, 0, 0) == 1
+    assert s[2] == 40 && s[3] == 20 && s[4] == 1 && s[5] == 0
+    assert pcm_renderer_step(mut s.items.slice_mut(0,7), 6, 0, 0, 0) == 1 && s[6] == 1
+    assert pcm_renderer_step(mut s.items.slice_mut(0,7), 7, 0, 0, 0) == 1 && s[6] == 0
+    assert pcm_renderer_step(mut s.items.slice_mut(0,7), 8, 100, 90, 30) == 11
+    assert pcm_renderer_step(mut s.items.slice_mut(0,7), 10, 5, 0, 0) == 1
+    assert s[2] == 45 && s[3] == 15 && s[5] == 1
+    assert pcm_renderer_step(mut s.items.slice_mut(0,7), 10, 16, 0, 0) == 0
+    assert s[0] == s[1] + s[2] + s[3]
+}
+test "renderer exact pcm copy preserves bit patterns and fails atomically" {
+    let src: [u8; 8] = [0,128,255,127,255,255,0,0]
+    let dst: [u8; 8] = [0,0,0,0,0,0,0,0]
+    assert pcm_renderer_copy(src, mut dst) == 1
+    for i in 0..8 { assert dst[i] == src[i] }
+    let odd: [u8; 1] = [13]
+    let odd_dst: [u8; 1] = [13]
+    assert pcm_renderer_copy(odd, mut odd_dst) == 0
+    assert odd_dst[0] == 13
+}
+
+// waveOut reports a wrapping 32-bit frame counter. Preserve its existing
+// wrap threshold and clamp the extended position to submitted frames.
+@export("redux_pcm_renderer_wave_position")
+pub fn pcm_renderer_wave_position(mut clock: [u64], raw: u32, submitted: u64) -> u64 {
+    if clock.len() != 2 || clock[1] > 4294967295 { return 0 }
+    let prior = clock[1]
+    if raw.to_u64() < prior && prior - raw.to_u64() > 2147483648 {
+        clock[0] = if clock[0] > std.u64.MAX - 4294967296 { std.u64.MAX } else { clock[0] + 4294967296 }
+    }
+    clock[1] = raw.to_u64()
+    std.num.min(clock[0] | raw.to_u64(), submitted)
+}
+
+test "wave position extends wraps but preserves small backwards steps" {
+    let s: [u64; 2] = [0, 4294967294]
+    assert pcm_renderer_wave_position(mut s, 3, 4294967300) == 4294967299
+    assert pcm_renderer_wave_position(mut s, 2, 4294967300) == 4294967298
+    assert pcm_renderer_wave_position(mut s, 100, 4294967300) == 4294967300
+}

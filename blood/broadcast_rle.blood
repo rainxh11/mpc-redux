@@ -1,0 +1,111 @@
+// ETSI EN 300 743 pixel-code strings. Output consists of palette indices.
+priv fn broadcast_bits(data: [u8], mut bit: u64, n: u64) -> u64 {
+    if n > 16 || bit + n > data.len() * 8 { bit = data.len() * 8 + 1; return 0 }
+    let value: u64 = 0
+    for _ in 0..n {
+        value = value * 2 + (data[bit / 8].to_u64() / (1 << (7 - bit % 8))) % 2
+        bit += 1
+    }
+    return value
+}
+
+priv fn broadcast_clamp(value: i64) -> u32 {
+    if value < 0 { return 0 }
+    if value > 255 { return 255 }
+    return value.to_u32()
+}
+
+// Full-range CLUT entry: Y, Cr, Cb and DVB transparency. The returned
+// little-endian BGRA color is premultiplied for source-over composition.
+priv fn broadcast_color_inner(y: u8, cr: u8, cb: u8, transparency: u8) -> u32 {
+    if y == 0 { return 0 }
+    let luma = std.num.max(0, y.to_i64() - 16) * 298
+    let u = cb.to_i64() - 128
+    let v = cr.to_i64() - 128
+    let alpha = 255 - transparency.to_u32()
+    let red = broadcast_clamp((luma + 409 * v + 128) / 256)
+    let green = broadcast_clamp((luma - 100 * u - 208 * v + 128) / 256)
+    let blue = broadcast_clamp((luma + 516 * u + 128) / 256)
+    return (blue * alpha + 127) / 255 + ((green * alpha + 127) / 255) * 256 + ((red * alpha + 127) / 255) * 65536 + alpha * 16777216
+}
+@export("redux_broadcast_color")
+pub fn broadcast_color(y: u8, cr: u8, cb: u8, transparency: u8) -> u32 { return broadcast_color_inner(y, cr, cb, transparency) }
+
+test "broadcast palette converts YCbCr and transparency" {
+    let red = broadcast_color(81, 240, 90, 0)
+    assert(red / 16777216 == 255 && (red / 65536) % 256 > 248 && red % 256 < 4)
+    let translucent = broadcast_color(81, 240, 90, 127)
+    assert(translucent / 16777216 == 128 && (translucent / 65536) % 256 >= 125)
+    assert(broadcast_color(0, 128, 128, 0) == 0)
+}
+
+// Decode a byte-aligned pixel-code string. High 32 bits contain the output
+// pixel count and low 32 bits the consumed byte count; zero means invalid.
+priv fn broadcast_rle_inner(data: [u8], depth: u64, mut output: [u8]) -> u64 {
+    if (depth != 2 && depth != 4 && depth != 8) || output.len() > 8192 || data.len() > 16777216 { return 0 }
+    let bit: u64 = 0
+    let x: u64 = 0
+    let ended = false
+    while bit < data.len() * 8 && !ended {
+        let color = broadcast_bits(data, mut bit, depth)
+        let count: u64 = 1
+        if color == 0 {
+            if depth == 2 {
+                if broadcast_bits(data, mut bit, 1) == 1 {
+                    count = 3 + broadcast_bits(data, mut bit, 3)
+                    color = broadcast_bits(data, mut bit, 2)
+                } else if broadcast_bits(data, mut bit, 1) == 1 {
+                    count = 1
+                } else {
+                    let code = broadcast_bits(data, mut bit, 2)
+                    if code == 0 { ended = true; count = 0 }
+                    else if code == 1 { count = 2 }
+                    else if code == 2 { count = 12 + broadcast_bits(data, mut bit, 4); color = broadcast_bits(data, mut bit, 2) }
+                    else { count = 29 + broadcast_bits(data, mut bit, 8); color = broadcast_bits(data, mut bit, 2) }
+                }
+            } else if depth == 4 {
+                if broadcast_bits(data, mut bit, 1) == 0 {
+                    count = broadcast_bits(data, mut bit, 3)
+                    if count == 0 { ended = true } else { count += 2 }
+                } else if broadcast_bits(data, mut bit, 1) == 0 {
+                    count = 4 + broadcast_bits(data, mut bit, 2)
+                    color = broadcast_bits(data, mut bit, 4)
+                } else {
+                    let code = broadcast_bits(data, mut bit, 2)
+                    if code == 0 { count = 1 }
+                    else if code == 1 { count = 2 }
+                    else if code == 2 { count = 9 + broadcast_bits(data, mut bit, 4); color = broadcast_bits(data, mut bit, 4) }
+                    else { count = 25 + broadcast_bits(data, mut bit, 8); color = broadcast_bits(data, mut bit, 4) }
+                }
+            } else {
+                let switch = broadcast_bits(data, mut bit, 1)
+                count = broadcast_bits(data, mut bit, 7)
+                if switch == 1 { color = broadcast_bits(data, mut bit, 8); if count == 0 { return 0 } }
+                else if count == 0 { ended = true }
+            }
+        }
+        if bit > data.len() * 8 || count > output.len() - std.num.min(x, output.len()) { return 0 }
+        for i in 0..count { output[x + i] = color.to_u8() }
+        x += count
+    }
+    if !ended { return 0 }
+    return x * 4294967296 + (bit + 7) / 8
+}
+@export("redux_broadcast_rle")
+pub fn broadcast_rle(data: [u8], depth: u64, mut output: [u8]) -> u64 { return broadcast_rle_inner(data, depth, mut output) }
+
+test "broadcast pixel strings decode at three depths and reject truncation" {
+    let out = Vec.filled<u8>(8, 0)
+    let two: Vec<u8> = [0x60, 0x00]
+    assert(broadcast_rle(two.view_of(), 2, mut out.items.slice_mut(0, 8)) == 8589934594)
+    assert(out[0] == 1 && out[1] == 2)
+    let four: Vec<u8> = [0x12, 0x00]
+    assert(broadcast_rle(four.view_of(), 4, mut out.items.slice_mut(0, 8)) == 8589934594)
+    assert(out[0] == 1 && out[1] == 2)
+    let eight: Vec<u8> = [1, 0, 0x82, 2, 0, 0]
+    assert(broadcast_rle(eight.view_of(), 8, mut out.items.slice_mut(0, 8)) == 12884901894)
+    assert(out[0] == 1 && out[1] == 2 && out[2] == 2)
+    assert(broadcast_rle(eight.view_of(), 8, mut out.items.slice_mut(0, 2)) == 0)
+    let truncated: Vec<u8> = [0, 0x82]
+    assert(broadcast_rle(truncated.view_of(), 8, mut out.items.slice_mut(0, 8)) == 0)
+}

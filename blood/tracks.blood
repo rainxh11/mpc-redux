@@ -1,0 +1,396 @@
+// Policy for chapter selection, cycling and supported playback commands.
+@export("redux_tracks_active")
+pub fn tracks_active(points: [i64], position: i64) -> i32 {
+    let result: i32 = -1
+    let nearest: i64 = -1
+    let i: i32 = 0
+    for point in points {
+        if point >= 0 && point <= position && (result < 0 || point > nearest) {
+            nearest = point
+            result = i
+        }
+        i += 1
+    }
+    return result
+}
+
+@export("redux_tracks_cycle")
+pub fn tracks_cycle(count: i32, current: i32) -> i32 {
+    if count <= 0 { return -1 }
+    if current < 0 || current >= count - 1 { return 0 }
+    return current + 1
+}
+
+// enabled reflects the actual loaded graph and stream capabilities.
+@export("redux_tracks_menu")
+pub fn tracks_menu(id: i32, loaded: i32, play: i32, rate: i64, video: i32) -> i32 {
+    if loaded == 0 || play < 0 || play > 2 { return 0 }
+    if id == 887 { return 1 }
+    if id == 888 { return 1 }
+    if id == 889 || id == 890 || id == 967 { return 1 }
+    if id == 891 || id == 892 { return video }
+    if id == 894 { return if rate > 3 && rate <= 400 { 1 } else { 0 } }
+    if id == 895 { return if rate >= 3 && rate < 80 { 1 } else { 0 } }
+    if id == 896 { return if rate >= 1 && rate <= 400 && rate != 20 { 1 } else { 0 } }
+    return 0
+}
+
+// MPC-BE steps gain on half-decibel grid, with its 1/16 grid tolerance.
+priv fn tracks_floor_grid(value: i32) -> i32 {
+    let q = value / 50
+    if value < 0 && value % 50 != 0 { return q - 1 }
+    return q
+}
+
+@export("redux_tracks_gain")
+pub fn tracks_gain(value: i32, id: i32) -> i32 {
+    if id == 970 { return std.num.min(1000, (tracks_floor_grid(value + 6) + 1) * 50) }
+    if id == 971 { return std.num.max(-300, -((tracks_floor_grid(-value + 6) + 1) * 50)) }
+    if id == 972 { return 0 }
+    if id == 973 { return 1000 }
+    return value
+}
+
+
+// Return a chapter ordinal or -1 when navigation should fall back to files.
+@export("redux_tracks_chapter_route")
+pub fn tracks_chapter_route(points: [i64], position: i64, duration: i64, forward: i32) -> i32 {
+    if position < 0 { return -1 }
+    let threshold = if forward != 0 { position } else { position - 3000 }
+    let result: i32 = -1
+    let nearest: i64 = -1
+    let i: i32 = 0
+    for point in points {
+        if point >= 0 && (duration <= 0 || point < duration) {
+            if forward != 0 && point > threshold && (result < 0 || point < nearest) {
+                nearest = point
+                result = i
+            }
+            if forward == 0 && point <= threshold && (result < 0 || point > nearest) {
+                nearest = point
+                result = i
+            }
+        }
+        i += 1
+    }
+    return result
+}
+
+// Disc navigation ids use the title list as a prefix to chapter ordinals.
+@export("redux_tracks_disc_id")
+pub fn tracks_disc_id(title_count: i32, chapter_count: i32, kind: i32, id: i32, dvd: i32) -> i32 {
+    if title_count < 0 || chapter_count < 0 || id < 0 { return -1 }
+    let title_kind: i32 = if dvd != 0 { 4 } else { 1 }
+    let chapter_kind: i32 = if dvd != 0 { 5 } else { 3 }
+    if kind == title_kind && id < title_count { return id }
+    if kind == chapter_kind && id >= title_count && id - title_count < chapter_count { return title_count + (id - title_count) }
+    return -1
+}
+
+// Decoder transport time is relative to its current clip/cell; chapter PTS is title-relative.
+@export("redux_tracks_title_position")
+pub fn tracks_title_position(local: i64, offset: i64) -> i64 {
+    if local < 0 || offset < 0 || local > 9223372036854775807 - offset { return -1 }
+    return local + offset
+}
+
+// DVD uses a seven-second replay threshold and crosses titles at chapter boundaries.
+@export("redux_tracks_dvd_route")
+pub fn tracks_dvd_route(points: [i64], position: i64, forward: i32) -> i32 {
+    let current = tracks_active(points, position)
+    if current < 0 { return -1 }
+    if forward != 0 {
+        if current + 1 < points.len().to_i32() { return current + 1 }
+        return -1
+    }
+    if current == 0 { return -1 }
+    let start = points[current.to_u64()]
+    if position - start > 7000 { return current }
+    return current - 1
+}
+
+// A cycle only moves from an actual selected row; hidden/off subtitles stay off.
+@export("redux_tracks_cycle_dir")
+pub fn tracks_cycle_dir(count: i32, current: i32, direction: i32, minimum: i32) -> i32 {
+    if count < minimum || count <= 0 || current < 0 || current >= count || (direction != 1 && direction != -1) { return -1 }
+    if direction > 0 { return if current + 1 == count { 0 } else { current + 1 } }
+    return if current == 0 { count - 1 } else { current - 1 }
+}
+
+// Keyframe scanning requires a selected video, active transport and a valid position.
+@export("redux_tracks_key_seek")
+pub fn tracks_key_seek(load: i64, play: i64, video: i64, position: i64, duration: i64, forward: i32, disc: i32) -> i32 {
+    if load != 2 || (play != 1 && play != 2) || (video < 0 || video > 2147483647) || position < 0 || duration < 0 || disc != 0 { return 0 }
+    if duration > 0 && position > duration { return 0 }
+    if forward != 0 && duration > 0 && position >= duration { return 0 }
+    if forward == 0 && position == 0 { return 0 }
+    return 1
+}
+
+// Exactly one source can be active. The primary stream is hidden when a sidecar is selected.
+@export("redux_tracks_audio_selected")
+pub fn tracks_audio_selected(stream: i64, current: i64, external: i32, ordinal: i32, selected_external: i32) -> i32 {
+    if external != 0 { return if ordinal >= 0 && ordinal == selected_external { 1 } else { 0 } }
+    return if selected_external == -1 && stream >= 0 && stream == current { 1 } else { 0 }
+}
+
+
+
+// Remembered subtitle ordinals are valid only for the same graph and unchanged subtitle state.
+@export("redux_tracks_restore")
+pub fn tracks_restore(graph: i64, saved_graph: i64, revision: u64, saved_revision: u64, index: u64, count: u64) -> i32 {
+    return if graph == saved_graph && revision == saved_revision && index < count { 1 } else { 0 }
+}
+
+// Matching records requires all remembered nonempty identity components.
+// A zero return is no match; higher values prefer richer exact identities.
+@export("redux_tracks_identity_score")
+pub fn tracks_identity_score(saved_language: [u8], saved_title: [u8], saved_codec: [u8], language: [u8], title: [u8], codec: [u8]) -> i32 {
+    let score: i32 = 0
+    if saved_language.len() > 0 {
+        if tracks_ascii_equal(saved_language, language) { score += 4 }
+        else if (saved_language.len() == 2 || saved_language.len() == 3) && (language.len() == 2 || language.len() == 3) && languages_langmatch(saved_language, language) { score += 3 }
+        else { return 0 }
+    }
+    if saved_title.len() > 0 {
+        if !tracks_bytes_equal(saved_title, title) { return 0 }
+        score += 8
+    }
+    if saved_codec.len() > 0 {
+        if !tracks_ascii_equal(saved_codec, codec) { return 0 }
+        score += 1
+    }
+    return score
+}
+priv fn tracks_bytes_equal(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() { if a[i] != b[i] { return false }
+        i += 1 }
+    return true
+}
+priv fn tracks_ascii_equal(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x >= 65 && x <= 90 { x += 32 }
+        if y >= 65 && y <= 90 { y += 32 }
+        if x != y { return false }
+        i += 1
+    }
+    return true
+}
+
+// Only a single matching candidate is safe; IDs can be reassigned between opens.
+@export("redux_tracks_identity_choice")
+pub fn tracks_identity_choice(scores: [i32]) -> i32 {
+    let best: i32 = 0
+    let choice: i32 = -1
+    let ties: i32 = 0
+    let i: i32 = 0
+    for score in scores {
+        if score > best { best = score
+            choice = i
+            ties = 1 }
+        else if score > 0 && score == best { ties += 1 }
+        i += 1
+    }
+    if ties == 1 { return choice }
+    return -1
+}
+
+// History is opt-in, and an explicit per-open selection always takes precedence.
+@export("redux_tracks_persistence_allowed")
+pub fn tracks_persistence_allowed(opt_in: i32, loaded: i64, disc: i32, explicit: i32) -> i32 {
+    if opt_in == 0 || loaded != 2 || disc != 0 || explicit != 0 { return 0 }
+    return 1
+}
+
+// An unresolved remembered choice survives an automatic fallback, but an
+// explicit user selection always replaces it.
+@export("redux_tracks_keep_unresolved")
+pub fn tracks_keep_unresolved(unresolved: i32, same_graph: i32, same_source: i32, same_choice: i32, explicit_change: i32) -> i32 {
+    if unresolved != 0 && same_graph != 0 && same_source != 0 && same_choice != 0 && explicit_change == 0 { return 1 }
+    return 0
+}
+
+// kind is 1 for audio and 2 for subtitle. DVD physical IDs are PGC
+// substream numbers; Blu-ray uses the primary item PID directly.
+@export("redux_tracks_disc_stream_match")
+pub fn tracks_disc_stream_match(dvd: i32, kind: i32, authored_kind: i32, physical: i32, pid: i32, stream_type: i32, native_id: i32, decoder_kind: i32) -> i32 {
+    if kind < 1 || kind > 2 || decoder_kind != kind || native_id < 0 { return 0 }
+    if dvd == 0 {
+        let required: i32 = if kind == 1 { 2 } else { 3 }
+        if authored_kind != required || stream_type != 1 || pid <= 0 || pid >= 8192 { return 0 }
+        return if native_id == pid { 1 } else { 0 }
+    }
+    if authored_kind != kind || physical < 0 { return 0 }
+    if kind == 2 {
+        if physical >= 32 { return 0 }
+        return if native_id == 32 + physical { 1 } else { 0 }
+    }
+    if physical >= 8 { return 0 }
+    if native_id == 128 + physical || native_id == 136 + physical || native_id == 160 + physical || native_id == 448 + physical { return 1 }
+    return 0
+}
+@export("redux_tracks_angle")
+pub fn tracks_angle(current: i32, count: i32, id: i32) -> i32 {
+    if count < 2 || count > 100 || current < 0 || current >= count || id < 2400 || id >= 2400 + count { return -1 }
+    return id - 2400
+}
+
+// DVD IFO coding mode disambiguates stream IDs that reuse a physical ordinal.
+// A missing coding mode (-1) permits only the caller's unique-candidate check.
+@export("redux_tracks_dvd_audio_coding")
+pub fn tracks_dvd_audio_coding(coding: i32, physical: i32, native_id: i32) -> i32 {
+    if physical < 0 || physical >= 8 { return 0 }
+    if coding == -1 { return 1 }
+    if coding == 0 { return if native_id == 128 + physical { 1 } else { 0 } }
+    if coding == 2 || coding == 3 { return if native_id == 448 + physical { 1 } else { 0 } }
+    if coding == 4 { return if native_id == 160 + physical { 1 } else { 0 } }
+    if coding == 6 { return if native_id == 136 + physical { 1 } else { 0 } }
+    return 0
+}
+
+// Resolve full authored tables using stable logical IDs and native stream IDs.
+// Authored rows: dvd, kind, logical, phys[4], pid, type, coding (stride 10).
+// Metadata: decoder index, kind (stride 2). Native IDs: index,id (stride 2).
+// Output: base; logical,decoder pairs per authored row; then scratch flags.
+@export("redux_tracks_disc_map")
+pub fn tracks_disc_map(auth: [i64], meta: [i64], ids: [i64], kind: i32, mut out: [i64]) -> i32 {
+    if (kind != 1 && kind != 2) || auth.len() % 10 != 0 || meta.len() % 2 != 0 || ids.len() % 2 != 0 { return 0 }
+    let ac = auth.len() / 10
+    let mc = meta.len() / 2
+    let ic = ids.len() / 2
+    if ac > 1024 || mc > 2048 || ic > 4096 || out.len() < 1 + ac * 3 + mc { return 0 }
+    for i in 0..out.len() { out[i] = -1 }
+    let scratch = 1 + ac * 3
+    for m in 0..mc {
+        let stream = meta[m*2]
+        if stream < 0 || stream > 2147483647 { continue }
+        let duplicates: u64 = 0
+        for x in 0..mc { if meta[x*2] == stream { duplicates += 1 } }
+        if duplicates != 1 { continue }
+        let found: u64 = 0
+        let native: i64 = -1
+        for x in 0..ic { if ids[x*2] == stream { found += 1
+                native = ids[x*2+1] } }
+        if found == 1 && native >= 0 && native <= 2147483647 { out[scratch+m] = native }
+    }
+    let blu_id: i64 = 0
+    let base: i64 = 0
+    for a in 0..ac {
+        let off = a * 10
+        let dvd = auth[off]
+        let ak = auth[off+1]
+        let logical: i64 = -1
+        if dvd == 1 && ak == kind.to_i64() { logical = auth[off+2] }
+        else if dvd == 0 && ak == (kind+1).to_i64() { logical = blu_id
+            blu_id += 1 }
+        if logical < 0 || logical >= 2147483647 { continue }
+        if logical + 1 > base { base = logical + 1 }
+        out[1+a*2] = logical
+        let matches: u64 = 0
+        let selected: i64 = -1
+        for m in 0..mc {
+            if meta[m*2+1] != kind.to_i64() || out[scratch+m] < 0 { continue }
+            let native = out[scratch+m].to_i32()
+            let hit = false
+            if dvd == 1 {
+                for f in 0..4 {
+                    let physical = auth[off+3+f]
+                    if physical >= 0 && physical <= 2147483647 && tracks_disc_stream_match(1,kind,ak.to_i32(),physical.to_i32(),0,0,native,kind) != 0 && (kind != 1 || tracks_dvd_audio_coding(auth[off+9].to_i32(),physical.to_i32(),native) != 0) { hit = true }
+                }
+            } else if auth[off+7] >= 0 && auth[off+7] <= 2147483647 && auth[off+8] >= 0 && auth[off+8] <= 2147483647 {
+                hit = tracks_disc_stream_match(0,kind,ak.to_i32(),0,auth[off+7].to_i32(),auth[off+8].to_i32(),native,kind) != 0
+            }
+            if hit { matches += 1
+                selected = meta[m*2] }
+        }
+        if matches == 1 { out[2+a*2] = selected }
+    }
+    out[0] = base
+    let mask = 1 + ac*2
+    for a in 0..ac {
+        let id = out[1+a*2]
+        let stream = out[2+a*2]
+        if id < 0 || stream < 0 { continue }
+        let valid = true
+        for b in 0..ac {
+            if a != b && (out[1+b*2] == id || out[2+b*2] == stream) { valid = false }
+        }
+        if valid { out[mask+a] = 1 }
+    }
+    for a in 0..ac { if out[mask+a] != 1 { out[2+a*2] = -1 } }
+    return 1
+}
+
+// Resolve a unique stream ID to its ordinal; duplicate IDs are ambiguous.
+@export("redux_tracks_unique_index")
+pub fn tracks_unique_index(values: [i64], sought: i64) -> i64 {
+    if sought < 0 { return -1 }
+    let found: i64 = -1
+    let i: i64 = 0
+    for value in values {
+        if value == sought { if found >= 0 { return -1 }
+            found = i }
+        i += 1
+    }
+    return found
+}
+@export("redux_tracks_external_index")
+pub fn tracks_external_index(base: i64, id: i64, count: i64) -> i64 {
+    if base < 0 || id < base || count < 0 || id - base >= count { return -1 }
+    return id - base
+}
+@export("redux_tracks_external_id")
+pub fn tracks_external_id(base: i64, index: i64) -> i64 {
+    if base < 0 || index < 0 || base > 2147483647 - index { return -1 }
+    return base + index
+}
+@export("redux_tracks_chapter_id")
+pub fn tracks_chapter_id(prefix: i64, ordinal: i64) -> i64 {
+    if prefix < 0 || ordinal < 0 || prefix > 1000000 - ordinal { return -1 }
+    return prefix + ordinal
+}
+@export("redux_tracks_same_source")
+pub fn tracks_same_source(a: [u8], b: [u8]) -> i32 {
+    return if tracks_bytes_equal(a,b) { 1 } else { 0 }
+}
+
+@export("redux_tracks_disc_command")
+pub fn tracks_disc_command(title_count: i64, chapter_count: i64, id: i64) -> i64 {
+    if title_count < 0 || chapter_count < 0 || id < 0 || id > 1000000 || title_count > 1000001 || chapter_count > 1000001 { return -1 }
+    if id < title_count { return id }
+    if id - title_count < chapter_count { return id }
+    return -1
+}
+@export("redux_tracks_subtitle_selected")
+pub fn tracks_subtitle_selected(current_ordinal: i64, candidate_ordinal: i64, current_stream: i64, candidate_stream: i64) -> i32 {
+    return if current_ordinal >= 0 && current_ordinal == candidate_ordinal && current_stream >= 0 && current_stream == candidate_stream { 1 } else { 0 }
+}
+
+@export("redux_tracks_capture_audio")
+pub fn tracks_capture_audio(external: i64, external_valid: i32, stream: i64, audio_count: i64) -> i32 {
+    if external < -1 || audio_count < 0 { return 0 }
+    if external >= 0 { return if external_valid != 0 { 3 } else { 0 } }
+    if stream >= 0 { return 2 }
+    return if audio_count > 0 { 1 } else { 0 }
+}
+@export("redux_tracks_capture_subtitle")
+pub fn tracks_capture_subtitle(selected: i64, count: i64) -> i32 {
+    if count < 0 || selected < -1 { return 0 }
+    if selected == -1 { return if count > 0 { 1 } else { 0 } }
+    return if selected < count { 2 } else { 0 }
+}
+@export("redux_tracks_saved_action")
+pub fn tracks_saved_action(opt_in: i32, loaded: i64, disc: i32, explicit: i32, mode: i32) -> i32 {
+    if tracks_persistence_allowed(opt_in, loaded, disc, explicit) == 0 || mode < 0 || mode > 3 { return 0 }
+    return mode
+}
+@export("redux_tracks_store_preserve")
+pub fn tracks_store_preserve(mode: i32) -> i32 {
+    return if mode == 0 { 1 } else { 0 }
+}

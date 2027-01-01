@@ -1,0 +1,477 @@
+// Strict raw AC-3, independent E-AC-3, and DTS core frames.
+// Packet timing uses libavformat's 1/90000 time base and rounding.
+@export("redux_demux_surround_frame")
+pub fn demux_surround_frame(b: [u8], ticks: u64, mut out: [u64]) -> u32 {
+    if b.len() < 10 || out.len() < 6 || ticks > 1000000000000 { return 0 }
+    let size: u64 = 0
+    let rate: u64 = 0
+    let samples: u64 = 0
+    let kind: u64 = 0
+    if (b[0] == 11 && b[1] == 119) || (b[0] == 119 && b[1] == 11) {
+        let swapped = b[0] == 119
+        let h4 = if swapped { b[5] } else { b[4] }
+        let bsid = (if swapped { b[4] } else { b[5] }) / 8
+        if bsid <= 10 {
+            let code = (h4 & 63).to_u64()
+            let fs = h4 / 64
+            if code >= 38 || fs >= 3 { return 0 }
+            let rates: Vec<u64> = [32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640]
+            let r = rates[code / 2]
+            if fs == 0 { size = 4 * r; rate = 48000 }
+            if fs == 1 { size = 2 * (320 * r / 147 + code % 2); rate = 44100 }
+            if fs == 2 { size = 6 * r; rate = 32000 }
+            if bsid > 8 { for i in 8..bsid { rate = rate / 2 } }
+            samples = 1536
+            kind = 1
+        } else if bsid <= 16 {
+            if swapped { return 0 }
+            // Other substreams may need to be merged by the decoder parser.
+            if b[2] / 64 != 0 || (b[2] & 56) != 0 { return 0 }
+            size = (((b[2] & 7).to_u64() * 256) + b[3].to_u64() + 1) * 2
+            let fs = b[4] / 64
+            let sub = (b[4] / 16) & 3
+            if fs == 3 {
+                if sub == 3 { return 0 }
+                let rs: Vec<u64> = [24000,22050,16000]
+                rate = rs[sub.to_u64()]
+                samples = 1536
+            } else {
+                let rs: Vec<u64> = [48000,44100,32000]
+                let ns: Vec<u64> = [256,512,768,1536]
+                rate = rs[fs.to_u64()]
+                samples = ns[sub.to_u64()]
+            }
+            // FFmpeg aggregates shorter E-AC-3 syncframes into access units.
+            if samples != 1536 { return 0 }
+            kind = 2
+        } else { return 0 }
+    } else if (b[0] == 127 && b[1] == 254 && b[2] == 128 && b[3] == 1) || (b[0] == 254 && b[1] == 127 && b[2] == 1 && b[3] == 128) || (b[0] == 31 && b[1] == 255 && b[2] == 232 && b[3] == 0) || (b[0] == 255 && b[1] == 31 && b[2] == 0 && b[3] == 232) {
+        let little = b[0] == 254 || b[0] == 255
+        let packed = b[0] == 31 || b[0] == 255
+        let hdr: Vec<u8> = Vec.filled(10, 0)
+        if packed {
+            if b.len() < 12 { return 0 }
+            let powers: Vec<u64> = [1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192]
+            for i in 0..10 {
+                let value: u64 = 0
+                for j in 0..8 {
+                    let bit = i * 8 + j
+                    let pos = (bit / 14) * 2
+                    let a = if little { b[pos + 1] } else { b[pos] }
+                    let z = if little { b[pos] } else { b[pos + 1] }
+                    let word = (a.to_u64() * 256 + z.to_u64()) & 16383
+                    value = value * 2 + (word / powers[13 - bit % 14]) % 2
+                }
+                hdr[i] = value.to_u8()
+            }
+        } else {
+            for i in 0..10 { hdr[i] = if little { b[i ^ 1] } else { b[i] } }
+        }
+        if hdr[0] != 127 || hdr[1] != 254 || hdr[2] != 128 || hdr[3] != 1 { return 0 }
+        size = (hdr[5] & 3).to_u64() * 4096 + hdr[6].to_u64() * 16 + (hdr[7] / 16).to_u64() + 1
+        samples = (((hdr[4] & 1).to_u64() * 64 + (hdr[5] / 4).to_u64()) + 1) * 32
+        let rs: Vec<u64> = [0,8000,16000,32000,0,0,11025,22050,44100,0,0,12000,24000,48000,96000,192000]
+        rate = rs[((hdr[8] & 60) / 4).to_u64()]
+        if size < 96 || samples < 192 || rate == 0 || (hdr[7] & 15) >= 4 { return 0 }
+        if packed { size = ((size * 8 + 13) / 14) * 2 }
+        kind = 3
+        // FFmpeg groups a big-endian core with its following EXSS frame.
+        if !packed && !little && size <= b.len() {
+            let ext = ((size + 3) / 4) * 4
+            if ext <= b.len() && b.len() - ext >= 4 && b[ext] == 100 && b[ext + 1] == 88 && b[ext + 2] == 32 && b[ext + 3] == 37 {
+                for i in size..ext { if b[i] != 0 { return 0 } }
+                if b.len() - ext < 10 { return 0 }
+                let wide = b[ext + 5] & 32 != 0
+                let hlen: u64 = 0
+                let elen: u64 = 0
+                if wide {
+                    hlen = (b[ext + 5] & 31).to_u64() * 128 + (b[ext + 6] / 2).to_u64() + 1
+                    elen = (b[ext + 6] & 1).to_u64() * 524288 + b[ext + 7].to_u64() * 2048 + b[ext + 8].to_u64() * 8 + (b[ext + 9] / 32).to_u64() + 1
+                } else {
+                    hlen = (b[ext + 5] & 31).to_u64() * 8 + (b[ext + 6] / 32).to_u64() + 1
+                    elen = (b[ext + 6] & 31).to_u64() * 2048 + b[ext + 7].to_u64() * 8 + (b[ext + 8] / 32).to_u64() + 1
+                }
+                if hlen < 12 || hlen > elen || elen > b.len() - ext { return 0 }
+                let crc: u64 = 65535
+                for i in (ext + 5)..(ext + hlen) {
+                    crc = crc ^ (b[i].to_u64() * 256)
+                    for j in 0..8 {
+                        if crc & 32768 != 0 { crc = ((crc * 2) ^ 4129) & 65535 } else { crc = (crc * 2) & 65535 }
+                    }
+                }
+                if crc != 0 { return 0 }
+                size = ext + elen
+            }
+        }
+    } else { return 0 }
+    if size < 10 || size > b.len() { return 0 }
+    let duration_ticks = samples * 90000 / rate
+    out[0] = size
+    out[1] = rate
+    out[2] = kind
+    out[3] = (ticks * 100 + 4) / 9
+    out[4] = (duration_ticks * 100 + 4) / 9
+    out[5] = duration_ticks
+    1
+}
+
+// Complete elementary-stream validation and decoder-facing audio metadata.
+// Extensions can change the DTS layout or rate and are therefore not direct.
+@export("redux_demux_surround_direct")
+pub fn demux_surround_direct(b: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 6 || b.len() < 10 || b.len() > 268435456 { return 0 }
+    let pos: u64 = 0
+    let count: u64 = 0
+    let prev: Vec<u64> = [0,0,0,0,0,0]
+    let bitrate: u64 = 0
+    while pos < b.len() {
+        let rest = b[pos..b.len()]
+        let f: Vec<u64> = [0,0,0,0,0,0]
+        if demux_surround_frame(rest, 0, mut f) != 1 || f[2] > 3 { return 0 }
+        let mode: u64 = 0
+        let lfe: u64 = 0
+        let rate = f[1]
+        let n: u64 = 0
+        let mask: u64 = 0
+        let samples: u64 = 1536
+        if f[2] == 1 || f[2] == 2 {
+            if f[2] == 1 {
+                let sw = rest[0] == 119
+                let h4 = if sw { rest[5] } else { rest[4] }
+                let h5 = if sw { rest[4] } else { rest[5] }
+                let h6 = if sw { rest[7] } else { rest[6] }
+                mode = (h6 / 32).to_u64()
+                let flags: Vec<u8> = [16,16,4,4,4,1,4,1]
+                if h6 & flags[mode] != 0 { lfe = 1 }
+                let rates: Vec<u64> = [32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640]
+                n = rates[((h4 & 63) / 2).to_u64()] * 1000
+                let bsid = h5 / 8
+                if bsid > 8 { for i in 8..bsid { n = n / 2 } }
+            } else {
+                mode = ((rest[4] / 2) & 7).to_u64()
+                lfe = (rest[4] & 1).to_u64()
+                n = f[0] * 8 * rate / 1536
+            }
+            let layouts: Vec<u64> = [3,4,3,7,259,263,1539,1543]
+            let channels: Vec<u64> = [2,1,2,3,3,4,4,5]
+            mask = layouts[mode]
+            samples = 1536
+            prev[5] = channels[mode] + lfe
+        } else {
+            let sw = rest[0] == 254 || rest[0] == 255
+            let packed = rest[0] == 31 || rest[0] == 255
+            let hdr: Vec<u8> = Vec.filled(16, 0)
+            if packed {
+                if rest.len() < 20 { return 0 }
+                let powers: Vec<u64> = [1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192]
+                for i in 0..16 {
+                    let value: u64 = 0
+                    for j in 0..8 {
+                        let bit = i * 8 + j
+                        let p = (bit / 14) * 2
+                        let a = if sw { rest[p + 1] } else { rest[p] }
+                        let z = if sw { rest[p] } else { rest[p + 1] }
+                        let word = (a.to_u64() * 256 + z.to_u64()) & 16383
+                        value = value * 2 + (word / powers[13 - bit % 14]) % 2
+                    }
+                    hdr[i] = value.to_u8()
+                }
+            } else {
+                if rest.len() < 16 { return 0 }
+                for i in 0..16 { hdr[i] = if sw { rest[i ^ 1] } else { rest[i] } }
+            }
+            let core = (hdr[5] & 3).to_u64() * 4096 + hdr[6].to_u64() * 16 + (hdr[7] / 16).to_u64() + 1
+            let wire = if packed { ((core * 8 + 13) / 14) * 2 } else { core }
+            if f[0] != wire || hdr[4] & 124 != 124 || hdr[9] & 16 != 0 || hdr[10] & 16 != 0 { return 0 }
+            let crc_bytes: u64 = if hdr[4] & 2 != 0 { 2 } else { 0 }
+            let pcm_code = (hdr[11 + crc_bytes] & 1).to_u64() * 4 + (hdr[12 + crc_bytes] / 64).to_u64()
+            if pcm_code == 4 || pcm_code == 7 { return 0 }
+            mode = ((hdr[7] & 15).to_u64() * 4) + (hdr[8] / 64).to_u64()
+            if mode > 9 { return 0 }
+            let lfe_bits = (hdr[10] / 2) & 3
+            if lfe_bits == 3 { return 0 }
+            if lfe_bits != 0 { lfe = 1 }
+            samples = (((hdr[4] & 1).to_u64() * 64 + (hdr[5] / 4).to_u64()) + 1) * 32
+            if samples % 256 != 0 { return 0 }
+            let rates: Vec<u64> = [32000,56000,64000,96000,112000,128000,192000,224000,256000,320000,384000,448000,512000,576000,640000,768000,960000,1024000,1152000,1280000,1344000,1408000,1411200,1472000,1536000,1920000,2048000,3072000,3840000,0,0,0]
+            let br = (hdr[8] & 3).to_u64() * 8 + (hdr[9] / 32).to_u64()
+            n = rates[br]
+            let layouts: Vec<u64> = [4,3,3,3,3,7,259,263,1539,1543]
+            let channels: Vec<u64> = [1,2,2,2,2,3,3,4,4,5]
+            mask = layouts[mode]
+            prev[5] = channels[mode] + lfe
+        }
+        if lfe != 0 { mask = mask | 8 }
+        if count == 0 {
+            prev[0] = f[2]
+            prev[1] = rate
+            prev[2] = mask
+            prev[3] = prev[5]
+            prev[4] = samples
+            bitrate = n
+        } else {
+            if prev[0] != f[2] || prev[1] != rate || prev[2] != mask || prev[3] != prev[5] || prev[4] != samples { return 0 }
+            if bitrate != n { bitrate = 0 }
+        }
+        pos += f[0]
+        count += 1
+        if count > 524288 { return 0 }
+    }
+    if count < 2 { return 0 }
+    out[0] = prev[0]
+    out[1] = prev[1]
+    out[2] = prev[3]
+    out[3] = prev[2]
+    out[4] = bitrate
+    out[5] = prev[4]
+    1
+}
+
+// State: rate, samples per access unit, codec, substream count, total samples.
+// Major sync CRC and minor access-unit parity follow the MLP bitstream format.
+@export("redux_demux_surround_mlp")
+pub fn demux_surround_mlp(b: [u8], mut state: [u64], mut out: [u64]) -> u32 {
+    if b.len() < 8 || state.len() < 5 || out.len() < 6 || state[4] > 100000000000 { return 0 }
+    let size = ((b[0] & 15).to_u64() * 256 + b[1].to_u64()) * 2
+    if size < 8 || size > b.len() { return 0 }
+    let major = b[4] == 248 && b[5] == 114 && b[6] == 111 && (b[7] == 186 || b[7] == 187)
+    let key: u64 = 0
+    if major {
+        if size < 32 { return 0 }
+        let hlen: u64 = 28
+        if b[7] == 186 && (b[29] & 1) != 0 {
+            hlen += 2 + (b[30] / 16).to_u64() * 2
+        }
+        if hlen > size - 4 { return 0 }
+        let crc: u64 = 0
+        for i in 4..(4 + hlen - 4) {
+            crc = crc ^ (b[i].to_u64() * 256)
+            for j in 0..8 {
+                if crc & 32768 != 0 { crc = ((crc * 2) ^ 45) & 65535 } else { crc = (crc * 2) & 65535 }
+            }
+        }
+        crc = crc ^ (b[hlen].to_u64() * 256 + b[hlen + 1].to_u64())
+        let expected = b[hlen + 2].to_u64() * 256 + b[hlen + 3].to_u64()
+        if crc != expected { return 0 }
+        let bits = if b[7] == 186 { b[8] / 16 } else { b[9] / 16 }
+        let rates: Vec<u64> = [48000,96000,192000,0,0,0,0,0,44100,88200,176400,0,0,0,0,0]
+        let rate = rates[bits.to_u64()]
+        if rate == 0 { return 0 }
+        let n: u64 = 40
+        for i in 0..(bits & 7) { n = n * 2 }
+        let kind: u64 = if b[7] == 186 { 4 } else { 5 }
+        let subs = (b[20] / 16).to_u64()
+        if subs == 0 || subs > 4 { return 0 }
+        if state[2] != 0 && (state[0] != rate || state[1] != n || state[2] != kind) { return 0 }
+        state[0] = rate
+        state[1] = n
+        state[2] = kind
+        state[3] = subs
+        key = 1
+    } else {
+        if state[2] == 0 || state[3] == 0 || state[3] > 4 { return 0 }
+        let parity = b[0] ^ b[1] ^ b[2] ^ b[3]
+        let p: u64 = 4
+        for i in 0..state[3] {
+            if size - p < 2 { return 0 }
+            let ext = b[p] & 128 != 0
+            parity = parity ^ b[p] ^ b[p + 1]
+            p += 2
+            if ext {
+                if size - p < 2 { return 0 }
+                parity = parity ^ b[p] ^ b[p + 1]
+                p += 2
+            }
+        }
+        if ((parity / 16) ^ parity) & 15 != 15 { return 0 }
+    }
+    out[0] = size
+    out[1] = state[0]
+    out[2] = state[2]
+    out[3] = (state[4] * 1000000 + state[0] / 2) / state[0]
+    out[4] = (state[1] * 1000000 + state[0] / 2) / state[0]
+    out[5] = key
+    state[4] += state[1]
+    1
+}
+// Whole-file major-sync metadata for TrueHD and MLP. Reject channel maps for
+// which decoder-facing speaker order has not been established. out: codec,
+// rate, channels, AV channel mask, bitrate, samples/access-unit, bits, nominal
+// upper-bound duration. The final access unit can decode to fewer samples.
+@export("redux_demux_surround_mlp_direct")
+pub fn demux_surround_mlp_direct(b: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 8 || b.len() < 32 || b.len() > 268435456 { return 0 }
+    let state: Vec<u64> = [0,0,0,0,0]
+    let rec: Vec<u64> = [0,0,0,0,0,0]
+    let pos: u64 = 0
+    let count: u64 = 0
+    let mask: u64 = 0
+    let channels: u64 = 0
+    let bits: u64 = 0
+    while pos < b.len() {
+        let tail = b[pos..b.len()]
+        if demux_surround_mlp(tail, mut state, mut rec) != 1 { return 0 }
+        if rec[5] == 1 {
+            let newmask: u64 = 0
+            let newbits: u64 = 0
+            if rec[2] == 4 {
+                // Dynamic-object presentations do not have a fixed speaker mask.
+                if tail[20] / 16 == 4 && tail[21] & 128 != 0 { return 0 }
+                let first = (tail[9].to_u64() & 15) * 2 + tail[10].to_u64() / 128
+                let second = (tail[10].to_u64() & 31) * 256 + tail[11].to_u64()
+                let cm = if second != 0 { second } else { first }
+                // L/R, centre, LFE, side pair and back centre.
+                if cm == 0 || cm & 8048 != 0 { return 0 }
+                if cm & 1 != 0 { newmask = newmask | 3 }
+                if cm & 2 != 0 { newmask = newmask | 4 }
+                if cm & 4 != 0 { newmask = newmask | 8 }
+                if cm & 8 != 0 { newmask = newmask | 1536 }
+                if cm & 128 != 0 { newmask = newmask | 256 }
+                newbits = 24
+            } else if rec[2] == 5 {
+                let mode = tail[11] & 31
+                newmask = if mode == 0 { 4 } else if mode == 1 { 3 } else if mode == 3 { 51 } else if mode == 4 { 11 } else if mode == 7 { 7 } else if mode == 8 { 263 } else if mode == 9 { 55 } else if mode == 10 { 15 } else if mode == 12 { 63 } else { 0 }
+                let precision = tail[8] / 16
+                let secondary = tail[8] & 15
+                let secondary_rate = tail[9] & 15
+                if secondary == 15 { if secondary_rate != 15 { return 0 } }
+                else if secondary != precision || secondary_rate != tail[9] / 16 { return 0 }
+                newbits = if precision == 0 { 16 } else if precision == 1 { 20 } else if precision == 2 { 24 } else { 0 }
+            } else { return 0 }
+            if newmask == 0 || newbits == 0 { return 0 }
+            let newchannels: u64 = 0
+            let m = newmask
+            while m != 0 { newchannels += m % 2
+                m = m / 2 }
+            if count == 0 { mask = newmask
+                bits = newbits
+                channels = newchannels }
+            else if mask != newmask || bits != newbits || channels != newchannels { return 0 }
+        } else if count == 0 { return 0 }
+        pos += rec[0]
+        count += 1
+        if count > 524288 { return 0 }
+    }
+    if count < 2 || channels == 0 || state[0] == 0 { return 0 }
+    out[0] = state[2]
+    out[1] = state[0]
+    out[2] = channels
+    out[3] = mask
+    out[4] = 0
+    out[5] = state[1]
+    out[6] = bits
+    out[7] = (state[4] * 1000000 + state[0] / 2) / state[0]
+    1
+}
+// DTS-HD EXSS static asset descriptor inspection. No payload decoding occurs.
+// state = bit position, exclusive bit limit, truncated flag.
+priv fn demux_surround_exss_bits(b: [u8], mut state: [u64], n: u64) -> u64 {
+    if state.len() < 3 || n > 24 || state[0] > state[1] || n > state[1] - state[0] {
+        if state.len() >= 3 { state[2] = 1 }
+        return 0
+    }
+    let v: u64 = 0
+    for i in 0..n {
+        let p = state[0] + i
+        let divisor = 1 << (7 - p % 8)
+        v = v * 2 + (b[p / 8].to_u64() / divisor) % 2
+    }
+    state[0] += n
+    v
+}
+// One EXSS frame beginning at its 64 58 20 25 sync. Profiles: 0 core-only or
+// unclassified, 1 HD-HRA, 2 HD-MA, 3 Express. out: frame size, header size,
+// profile, rate, channels, bit depth, samples (0 if unknown), extension mask.
+// Header CRC, every bit field and declared lengths are checked before success.
+@export("redux_demux_surround_exss")
+pub fn demux_surround_exss(b: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 8 || b.len() < 12 || b[0] != 100 || b[1] != 88 || b[2] != 32 || b[3] != 37 { return 0 }
+    for i in 0..8 { out[i] = 0 }
+    let wide = b[5] & 32 != 0
+    let hlen: u64 = 0
+    let size: u64 = 0
+    if wide {
+        hlen = (b[5] & 31).to_u64() * 128 + (b[6] / 2).to_u64() + 1
+        size = (b[6] & 1).to_u64() * 524288 + b[7].to_u64() * 2048 + b[8].to_u64() * 8 + (b[9] / 32).to_u64() + 1
+    } else {
+        hlen = (b[5] & 31).to_u64() * 8 + (b[6] / 32).to_u64() + 1
+        size = (b[6] & 31).to_u64() * 2048 + b[7].to_u64() * 8 + (b[8] / 32).to_u64() + 1
+    }
+    if hlen < 12 || hlen > size || size > b.len() { return 0 }
+    let crc: u64 = 65535
+    for i in 5..hlen {
+        crc = crc ^ (b[i].to_u64() * 256)
+        for j in 0..8 {
+            if crc & 32768 != 0 { crc = ((crc * 2) ^ 4129) & 65535 } else { crc = (crc * 2) & 65535 }
+        }
+    }
+    if crc != 0 { return 0 }
+    let st: Vec<u64> = [32,(hlen - 2) * 8,0]
+    demux_surround_exss_bits(b, mut st, 8)
+    let ss = demux_surround_exss_bits(b, mut st, 2)
+    let widebit = demux_surround_exss_bits(b, mut st, 1)
+    let hw = if wide { 12 } else { 8 }
+    let fw = if wide { 20 } else { 16 }
+    let declared_header = demux_surround_exss_bits(b, mut st, hw) + 1
+    let declared_size = demux_surround_exss_bits(b, mut st, fw) + 1
+    if ss != 0 || widebit != (if wide { 1 } else { 0 }) || declared_header != hlen || declared_size != size { return 0 }
+    // A dynamic header needs prior-frame state; multi-program/assets need
+    // a larger presentation model. Do not guess either.
+    if demux_surround_exss_bits(b, mut st, 1) != 1 { return 0 }
+    demux_surround_exss_bits(b, mut st, 2)
+    let duration_code = demux_surround_exss_bits(b, mut st, 3) + 1
+    if demux_surround_exss_bits(b, mut st, 1) != 0 {
+        demux_surround_exss_bits(b, mut st, 24)
+        demux_surround_exss_bits(b, mut st, 12)
+    }
+    if demux_surround_exss_bits(b, mut st, 3) != 0 || demux_surround_exss_bits(b, mut st, 3) != 0 { return 0 }
+    if demux_surround_exss_bits(b, mut st, 1) != 1 || demux_surround_exss_bits(b, mut st, 8) != 1 { return 0 }
+    if demux_surround_exss_bits(b, mut st, 1) != 0 { return 0 }
+    let asset = demux_surround_exss_bits(b, mut st, fw) + 1
+    if asset > size - hlen { return 0 }
+    let begin = st[0]
+    let descriptor = demux_surround_exss_bits(b, mut st, 9) + 1
+    if descriptor > (st[1] - begin) / 8 { return 0 }
+    st[1] = begin + descriptor * 8
+    if demux_surround_exss_bits(b, mut st, 3) != 0 { return 0 }
+    if demux_surround_exss_bits(b, mut st, 1) != 0 { demux_surround_exss_bits(b, mut st, 4) }
+    if demux_surround_exss_bits(b, mut st, 1) != 0 { demux_surround_exss_bits(b, mut st, 24) }
+    if demux_surround_exss_bits(b, mut st, 1) != 0 {
+        let n = demux_surround_exss_bits(b, mut st, 10) + 1
+        for i in 0..n { demux_surround_exss_bits(b, mut st, 8) }
+    }
+    let depth = demux_surround_exss_bits(b, mut st, 5) + 1
+    let ri = demux_surround_exss_bits(b, mut st, 4)
+    let channels = demux_surround_exss_bits(b, mut st, 8) + 1
+    if depth > 32 || channels > 32 { return 0 }
+    let one_to_one = demux_surround_exss_bits(b, mut st, 1)
+    let stereo: u64 = 0
+    if one_to_one != 0 {
+        if channels > 2 { stereo = demux_surround_exss_bits(b, mut st, 1) }
+        if channels > 6 { demux_surround_exss_bits(b, mut st, 1) }
+        if demux_surround_exss_bits(b, mut st, 1) != 0 {
+            let width = (demux_surround_exss_bits(b, mut st, 2) + 1) * 4
+            demux_surround_exss_bits(b, mut st, width)
+        }
+        if demux_surround_exss_bits(b, mut st, 3) != 0 { return 0 }
+    } else { demux_surround_exss_bits(b, mut st, 3) }
+    let drc = demux_surround_exss_bits(b, mut st, 1)
+    if drc != 0 { demux_surround_exss_bits(b, mut st, 8) }
+    if demux_surround_exss_bits(b, mut st, 1) != 0 { demux_surround_exss_bits(b, mut st, 5) }
+    if drc != 0 && stereo != 0 { demux_surround_exss_bits(b, mut st, 8) }
+    let coding = demux_surround_exss_bits(b, mut st, 2)
+    let ext: u64 = if coding == 0 { demux_surround_exss_bits(b, mut st, 12) } else if coding == 1 { 512 } else if coding == 2 { 256 } else { 0 }
+    if st[2] != 0 || coding == 3 { return 0 }
+    let profile: u64 = if ext & 224 != 0 { 1 } else if ext & 512 != 0 { 2 } else if ext & 256 != 0 { 3 } else { 0 }
+    let rates: Vec<u64> = [8000,16000,32000,64000,128000,22050,44100,88200,176400,352800,12000,24000,48000,96000,192000,384000]
+    let factor: Vec<u64> = [128,256,512,1024,2048,256,512,1024,2048,4096,128,256,512,1024,2048,4096]
+    out[0] = size
+    out[1] = hlen
+    out[2] = profile
+    out[3] = rates[ri]
+    out[4] = channels
+    out[5] = depth
+    out[6] = if profile == 1 || profile == 3 { factor[ri] * duration_code } else { 0 }
+    out[7] = ext
+    1
+}

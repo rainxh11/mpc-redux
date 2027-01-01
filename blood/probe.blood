@@ -1,0 +1,475 @@
+// Header probes derived from MPC-BE AudioFile.cpp, WAVFile.cpp, FLACFile.cpp,
+// MpaSplitterFile.cpp and the AVI, MP4, Ogg and MPEG splitter registrations.
+// out: sample rate, channels, bits, duration milliseconds, codec tag, width, height.
+priv fn probe_u16le(b: [u8], p: u64) -> u64 { b[p].to_u64() + b[p + 1].to_u64() * 256 }
+priv fn probe_u32le(b: [u8], p: u64) -> u64 { probe_u16le(b, p) + probe_u16le(b, p + 2) * 65536 }
+priv fn probe_u32be(b: [u8], p: u64) -> u64 { b[p].to_u64() * 16777216 + b[p + 1].to_u64() * 65536 + b[p + 2].to_u64() * 256 + b[p + 3].to_u64() }
+priv fn probe_u16be(b: [u8], p: u64) -> u64 { b[p].to_u64() * 256 + b[p + 1].to_u64() }
+priv fn probe_u64be(b: [u8], p: u64) -> u64 { probe_u32be(b, p) * 4294967296 + probe_u32be(b, p + 4) }
+priv fn probe_u64le(b: [u8], p: u64) -> u64 { probe_u32le(b, p) + probe_u32le(b, p + 4) * 4294967296 }
+priv fn probe_dts_byte(b: [u8], p: u64, swapped: bool) -> u8 { b[if swapped { if p % 2 == 0 { p + 1 } else { p - 1 } } else { p }] }
+priv fn probe_duration(samples: u64, rate: u64) -> u64 {
+    if rate == 0 || samples / rate > 18446744073709551 || rate > 18446744073709551 { return 0 }
+    let whole = samples / rate * 1000
+    let fraction = samples % rate * 1000 / rate
+    if whole > std.u64.MAX - fraction { return 0 }
+    whole + fraction
+}
+priv fn probe_tag(b: [u8], p: u64, s: str) -> bool {
+    if p > b.len() || s.len() > b.len() - p { return false }
+    for i in 0..s.len() { if b[p + i] != s.byte(i) { return false } }
+    true
+}
+priv fn probe_equal(b: [u8], p: u64, magic: [u8]) -> bool {
+    if p > b.len() || magic.len() > b.len() - p { return false }
+    for i in 0..magic.len() { if b[p + i] != magic[i] { return false } }
+    true
+}
+priv fn probe_bits(b: [u8], mut state: [u64], n: u64) -> u64 {
+    if n > 32 || state[0] > b.len() * 8 || n > b.len() * 8 - state[0] { return std.u64.MAX }
+    let v: u64 = 0
+    for i in 0..n {
+        let bit = state[0]
+        v = v * 2 + ((b[bit / 8].to_u64() / (1 << (7 - bit % 8))) % 2)
+        state[0] += 1
+    }
+    v
+}
+priv fn probe_ue(b: [u8], mut state: [u64]) -> u64 {
+    let zeros: u64 = 0
+    while zeros <= 30 {
+        let bit = probe_bits(b, mut state, 1)
+        if bit == std.u64.MAX { return std.u64.MAX }
+        if bit == 1 {
+            let rest = probe_bits(b, mut state, zeros)
+            if rest == std.u64.MAX { return rest }
+            return (1 << zeros) - 1 + rest
+        }
+        zeros += 1
+    }
+    std.u64.MAX
+}
+// AVC SPS sequence and cropping subset of VideoParser.cpp. If a scaling
+// matrix or unsupported syntax occurs, leave dimensions unknown.
+priv fn probe_avc_sps(b: [u8], start: u64, mut out: [u64]) -> bool {
+    let rbsp: Vec<u8> = []
+    let i = start
+    let zeros: u64 = 0
+    while i < b.len() && rbsp.len() < 4096 {
+        let x = b[i]
+        if zeros >= 2 && x == 1 { break }
+        if zeros >= 2 && x == 3 { zeros = 0; i += 1; continue }
+        rbsp.push(x)
+        if x == 0 { zeros += 1 } else { zeros = 0 }
+        i += 1
+    }
+    if rbsp.len() < 4 { return false }
+    let s: Vec<u64> = [0]
+    let profile = probe_bits(rbsp, mut s, 8)
+    if probe_bits(rbsp, mut s, 16) == std.u64.MAX || probe_ue(rbsp, mut s) > 31 { return false }
+    let chroma: u64 = 1
+    let separate: u64 = 0
+    if profile == 100 || profile == 110 || profile == 122 || profile == 244 || profile == 44 || profile == 83 || profile == 86 || profile == 118 || profile == 128 || profile == 138 || profile == 139 || profile == 134 || profile == 135 {
+        chroma = probe_ue(rbsp, mut s)
+        if chroma > 3 { return false }
+        if chroma == 3 { separate = probe_bits(rbsp, mut s, 1); if separate > 1 { return false } }
+        if probe_ue(rbsp, mut s) > 6 || probe_ue(rbsp, mut s) > 6 { return false }
+        if probe_bits(rbsp, mut s, 1) > 1 || probe_bits(rbsp, mut s, 1) != 0 { return false }
+    }
+    if probe_ue(rbsp, mut s) > 12 { return false }
+    let poc = probe_ue(rbsp, mut s)
+    if poc == 0 { if probe_ue(rbsp, mut s) > 12 { return false } }
+    else if poc == 1 {
+        if probe_bits(rbsp, mut s, 1) > 1 || probe_ue(rbsp, mut s) == std.u64.MAX || probe_ue(rbsp, mut s) == std.u64.MAX { return false }
+        let cycles = probe_ue(rbsp, mut s)
+        if cycles > 255 { return false }
+        for j in 0..cycles { if probe_ue(rbsp, mut s) == std.u64.MAX { return false } }
+    } else if poc > 2 { return false }
+    if probe_ue(rbsp, mut s) > 65535 || probe_bits(rbsp, mut s, 1) > 1 { return false }
+    let width = probe_ue(rbsp, mut s)
+    let height = probe_ue(rbsp, mut s)
+    let frame = probe_bits(rbsp, mut s, 1)
+    if width > 4095 || height > 4095 || frame > 1 { return false }
+    if frame == 0 && probe_bits(rbsp, mut s, 1) > 1 { return false }
+    if probe_bits(rbsp, mut s, 1) > 1 { return false }
+    let cropping = probe_bits(rbsp, mut s, 1)
+    if cropping > 1 { return false }
+    let left: u64 = 0
+    let right: u64 = 0
+    let top: u64 = 0
+    let bottom: u64 = 0
+    if cropping == 1 {
+        left = probe_ue(rbsp, mut s)
+        right = probe_ue(rbsp, mut s)
+        top = probe_ue(rbsp, mut s)
+        bottom = probe_ue(rbsp, mut s)
+        if left > 65535 || right > 65535 || top > 65535 || bottom > 65535 { return false }
+    }
+    let cropx: u64 = if chroma == 0 || separate == 1 || chroma == 3 { 1 } else { 2 }
+    let cropy: u64 = (if chroma == 1 && separate == 0 { 2 } else { 1 }) * (2 - frame)
+    let w = (width + 1) * 16
+    let h = (height + 1) * 16 * (2 - frame)
+    let cx = (left + right) * cropx
+    let cy = (top + bottom) * cropy
+    if cx >= w || cy >= h { return false }
+    out[5] = w - cx
+    out[6] = h - cy
+    true
+}
+
+// Zero denotes no usable ID3 tag. Offset is bounded by the file and can be
+// used by an I/O adapter to seek without allocating the tag payload.
+@export("redux_probe_id3_offset")
+pub fn probe_id3_offset(b: [u8], file_size: u64) -> u64 {
+    if b.len() < 10 || !probe_tag(b, 0, "ID3") || b[3] < 2 || b[3] > 4 { return 0 }
+    if b[6] >= 128 || b[7] >= 128 || b[8] >= 128 || b[9] >= 128 { return 0 }
+    let offset = 10 + b[6].to_u64() * 2097152 + b[7].to_u64() * 16384 + b[8].to_u64() * 128 + b[9].to_u64() + (if b[3] == 4 && b[5] & 16 != 0 { 10 } else { 0 })
+    if offset >= file_size { return 0 }
+    offset
+}
+
+@export("redux_probe_inspect")
+pub fn probe_inspect(b: [u8], file_size: u64, mut out: [u64]) -> u32 {
+    if out.len() < 7 { return 0 }
+    for i in 0..out.len() { out[i] = 0 }
+    if b.len() >= 10 && probe_tag(b, 0, "ID3") {
+        let offset = probe_id3_offset(b, file_size)
+        if offset == 0 || offset >= b.len() { return 0 }
+        return probe_parse(b[offset..b.len()], file_size - offset, mut out)
+    }
+    probe_parse(b, file_size, mut out)
+}
+priv fn probe_parse(b: [u8], file_size: u64, mut out: [u64]) -> u32 {
+    let n = b.len()
+    if n < 4 { return 0 }
+    let wave64_riff: Vec<u8> = [114,105,102,102,46,145,207,17,165,214,40,219,4,193,0,0]
+    let wave64_wave: Vec<u8> = [119,97,118,101,243,172,211,17,140,209,0,192,79,142,219,138]
+    if n >= 40 && probe_equal(b, 0, wave64_riff) && probe_equal(b, 24, wave64_wave) {
+        let pos: u64 = 40
+        let rate: u64 = 0
+        while pos <= n && n - pos >= 24 {
+            let size = probe_u64le(b, pos + 16)
+            if size < 24 { break }
+            let start = pos + 24
+            let payload = size - 24
+            if probe_tag(b, pos, "fmt ") && payload >= 16 && n - start >= 16 {
+                out[4] = probe_u16le(b, start)
+                out[1] = probe_u16le(b, start + 2)
+                out[0] = probe_u32le(b, start + 4)
+                rate = probe_u32le(b, start + 8)
+                out[2] = probe_u16le(b, start + 14)
+            }
+            if probe_tag(b, pos, "data") {
+                let actual = if file_size >= start && payload > file_size - start { file_size - start } else { payload }
+                out[3] = probe_duration(actual, rate)
+                break
+            }
+            if size > n - pos || size > std.u64.MAX - 7 { break }
+            let padded = (size + 7) / 8 * 8
+            if padded > n - pos { break }
+            pos += padded
+        }
+        return 37
+    }
+    if n >= 12 && (probe_tag(b, 0, "RIFF") || probe_tag(b, 0, "RF64")) {
+        if probe_tag(b, 8, "AVI ") || probe_tag(b, 8, "AVIX") || probe_tag(b, 8, "AMV ") { return 2 }
+        if !probe_tag(b, 8, "WAVE") { return 0 }
+        let pos: u64 = 12
+        let data_size: u64 = 0
+        let rate_bytes: u64 = 0
+        let rf64_size: u64 = 0
+        while pos <= n && n - pos >= 8 {
+            let size = probe_u32le(b, pos + 4)
+            let start = pos + 8
+            if probe_tag(b, pos, "ds64") && size >= 28 && n - start >= 28 { rf64_size = probe_u64le(b, start + 8) }
+            if probe_tag(b, pos, "fmt ") && size >= 16 && n - start >= 16 {
+                out[4] = probe_u16le(b, start)
+                out[1] = probe_u16le(b, start + 2)
+                out[0] = probe_u32le(b, start + 4)
+                rate_bytes = probe_u32le(b, start + 8)
+                out[2] = probe_u16le(b, start + 14)
+            }
+            if probe_tag(b, pos, "data") {
+                data_size = if size == 4294967295 && rf64_size > 0 { rf64_size } else { size }
+                if file_size >= start && data_size > file_size - start { data_size = file_size - start }
+                break
+            }
+            if size > n - start { break }
+            let padded = size + size % 2
+            if padded > n - start { break }
+            pos = start + padded
+        }
+        if rate_bytes > 0 { out[3] = probe_duration(data_size, rate_bytes) }
+        return 1
+    }
+    if probe_tag(b, 0, "fLaC") {
+        if n >= 42 && b[4] & 127 == 0 && b[5] == 0 && b[6] == 0 && b[7] == 34 {
+            let x = probe_u32be(b, 18)
+            out[0] = x / 4096
+            out[1] = (x / 512) % 8 + 1
+            out[2] = (x / 16) % 32 + 1
+            let samples = (x % 16) * 4294967296 + probe_u32be(b, 22)
+            if out[0] > 0 { out[3] = samples / out[0] * 1000 + samples % out[0] * 1000 / out[0] }
+        }
+        return 3
+    }
+    if n >= 12 && probe_tag(b, 4, "ftyp") && probe_u32be(b, 0) >= 16 { return 4 }
+    if n >= 8 && b[0] == 26 && b[1] == 69 && b[2] == 223 && b[3] == 163 { return 5 }
+    if n >= 27 && probe_tag(b, 0, "OggS") && b[4] == 0 {
+        let p = 27 + b[26].to_u64()
+        if p <= n && n - p >= 19 && probe_tag(b, p, "OpusHead") { out[0] = 48000; out[1] = b[p + 9].to_u64(); out[4] = 1 }
+        if p <= n && n - p >= 16 && b[p] == 1 && probe_tag(b, p + 1, "vorbis") { out[0] = probe_u32le(b, p + 12); out[1] = b[p + 11].to_u64(); out[4] = 2 }
+        if p <= n && n - p >= 8 && probe_tag(b, p + 1, "FLAC") { out[4] = 3 }
+        return 6
+    }
+    if n >= 12 && probe_tag(b, 0, "FORM") && (probe_tag(b, 8, "AIFF") || probe_tag(b, 8, "AIFC")) {
+        let pos: u64 = 12
+        while pos <= n && n - pos >= 8 {
+            let size = probe_u32be(b, pos + 4)
+            let start = pos + 8
+            if probe_tag(b, pos, "COMM") && size >= 18 && n - start >= 18 {
+                out[1] = probe_u16be(b, start)
+                let frames = probe_u32be(b, start + 2)
+                out[2] = probe_u16be(b, start + 6)
+                let exponent = probe_u16be(b, start + 8)
+                if exponent >= 16383 && exponent <= 16414 { out[0] = probe_u32be(b, start + 10) / (1 << (16414 - exponent)) }
+                out[3] = probe_duration(frames, out[0])
+                break
+            }
+            if size > n - start { break }
+            let padded = size + size % 2
+            if padded > n - start { break }
+            pos = start + padded
+        }
+        return 7
+    }
+    if n >= 4 && probe_tag(b, 0, ".RMF") { return 8 }
+    if n >= 8 && b[0] == 46 && b[1] == 114 && b[2] == 97 && b[3] == 253 { return 38 }
+    if n >= 32 && probe_tag(b, 0, "wvpk") && probe_u32le(b, 4) >= 24 && probe_u16le(b, 8) >= 1026 && probe_u16le(b, 8) <= 1040 {
+        let flags = probe_u32le(b, 24)
+        let rates: Vec<u64> = [6000,8000,9600,11025,12000,16000,22050,24000,32000,44100,48000,64000,88200,96000,192000,0]
+        out[0] = rates[(flags / 8388608) % 16]
+        if flags & 0x80000000 == 0 { out[2] = (flags % 4 + 1) * 8 }
+        if flags & 0x1800 == 0x1800 { out[1] = if flags & 4 != 0 { 1 } else { 2 } }
+        let total = probe_u32le(b, 12)
+        if total != 4294967295 { out[3] = probe_duration(total, out[0]) }
+        return 9
+    }
+    if n >= 8 && probe_tag(b, 0, "MAC ") { return 10 }
+    if n >= 22 && probe_tag(b, 0, "TTA1") {
+        out[1] = probe_u16le(b, 6)
+        out[2] = probe_u16le(b, 8)
+        out[0] = probe_u32le(b, 10)
+        if out[0] == 0 || out[0] > 1000000 || out[1] == 0 { return 0 }
+        out[3] = probe_duration(probe_u32le(b, 14), out[0])
+        return 11
+    }
+    if n >= 8 && probe_tag(b, 0, "MPCK") { return 12 }
+    if n >= 8 && probe_tag(b, 0, "tBaK") { return 13 }
+    if n >= 6 && probe_tag(b, 0, "#!AMR\n") { return 14 }
+    if n >= 9 && probe_tag(b, 0, "#!AMR-WB\n") { return 15 }
+    if n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 186 { return 16 }
+    // TS packets can start after an M2TS timestamp or a small leading prefix.
+    let ts: u64 = 0
+    while ts < 1024 && ts < n {
+        if b[ts] == 71 && n - ts > 376 && b[ts + 188] == 71 && b[ts + 376] == 71 { return 17 }
+        if b[ts] == 71 && n - ts > 384 && b[ts + 192] == 71 && b[ts + 384] == 71 { return 21 }
+        if b[ts] == 71 && n - ts > 408 && b[ts + 204] == 71 && b[ts + 408] == 71 { return 17 }
+        ts += 1
+    }
+    if n >= 80 && probe_tag(b, 0, "DSD ") && probe_u64le(b, 4) == 28 && probe_tag(b, 28, "fmt ") && probe_u64le(b, 32) >= 52 {
+        out[1] = probe_u32le(b, 52)
+        out[0] = probe_u32le(b, 56)
+        out[2] = 1
+        if out[0] == 0 || out[1] == 0 { return 0 }
+        out[3] = probe_duration(probe_u64le(b, 64), out[0])
+        return 22
+    }
+    if n >= 16 && probe_tag(b, 0, "FRM8") && probe_tag(b, 12, "DSD ") {
+        let p: u64 = 16
+        let uncompressed = false
+        while p <= n && n - p >= 12 {
+            let size = probe_u64be(b, p + 4)
+            let start = p + 12
+            if probe_tag(b, p, "PROP") && size >= 4 && n - start >= 4 && probe_tag(b, start, "SND ") {
+                let end = if size <= n - start { start + size } else { n }
+                let q = start + 4
+                while q <= end && end - q >= 12 {
+                    let chunk = probe_u64be(b, q + 4)
+                    let data = q + 12
+                    if chunk > end - data { break }
+                    if probe_tag(b, q, "FS  ") && chunk >= 4 { out[0] = probe_u32be(b, data) }
+                    if probe_tag(b, q, "CHNL") && chunk >= 2 { out[1] = probe_u16be(b, data) }
+                    if probe_tag(b, q, "CMPR") && chunk >= 4 && probe_tag(b, data, "DSD ") { uncompressed = true }
+                    let pad = chunk % 2
+                    if chunk > end - data - pad { break }
+                    q = data + chunk + pad
+                }
+            }
+            if probe_tag(b, p, "DSD ") && uncompressed && out[1] > 0 && out[0] > 0 {
+                let actual = if file_size >= start && size > file_size - start { file_size - start } else { size }
+                let samples = actual / out[1]
+                if samples <= std.u64.MAX / 8 { out[3] = probe_duration(samples * 8, out[0]) }
+                out[2] = 1
+                break
+            }
+            if size > n - start { break }
+            let pad = size % 2
+            if size > n - start - pad { break }
+            p = start + size + pad
+        }
+        return 23
+    }
+    if n >= 8 && probe_tag(b, 0, "DTSHDHDR") { return 24 }
+    if n >= 5 && probe_tag(b, 0, "DSMS") && b[4] / 8 == 0 { return 35 }
+    if n >= 9 && ((probe_tag(b, 0, "FLV") && b[3] == 1 && probe_u32be(b, 5) >= 9) || probe_tag(b, 0, "XLVF")) { return 25 }
+    if n >= 8 && b[0] == 0x84 && b[1] == 0x10 && probe_u32le(b, 2) == 0xffffffff && b[6] == 30 && b[7] == 0 { return 26 }
+    if n >= 20 && ((probe_tag(b, 0, "HXVS") && probe_tag(b, 16, "HXVF")) || probe_tag(b, 0, "DHAV") || probe_tag(b, 0, "luo ")) { return 27 }
+    let wtv: Vec<u8> = [183,216,0,32,55,73,218,17,166,78,0,7,233,94,173,141]
+    if n >= 16 && probe_equal(b, 0, wtv) { return 36 }
+    if n >= 36 && (probe_tag(b, 0, "BIKi") || probe_tag(b, 0, "BIKb") || probe_tag(b, 0, "KB2f") || probe_tag(b, 0, "KB2g") || probe_tag(b, 0, "KB2i")) {
+        let frames = probe_u32le(b, 8)
+        let num = probe_u32le(b, 28)
+        let den = probe_u32le(b, 32)
+        out[5] = probe_u32le(b, 20)
+        out[6] = probe_u32le(b, 24)
+        if frames > 1000000 || num == 0 || den == 0 || out[5] == 0 || out[6] == 0 { return 0 }
+        if frames * den <= 18446744073709551 { out[3] = probe_duration(frames * den, num) }
+        if out.len() >= 10 && num <= 4294967295 { out[9] = num * 1000 / den }
+        return 28
+    }
+    if n >= 32 && probe_tag(b, 0, "DKIF") && probe_u16le(b, 6) >= 32 {
+        out[5] = probe_u16le(b, 12)
+        out[6] = probe_u16le(b, 14)
+        let num = probe_u32le(b, 16)
+        let den = probe_u32le(b, 20)
+        if out[5] == 0 || out[6] == 0 || num == 0 || den == 0 { return 0 }
+        if probe_tag(b, 8, "VP80") { out[4] = 1 } else if probe_tag(b, 8, "VP90") { out[4] = 2 } else if probe_tag(b, 8, "AV01") { out[4] = 3 }
+        if out.len() >= 10 { out[9] = num * 1000 / den }
+        return 29
+    }
+    let p: u64 = 0
+    if n >= 8 && ((b[0] == 0x0b && b[1] == 0x77) || (b[0] == 0x77 && b[1] == 0x0b)) {
+        let swapped = b[0] == 0x77
+        let f = if swapped { b[5] } else { b[4] }
+        let bsid = (if swapped { b[4] } else { b[5] }) / 8
+        let channels: Vec<u64> = [2,1,2,3,3,4,4,5]
+        if bsid <= 10 {
+            let fscod = f / 64
+            let sizecode = f % 64
+            if fscod < 3 && sizecode < 38 {
+                let rates: Vec<u64> = [48000,44100,32000]
+                let bitrates: Vec<u64> = [32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640]
+                let lfe: Vec<u8> = [16,16,4,4,4,1,4,1]
+                let modebyte = if swapped { b[7] } else { b[6] }
+                let mode = modebyte / 32
+                let divisor: u64 = if bsid <= 8 { 1 } else if bsid == 9 { 2 } else { 4 }
+                out[0] = rates[fscod.to_u64()] / divisor
+                out[1] = channels[mode.to_u64()] + (if modebyte & lfe[mode.to_u64()] != 0 { 1 } else { 0 })
+                if out.len() >= 10 { out[7] = bitrates[(sizecode / 2).to_u64()] * 1000 / divisor; out[8] = 1536 }
+                return 30
+            }
+        } else if bsid <= 16 && !swapped {
+            let fscod = b[4] / 64
+            let fscod2 = (b[4] / 16) % 4
+            let frame_size = ((b[2].to_u64() % 8) * 256 + b[3].to_u64() + 1) * 2
+            if (fscod != 3 || fscod2 != 3) && b[2] / 64 != 3 && frame_size >= 7 {
+                let rates: Vec<u64> = [48000,44100,32000,24000,22050,16000]
+                let samples: Vec<u64> = [256,512,768,1536]
+                out[0] = rates[(if fscod == 3 { 3 + fscod2 } else { fscod }).to_u64()]
+                out[1] = channels[((b[4] / 2) % 8).to_u64()] + (b[4] % 2).to_u64()
+                if out.len() >= 10 { out[8] = if fscod == 3 { 1536 } else { samples[fscod2.to_u64()] } }
+                return 31
+            }
+        }
+    }
+    if n >= 16 && ((b[0] == 0x7f && b[1] == 0xfe && b[2] == 0x80 && b[3] == 1) || (b[0] == 0xfe && b[1] == 0x7f && b[2] == 1 && b[3] == 0x80)) {
+        let swapped = b[0] == 0xfe
+        let h4 = probe_dts_byte(b, 4, swapped)
+        let h5 = probe_dts_byte(b, 5, swapped)
+        let h6 = probe_dts_byte(b, 6, swapped)
+        let h7 = probe_dts_byte(b, 7, swapped)
+        let h8 = probe_dts_byte(b, 8, swapped)
+        let h10 = probe_dts_byte(b, 10, swapped)
+        let frame = (h5.to_u64() % 4) * 4096 + h6.to_u64() * 16 + h7.to_u64() / 16 + 1
+        let ci = (h7.to_u64() % 16) * 4 + h8.to_u64() / 64
+        let rates: Vec<u64> = [0,8000,16000,32000,0,0,11025,22050,44100,0,0,12000,24000,48000,96000,192000]
+        let channels: Vec<u64> = [1,2,2,2,2,3,3,4,4,5,6,6,6,7,8,8]
+        let samples = ((h4.to_u64() % 2) * 64 + h5.to_u64() / 4 + 1) * 32
+        let rate = rates[((h8 / 4) % 16).to_u64()]
+        if frame >= 96 && ci < 16 && rate > 0 && samples >= 192 {
+            out[0] = rate
+            if h10 & 0xe0 == 0x40 && h10 & 0x10 != 0 { out[0] = rate * 2 }
+            out[1] = channels[ci] + (if h10 & 6 != 0 { 1 } else { 0 })
+            if out.len() >= 10 { out[8] = samples }
+            return 32
+        }
+    }
+    if p <= n && n - p >= 7 && b[p] == 255 && b[p + 1] & 246 == 240 {
+        let freq = (b[p + 2] / 4) % 16
+        let rates: Vec<u64> = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+        let frame = (b[p + 3].to_u64() % 4) * 2048 + b[p + 4].to_u64() * 8 + b[p + 5].to_u64() / 32
+        if freq < 13 && frame >= (if b[p + 1] & 1 == 0 { 9 } else { 7 }) && (b[p + 1] & 1 != 0 || n - p >= 9) {
+            out[0] = rates[freq.to_u64()]
+            out[1] = (b[p + 2].to_u64() % 2) * 4 + b[p + 3].to_u64() / 64
+            if out[1] == 7 { out[1] = 8 }
+            out[4] = b[p + 2].to_u64() / 64 + 1
+            if out.len() >= 10 { out[8] = 1024 * ((b[p + 6].to_u64() % 4) + 1) }
+            return 18
+        }
+    }
+    if p <= n && n - p >= 4 && b[p] == 255 && b[p + 1] & 224 == 224 {
+        let version = (b[p + 1] / 8) % 4
+        let layer = (b[p + 1] / 2) % 4
+        let bitrate = b[p + 2] / 16
+        let freq = (b[p + 2] / 4) % 4
+        if version != 1 && layer != 0 && bitrate > 0 && bitrate < 15 && freq < 3 {
+            let rates: Vec<u64> = [44100, 48000, 32000]
+            out[0] = rates[freq.to_u64()] / (if version == 3 { 1 } else if version == 2 { 2 } else { 4 })
+            out[1] = if b[p + 3] / 64 == 3 { 1 } else { 2 }
+            out[4] = 4 - layer.to_u64()
+            if out.len() >= 10 {
+                let mpeg1_l1: Vec<u64> = [0,32,64,96,128,160,192,224,256,288,320,352,384,416,448]
+                let mpeg1_l2: Vec<u64> = [0,32,48,56,64,80,96,112,128,160,192,224,256,320,384]
+                let mpeg1_l3: Vec<u64> = [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320]
+                let lower_l1: Vec<u64> = [0,32,48,56,64,80,96,112,128,144,160,176,192,224,256]
+                let lower_other: Vec<u64> = [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160]
+                let idx = bitrate.to_u64()
+                let kb = if version == 3 { if layer == 3 { mpeg1_l1[idx] } else if layer == 2 { mpeg1_l2[idx] } else { mpeg1_l3[idx] } } else if layer == 3 { lower_l1[idx] } else { lower_other[idx] }
+                out[7] = kb * 1000
+                out[8] = if layer == 3 { 384 } else if layer == 1 && version != 3 { 576 } else { 1152 }
+            }
+            return 19
+        }
+    }
+    if n >= 8 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 179 {
+        out[5] = b[4].to_u64() * 16 + b[5].to_u64() / 16
+        out[6] = (b[5].to_u64() % 16) * 256 + b[6].to_u64()
+        if out[5] > 0 && out[6] > 0 {
+            let fps: Vec<u64> = [0,23976,24000,25000,29970,30000,50000,59940,60000]
+            let code = b[7].to_u64() % 16
+            if out.len() >= 10 && code < 9 { out[9] = fps[code] }
+            return 20
+        }
+    }
+    if n >= 8 && b[0] == 0 && b[1] == 0 && (b[2] == 1 || (b[2] == 0 && b[3] == 1)) {
+        let pos: u64 = 0
+        let vps = false
+        while pos + 7 < n && pos < 65536 {
+            let prefix: u64 = 0
+            if b[pos] == 0 && b[pos + 1] == 0 && b[pos + 2] == 1 { prefix = 3 }
+            else if b[pos] == 0 && b[pos + 1] == 0 && b[pos + 2] == 0 && b[pos + 3] == 1 { prefix = 4 }
+            if prefix > 0 {
+                let p = pos + prefix
+                if b[p] & 0x80 == 0 && b[p] & 31 == 7 && probe_avc_sps(b, p + 1, mut out) { return 33 }
+                if b[p] & 0x80 == 0 && b[p + 1] & 7 != 0 {
+                    let typ = (b[p] / 2) % 64
+                    if typ == 32 { vps = true }
+                    if typ == 33 && vps { return 34 }
+                }
+                pos = p + 1
+            } else { pos += 1 }
+        }
+    }
+    0
+}

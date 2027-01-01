@@ -1,0 +1,101 @@
+// The player drains at most 32 worker events per service pass. Queue budgets
+// are admission thresholds: a single already-decoded video frame can overshoot
+// the byte threshold, while count limits are strict at each receive boundary.
+@export("redux_playback_queue_poll")
+pub fn playback_queue_poll(external: i32, audio: u64, video: u64, bytes: u64, radio: u64, video_limit: u64) -> i32 {
+    if audio >= 96 { return 0 }
+    if external != 0 { return 1 }
+    if video >= video_limit || bytes >= 67108864 || radio >= 32 { return 0 }
+    return 1
+}
+// 0=ready, 1=reselection, 2=radio, 3=video information,
+// 4=decoded frame, 5=end, 6=permanent worker failure.
+@export("redux_playback_queue_event")
+pub fn playback_queue_event(kind: i32, serial: i64, current: i64, external: i32) -> i32 {
+    if kind == 0 || kind == 6 { return 1 }
+    if serial != current { return 0 }
+    if kind >= 1 && kind <= 3 { return if external == 0 { 1 } else { 0 } }
+    if kind == 4 || kind == 5 { return 1 }
+    return 0
+}
+// 1 video, 2 main audio, 3 main audio used only for end time,
+// 4 external audio, 5 subtitle, 0 discard.
+@export("redux_playback_queue_frame")
+pub fn playback_queue_frame(kind: i32, external: i32, secondary: i32) -> i32 {
+    if kind == 0 { return if external == 0 { 1 } else { 0 } }
+    if kind == 1 {
+        if external == 0 { return if secondary == 0 { 2 } else { 3 } }
+        return if secondary != 0 { 4 } else { 0 }
+    }
+    if kind == 2 && external == 0 { return 5 }
+    return 0
+}
+// -1 means unloaded; otherwise bits are serial discontinuity, rate change, and silent-rate flush.
+@export("redux_playback_queue_transition")
+pub fn playback_queue_transition(load: i64, old_serial: i64, serial: i64, old_rate: i64, rate: i64) -> i32 {
+    if load != 2 { return -1 }
+    let action: i32 = 0
+    if old_serial != serial { action += 1 }
+    if old_rate != rate {
+        action += 2
+        if rate < 3 || rate > 80 { action += 4 }
+    }
+    return action
+}
+@export("redux_playback_queue_audio_full")
+pub fn playback_queue_audio_full(buffered: u64, limit: u64, building: i32) -> i32 {
+    if buffered >= limit && building == 0 { return 1 }
+    return 0
+}
+@export("redux_playback_queue_eof")
+pub fn playback_queue_eof(duration: i64, position: i64, last_end: i64, drained: i32, buffered: u64, video: u64, audio: u64, pcm: u64, running: i32) -> i32 {
+    let queued = if buffered != 0 || video != 0 || audio != 0 || pcm != 0 { 1 } else { 0 }
+    graph_eof(duration,position,last_end,drained,queued,running)
+}
+@export("redux_playback_queue_selection_changed")
+pub fn playback_queue_selection_changed(old_present: i32, old: i32, new_present: i32, new: i32) -> i32 {
+    if old_present != new_present || (old_present != 0 && old != new) { return 1 }
+    return 0
+}
+// -1 means no seek; other values preserve Rust saturating-add and max(0).
+@export("redux_playback_queue_seek_target")
+pub fn playback_queue_seek_target(seekable: i32, live: i32, position: i64, offset: i64) -> i64 {
+    if seekable == 0 || live != 0 { return -1 }
+    if offset > 0 && position > std.i64.MAX - offset { return std.i64.MAX }
+    if offset < 0 && position < std.i64.MIN - offset { return 0 }
+    std.num.max(0, position + offset)
+}
+
+test "queue admission boundaries" {
+    assert(playback_queue_poll(0,95,7,67108863,31,8) == 1)
+    assert(playback_queue_poll(0,96,0,0,0,8) == 0)
+    assert(playback_queue_poll(0,0,8,0,0,8) == 0)
+    assert(playback_queue_poll(0,0,0,67108864,0,8) == 0)
+    assert(playback_queue_poll(0,0,0,0,32,8) == 0)
+    assert(playback_queue_poll(1,95,99,999999999,99,8) == 1)
+    assert(playback_queue_audio_full(100,100,0) == 1)
+    assert(playback_queue_audio_full(100,100,1) == 0)
+}
+test "serials frame routing and rate discontinuity" {
+    assert(playback_queue_event(0,1,2,0) == 1)
+    assert(playback_queue_event(6,1,2,1) == 1)
+    assert(playback_queue_event(4,1,2,0) == 0)
+    assert(playback_queue_event(1,2,2,1) == 0)
+    assert(playback_queue_event(5,2,2,1) == 1)
+    assert(playback_queue_frame(1,0,1) == 3)
+    assert(playback_queue_frame(1,1,1) == 4)
+    assert(playback_queue_frame(1,1,0) == 0)
+    assert(playback_queue_transition(2,1,2,20,100) == 7)
+    assert(playback_queue_transition(2,1,1,20,40) == 2)
+    assert(playback_queue_transition(1,1,2,20,100) == -1)
+}
+test "seek saturation, selection and eof" {
+    assert(playback_queue_seek_target(1,0,100,-150) == 0)
+    assert(playback_queue_seek_target(1,0,std.i64.MAX,1) == std.i64.MAX)
+    assert(playback_queue_seek_target(1,0,std.i64.MIN,-1) == 0)
+    assert(playback_queue_seek_target(1,1,100,0) == -1)
+    assert(playback_queue_selection_changed(0,0,1,-1) == 1)
+    assert(playback_queue_selection_changed(1,3,1,3) == 0)
+    assert(playback_queue_eof(100,100,100,1,0,0,0,0,1) == 1)
+    assert(playback_queue_eof(100,100,100,1,0,0,1,0,1) == 0)
+}

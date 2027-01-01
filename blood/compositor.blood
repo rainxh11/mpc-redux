@@ -1,0 +1,117 @@
+// Source-over compositing of a grayscale glyph mask onto premultiplied BGRA.
+@export("redux_compositor_blend")
+pub fn compositor_blend(mut dst: [u8], mask: [u8], color: u32, opacity: u32) -> u32 {
+    if (dst.len() != mask.len() * 4 || opacity > 255) { return 0 }
+    for p in 0..mask.len() {
+        let a = (mask[p].to_u32() * opacity + 127) / 255
+        let inv = 255 - a
+        for c in 0..3 {
+            let component = (color >> (c * 8).to_u32()) & 255
+            let v = (component * a + dst[p * 4 + c].to_u32() * inv + 127) / 255
+            dst[p * 4 + c] = std.num.min(v, 255).to_u8()
+        }
+        dst[p * 4 + 3] = std.num.min(255, a + (dst[p * 4 + 3].to_u32() * inv + 127) / 255).to_u8()
+    }
+    1
+}
+test "compositor premultiplied color and opacity" {
+    let d = Vec.filled<u8>(4, 0)
+    assert compositor_blend(mut d.items.slice_mut(0, 4), [255], 16711680, 128) == 1
+    assert d[0] == 0 && d[1] == 0 && d[2] == 128 && d[3] == 128
+    assert compositor_blend(mut d.items.slice_mut(0, 4), [0], 0, 255) == 1
+    assert d[2] == 128 && d[3] == 128
+}
+
+@export("redux_compositor_layout")
+pub fn compositor_layout(width: u32, height: u32, text_height: u32, mut out: [u32]) -> u32 {
+    if (width < 3 || height == 0 || out.len() < 4) { return 0 }
+    let margin = std.num.max(1, width / 20)
+    let bottom = height - height / 20
+    out[0] = margin
+    out[1] = if (text_height >= bottom) { 0 } else { bottom - text_height }
+    out[2] = width - margin
+    out[3] = bottom
+    1
+}
+test "compositor places captions at bottom within margins" {
+    let r = Vec.filled<u32>(4, 0)
+    assert compositor_layout(800, 450, 40, mut r.items.slice_mut(0, 4)) == 1
+    assert r[0] == 40 && r[1] == 388 && r[2] == 760 && r[3] == 428
+}
+// Map plain-text font selections to GDI. The pre-existing default rendering
+// used regular weight, so the default saved weight preserves that output.
+@export("redux_compositor_font")
+pub fn compositor_font(weight: i32, charset: i32, italic: i32, underline: i32, strikeout: i32, mut out: [i32]) -> u32 {
+    if (out.len() < 5) { return 0 }
+    out[0] = if (weight == 700) { 400 } else { std.num.clamp(weight, 0, 1000) }
+    out[1] = if (charset >= 0 && charset <= 255) { charset } else { 1 }
+    out[2] = if (italic != 0) { 1 } else { 0 }
+    out[3] = if (underline != 0) { 1 } else { 0 }
+    out[4] = if (strikeout != 0) { 1 } else { 0 }
+    1
+}
+test "plain font preserves legacy default and maps explicit attributes" {
+    let out = Vec.filled<i32>(5, 0)
+    assert compositor_font(700,1,0,0,0,mut out.items.slice_mut(0,5)) == 1
+    assert out[0] == 400 && out[1] == 1 && out[2] == 0 && out[3] == 0 && out[4] == 0
+    assert compositor_font(900,178,-1,1,1,mut out.items.slice_mut(0,5)) == 1
+    assert out[0] == 900 && out[1] == 178 && out[2] == 1 && out[3] == 1 && out[4] == 1
+    assert compositor_font(-5,300,0,0,0,mut out.items.slice_mut(0,5)) == 1
+    assert out[0] == 0 && out[1] == 1
+}
+// Preserve the previous plain-text defaults; only explicitly different values
+// activate outline and shadow. Colors use the same BGR convention as text.
+@export("redux_compositor_effects")
+pub fn compositor_effects(outline: f64, shadow: f64, outline_color: i32, outline_opacity: i32, shadow_color: i32, shadow_opacity: i32, mut out: [i32]) -> u32 {
+    if (out.len() < 6) { return 0 }
+    out[0] = if (outline >= 0.0 && outline <= 100.0 && outline != 2.0) { std.f64.round(outline).to_i32() } else { 0 }
+    out[1] = if (shadow >= 0.0 && shadow <= 100.0 && shadow != 3.0) { std.f64.round(shadow).to_i32() } else { 0 }
+    out[2] = outline_color & 16777215; out[3] = std.num.clamp(outline_opacity, 0, 255)
+    out[4] = shadow_color & 16777215; out[5] = std.num.clamp(shadow_opacity, 0, 255)
+    1
+}
+// Return 1 with an exclusive bounding box, 0 for an empty mask, 2 for invalid.
+@export("redux_compositor_mask_bounds")
+pub fn compositor_mask_bounds(mask: [u8], width: u32, height: u32, mut out: [u32]) -> u32 {
+    if (width == 0 || height == 0 || width > 8192 || height > 8192 || out.len() < 4 || mask.len() != width.to_u64() * height.to_u64()) { return 2 }
+    let left = width; let top = height; let right: u32 = 0; let bottom: u32 = 0
+    for y in 0..height.to_u64() { for x in 0..width.to_u64() {
+        if (mask[y * width.to_u64() + x] != 0) {
+            left = std.num.min(left,x.to_u32()); top = std.num.min(top,y.to_u32())
+            right = std.num.max(right,x.to_u32() + 1); bottom = std.num.max(bottom,y.to_u32() + 1)
+        }
+    } }
+    if (right == 0) { return 0 }
+    out[0] = left; out[1] = top; out[2] = right - left; out[3] = bottom - top
+    1
+}
+@export("redux_compositor_mask_crop")
+pub fn compositor_mask_crop(src: [u8], width: u32, height: u32, x: u32, y: u32, cw: u32, ch: u32, mut dst: [u8]) -> u32 {
+    if (width == 0 || height == 0 || cw == 0 || ch == 0 || x > width || y > height || cw > width - x || ch > height - y || src.len() != width.to_u64() * height.to_u64() || dst.len() != cw.to_u64() * ch.to_u64()) { return 0 }
+    for row in 0..ch.to_u64() { for col in 0..cw.to_u64() { dst[row * cw.to_u64() + col] = src[(y.to_u64() + row) * width.to_u64() + x.to_u64() + col] } }
+    1
+}
+test "effect defaults bounds and crop remain deterministic" {
+    let effects = Vec.filled<i32>(6, 0)
+    assert compositor_effects(2.0,3.0,0,255,0,127,mut effects.items.slice_mut(0,6)) == 1 && effects[0] == 0 && effects[1] == 0
+    assert compositor_effects(4.0,5.0,255,200,65280,128,mut effects.items.slice_mut(0,6)) == 1 && effects[0] == 4 && effects[1] == 5 && effects[2] == 255 && effects[5] == 128
+    let mask: Vec<u8> = [0,0,0,0, 0,127,0,0, 0,0,255,0]
+    let bounds = Vec.filled<u32>(4, 0)
+    assert compositor_mask_bounds(mask,4,3,mut bounds.items.slice_mut(0,4)) == 1
+    assert bounds[0] == 1 && bounds[1] == 1 && bounds[2] == 2 && bounds[3] == 2
+    let crop = Vec.filled<u8>(4, 0)
+    assert compositor_mask_crop(mask,4,3,1,1,2,2,mut crop.items.slice_mut(0,4)) == 1
+    assert crop[0] == 127 && crop[1] == 0 && crop[2] == 0 && crop[3] == 255
+    assert compositor_mask_crop(mask,4,3,3,2,2,2,mut crop.items.slice_mut(0,4)) == 0
+}
+@export("redux_compositor_effects_active")
+pub fn compositor_effects_active(effects: [i32]) -> u32 {
+    if (effects.len() < 6) { return 0 }
+    if ((effects[0] > 0 && effects[3] > 0) || (effects[1] > 0 && effects[5] > 0)) { 1 } else { 0 }
+}
+test "visible effects do not depend on primary text opacity" {
+    assert compositor_effects_active([0,0,0,255,0,127]) == 0
+    assert compositor_effects_active([4,0,0,255,0,127]) == 1
+    assert compositor_effects_active([0,4,0,255,0,127]) == 1
+    assert compositor_effects_active([4,0,0,0,0,127]) == 0
+}

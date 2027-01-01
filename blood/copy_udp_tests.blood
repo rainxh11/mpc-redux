@@ -1,0 +1,22 @@
+test "UDP source and recording decisions" {
+    let out: Vec<u64> = [0,0,0,0,0]
+    assert(copy_udp_parse([117,100,112,58,47,47,64,49,50,55,46,48,46,48,46,49,58,49,50,51,52],mut out) == 1)
+    assert(out[0] == 127 && out[4] == 1234)
+    assert(copy_udp_parse([117,100,112,58,47,47,49,46,50,46,51,46,52,58,48],mut out) == 0)
+    let s: Vec<u64> = [0,0,0]
+    assert(copy_udp_step(mut s,0,2,3) == 1 && s[0] == 3)
+    assert(copy_udp_step(mut s,1,0,0) == 2)
+    let empty: Vec<u64> = [0,0,0]
+    assert(copy_udp_step(mut empty,1,0,0) == 4)
+    let cancelled: Vec<u64> = [0,0,0]
+    assert(copy_udp_step(mut cancelled,2,0,0) == 3)
+    let stalled: Vec<u64> = [0,0,0]
+    for i in 0..20 { assert(copy_udp_step(mut stalled,0,1,0) == 1) }
+    assert(copy_udp_step(mut stalled,0,1,0) == 4)
+    assert(copy_udp_phase(1) == 1 && copy_udp_phase(2) == 7 && copy_udp_phase(3) == 3)
+    assert(copy_udp_phase(4) == 5 && copy_udp_phase(5) == 4)
+    assert(copy_udp_policy(std.bytes.of_str("copy.ts"),1,0,0) == 2)
+    assert(copy_udp_policy(std.bytes.of_str("copy.ts"),1,1,0) == 1)
+    assert(copy_udp_policy(std.bytes.of_str(""),0,0,0) == 0)
+    assert(copy_udp_policy(std.bytes.of_str("copy.ts"),0,0,1) == 0)
+}

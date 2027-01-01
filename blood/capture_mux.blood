@@ -1,0 +1,180 @@
+// Capture policy runs in Blood. C supplies FFmpeg packet and AVIO primitives.
+extern service CaptureMuxIo {
+    fn cancelled(h: u64) -> i32 = "redux_capture_io_cancelled"
+    fn open(h: u64) -> i32 = "redux_capture_io_open"
+    fn stream_count(h: u64) -> i32 = "redux_capture_io_stream_count"
+    fn stream_kind(h: u64, index: i32) -> i32 = "redux_capture_io_stream_kind"
+    fn wave_info(h: u64, field: i32) -> i64 = "redux_capture_io_wave_info"
+    fn add_stream(h: u64, index: i32) -> i32 = "redux_capture_io_add_stream"
+    fn output_open(h: u64, wave: i32) -> i32 = "redux_capture_io_output_open"
+    fn header(h: u64) -> i32 = "redux_capture_io_header"
+    fn bytes(h: u64, data: [u8]) -> i32 = "redux_capture_io_bytes"
+    fn read(h: u64) -> i32 = "redux_capture_io_read"
+    fn packet_stream(h: u64) -> i32 = "redux_capture_io_packet_stream"
+    fn packet_size(h: u64) -> i32 = "redux_capture_io_packet_size"
+    fn rescale(h: u64, src: i32, dst: i32) -> i32 = "redux_capture_io_rescale"
+    fn write_packet(h: u64, src: i32, dst: i32, wave: i32) -> i32 = "redux_capture_io_write_packet"
+    fn finish(h: u64, wave: i32, header: [u8], pad: i32) -> i32 = "redux_capture_io_finish"
+    fn error(h: u64, which: i32) = "redux_capture_io_error"
+}
+priv fn capture_mux_put16(mut out: [u8], at: u64, n: u64) {
+    out[at] = (n & 255).to_u8()
+    out[at + 1] = ((n >> 8) & 255).to_u8()
+}
+priv fn capture_mux_put32(mut out: [u8], at: u64, n: u64) {
+    out[at] = (n & 255).to_u8()
+    out[at + 1] = ((n >> 8) & 255).to_u8()
+    out[at + 2] = ((n >> 16) & 255).to_u8()
+    out[at + 3] = ((n >> 24) & 255).to_u8()
+}
+// Return a complete classic integer PCM RIFF header, or 0 if unsupported.
+priv fn capture_mux_header(channels: i32, rate: i32, bits: i32, tag: i32, data: i64, mut out: [u8]) -> i32 {
+    if out.len() < 44 || channels < 1 || channels > 2 || rate < 1 || rate > 192000 || data < 0 { return 0 }
+    if tag != 1 || (bits != 8 && bits != 16 && bits != 24 && bits != 32) { return 0 }
+    let bytes = data.to_u64()
+    let pad = bytes & 1
+    if bytes > 4294967258 || bytes + pad > 4294967259 { return 0 }
+    let block = (channels * (bits / 8)).to_u64()
+    if bytes % block != 0 { return 0 }
+    let per_second = rate.to_u64() * block
+    out[0] = 82
+    out[1] = 73
+    out[2] = 70
+    out[3] = 70
+    capture_mux_put32(mut out, 4, 36 + bytes + pad)
+    out[8] = 87
+    out[9] = 65
+    out[10] = 86
+    out[11] = 69
+    out[12] = 102
+    out[13] = 109
+    out[14] = 116
+    out[15] = 32
+    capture_mux_put32(mut out, 16, 16)
+    capture_mux_put16(mut out, 20, tag.to_u64())
+    capture_mux_put16(mut out, 22, channels.to_u64())
+    capture_mux_put32(mut out, 24, rate.to_u64())
+    capture_mux_put32(mut out, 28, per_second)
+    capture_mux_put16(mut out, 32, block)
+    capture_mux_put16(mut out, 34, bits.to_u64())
+    out[36] = 100
+    out[37] = 97
+    out[38] = 116
+    out[39] = 97
+    capture_mux_put32(mut out, 40, bytes)
+    return 1
+}
+@export("redux_capture_mux_wave_header")
+pub fn capture_mux_wave_header(channels: i32, rate: i32, bits: i32, tag: i32, data: i64, mut out: [u8]) -> i32 {
+    capture_mux_header(channels, rate, bits, tag, data, mut out)
+}
+// Blood owns stream acceptance and packet routing. A missing mapping is skipped.
+priv fn capture_mux_media_kind(kind: i32) -> bool { kind >= 1 && kind <= 3 }
+priv fn capture_mux_packet_route(cancelled: i32, source: i32, count: i32, mapped: i32) -> i32 {
+    if cancelled != 0 { return -1 }
+    if source < 0 || source >= count || mapped < 0 { return 0 }
+    return 1
+}
+// Return 1 for a finalized file, 0 for failure and -1 for cancellation
+// before the first packet. Cancellation after useful data finalizes it.
+@export("redux_capture_mux_run")
+pub fn capture_mux_run(h: u64) -> i32 needs { CaptureMuxIo } {
+    if h == 0 { return 0 }
+    if CaptureMuxIo.cancelled(h) != 0 { return -1 }
+    if CaptureMuxIo.open(h) == 0 {
+        if CaptureMuxIo.cancelled(h) != 0 { return -1 }
+        return 0
+    }
+    let count = CaptureMuxIo.stream_count(h)
+    if count <= 0 || count > 65536 { CaptureMuxIo.error(h, 1)
+        return 0 }
+    let mapping: Vec<i32> = Vec.filled(count.to_u64(), -1)
+    let found: i32 = 0
+    let i: i32 = 0
+    while i < count {
+        let kind = CaptureMuxIo.stream_kind(h, i)
+        if capture_mux_media_kind(kind) {
+            let index = CaptureMuxIo.add_stream(h, i)
+            if index < 0 { return 0 }
+            mapping[i.to_u64()] = index
+            found += 1
+        }
+        i += 1
+    }
+    if found == 0 { CaptureMuxIo.error(h, 1)
+        return 0 }
+    let tag = CaptureMuxIo.wave_info(h, 0).to_i32()
+    let channels = CaptureMuxIo.wave_info(h, 1).to_i32()
+    let rate = CaptureMuxIo.wave_info(h, 2).to_i32()
+    let bits = CaptureMuxIo.wave_info(h, 3).to_i32()
+    let header: Vec<u8> = Vec.filled(44, 0)
+    let wave = if capture_mux_header(channels, rate, bits, tag, 0, mut header) == 1 { 1 } else { 0 }
+    if CaptureMuxIo.output_open(h, wave) == 0 { return 0 }
+    if wave == 1 {
+        if CaptureMuxIo.bytes(h, header) == 0 { return 0 }
+    } else if CaptureMuxIo.header(h) == 0 { return 0 }
+    let packets: i64 = 0
+    let bytes: i64 = 0
+    let end: i32 = 0
+    while end == 0 {
+        if CaptureMuxIo.cancelled(h) != 0 { end = 2
+            continue }
+        let read = CaptureMuxIo.read(h)
+        if read == 0 { end = 1
+            continue }
+        if read < 0 {
+            if CaptureMuxIo.cancelled(h) != 0 { end = 2
+                continue }
+            return 0
+        }
+        let source = CaptureMuxIo.packet_stream(h)
+        let destination = if source >= 0 && source < count { mapping[source.to_u64()] } else { -1 }
+        let route = capture_mux_packet_route(CaptureMuxIo.cancelled(h), source, count, destination)
+        if route < 0 { end = 2
+            continue }
+        if route == 0 { continue }
+        if wave == 1 {
+            let size = CaptureMuxIo.packet_size(h)
+            if size < 0 || size.to_i64() > 4294967258 - bytes { CaptureMuxIo.error(h, 3)
+                return 0 }
+            let next = bytes + size.to_i64()
+            if capture_mux_header(channels, rate, bits, tag, next, mut header) == 0 { CaptureMuxIo.error(h, 3)
+                return 0 }
+            bytes = next
+        }
+        if wave == 0 && CaptureMuxIo.rescale(h, source, destination) == 0 { return 0 }
+        if CaptureMuxIo.write_packet(h, source, destination, wave) == 0 { return 0 }
+        packets = 1
+    }
+    if packets == 0 {
+        if end == 2 { return -1 }
+        CaptureMuxIo.error(h, 2)
+        return 0
+    }
+    if wave == 1 && capture_mux_header(channels, rate, bits, tag, bytes, mut header) == 0 { CaptureMuxIo.error(h, 3)
+        return 0 }
+    if CaptureMuxIo.finish(h, wave, header, (bytes & 1).to_i32()) == 0 { return 0 }
+    return 1
+}
+
+test "wave headers enforce alignment bounds and odd padding" {
+    let h: Vec<u8> = Vec.filled(44, 0)
+    assert(capture_mux_header(1, 8000, 8, 1, 3, mut h) == 1)
+    assert(h[4] == 40 && h[40] == 3 && h[20] == 1 && h[22] == 1)
+    assert(capture_mux_header(2, 48000, 16, 1, 3, mut h) == 0)
+    assert(capture_mux_header(2, 48000, 32, 3, 8, mut h) == 0)
+    assert(capture_mux_header(2, 48000, 16, 1, 8, mut h) == 1)
+    assert(h[20] == 1 && h[32] == 4)
+    assert(capture_mux_header(3, 48000, 16, 1, 4, mut h) == 0)
+    assert(capture_mux_header(1, 8000, 8, 1, 4294967259, mut h) == 0)
+}
+
+
+test "routing rejects unsupported streams and honors cancellation" {
+    assert(capture_mux_media_kind(1) && capture_mux_media_kind(2) && capture_mux_media_kind(3))
+    assert(!capture_mux_media_kind(0) && !capture_mux_media_kind(4))
+    assert(capture_mux_packet_route(0, 1, 2, 0) == 1)
+    assert(capture_mux_packet_route(0, 2, 2, 0) == 0)
+    assert(capture_mux_packet_route(0, 1, 2, -1) == 0)
+    assert(capture_mux_packet_route(1, 1, 2, 0) == -1)
+}

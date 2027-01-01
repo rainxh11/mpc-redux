@@ -1,0 +1,124 @@
+// Collision placement for visible text rectangles. Existing placements are
+// reused while their cue geometry is unchanged, as in MPC's segment allocator.
+@repr(C)
+pub struct SubtitlesCollision {
+    pub id:u64
+    pub left:i64
+    pub top:i64
+    pub right:i64
+    pub bottom:i64
+    pub layer:i64
+    pub alignment:i64
+    // 0 = movable, 1 = explicit position (ignored), 2 = fixed obstacle.
+    pub fixed:i64
+    pub offset:i64
+}
+priv fn subtitles_collision_valid(r:SubtitlesCollision)->bool {
+    return r.left>=0 && r.top>=0 && r.right>r.left && r.bottom>r.top && r.right<=8192 && r.bottom<=8192 && r.alignment>=1 && r.alignment<=9 && r.fixed>=0 && r.fixed<=2 && r.offset>= -10000000 && r.offset<=10000000
+}
+priv fn subtitles_collision_intersects(a:SubtitlesCollision,b:SubtitlesCollision)->bool {
+    return a.layer==b.layer && a.left<b.right && b.left<a.right && a.top+a.offset<b.bottom+b.offset && b.top+b.offset<a.bottom+a.offset
+}
+@export("redux_subtitles_collision_bounds")
+pub fn subtitles_collision_bounds(data:[u8],width:i64,height:i64,mut bounds:[i64])->i32 {
+    if width<=0 || height<=0 || width>8192 || height>8192 || width*height>33554432 || data.len()!=(width*height*4).to_u64() || bounds.len()<4{return -1}
+    let x0=width;let y0=height;let x1:i64=0;let y1:i64=0
+    for y in 0..height.to_u64() {
+        for x in 0..width.to_u64() {
+            if data[(y*width.to_u64()+x)*4+3]!=0 {
+                x0=std.num.min(x0,x.to_i64());y0=std.num.min(y0,y.to_i64())
+                x1=std.num.max(x1,x.to_i64()+1);y1=std.num.max(y1,y.to_i64()+1)
+            }
+        }
+    }
+    if x1<=x0 || y1<=y0{return 0}
+    bounds[0]=x0;bounds[1]=y0;bounds[2]=x1;bounds[3]=y1
+    return 1
+}
+// Candidate order is stable cue priority (start time then source order). The
+// caller keeps returned records only while the same track/canvas is active.
+@export("redux_subtitles_collision_place")
+pub fn subtitles_collision_place(mut current:[SubtitlesCollision],previous:[SubtitlesCollision])->i32 {
+    if current.len()>128 || previous.len()>128{return 0}
+    let unset:i64= -10000001
+    for i in 0..current.len() {
+        if !subtitles_collision_valid(current[i]) {return 0}
+        for j in 0..i {if current[j].id==current[i].id{return 0}}
+        current[i].offset=if current[i].fixed==0 {unset} else {0}
+    }
+    for r in previous {if !subtitles_collision_valid(r){return 0}}
+    // Reserve the last known slots before allocating newly visible cues.
+    for i in 0..current.len() {
+        if current[i].fixed!=0 {continue}
+        for old in previous {
+            if old.fixed==0 && old.id==current[i].id && old.left==current[i].left && old.top==current[i].top && old.right==current[i].right && old.bottom==current[i].bottom && old.layer==current[i].layer && old.alignment==current[i].alignment {
+                current[i].offset=old.offset
+                break
+            }
+        }
+    }
+    // A newly visible fixed text block takes priority over cached automatic
+    // positions; reallocate any retained cue it now intersects.
+    for i in 0..current.len() {
+        if current[i].fixed==0 && current[i].offset!=unset {
+            for j in 0..current.len() {
+                if current[j].fixed==2 && subtitles_collision_intersects(current[i],current[j]) {current[i].offset=unset;break}
+            }
+        }
+    }
+    for i in 0..current.len() {
+        if current[i].offset!=unset {continue}
+        current[i].offset=0
+        let attempts:u64=0
+        let searching=true
+        while searching {
+            searching=false
+            for j in 0..current.len() {
+                if j!=i && current[j].fixed!=1 && current[j].offset!=unset && subtitles_collision_intersects(current[i],current[j]) {
+                    if current[i].alignment>3 {current[i].offset=current[j].bottom+current[j].offset-current[i].top}
+                    else {current[i].offset=current[j].top+current[j].offset-current[i].bottom}
+                    if current[i].offset< -10000000 || current[i].offset>10000000{return 0}
+                    searching=true
+                    break
+                }
+            }
+            attempts+=1
+            if attempts>current.len()+1 {return 0}
+        }
+    }
+    return 1
+}
+
+test "text collision respects layers direction and retained placement" {
+    let bottom=SubtitlesCollision{id:1,left:10,top:70,right:50,bottom:90,layer:0,alignment:2,fixed:0,offset:0}
+    let next=SubtitlesCollision{id:2,left:20,top:70,right:60,bottom:90,layer:0,alignment:2,fixed:0,offset:0}
+    let top=SubtitlesCollision{id:3,left:10,top:10,right:50,bottom:30,layer:1,alignment:8,fixed:0,offset:0}
+    let following=SubtitlesCollision{id:4,left:10,top:10,right:50,bottom:30,layer:1,alignment:8,fixed:0,offset:0}
+    let explicit=SubtitlesCollision{id:5,left:10,top:70,right:50,bottom:90,layer:0,alignment:2,fixed:1,offset:0}
+    let current:Vec<SubtitlesCollision>=[bottom,next,top,following,explicit]
+    let empty:Vec<SubtitlesCollision>=[]
+    assert(subtitles_collision_place(mut current.items.slice_mut(0,5),empty.view_of())==1)
+    assert(current[0].offset==0 && current[1].offset== -20 && current[2].offset==0 && current[3].offset==20 && current[4].offset==0)
+    let survivor:Vec<SubtitlesCollision>=[current[1].clone()]
+    assert(subtitles_collision_place(mut survivor.items.slice_mut(0,1),current.view_of())==1)
+    assert(survivor[0].offset== -20)
+    assert(subtitles_collision_place(mut survivor.items.slice_mut(0,1),empty.view_of())==1)
+    assert(survivor[0].offset==0)
+}
+
+test "collision bounds checks alpha and rejects bad frame" {
+    let data:Vec<u8>=[0,0,0,0, 0,0,4,4, 0,0,0,0, 0,0,0,0, 1,1,1,1, 0,0,0,0]
+    let bounds=Vec.filled<i64>(4,0)
+    assert(subtitles_collision_bounds(data.view_of(),3,2,mut bounds.items.slice_mut(0,4))==1)
+    assert(bounds[0]==1 && bounds[1]==0 && bounds[2]==2 && bounds[3]==2)
+    assert(subtitles_collision_bounds(data.view_of(),2,2,mut bounds.items.slice_mut(0,4))== -1)
+}
+
+test "new fixed text obstacle reallocates a retained cue" {
+    let cue=SubtitlesCollision{id:1,left:10,top:70,right:50,bottom:90,layer:0,alignment:2,fixed:0,offset:0}
+    let obstacle=SubtitlesCollision{id:0,left:10,top:70,right:50,bottom:90,layer:0,alignment:2,fixed:2,offset:0}
+    let old:Vec<SubtitlesCollision>=[cue.clone()]
+    let current:Vec<SubtitlesCollision>=[cue,obstacle]
+    assert(subtitles_collision_place(mut current.items.slice_mut(0,2),old.view_of())==1)
+    assert(current[0].offset== -20 && current[1].offset==0)
+}

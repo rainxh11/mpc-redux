@@ -1,0 +1,151 @@
+test "demux mpa bounds and truncated headers" {
+    let out: Vec<u64> = [0,0,0,0,0,0,0]
+    let id3: Vec<u8> = [73,68,51,4,0,0,0,0,0,0,255,251,144,100]
+    assert(demux_mpa_bounds(id3, mut out) == 1 && out[0] == 10 && out[1] == 14)
+    assert(demux_mpa_frame(id3, 10, 14, 0, mut out) == 0)
+    let bad: Vec<u8> = [73,68,51,4,0,0,128,0,0,0]
+    assert(demux_mpa_bounds(bad, mut out) == 0)
+    for i in 0..id3.len() { let part = id3.slice(0, i); demux_mpa_bounds(part, mut out) }
+}
+test "demux mpa ADTS and LOAS" {
+    let out: Vec<u64> = [0,0,0,0,0,0,0]
+    let a: Vec<u8> = [255,241,80,128,1,63,252,0,0]
+    assert(demux_mpa_frame(a, 0, 9, 1024, mut out) == 1)
+    assert(out[0] == 2 && out[1] == 9 && out[2] == 44100 && out[5] == 23220)
+    let l: Vec<u8> = [86,224,1,0]
+    assert(demux_mpa_frame(l, 0, 4, 0, mut out) == 1 && out[0] == 3 && out[1] == 4)
+    assert(demux_mpa_frame(l, 0, 3, 0, mut out) == 0)
+}
+
+test "demux mpa gapless fields and bounds" {
+    let info: Vec<u8> = [255,251,144,100,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,73,110,102,111,0,0,0,1,0,0,0,2,76,97,118,102,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,36,2,64]
+    let out: Vec<u64> = [0,0,0,0]
+    assert(demux_mpa_vbr(info, 0, info.len(), mut out) == 1)
+    assert(out[0] == 1 && out[1] == 2 && out[2] == 1105 && out[3] == 576)
+    assert(demux_mpa_vbr(info, 0, 46, mut out) == 0)
+    let trim: Vec<u64> = [0,0]
+    assert(demux_mpa_trim(0, 1152, 2304, 1105, 576, mut trim) == 1 && trim[0] == 1105 && trim[1] == 0)
+    assert(demux_mpa_trim(1152, 1152, 2304, 1105, 576, mut trim) == 1 && trim[0] == 0 && trim[1] == 47)
+    assert(demux_mpa_trim(2304, 1, 2304, 0, 0, mut trim) == 0)
+}
+test "demux mpa layer one and VBRI" {
+    let frame: Vec<u8> = Vec.filled(136, 0)
+    frame[0] = 255
+    frame[1] = 255
+    frame[2] = 64
+    let out: Vec<u64> = [0,0,0,0,0,0,0]
+    assert(demux_mpa_frame(frame, 0, frame.len(), 384, mut out) == 1)
+    assert(out[0] == 1 && out[1] == 136 && out[2] == 44100 && out[3] == 384 && out[5] == 8707)
+    let vbri: Vec<u8> = Vec.filled(80, 0)
+    vbri[0] = 255
+    vbri[1] = 251
+    vbri[2] = 144
+    vbri[3] = 100
+    vbri[36] = 86
+    vbri[37] = 66
+    vbri[38] = 82
+    vbri[39] = 73
+    vbri[41] = 1
+    vbri[53] = 2
+    assert(demux_mpa_vbr(vbri, 0, vbri.len(), mut out) == 1 && out[0] == 1 && out[1] == 2)
+    vbri[41] = 2
+    assert(demux_mpa_vbr(vbri, 0, vbri.len(), mut out) == 0)
+}
+test "demux mpa iTunes tag must fall back" {
+    let tag: Vec<u8> = [73,68,51,4,0,0,0,0,0,16,105,0,84,0,117,0,110,0,83,0,77,0,80,0,66,0,255,251,144,100]
+    let out: Vec<u64> = [0,0]
+    assert(demux_mpa_bounds(tag, mut out) == 0)
+}
+test "demux mpa in-band ADTS ID3 bounds" {
+    let data: Vec<u8> = [73,68,51,4,0,0,0,0,0,0,73,68,51,3,0,0,0,0,0,2,65,66,255,241]
+    assert(demux_mpa_adts_tag_end(data, 0, data.len()) == 22)
+    assert(demux_mpa_adts_tag_end(data, 22, data.len()) == 0)
+    for i in 0..23 { assert(demux_mpa_adts_tag_end(data, 0, i) == 0 || i >= 11 && i <= 21) }
+    let invalid = data.clone()
+    invalid[6] = 128
+    assert(demux_mpa_adts_tag_end(invalid, 0, invalid.len()) == 0)
+    let gapless: Vec<u8> = [73,68,51,4,0,0,0,0,0,8,105,84,117,110,83,77,80,66,255]
+    assert(demux_mpa_adts_tag_end(gapless, 0, gapless.len()) == 0)
+}
+test "demux mpa format ADTS parameters" {
+    let data: Vec<u8> = [255,241,80,128,1,63,252,0,0]
+    let out: Vec<u64> = [0,0,0,0,0,0,0,0]
+    assert(demux_mpa_format(data, 2, mut out) == 1)
+    assert(out[0] == 4 && out[1] == 44100 && out[2] == 2 && out[3] == 2048)
+    assert(out[4] == 0 && out[5] == 2 && out[6] == 18 && out[7] == 16)
+    assert(demux_mpa_format(data, 0, mut out) == 0)
+}
+test "demux mpa format MPEG and LOAS" {
+    let data: Vec<u8> = Vec.filled(136, 0)
+    data[0] = 255
+    data[1] = 255
+    data[2] = 64
+    let out: Vec<u64> = [0,0,0,0,0,0,0,0]
+    assert(demux_mpa_format(data, 2, mut out) == 1)
+    assert(out[0] == 1 && out[1] == 44100 && out[2] == 2 && out[3] == 768 && out[5] == 0)
+    let loas: Vec<u8> = [86,224,1,0]
+    assert(demux_mpa_format(loas, 2, mut out) == 0)
+}
+test "demux mpa LATM config reuse and bounded payload" {
+    let a: Vec<u8> = [86,224,30,32,0,17,144,31,224,190,240,16,2,99,11,179,25,177,145,113,145,193,113,137,129,144,2,17,0,70,8,193,192]
+    let next: Vec<u8> = [86,224,8,131,16,136,2,48,70,14,0]
+    let state: Vec<u64> = [0,0,0]
+    assert(demux_mpa_latm(next, 0, next.len(), mut state) == 0)
+    assert(demux_mpa_latm(a, 0, a.len(), mut state) == 1)
+    assert(state[1] == 48000 && state[2] == 2)
+    assert(demux_mpa_latm(next, 0, next.len(), mut state) == 1)
+    let wrong = a.clone()
+    wrong[6] = 16
+    assert(demux_mpa_latm(wrong, 0, wrong.len(), mut state) == 0)
+    for i in 0..a.len() { let truncated = a.slice(0,i); assert(demux_mpa_latm(truncated, 0, truncated.len(), mut state) == 0) }
+    let out: Vec<u64> = [0,0,0,0,0,0,0,0]
+    assert(demux_mpa_format(a, 2, mut out) == 1)
+    assert(out[0] == 5 && out[1] == 48000 && out[2] == 2 && out[3] == 2048 && out[5] == 2 && out[6] == 17 && out[7] == 144)
+}
+test "demux mpa LATM raw packet timestamps" {
+    let out: Vec<u64> = [0,0]
+    assert(demux_mpa_latm_time(0, 44100, 1024, mut out) == 2)
+    assert(demux_mpa_latm_time(1024, 44100, 1025, mut out) == 1)
+    assert(out[0] == 23220 && out[1] == 23220)
+    assert(demux_mpa_latm_time(0, 0, 2048, mut out) == 0)
+}
+
+test "demux mpa LATM decoder config for mono 44100" {
+    let frame: Vec<u8> = [86,224,28,32,0,18,8,31,224,174,240,16,2,99,11,179,25,177,145,113,145,193,113,137,129,144,0,17,130,0,112]
+    let out: Vec<u64> = [0,0,0,0,0,0,0,0]
+    assert(demux_mpa_format(frame, 2, mut out) == 1)
+    assert(out[0] == 5 && out[1] == 44100 && out[2] == 1 && out[5] == 2 && out[6] == 18 && out[7] == 8)
+}
+
+test "mp3 priming plan respects skip and source position" {
+    let rows: Vec<i64> = Vec.filled(40, 0)
+    for i in 0..4 { rows[i*10+2] = 417
+        rows[i*10+3] = (i*24000).to_i64()
+        rows[i*10+5] = 24000 }
+    rows[7] = 1105
+    assert(demux_mpa_prime_plan(rows, 0, 2, 48000, 1105) == 1)
+    assert(demux_mpa_prime_plan(rows, 0, 0, 48000, 1105) == 0)
+    assert(demux_mpa_prime_plan(rows, 0, 2, 48000, 0) == 0)
+    assert(demux_mpa_prime_plan(rows, 1, 2, 48000, 1105) == 0)
+    rows[7] = 1200
+    assert(demux_mpa_prime_plan(rows, 0, 1, 48000, 1200) == -1)
+    assert(demux_mpa_prime_plan(rows, 0, 2, 48000, 1200) == 2)
+    rows[18] = 5
+    assert(demux_mpa_prime_plan(rows, 0, 2, 48000, 1200) == 0)
+}
+
+test "mp3 priming plan bounds and multi-frame delay" {
+    let rows: Vec<i64> = Vec.filled(80, 0)
+    for i in 0..8 { rows[i*10+2] = 300
+        rows[i*10+3] = (i*24000).to_i64()
+        rows[i*10+5] = 24000 }
+    rows[7] = 4624
+    assert(demux_mpa_prime_plan(rows, 0, 1, 48000, 4624) == -1)
+    assert(demux_mpa_prime_plan(rows, 0, 5, 48000, 4624) == 5)
+    assert(demux_mpa_prime_plan(rows, 0, 8, 48000, 4624) == 0)
+    assert(demux_mpa_prime_plan(rows, 0, 5, 0, 4624) == 0)
+    let short: Vec<i64> = [0,0,0]
+    assert(demux_mpa_prime_plan(short, 0, 1, 48000, 4624) == 0)
+    rows[5] = 1
+    assert(demux_mpa_prime_plan(rows, 0, 5, 48000, 4624) == 0)
+}

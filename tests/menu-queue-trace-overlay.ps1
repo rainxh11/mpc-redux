@@ -1,6 +1,6 @@
 <# Test-only overlay for the already-isolated native source. It never touches
 the shared native cache or production files. Apply only after reviewing both
-this script and tests/menu_trace.rs; rebuild the isolated Rust staticlib first.
+this script and tests/support/menu_trace.rs. Rebuild the isolated Rust staticlib first.
 8/9: VK, raw low 32-bit lParam, state bits. State bits: Shift=1, Ctrl=2,
 Alt=4, Win=8, GetFocus==UI=16, GetActiveWindow==UI=32. Event 10 is hook
 lifecycle (install/removal, succeeded, GetLastError on failure).

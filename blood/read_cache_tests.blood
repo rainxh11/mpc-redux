@@ -1,0 +1,61 @@
+test "cache finds hits gaps and a least recently used window" {
+    let rows: Vec<u64> = [100,10,4, 0,20,7, 20,5,1]
+    let out: Vec<u64> = [0,0,0]
+    assert(read_cache_hit(rows,105,mut out) == 1 && out[0] == 0 && out[1] == 5 && out[2] == 5)
+    assert(read_cache_hit(rows,110,mut out) == 0)
+    assert(read_cache_victim(rows) == 2)
+    assert(read_cache_sparse(rows) == 1)
+    let joined: Vec<u64> = [20,5,1, 0,20,2]
+    assert(read_cache_sparse(joined) == 0)
+}
+test "cache page grows on sequential access and stops at existing windows" {
+    let empty: Vec<u64> = []
+    let out: Vec<u64> = [0]
+    assert(read_cache_page(empty,0,1,65536,0,0,0,mut out) == 1 && out[0] == 0)
+    assert(read_cache_page(empty,0,1,65536,3,0,1,mut out) == 32768 && out[0] == 4)
+    assert(read_cache_page(empty,0,50000,10000,4,0,1,mut out) == 10000)
+    let rows: Vec<u64> = [5000,2000,1]
+    assert(read_cache_page(rows,1000,1,65536,4,1000,1,mut out) == 4000)
+    assert(read_cache_page(rows,5001,1,65536,0,5001,1,mut out) == 0)
+    assert(read_cache_page(empty,std.u64.MAX-5,10,65536,4,0,0,mut out) == 5)
+}
+test "seek plans, replacement and source cursor" {
+    let rows: Vec<u64> = [100,10,4, 0,20,7]
+    let out: Vec<u64> = [0,0,0]
+    assert(read_cache_seek_plan(rows,0,1,0,105,0,mut out) == 2 && out[0] == 105 && out[1] == 0 && out[2] == 1)
+    assert(read_cache_seek_plan(rows,105,1,1,105,1,mut out) == 2 && out[0] == 0)
+    assert(read_cache_seek_plan(rows,0,1,1,1,1,mut out) == 0)
+    assert(read_cache_seek_plan(rows,0,1,0,0,0,mut out) == 1 && out[2] == 0)
+    assert(read_cache_seek_plan(rows,0,0,0,0,0,mut out) == 3)
+    assert(read_cache_source_seek(10,1,10) == 0 && read_cache_source_seek(10,0,10) == 1)
+    assert(read_cache_replace(rows,30,40,10) == std.u64.MAX)
+    assert(read_cache_replace(rows,30,40,11) == 0)
+    assert(read_cache_segment(30,10) == 10)
+}
+test "source extents detect gaps while accepting overlaps" {
+    let merged: Vec<u64> = [0,10,5,20,20,30]
+    assert(read_cache_source_sparse(merged) == 0)
+    let gaps: Vec<u64> = [0,10,11,30]
+    assert(read_cache_source_sparse(gaps) == 1)
+    let invalid: Vec<u64> = [0,10,3,2]
+    assert(read_cache_source_sparse(invalid) == 1)
+}
+test "source failures invalidate and only resets have bounded retries" {
+    assert(read_cache_fault(1,0) == 3 && read_cache_fault(1,1) == 3)
+    assert(read_cache_fault(1,2) == 1)
+    assert(read_cache_fault(2,0) == 1 && read_cache_fault(3,0) == 1 && read_cache_fault(4,0) == 1)
+}
+test "cursor bounds and LRU rebasing retain stable fairness" {
+    let out: Vec<u64> = [0]
+    assert(read_cache_advance(9,4,4,mut out) == 1 && out[0] == 13)
+    assert(read_cache_advance(std.u64.MAX-1,2,2,mut out) == 0)
+    assert(read_cache_advance(0,5,4,mut out) == 0)
+    assert(read_cache_next_age(3) == 4 && read_cache_next_age(std.u64.MAX-1) == std.u64.MAX)
+    let rows: Vec<u64> = [0,1,10, 2,1,8, 4,1,10]
+    let ranks: Vec<u64> = [0,0,0]
+    assert(read_cache_rebase_ages(rows,mut ranks) == 4)
+    assert(ranks[0] == 2 && ranks[1] == 1 && ranks[2] == 3)
+    assert(read_cache_generation_valid(3,3) == 1 && read_cache_generation_valid(2,3) == 0)
+    assert(read_cache_cancel(0) == 0 && read_cache_cancel(1) == 1)
+    assert(read_cache_route(0) == 0 && read_cache_route(1) == 1)
+}

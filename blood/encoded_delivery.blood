@@ -1,0 +1,41 @@
+// E-AC3 paired delivery state. Rust owns the bytes and PCM; this state is
+// committed only after the packer has accepted the corresponding packet.
+// [prior samples, first packet samples, packet count, first timestamp].
+@export("redux_encoded_delivery_batch")
+pub fn encoded_delivery_batch(mut state: [i64], samples: u32, pcm_len: u64, timestamp: i64, commit: u32) -> u32 {
+    if state.len() < 4 || state[0] < 0 || state[0] > 1536 || state[1] < 0 || state[1] > 1536 || state[2] < 0 || state[2] > 6 { return 0 }
+    let elapsed: i64 = 0
+    if state[2] != 0 {
+        let first = state[3]
+        if (first > 0 && timestamp < std.i64.MIN + first) || (first < 0 && timestamp > std.i64.MAX + first) { return 0 }
+        elapsed = timestamp - first
+    }
+    let action = iec61937_batch_action(state[0].to_u32(), state[1].to_u32(), samples, pcm_len, state[2].to_u32(), elapsed)
+    if commit != 0 && action != 0 {
+        if action == 2 {
+            for i in 0..4 { state[i] = 0 }
+        } else {
+            if state[2] == 0 { state[1] = samples.to_i64(); state[3] = timestamp }
+            state[0] += samples.to_i64()
+            state[2] += 1
+        }
+    }
+    action
+}
+@export("redux_encoded_delivery_batch_reset")
+pub fn encoded_delivery_batch_reset(mut state: [i64]) {
+    if state.len() >= 4 { for i in 0..4 { state[i] = 0 } }
+}
+
+test "batch state commits only admitted packets and resets" {
+    let state = Vec.filled<i64>(4, 0)
+    assert encoded_delivery_batch(mut state.items.slice_mut(0, 4), 256, 512, 100, 0) == 1
+    assert state[2] == 0
+    assert encoded_delivery_batch(mut state.items.slice_mut(0, 4), 256, 512, 100, 1) == 1
+    assert state[0] == 256 && state[2] == 1 && state[3] == 100
+    assert encoded_delivery_batch(mut state.items.slice_mut(0, 4), 256, 512, 150, 1) == 0
+    assert state[0] == 256 && state[2] == 1
+    encoded_delivery_batch_reset(mut state.items.slice_mut(0, 4))
+    assert state[0] == 0 && state[2] == 0 && state[3] == 0
+}
+

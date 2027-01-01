@@ -1,0 +1,154 @@
+// Translate the single-sampler MPC-BE ps_2_0/3_0 calling conventions into
+// D3D11 pixel shader source. No HLSL is compiled or executed by this module.
+// Return zero on unsupported source; otherwise byte length + 1. A too-small
+// output buffer is not written, allowing a caller to retry with that length.
+@export("redux_shaders_translate_dx9")
+pub fn shaders_translate_dx9(source: [u8], mut output: [u8]) -> u64 {
+    if (source.len() > 4194304) { return 0 }
+    let text = std.text.from_utf8_slice(source) ?? { return 0 }
+    if (text.contains("tex2Dlod") || text.contains("tex2Dgrad") || text.contains("register(c2)")) { return 0 }
+    let body = ""
+    let sampler = false
+    for line in text.lines() {
+        let t = line.trim()
+        if (t == "sampler s0;" || (t.starts_with("sampler s0") && t.contains("register(s0)"))) { sampler = true } else if (t.starts_with("sampler ") || t.starts_with("sampler2D ")) { return 0 } else if ((t.starts_with("float4 p0") && t.contains("register(c0)")) || (t.starts_with("float4 p1") && t.contains("register(c1)"))) {} else {
+            body.push(line)
+            body.push("\n")
+        }
+    }
+    if (!sampler) { return 0 }
+    let alias = if (body.contains("sampler2D")) { "#define s0 0\n" } else { "" }
+    let converted = body.replace("sampler2D", "int").replace("main(", "main(float4 redux_pos : SV_POSITION, ").replace(": COLOR", ": SV_Target").replace(":COLOR", ":SV_Target").replace(": TEXCOORD0", ": TEXCOORD").replace(":TEXCOORD0", ":TEXCOORD")
+    let result = "Texture2D redux_tex : register(t0);\nSamplerState redux_samp : register(s0);\ncbuffer redux_constants : register(b0) { float redux_px; float redux_py; float2 redux_wh; uint redux_counter; float redux_clock; };\n#define p0 float4(redux_wh.x, redux_wh.y, (float)redux_counter, redux_clock)\n#define p1 float4(redux_px, redux_py, 0, 0)\n${alias}#define tex2D(s, uv) redux_tex.Sample(redux_samp, uv)\n$converted"
+    if (result.len() > 16777216) { return 0 }
+    if (output.len() >= result.len()) { for i in 0..result.len() { output[i] = result.byte(i) } }
+    result.len() + 1
+}
+
+test "DX9 translator sampler stages and rejection" {
+    let source = std.bytes.of_str("sampler s0 : register(s0);\nfloat4 main(float2 tex:TEXCOORD0):COLOR {return tex2D(s0,tex);}\n")
+    let short = Vec.filled<u8>(1, 88)
+    let need = shaders_translate_dx9(source, mut short.items.slice_mut(0, 1))
+    assert need > 1 && short[0] == 88
+    let out = Vec.filled<u8>(need - 1, 0)
+    assert shaders_translate_dx9(source, mut out.items.slice_mut(0, need - 1)) == need
+    let text = std.text.from_utf8_slice(out) ?? ""
+    assert text.contains("SV_POSITION") && text.contains("SV_Target") && text.contains("redux_tex.Sample")
+    let invalid = std.bytes.of_str("sampler s0; tex2Dlod(s0,0)")
+    assert shaders_translate_dx9(invalid, mut out.items.slice_mut(0, need - 1)) == 0
+}
+priv fn shaders_normalized_text(bytes: [u8]) -> str {
+    let start: u64 = 0
+    while (bytes.len() - start >= 3 && bytes[start] == 239 && bytes[start + 1] == 187 && bytes[start + 2] == 191) { start += 3 }
+    let input = std.text.from_utf8_slice(bytes[start..bytes.len()]) ?? ""
+    let clean = input.replace("\r", "")
+    if (clean.starts_with("// $$MinimumShaderProfile:")) {
+        let newline = clean.find("\n") ?? { return "" }
+        return clean[newline + 1..clean.len()].clone()
+    }
+    clean
+}
+priv fn shaders_sources_match(a: [u8], b: [u8]) -> bool {
+    if (a.len() > 16777216 || b.len() > 16777216) { return false }
+    let valid_a = try std.bytes.validate_utf8(a)
+    let valid_b = try std.bytes.validate_utf8(b)
+    if (valid_a.is_err() || valid_b.is_err()) { return false }
+    shaders_normalized_text(a) == shaders_normalized_text(b)
+}
+@export("redux_shaders_source_equal")
+pub fn shaders_source_equal(a: [u8], b: [u8]) -> u32 { if (shaders_sources_match(a, b)) { 1 } else { 0 } }
+
+// The host supplies the unmodified stock source bytes. Return its effect ID,
+// or zero if the source is not exactly one of the authorized stock effects.
+@export("redux_shaders_stock_match")
+pub fn shaders_stock_match(source: [u8], one: [u8], two: [u8], three: [u8], four: [u8]) -> u32 {
+    if (shaders_sources_match(source, one)) { return 1 }
+    if (shaders_sources_match(source, two)) { return 2 }
+    if (shaders_sources_match(source, three)) { return 3 }
+    if (shaders_sources_match(source, four)) { return 4 }
+    0
+}
+
+test "shader stock normalized matching and execution order" {
+    let a = std.bytes.of_str("// $$MinimumShaderProfile: ps_4_0\r\nfloat4 x;\r\n")
+    let b = std.bytes.of_str("float4 x;\n")
+    assert shaders_source_equal(a, b) == 1
+    let different = std.bytes.of_str("float4 y;\n")
+    assert shaders_source_equal(a, different) == 0
+    assert shaders_stock_match(b, different, b, different, different) == 2
+    assert shaders_stock_match(different, b, b, b, b) == 0
+    let malformed: Vec<u8> = [255]
+    assert shaders_source_equal(malformed, malformed) == 0
+    let stages = Vec.filled<u32>(2, 0)
+    assert shaders_execution_order(3, 11, mut stages.items.slice_mut(0, 2)) == 2
+    assert stages[0] == 0 && stages[1] == 2
+    assert shaders_execution_order(2, 9, mut stages.items.slice_mut(0, 2)) == 1 && stages[0] == 1
+    assert shaders_execution_order(0, 11, mut stages.items.slice_mut(0, 2)) == 0
+    assert shaders_execution_order(4, 11, mut stages.items.slice_mut(0, 2)) == 4294967295
+}
+@export("redux_shaders_source_normalize")
+pub fn shaders_source_normalize(source: [u8], mut out: [u8]) -> u64 {
+    if (source.len() > 16777216) { return 0 }
+    let valid = try std.bytes.validate_utf8(source)
+    if (valid.is_err()) { return 0 }
+    let result = shaders_normalized_text(source)
+    if (out.len() >= result.len()) { for i in 0..result.len() { out[i] = result.byte(i) } }
+    result.len() + 1
+}
+
+test "shader source normalization rejects invalid UTF8 without writes" {
+    let src = std.bytes.of_str("// $$MinimumShaderProfile: ps_4_0\r\nabc\r\n")
+    let out = Vec.filled<u8>(16, 0)
+    assert shaders_source_normalize(src, mut out.items.slice_mut(0, 16)) == 5
+    assert out[0] == 97 && out[1] == 98 && out[2] == 99 && out[3] == 10
+    let bad: Vec<u8> = [255]
+    assert shaders_source_normalize(bad, mut out.items.slice_mut(0, 16)) == 0
+}
+// Return a 1-based software effect ID for a normalized exact stock source.
+// Each descriptor is [offset, length, effect id] into concatenated UTF-8.
+// All descriptors are checked before any match is returned.
+@export("redux_shaders_catalog_lookup")
+pub fn shaders_catalog_lookup(source: [u8], fields: [u8], descriptors: [u64]) -> u32 {
+    if (source.len() > 16777216 || fields.len() > 16777216 || descriptors.len() % 3 != 0 || descriptors.len() / 3 > 128) { return 0 }
+    let valid = try std.bytes.validate_utf8(source)
+    if (valid.is_err()) { return 0 }
+    for i in 0..(descriptors.len() / 3) {
+        let offset = descriptors[i * 3]
+        let len = descriptors[i * 3 + 1]
+        let id = descriptors[i * 3 + 2]
+        if (offset > fields.len() || len > fields.len() - offset || id < 1 || id > 20) { return 0 }
+        let valid_field = try std.bytes.validate_utf8(fields[offset..offset + len])
+        if (valid_field.is_err()) { return 0 }
+    }
+    let normalized = shaders_normalized_text(source)
+    for i in 0..(descriptors.len() / 3) {
+        let offset = descriptors[i * 3]
+        let len = descriptors[i * 3 + 1]
+        if (normalized == shaders_normalized_text(fields[offset..offset + len])) { return descriptors[i * 3 + 2].to_u32() }
+    }
+    0
+}
+
+// Before a renderer call, 0=skip/1=try GPU. After it, 2=success/3=fallback.
+// 4 denotes invalid input. A renderer status is never guessed from a source.
+@export("redux_shaders_backend_plan")
+pub fn shaders_backend_plan(count: u64, status: u32) -> u32 {
+    if (count > 1024 || status > 2) { return 4 }
+    if (status == 0) { return if (count == 0) { 0 } else { 1 } }
+    if (count == 0) { return 4 }
+    if (status == 1) { 2 } else { 3 }
+}
+
+test "shader catalog lookup and renderer decisions" {
+    let src = std.bytes.of_str("alpha")
+    let fields = std.bytes.of_str("alphabeta")
+    let desc: Vec<u64> = [0, 5, 19, 5, 4, 20]
+    assert shaders_catalog_lookup(src, fields, desc) == 19
+    assert shaders_catalog_lookup(std.bytes.of_str("beta"), fields, desc) == 20
+    assert shaders_catalog_lookup(std.bytes.of_str("other"), fields, desc) == 0
+    let bad: Vec<u64> = [0, 5, 19, 100, 4, 20]
+    assert shaders_catalog_lookup(src, fields, bad) == 0
+    assert shaders_backend_plan(0, 0) == 0 && shaders_backend_plan(2, 0) == 1
+    assert shaders_backend_plan(2, 1) == 2 && shaders_backend_plan(2, 2) == 3
+    assert shaders_backend_plan(0, 2) == 4 && shaders_backend_plan(1025, 0) == 4
+}

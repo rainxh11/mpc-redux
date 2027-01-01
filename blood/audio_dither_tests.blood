@@ -1,0 +1,35 @@
+test "dither reset deterministic and nonfinite saturation" {
+    let rng = Vec.filled<u32>(2,0)
+    let previous = Vec.filled<f32>(2,1.0)
+    assert(audio_dither_reset(mut rng,mut previous,12345) == 1)
+    assert(rng[0] == 12345 && rng[1] == 12346 && previous[0] == 0.0 && previous[1] == 0.0)
+    let input: Vec<f32> = [2.0,-2.0,1.0,-1.0]
+    let out = Vec.filled<i16>(4,0)
+    assert(audio_dither_pcm16(input,mut out,mut rng,mut previous) == 1)
+    assert(out[0] == 32767 && out[1] == -32768 && out[2] >= 32765 && out[3] <= -32765)
+    assert(audio_dither_saturate(1.0) == 32767 && audio_dither_saturate(-1.0) == -32768)
+}
+test "dither rejects odd input without mutation" {
+    let rng: Vec<u32> = [12345,12346]
+    let previous: Vec<f32> = [0.0,0.0]
+    let input: Vec<f32> = [0.0,0.0,0.0]
+    let out: Vec<i16> = [7,7,7]
+    assert(audio_dither_pcm16(input,mut out,mut rng,mut previous) == 0)
+    assert(rng[0] == 12345 && rng[1] == 12346 && out[0] == 7)
+}
+test "audio helper saturation limits and ties" {
+    assert(audio_dither_saturate(std.f32.NAN) == 0)
+    assert(audio_dither_saturate(std.f32.INFINITY) == 32767)
+    assert(audio_dither_saturate(std.f32.NEG_INFINITY) == -32768)
+    assert(audio_dither_saturate(0.5 / 32768.0) == 1)
+    assert(audio_dither_saturate(-0.5 / 32768.0) == -1)
+    assert(audio_dither_saturate(32767.0 / 32768.0) == 32767)
+}
+test "invalid generator state rejects without output" {
+    let rng: Vec<u32> = [0,12346]
+    let previous: Vec<f32> = [0.0,0.0]
+    let input: Vec<f32> = [0.0,0.0]
+    let out: Vec<i16> = [9,9]
+    assert(audio_dither_pcm16(input,mut out,mut rng,mut previous) == 0)
+    assert(out[0] == 9 && out[1] == 9 && rng[0] == 0)
+}

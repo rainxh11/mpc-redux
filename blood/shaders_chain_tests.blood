@@ -1,0 +1,29 @@
+test "shader frame stages retain pre resize post order and bounds" {
+    let out: Vec<u64> = [0,0,0,0]
+    assert(shaders_frame_plan(2,1,8,4,3,1,1,2,mut out) == 1)
+    assert(out[0] == 4 && out[1] == 3 && out[2] == 48 && out[3] == 7)
+    assert(shaders_frame_plan(2,1,8,0,0,0,0,1,mut out) == 1 && out[3] == 4)
+    assert(shaders_frame_plan(2,1,7,4,3,1,1,2,mut out) == 0)
+    assert(shaders_frame_plan(2,1,8,16384,16384,1,1,2,mut out) == 0)
+    assert(shaders_frame_plan(2,1,8,4,3,1,1025,0,mut out) == 0)
+}
+test "shader cache and ping pong state decisions" {
+    assert(shaders_resource_plan(1,1,10,20,10,20,800,2) == 4)
+    assert(shaders_resource_plan(0,1,10,20,10,20,800,2) == 5)
+    assert(shaders_resource_plan(1,1,10,20,20,10,800,2) == 6)
+    assert(shaders_resource_plan(0,0,0,0,10,20,800,2) == 7)
+    assert(shaders_resource_plan(0,0,0,0,10,20,799,2) == 0)
+    assert(shaders_cache_action(1,64) == 1 && shaders_cache_action(0,63) == 2 && shaders_cache_action(0,64) == 3)
+    assert(shaders_cache_action(2,0) == 0 && shaders_cache_action(0,65) == 0)
+    let r: Vec<u32> = [0,0]
+    assert(shaders_pass_route(0,3,mut r) == 1 && r[0] == 0 && r[1] == 1)
+    assert(shaders_pass_route(1,3,mut r) == 1 && r[0] == 1 && r[1] == 0)
+    assert(shaders_pass_route(3,3,mut r) == 0)
+    assert(shaders_prepared_action(1,9,9) == 1 && shaders_prepared_action(1,9,10) == 0)
+}
+test "shader editor matches original stage and ASCII name semantics" {
+    assert(shaders_edit_match(2,11,std.bytes.of_str("Sharpen"),std.bytes.of_str("sHARPEN")) == 1)
+    assert(shaders_edit_match(0,11,std.bytes.of_str("a"),std.bytes.of_str("a")) == 0)
+    assert(shaders_edit_match(3,11,std.bytes.of_str("a"),std.bytes.of_str("a")) == 2)
+    assert(shaders_edit_match(2,11,std.bytes.of_str("Éclair"),std.bytes.of_str("éclair")) == 0)
+}

@@ -1,0 +1,253 @@
+// Scan the entire bounded decoded stream to select a nearest distinct PTS.
+@repr(C)
+@derive(Copy)
+pub struct FrameStepState {
+    pub anchor: i64
+    pub direction: i64
+    pub best: i64
+    pub max_seen: i64
+    pub tail: i64
+    pub unordered: i64
+    pub frames: i64
+}
+
+@export("redux_frame_step_init")
+pub fn frame_step_init(mut s: FrameStepState, anchor: i64, direction: i64) -> i32 {
+    if anchor < 0 || anchor > 1000000000000 || (direction != -1 && direction != 1) { return 0 }
+    s.anchor = anchor
+    s.direction = direction
+    s.best = -1
+    s.max_seen = -1
+    s.tail = 0
+    s.unordered = 0
+    s.frames = 0
+    return 1
+}
+
+// Return 0 to continue; -1 indicates invalid timestamp or scan budget.
+// Only EOF proves that no later frame has a closer reordered PTS.
+@export("redux_frame_step_observe")
+pub fn frame_step_observe(mut s: FrameStepState, pts: i64) -> i32 {
+    if pts < 0 || pts > 1000000000000 || s.frames >= 4096 { return -1 }
+    s.frames += 1
+    if s.max_seen >= 0 && pts < s.max_seen { s.unordered = 1 }
+    if pts > s.max_seen { s.max_seen = pts }
+    if s.direction > 0 && pts > s.anchor && (s.best < 0 || pts < s.best) { s.best = pts }
+    if s.direction < 0 && pts < s.anchor && (s.best < 0 || pts > s.best) { s.best = pts }
+    if pts > s.anchor { s.tail += 1 } else { s.tail = 0 }
+    return 0
+}
+
+
+
+// One seek window scans real decoded presentation times, not packet estimates.
+@repr(C)
+@derive(Copy)
+pub struct FrameStepWindow {
+    pub anchor: i64
+    pub direction: i64
+    pub target: i64
+    pub first: i64
+    pub last: i64
+    pub best: i64
+    pub frames: i64
+    pub after: i64
+}
+// duration is -1 when unavailable. Clamp searches beyond the end toward it.
+@export("redux_frame_step_target")
+pub fn frame_step_target(anchor: i64, span: i64, duration: i64) -> i64 {
+    if anchor < 0 || anchor > 1000000000000 || span <= 0 || span > 120000 || duration < -1 || duration > 1000000000000 { return -1 }
+    let base = if duration >= 0 && anchor > duration { duration } else { anchor }
+    if base <= span { 0 } else { base - span }
+}
+@export("redux_frame_step_window_init")
+pub fn frame_step_window_init(mut s: FrameStepWindow, anchor: i64, direction: i64, target: i64) -> i32 {
+    if anchor < 0 || anchor > 1000000000000 || (direction != -1 && direction != 1) || target < 0 || target > anchor { return 0 }
+    s.anchor = anchor
+    s.direction = direction
+    s.target = target
+    s.first = -1
+    s.last = -1
+    s.best = -1
+    s.frames = 0
+    s.after = 0
+    1
+}
+// -2 seek landed too late; -1 invalid/discontinuous; 0 continue; 1 enough
+// monotonic lookahead. EOF is signaled separately to the caller.
+@export("redux_frame_step_window_observe")
+pub fn frame_step_window_observe(mut s: FrameStepWindow, pts: i64) -> i32 {
+    if pts < 0 || pts > 1000000000000 || s.frames >= 4096 { return -1 }
+    if s.first < 0 {
+        s.first = pts
+        if s.target > 0 && pts > s.target { return -2 }
+    } else {
+        if pts < s.last || pts - s.last > 60000 || pts - s.first > 120000 { return -1 }
+    }
+    s.frames += 1
+    s.last = pts
+    if s.direction > 0 && pts > s.anchor && (s.best < 0 || pts < s.best) { s.best = pts }
+    if s.direction < 0 && pts < s.anchor && (s.best < 0 || pts > s.best) { s.best = pts }
+    if pts > s.anchor { s.after += 1 }
+    if s.after >= 64 { return 1 }
+    0
+}
+// Track every decoded display time, but consider only confirmed keyframes.
+// Continue beyond the ordinary lookahead until a forward keyframe is found.
+@export("redux_frame_step_key_observe")
+pub fn frame_step_key_observe(mut s: FrameStepWindow, pts: i64, key: i64) -> i32 {
+    if key != 0 && key != 1 { return -1 }
+    if pts < 0 || pts > 1000000000000 || s.frames >= 4096 { return -1 }
+    if s.first < 0 {
+        s.first = pts
+        if s.target > 0 && pts > s.target { return -2 }
+    } else {
+        if pts < s.last || pts - s.last > 60000 || pts - s.first > 120000 { return -1 }
+    }
+    s.frames += 1
+    s.last = pts
+    if key == 1 && s.direction > 0 && pts > s.anchor && (s.best < 0 || pts < s.best) { s.best = pts }
+    if key == 1 && s.direction < 0 && pts < s.anchor && (s.best < 0 || pts > s.best) { s.best = pts }
+    if pts > s.anchor { s.after += 1 }
+    if s.after >= 64 && (s.best >= 0 || (s.direction < 0 && s.target == 0)) { return 1 }
+    0
+}
+// 1 means a verified window result, 0 requests an earlier seek, -1 incomplete.
+@export("redux_frame_step_window_finish")
+pub fn frame_step_window_finish(s: FrameStepWindow, eof: i64) -> i32 {
+    if eof != 0 && eof != 1 { return -1 }
+    if eof == 0 && s.after < 64 { return -1 }
+    if s.frames == 0 { if s.target == 0 && eof == 1 { return 1 } else { return 0 } }
+    if s.direction < 0 && s.best < 0 && s.target > 0 { return 0 }
+    1
+}
+// Clip position is relative to the authored cell. A Blu-ray interval uses
+// absolute MPEG time; a DVD range begins at the decoder's own origin.
+@export("redux_frame_step_disc_clock")
+pub fn frame_step_disc_clock(start: i64, end: i64, duration: i64, origin: i64, mut out: [i64]) -> i32 {
+    if out.len() < 2 || origin < -1000000000000 || origin > 1000000000000 || start < 0 || start > 1000000000000 { return 0 }
+    let offset: i64 = 0
+    let len: i64 = 0
+    if end == -1 {
+        if start != 0 || duration <= 0 || duration > 1000000000000 { return 0 }
+        len = duration
+    } else {
+        if end <= start || end > 1000000000000 { return 0 }
+        offset = start - origin
+        len = end - start
+    }
+    if offset < -1000000000000 || offset > 1000000000000 { return 0 }
+    out[0] = offset
+    out[1] = len
+    1
+}
+// Returns -1 for pre-roll, -2 for at/after exclusive clip end, -3 invalid.
+@export("redux_frame_step_disc_time")
+pub fn frame_step_disc_time(pts: i64, offset: i64, len: i64) -> i64 {
+    if pts < -1000000000000 || pts > 1000000000000 || offset < -1000000000000 || offset > 1000000000000 || len <= 0 || len > 1000000000000 { return -3 }
+    let local = pts - offset
+    if local < 0 { -1 } else if local >= len { -2 } else { local }
+}
+@export("redux_frame_step_disc_seek")
+pub fn frame_step_disc_seek(local: i64, offset: i64) -> i64 {
+    if local < 0 || local > 1000000000000 || offset < -1000000000000 || offset > 1000000000000 { return -1 }
+    if local == 0 { std.num.max(0, offset - 10000) } else { std.num.max(0, local + offset) }
+}
+
+// Select only an adjacent segment of a prevalidated, selected-angle snapshot.
+// -1 is the title edge; -2 rejects invalid or noncontiguous intervals.
+@export("redux_frame_step_next_segment")
+pub fn frame_step_next_segment(index: i64, count: i64, direction: i64, start: i64, length: i64, next_start: i64, next_length: i64) -> i64 {
+    if count < 1 || count > 32 || index < 0 || index >= count || (direction != -1 && direction != 1) || start < 0 || length <= 0 || start > 1000000000000 || length > 1000000000000 || start + length > 1000000000000 { return -2 }
+    let next = index + direction
+    if next < 0 || next >= count { return -1 }
+    if next_start < 0 || next_length <= 0 || next_start > 1000000000000 || next_length > 1000000000000 || next_start + next_length > 1000000000000 { return -2 }
+    if direction > 0 && start + length != next_start { return -2 }
+    if direction < 0 && next_start + next_length != start { return -2 }
+    next
+}
+
+// Project an authored Blu-ray clip and title offset to the player's
+// millisecond clock. Preserve the existing half-open interval rounding.
+@export("redux_frame_step_bluray_times")
+pub fn frame_step_bluray_times(start:u64,end:u64,offset:u64,mut out:[i64])->i32 {
+    if out.len()!=4 || end<=start || end>std.u64.MAX-44 || end-start>std.u64.MAX-44 {return 0}
+    let a=start/45
+    let b=(end+44)/45
+    let duration=(end-start+44)/45
+    let title=offset/45
+    if a>std.i64.MAX.to_u64() || b>std.i64.MAX.to_u64() || duration>std.i64.MAX.to_u64() || title>std.i64.MAX.to_u64() {return 0}
+    out[0]=a.to_i64();out[1]=b.to_i64();out[2]=duration.to_i64();out[3]=title.to_i64()
+    1
+}
+@export("redux_frame_step_bluray_ms")
+pub fn frame_step_bluray_ms(ticks:u64,round_up:u32)->u64 {
+    if round_up>1 || (round_up==1 && ticks>std.u64.MAX-44) {return std.u64.MAX}
+    if round_up==1 {(ticks+44)/45} else {ticks/45}
+}
+
+// Pairs are title start and playable segment length. Validate the current
+// row here and consult a neighbour only when moving across a boundary.
+@export("redux_frame_step_disc_anchor")
+pub fn frame_step_disc_anchor(rows:[i64],index:i64,direction:i64,first:i64,from:i64)->i64 {
+    if rows.len()==0 || rows.len()%2!=0 || rows.len()/2>32 || index<0 || index>=((rows.len()/2).to_i64()) || (direction!=1 && direction!= -1) || (first!=0 && first!=1) || from<0 {return -1}
+    let at=index.to_u64()*2
+    if frame_step_next_segment(0,1,1,rows[at],rows[at+1],0,0)!= -1 {return -1}
+    if first==1 {from} else if direction<0 {rows[at+1]} else {0}
+}
+@export("redux_frame_step_next_rows")
+pub fn frame_step_next_rows(rows:[i64],index:i64,direction:i64)->i64 {
+    if rows.len()==0 || rows.len()%2!=0 || rows.len()/2>32 || index<0 || index>=((rows.len()/2).to_i64()) || (direction!=1 && direction!= -1) {return -2}
+    let count=(rows.len()/2).to_i64()
+    let at=index.to_u64()*2
+    let next=index+direction
+    if next<0 || next>=count {return frame_step_next_segment(index,count,direction,rows[at],rows[at+1],0,0)}
+    let n=next.to_u64()*2
+    frame_step_next_segment(index,count,direction,rows[at],rows[at+1],rows[n],rows[n+1])
+}
+@export("redux_frame_step_title_time")
+pub fn frame_step_title_time(start:i64,length:i64,local:i64)->i64 {
+    if start<0 || length<=0 || local<0 || local>=length || start>1000000000000 || length>1000000000000 || start+length>1000000000000 {return -1}
+    start+local
+}
+// Forward edge lookup includes a frame exactly at local zero.
+@export("redux_frame_step_edge_observe")
+pub fn frame_step_edge_observe(mut s: FrameStepWindow, pts: i64, key: i64, key_only: i64) -> i32 {
+    if s.anchor != 0 || s.direction != 1 || (key_only != 0 && key_only != 1) || (key != 0 && key != 1) { return -1 }
+    let result = if key_only == 1 { frame_step_key_observe(mut s, pts, key) } else { frame_step_window_observe(mut s, pts) }
+    if result < 0 { return result }
+    if pts == 0 && (key_only == 0 || key == 1) { s.best = 0 }
+    result
+}
+// Resolve an authored video ID against decoder stream index/ID pairs. An
+// adjacent segment must also open that video by default in the real player.
+@export("redux_frame_step_video_stream")
+pub fn frame_step_video_stream(rows:[i64],id:i64,selected:i64,required:i64)->i64 {
+    if rows.len()%2!=0 || rows.len()>4096 || id<0 || selected<0 || required< -1 {return -1}
+    let found:i64= -1
+    let i:u64=0
+    while i<rows.len() {
+        if rows[i]<0 || rows[i+1]<0 {return -1}
+        if rows[i+1]==id {
+            if found>=0 {return -1}
+            found=rows[i]
+        }
+        i+=2
+    }
+    if found<0 {return -1}
+    if required>=0 {if found!=required {return -1}} else {if found!=selected {return -1}}
+    return found
+}
+@export("redux_frame_step_authored_video")
+pub fn frame_step_authored_video(rows:[i64])->i64 {
+    if rows.len()%3!=0 || rows.len()>3072 {return -1}
+    let found:i64= -1;let i:u64=0
+    while i<rows.len() {
+        if rows[i]==1 && rows[i+1]==1 {
+            if found>=0 || rows[i+2]<0 {return -1}
+            found=rows[i+2]
+        }
+        i+=3
+    }
+    return found
+}

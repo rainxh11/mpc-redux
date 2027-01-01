@@ -1,0 +1,36 @@
+// Configured delay has native option bounds; session controls retain the
+// existing one-day safety bound. -2147483648 signals an invalid step.
+@export("redux_audio_delay_config_valid")
+pub fn audio_delay_config_valid(enabled: i32, delay: i32) -> i32 {
+    return if (enabled == 0 || enabled == 1) && delay >= -600000 && delay <= 600000 { 1 } else { 0 }
+}
+@export("redux_audio_delay_effective")
+pub fn audio_delay_effective(delay: i32, enabled: i32) -> i64 {
+    return if enabled == 1 { delay.to_i64() } else { 0 }
+}
+@export("redux_audio_delay_step")
+pub fn audio_delay_step(active: i64, command: i32, available: i32) -> i32 {
+    if available != 1 || (command != 905 && command != 906) { return -2147483648 }
+    if active < -86400000 || active > 86400000 { return -2147483648 }
+    let next = active + if command == 905 { 10 } else { -10 }
+    if next < -86400000 || next > 86400000 { return -2147483648 }
+    return next.to_i32()
+}
+@export("redux_audio_delay_toggle")
+pub fn audio_delay_toggle(enabled: i32, delay: i32, available: i32) -> i32 {
+    if available != 1 || (enabled != 0 && enabled != 1) || delay < -600000 || delay > 600000 { return -1 }
+    return 1 - enabled
+}
+test "configured and active shifts stay independent" {
+    assert(audio_delay_config_valid(1,600000) == 1)
+    assert(audio_delay_config_valid(1,600001) == 0)
+    assert(audio_delay_effective(450,0) == 0)
+    assert(audio_delay_effective(-450,1) == -450)
+    assert(audio_delay_step(0,905,1) == 10)
+    assert(audio_delay_step(86400000,905,1) == -2147483648)
+    assert(audio_delay_step(-86400000,906,1) == -2147483648)
+    assert(audio_delay_step(0,905,0) == -2147483648)
+    assert(audio_delay_toggle(0,450,1) == 1)
+    assert(audio_delay_toggle(1,450,1) == 0)
+    assert(audio_delay_toggle(1,450,0) == -1)
+}

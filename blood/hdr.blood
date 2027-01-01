@@ -1,0 +1,84 @@
+// PQ (SMPTE ST 2084) and HLG inverse transfer. PQ returns units of 100 nits;
+// HLG returns scene-linear light, followed by a 1000-nit display OOTF below.
+priv fn hdr_decode(x: f64, transfer: u32) -> f64 {
+    if (transfer == 16) {
+        let p = std.f64.pow(x, 1.0 / 78.84375)
+        let n = std.num.max(p - 0.8359375, 0.0)
+        let d = std.num.max(18.8515625 - 18.6875 * p, 0.0000001)
+        return 100.0 * std.f64.pow(n / d, 1.0 / 0.1593017578125)
+    }
+    if (x <= 0.5) { x * x / 3.0 } else { (std.f64.exp((x - 0.55991073) / 0.17883277) + 0.28466892) / 12.0 }
+}
+
+priv fn hdr_srgb(x: f64) -> f64 {
+    if (x <= 0.0031308) { 12.92 * x } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }
+}
+priv fn hdr_sample(src: [u8], offset: u64) -> u32 { src[offset].to_u32() + src[offset + 1].to_u32() * 256 }
+priv fn hdr_byte_lut(lut: [f64], x: f64) -> u8 {
+    let i = (std.num.clamp(x, 0.0, 1.0) * 4096.0 + 0.5).to_u64()
+    (lut[65536 + i] + 0.5).to_u8()
+}
+
+// The caller may prepare this table once per transfer and reuse it for frames.
+// 139266 f64 values: inverse transfer, sRGB encoding, HLG OOTF scale, neutral output.
+@export("redux_hdr_prepare")
+pub fn hdr_prepare(mut lut: [f64], transfer: u32) -> u32 {
+    if ((transfer != 16 && transfer != 18) || lut.len() != 139266) { return 0 }
+    for i in 0..65536 { lut[i] = hdr_decode(i.to_f64() / 65535.0, transfer) }
+    for i in 0..4097 {
+        let x = i.to_f64() / 4096.0
+        lut[i + 65536] = hdr_srgb(x) * 255.0
+        let d = 10.0 * std.f64.pow(x, 1.2)
+        lut[i + 69633] = if (i == 0) { 0.0 } else { (d / (1.0 + d)) / x }
+    }
+    for i in 0..65536 {
+        let x = lut[i]
+        let y = if (transfer == 18) { 10.0 * std.f64.pow(x, 1.2) } else { x }
+        lut[i + 73730] = (hdr_srgb(y / (1.0 + y)) * 255.0 + 0.5).to_u8().to_f64()
+    }
+    1
+}
+
+// ABI slices are (pointer,length) pairs, measured in elements. Input/output
+// bytes are distinct; transfer is FFmpeg PQ=16 or HLG=18, primaries are
+// BT.2020=9 or BT.709=1. Returns 1 on success, 0 on invalid parameters.
+@export("redux_hdr_bgra64")
+pub fn hdr_bgra64(src: [u8], mut dst: [u8], transfer: u32, primaries: u32) -> u32 {
+    let lut: Vec<f64> = Vec.filled(139266, 0.0)
+    if (hdr_prepare(mut lut, transfer) == 0) { return 0 }
+    hdr_bgra64_lut(src, mut dst, transfer, primaries, lut)
+}
+
+// lut must have been initialized by redux_hdr_prepare with this transfer.
+@export("redux_hdr_bgra64_lut")
+pub fn hdr_bgra64_lut(src: [u8], mut dst: [u8], transfer: u32, primaries: u32, lut: [f64]) -> u32 {
+    if ((transfer != 16 && transfer != 18) || (primaries != 9 && primaries != 1) || src.len() == 0 || src.len() % 8 != 0 || dst.len() != src.len() / 2 || lut.len() != 139266) { return 0 }
+    for p in 0..(src.len() / 8) {
+        let si = p * 8
+        let di = p * 4
+        let bi = hdr_sample(src, si)
+        let gi = hdr_sample(src, si + 2)
+        let ri = hdr_sample(src, si + 4)
+        if (bi == gi && gi == ri) {
+            let gray = lut[73730 + bi.to_u64()].to_u8()
+            dst[di] = gray
+            dst[di + 1] = gray
+            dst[di + 2] = gray
+            dst[di + 3] = ((hdr_sample(src, si + 6) + 128) / 257).to_u8()
+            continue
+        }
+        let b = lut[bi.to_u64()]
+        let g = lut[gi.to_u64()]
+        let r = lut[ri.to_u64()]
+        let y = if (primaries == 9) { 0.2627 * r + 0.6780 * g + 0.0593 * b } else { 0.2126 * r + 0.7152 * g + 0.0722 * b }
+        let scale = if (y <= 0.0) { 0.0 } else if (transfer == 18) { lut[69633 + (std.num.clamp(y, 0.0, 1.0) * 4096.0 + 0.5).to_u64()] } else { 1.0 / (1.0 + y) }
+        let rr = if (primaries == 9) { 1.660491 * r - 0.587641 * g - 0.072850 * b } else { r }
+        let gg = if (primaries == 9) { -0.124550 * r + 1.132900 * g - 0.008349 * b } else { g }
+        let bb = if (primaries == 9) { -0.018151 * r - 0.100579 * g + 1.118730 * b } else { b }
+        dst[di] = hdr_byte_lut(lut, bb * scale)
+        dst[di + 1] = hdr_byte_lut(lut, gg * scale)
+        dst[di + 2] = hdr_byte_lut(lut, rr * scale)
+        dst[di + 3] = ((hdr_sample(src, si + 6) + 128) / 257).to_u8()
+    }
+    1
+}

@@ -1,0 +1,91 @@
+test "iec AC3 extracts padded frames and timestamps" {
+    let burst: Vec<u8> = Vec.filled<u8>(12288,0)
+    for k in 0..2 {
+        let p = k * 6144
+        burst[p] = 114; burst[p + 1] = 248; burst[p + 2] = 31; burst[p + 3] = 78
+        burst[p + 4] = 1; burst[p + 6] = 0; burst[p + 7] = 4
+        burst[p + 8] = 119; burst[p + 9] = 11; burst[p + 12] = 64; burst[p + 13] = 0
+    }
+    let out: Vec<u8> = Vec.filled<u8>(256,0)
+    let rows: Vec<i64> = Vec.filled<i64>(10,0)
+    assert(avi_ac3_iec(burst,48000,-2000,mut out,mut rows) == 2)
+    assert(out[0] == 11 && out[1] == 119 && out[4] == 0 && out[5] == 64)
+    assert(rows[0] == 0 && rows[1] == 128 && rows[2] == -2000 && rows[3] == 32000 && rows[4] == 1)
+    assert(rows[5] == 128 && rows[7] == 30000 && rows[8] == 32000)
+    burst[6143] = 1
+    assert(avi_ac3_iec(burst,48000,0,mut out,mut rows) == 0)
+}
+test "iec DTS core and partial frame checks" {
+    let burst: Vec<u8> = Vec.filled<u8>(2048,0)
+    burst[0]=114; burst[1]=248; burst[2]=31; burst[3]=78; burst[4]=11; burst[6]=32; burst[7]=3
+    let header: Vec<u8> = [127,254,128,1,0,60,6,48,52,0]
+    for i in 0..10 { burst[8 + (i ^ 1)] = header[i] }
+    let out: Vec<u8> = Vec.filled<u8>(100,0)
+    let rows: Vec<i64> = Vec.filled<i64>(5,0)
+    assert(avi_ac3_iec(burst,48000,0,mut out,mut rows) == 1)
+    assert(rows[1] == 100 && rows[3] == 10667 && rows[4] == 2)
+    let part = burst.slice(0,2047)
+    assert(avi_ac3_iec(part,48000,0,mut out,mut rows) == 0)
+    assert(avi_ac3_iec(burst,44100,0,mut out,mut rows) == 0)
+}
+test "AVI2AC3 validates private PES bounds" {
+    let packet: Vec<u8> = [0,0,1,189,0,11,128,0,0,128,1,0,1,11,119,0,0]
+    let info: Vec<u64> = [0,0,0]
+    assert(avi_ac3_pes(packet,mut info) == 1)
+    assert(info[0] == 13 && info[1] == 4 && info[2] == 1)
+    for i in 0..packet.len() { let part = packet.slice(0,i); assert(avi_ac3_pes(part,mut info) == 0) }
+}
+test "AVI2AC3 private PES and pack preserve elementary data" {
+    let payload: Vec<u8> = [11,119,3,4,5,6]
+    let encoded: Vec<u8> = Vec.filled<u8>(100,0)
+    let info: Vec<u64> = [0,0,0]
+    for pack in 0..2 {
+        let n = avi_ac3_write_pes(payload,1,pack.to_u32(),mut encoded)
+        assert(n == 27 + pack * 14)
+        let pes = encoded.slice(0,n)
+        assert(avi_ac3_pes(pes,mut info) == 1 && info[1] == payload.len() && info[2] == 1)
+        for i in 0..payload.len() { assert(pes[info[0] + i] == payload[i]) }
+    }
+    assert(avi_ac3_write_pes(payload,2,0,mut encoded) == 0)
+}
+test "AVI carrier discovery reconstructs crossed PCM chunks" {
+    let carrier: Vec<u8> = Vec.filled<u8>(12288,0)
+    for k in 0..2 {
+        let p = k * 6144
+        carrier[p] = 114; carrier[p + 1] = 248; carrier[p + 2] = 31; carrier[p + 3] = 78
+        carrier[p + 4] = 1; carrier[p + 7] = 4
+        carrier[p + 8] = 119; carrier[p + 9] = 11; carrier[p + 12] = 64
+    }
+    let packets: Vec<u64> = [1,0,4096,0,0,21333,1,0,0,4,0,0,200000,1,1,4096,4096,21333,21333,21333,1,1,8192,4096,42667,42667,21333,1]
+    let output: Vec<u8> = Vec.filled<u8>(12288,0)
+    let records: Vec<i64> = Vec.filled<i64>(12,0)
+    let meta: Vec<u64> = [0,0,0,0]
+    assert(avi_ac3_probe(carrier,packets,1) == 1)
+    let streams: Vec<u64> = Vec.filled<u64>(38,0)
+    streams[0] = 2; streams[20] = 2; streams[21] = 12; streams[27] = 2; streams[29] = 16
+    assert(avi_ac3_probe_stream(carrier,packets,1,streams) == 1)
+    streams[27] = 1
+    assert(avi_ac3_probe_stream(carrier,packets,1,streams) == 0)
+    assert(avi_ac3_from_avi(carrier,packets,1,48000,mut output,mut records,mut meta) == 1)
+    assert(meta[0] == 2 && meta[1] == 1 && meta[2] == 2 && meta[3] == 3)
+    assert(records[2] == 0 && records[3] == 32000 && records[5] == 0)
+    assert(records[8] == 32000 && records[11] == 2)
+    packets[17] += 1
+    assert(avi_ac3_from_avi(carrier,packets,1,48000,mut output,mut records,mut meta) == 0)
+    carrier[0] = 0
+    assert(avi_ac3_probe(carrier,packets,1) == 4)
+    carrier[6144] = 0
+    assert(avi_ac3_probe(carrier,packets,1) == 0)
+}
+test "AVI carrier scan identifies truncated RIFF before fallback" {
+    let truncated: Vec<u8> = [82,73,70,70,100,0,0,0,65,86,73,32,76,73,83,84,80,0,0,0,109,111,118,105,48,49,119,98,40,0,0,0,114,248,31,78]
+    assert(avi_ac3_scan(truncated) == 1)
+    truncated[32] = 0
+    assert(avi_ac3_scan(truncated) == 0)
+}
+test "AVI carrier scanner reaches nested truncated rec lists" {
+    let b: Vec<u8> = [82,73,70,70,100,0,0,0,65,86,73,32,76,73,83,84,80,0,0,0,109,111,118,105,76,73,83,84,68,0,0,0,114,101,99,32,76,73,83,84,56,0,0,0,114,101,99,32,48,49,119,98,40,0,0,0,114,248,31,78]
+    assert(avi_ac3_scan(b) == 1)
+    b[56] = 0
+    assert(avi_ac3_scan(b) == 0)
+}

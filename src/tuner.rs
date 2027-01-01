@@ -4,6 +4,9 @@ use super::{Backend, Input, Page, Store, Theme, panels::icon};
 use gpui::{prelude::*, *};
 use mpc_typography::{Type, Typeset};
 use std::{ffi::c_void, rc::Rc, time::Duration};
+#[cfg(feature = "blood-backend")]
+#[path = "tuner_schedule_ui.rs"]
+mod schedule;
 
 #[derive(Default)]
 #[repr(C)]
@@ -184,6 +187,8 @@ struct Tuner {
     channels: Vec<Channel>,
     scroll: ScrollHandle,
     error: String,
+    #[cfg(feature = "blood-backend")]
+    schedule: schedule::Panel,
 }
 
 impl Drop for Tuner {
@@ -214,11 +219,15 @@ impl Tuner {
             });
             field
         });
+        #[cfg(feature = "blood-backend")]
+        let schedule = schedule::Panel::new(&theme,cx);
         cx.observe(&store, |this, store, cx| {
             let t = store.read(cx).theme().clone();
             for field in &this.fields {
                 field.update(cx, |input, cx| input.set_theme(&t, cx));
             }
+            #[cfg(feature = "blood-backend")]
+            this.schedule.theme(&t,cx);
             cx.notify();
         })
         .detach();
@@ -247,10 +256,14 @@ impl Tuner {
             channels: channels(),
             scroll: ScrollHandle::new(),
             error: String::new(),
+            #[cfg(feature = "blood-backend")]
+            schedule,
         }
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "blood-backend")]
+        if self.schedule.tick() { cx.notify(); }
         let state = Status::read();
         if state != self.state {
             if state.count != self.state.count {
@@ -265,6 +278,8 @@ impl Tuner {
     }
 
     fn start_stop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "blood-backend")]
+        if self.schedule.open { return; }
         self.error.clear();
         if self.state.busy() {
             unsafe { mpc_tuner_stop(0) };
@@ -630,6 +645,10 @@ impl Render for Tuner {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.store.read(cx).theme();
         let state = self.state;
+        #[cfg(feature = "blood-backend")]
+        let schedule_open=self.schedule.open;
+        #[cfg(not(feature = "blood-backend"))]
+        let schedule_open=false;
         let start = match state.state {
             SCANNING => "Stop",
             STOPPING => "Stopping…",
@@ -699,7 +718,7 @@ impl Render for Tuner {
                         }
                     )),
             )
-            .child(
+            .when(!schedule_open, |row| row.child(
                 button("scan", start, t, enabled)
                     .bg(rgb(t.accent))
                     .text_color(rgb(t.on_accent))
@@ -707,14 +726,22 @@ impl Render for Tuner {
                     .when(enabled, |s| {
                         s.on_click(cx.listener(|this, _, w, cx| this.start_stop(w, cx)))
                     }),
-            )
-            .child(
+            ))
+            .when(!schedule_open, |row| row.child(
                 button("save", "Save channels", t, state.can_save())
                     .child("Save channels")
                     .when(state.can_save(), |s| {
                         s.on_click(cx.listener(|this, _, w, cx| this.save(w, cx)))
                     }),
-            )
+            ))
+            .when(cfg!(feature = "blood-backend"), |row| {
+                #[cfg(feature = "blood-backend")]
+                { row.child(button("schedules",if schedule_open {"Back to scan"} else {"Schedules"},t,!state.busy())
+                    .child(if schedule_open {"Back to scan"} else {"Schedules"})
+                    .when(!state.busy(),|button|button.on_click(cx.listener(|this,_,_,cx|{this.schedule.open=!this.schedule.open;if this.schedule.open {this.schedule.refresh();}cx.notify();})))) }
+                #[cfg(not(feature = "blood-backend"))]
+                { row }
+            })
             .child(
                 button("cancel", "Cancel", t, true)
                     .child("Cancel")
@@ -732,9 +759,13 @@ impl Render for Tuner {
             .bg(rgb(t.panel))
             .text_color(rgb(t.text))
             .child(header)
-            .child(self.form(t, w, cx))
-            .child(meters)
-            .child(self.results(t, cx))
+            .when(!schedule_open, |root| root.child(self.form(t, w, cx)).child(meters).child(self.results(t, cx)))
+            .when(schedule_open, |root| {
+                #[cfg(feature = "blood-backend")]
+                { root.child(self.schedule.content(t,w,cx)) }
+                #[cfg(not(feature = "blood-backend"))]
+                { root }
+            })
             .when(!self.error.is_empty(), |s| {
                 s.child(
                     div()

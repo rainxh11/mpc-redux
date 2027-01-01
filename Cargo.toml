@@ -7,15 +7,26 @@ publish = false
 [lib]
 crate-type = ["rlib", "staticlib"]
 
+[[bin]]
+name = "MPC-REDUX-Blood"
+path = "src/blood_main.rs"
+required-features = ["blood-backend"]
+test = false
+bench = false
+
 [features]
 native = ["dep:windows", "dep:resvg", "image/png", "dep:reqwest", "dep:tokio", "dep:semver", "dep:mpc-subsource", "dep:mpc-osd", "windows-sys/Win32_Security_Credentials"]
+# Reuse the GPUI player and its platform dependencies. Only the default build
+# links the MPC-BE application and DirectShow graph.
+blood-backend = ["native", "dep:mpc-blood-ui"]
 
 [workspace]
-members = ["crates/transport", "crates/stream", "crates/preferences", "crates/typography", "crates/subsource", "crates/osd"]
+members = ["crates/transport", "crates/stream", "crates/preferences", "crates/typography", "crates/subsource", "crates/blood-ui", "crates/osd"]
 resolver = "3"
 
 [dependencies]
 mpc-osd = { path = "crates/osd", optional = true }
+mpc-blood-ui = { path = "crates/blood-ui", features = ["presenter"], optional = true }
 mpc-subsource = { path = "crates/subsource", optional = true }
 mpc-typography = { path = "crates/typography" }
 mpc-stream = { path = "crates/stream" }

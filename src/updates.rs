@@ -1,12 +1,18 @@
 //! Background release checks and post-exit update scheduling.
+#[cfg(not(feature = "blood-backend"))]
 use anyhow::{Result, ensure};
 use gpui::Context;
+#[cfg(not(feature = "blood-backend"))]
 use semver::Version;
+#[cfg(not(feature = "blood-backend"))]
 use std::time::Duration;
 
+#[cfg(not(feature = "blood-backend"))]
 const LATEST: &str = "https://api.github.com/repos/rainxh11/mpc-redux/releases/latest";
+#[cfg(not(feature = "blood-backend"))]
 const MAX_RESPONSE: usize = 1024 * 1024;
 
+#[cfg(not(feature = "blood-backend"))]
 unsafe extern "C" {
     fn mpc_update_checked() -> i32;
 }
@@ -15,6 +21,8 @@ unsafe extern "C" {
 pub(super) enum Status {
     #[default]
     Idle,
+    #[cfg(feature = "blood-backend")]
+    Unavailable,
     Checking,
     Current,
     Available(String),
@@ -31,6 +39,19 @@ pub(super) struct Updates {
 }
 
 impl Updates {
+    #[cfg(feature = "blood-backend")]
+    pub fn check(&mut self, _automatic: bool, cx: &mut Context<Self>) {
+        self.status = Status::Unavailable;
+        cx.notify();
+    }
+
+    #[cfg(feature = "blood-backend")]
+    pub fn schedule(&mut self, cx: &mut Context<Self>) {
+        self.status = Status::Unavailable;
+        cx.notify();
+    }
+
+    #[cfg(not(feature = "blood-backend"))]
     pub fn check(&mut self, automatic: bool, cx: &mut Context<Self>) {
         if matches!(
             self.status,
@@ -60,6 +81,7 @@ impl Updates {
         .detach();
     }
 
+    #[cfg(not(feature = "blood-backend"))]
     pub fn schedule(&mut self, cx: &mut Context<Self>) {
         let Status::Available(version) = &self.status else {
             return;
@@ -85,7 +107,7 @@ impl Updates {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "blood-backend")))]
 fn launch_helper(version: &str) -> Result<()> {
     use std::{io::Write, os::windows::process::CommandExt, process::Command};
     #[repr(C)]
@@ -161,7 +183,7 @@ fn launch_helper(version: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(feature = "blood-backend")))]
 fn launch_helper(_: &str) -> Result<()> {
     anyhow::bail!("Updates are supported on Windows only")
 }
@@ -170,6 +192,7 @@ pub(super) fn release_url(version: &str) -> String {
     format!("https://github.com/rainxh11/mpc-redux/releases/tag/v{version}")
 }
 
+#[cfg(not(feature = "blood-backend"))]
 #[derive(serde::Deserialize)]
 struct Release {
     tag_name: String,
@@ -177,6 +200,7 @@ struct Release {
     prerelease: bool,
 }
 
+#[cfg(not(feature = "blood-backend"))]
 fn compare(bytes: &[u8], installed: &str) -> Result<Status> {
     let release: Release = serde_json::from_slice(bytes)?;
     ensure!(
@@ -195,6 +219,7 @@ fn compare(bytes: &[u8], installed: &str) -> Result<Status> {
     })
 }
 
+#[cfg(not(feature = "blood-backend"))]
 fn fetch_latest() -> Result<Status> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -227,7 +252,7 @@ fn fetch_latest() -> Result<Status> {
         })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "blood-backend")))]
 mod tests {
     use super::*;
 

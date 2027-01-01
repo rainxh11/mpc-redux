@@ -1,0 +1,1959 @@
+// MPEG transport primitives adapted from MPC-BE's MpegSplitterFile.
+// The caller must assemble PSI and PES across packets before using these helpers.
+@export("redux_demux_ts_packet")
+pub fn demux_ts_packet(b: [u8], mut out: [u64]) -> u32 {
+    demux_ts_packet_impl(b, mut out)
+}
+priv fn demux_ts_packet_impl(b: [u8], mut out: [u64]) -> u32 {
+    if b.len() != 188 || out.len() < 7 || b[0] != 71 { return 0 }
+    if b[1] & 128 != 0 || b[3] & 192 != 0 { return 0 }
+    let mode = (b[3] / 16) & 3
+    if mode == 0 { return 0 }
+    let p: u64 = 4
+    let discontinuity: u64 = 0
+    if mode == 2 || mode == 3 {
+        let n = b[4].to_u64()
+        if n > 183 { return 0 }
+        if mode == 2 && n != 183 { return 0 }
+        if mode == 3 && n >= 183 { return 0 }
+        if n > 0 && b[5] & 128 != 0 { discontinuity = 1 }
+        p = 5 + n
+    }
+    out[0] = ((b[1] & 31).to_u64() * 256) + b[2].to_u64()
+    out[1] = if b[1] & 64 != 0 { 1 } else { 0 }
+    out[2] = (b[3] & 15).to_u64()
+    out[3] = if mode == 2 { 188 } else { p }
+    out[4] = if mode == 2 { 0 } else { 188 - p }
+    out[5] = discontinuity
+    out[6] = if mode == 2 { 0 } else { 1 }
+    1
+}
+
+// Parse one complete, single-section PAT; reject multiple programs and versions
+// that need section assembly. CRC validation is required of the full splitter.
+@export("redux_demux_ts_pat")
+pub fn demux_ts_pat(b: [u8], mut out: [u64]) -> u32 {
+    demux_ts_pat_impl(b, mut out)
+}
+priv fn demux_ts_pat_impl(b: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 1 || b.len() < 16 || b[0] != 0 || b[1] & 240 != 176 { return 0 }
+    let n = ((b[1] & 15).to_u64() * 256) + b[2].to_u64()
+    if n < 13 || n > 1021 || n + 3 != b.len() || b[5] & 1 == 0 || b[6] != 0 || b[7] != 0 { return 0 }
+    let p: u64 = 8
+    let found: u64 = 0
+    while p + 4 <= b.len() - 4 {
+        let program = b[p].to_u64() * 256 + b[p + 1].to_u64()
+        if program != 0 {
+            if found != 0 { return 0 }
+            found = ((b[p + 2] & 31).to_u64() * 256) + b[p + 3].to_u64()
+        }
+        p += 4
+    }
+    if p != b.len() - 4 || found == 0 { return 0 }
+    out[0] = found
+    1
+}
+
+// Up to two non-network programs. Each must have a distinct PMT PID.
+priv fn demux_ts_programs(b: [u8], mut out: [u64]) -> u64 {
+    if out.len() < 2 || b.len() < 16 || b[0] != 0 || b[1] & 240 != 176 { return 0 }
+    let n = ((b[1] & 15).to_u64() * 256) + b[2].to_u64()
+    if n < 13 || n > 1021 || n + 3 != b.len() || b[5] & 1 == 0 || b[6] != 0 || b[7] != 0 { return 0 }
+    let p: u64 = 8
+    let count: u64 = 0
+    let first_program: u64 = 0
+    while p + 4 <= b.len() - 4 {
+        let program = b[p].to_u64() * 256 + b[p + 1].to_u64()
+        if program != 0 {
+            let pid = (b[p + 2] & 31).to_u64() * 256 + b[p + 3].to_u64()
+            if count == 2 || pid == 0 || pid >= 8191 || (count == 1 && (pid == out[0] || program == first_program)) { return 0 }
+            if count == 0 { first_program = program }
+            out[count] = pid
+            count += 1
+        }
+        p += 4
+    }
+    if p != b.len() - 4 { return 0 }
+    count
+}
+
+// Output ordered pairs of elementary PID and PMT stream type.
+@export("redux_demux_ts_pmt")
+pub fn demux_ts_pmt(b: [u8], mut out: [u64]) -> u64 {
+    demux_ts_pmt_impl(b, mut out)
+}
+priv fn demux_ts_pmt_impl(b: [u8], mut out: [u64]) -> u64 {
+    if b.len() < 16 || b[0] != 2 || b[1] & 240 != 176 { return 0 }
+    let n = ((b[1] & 15).to_u64() * 256) + b[2].to_u64()
+    if n < 13 || n > 1021 || n + 3 != b.len() || b[5] & 1 == 0 || b[6] != 0 || b[7] != 0 { return 0 }
+    let info = ((b[10] & 15).to_u64() * 256) + b[11].to_u64()
+    let end = b.len() - 4
+    if info > end - 12 { return 0 }
+    let p = 12 + info
+    let count: u64 = 0
+    while p < end {
+        if end - p < 5 || count >= out.len() / 2 { return 0 }
+        let extra = ((b[p + 3] & 15).to_u64() * 256) + b[p + 4].to_u64()
+        if extra > end - p - 5 { return 0 }
+        out[count * 2] = ((b[p + 1] & 31).to_u64() * 256) + b[p + 2].to_u64()
+        let typ = b[p].to_u64()
+        // DVB AC-3 is signaled as private PES with an AC-3 descriptor;
+        // Blu-ray and ATSC commonly use stream type 0x81 directly.
+        if typ == 6 {
+            let d = p + 5
+            while d < p + 5 + extra {
+                if p + 5 + extra - d < 2 { return 0 }
+                let size = b[d + 1].to_u64()
+                if size > p + 5 + extra - d - 2 { return 0 }
+                if b[d] == 106 { typ = 129 }
+                if b[d] == 5 && size >= 4 && b[d + 2] == 65 && b[d + 3] == 67 && b[d + 4] == 45 && b[d + 5] == 51 { typ = 129 }
+                d += 2 + size
+            }
+        }
+        out[count * 2 + 1] = typ
+        count += 1
+        p += 5 + extra
+    }
+    count
+}
+
+// Frame length, sample rate and samples for conventional AC-3 or MPEG Layer II.
+priv fn demux_ts_audio_header(b: [u8], typ: u64, mut out: [u64]) -> bool {
+    if b.len() < 7 || out.len() < 3 { return false }
+    if typ == 129 {
+        if b[0] != 11 || b[1] != 119 { return false }
+        let fscod = b[4] / 64
+        let code = b[4] & 63
+        let bsid = b[5] / 8
+        if fscod == 3 || code >= 38 || bsid > 8 { return false }
+        let rates: Vec<u64> = [32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640]
+        let kbps = rates[code.to_u64() / 2]
+        if fscod == 0 { out[0] = kbps * 4; out[1] = 48000 }
+        else if fscod == 1 { out[0] = (kbps * 320 / 147 + (code & 1).to_u64()) * 2; out[1] = 44100 }
+        else { out[0] = kbps * 6; out[1] = 32000 }
+        out[2] = 1536
+        return true
+    }
+    if typ != 3 && typ != 4 { return false }
+    if b[0] != 255 || b[1] & 224 != 224 || (b[1] / 2) & 3 != 2 { return false }
+    let version = (b[1] / 8) & 3
+    let br = b[2] / 16
+    let sr = (b[2] / 4) & 3
+    if version == 1 || br == 0 || br == 15 || sr == 3 { return false }
+    let v1: Vec<u64> = [0,32,48,56,64,80,96,112,128,160,192,224,256,320,384]
+    let v2: Vec<u64> = [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160]
+    let hz: u64 = if sr == 0 { 44100 } else if sr == 1 { 48000 } else { 32000 }
+    if version == 2 { hz /= 2 } else if version == 0 { hz /= 4 }
+    let kbps = if version == 3 { v1[br.to_u64()] } else { v2[br.to_u64()] }
+    out[0] = 144000 * kbps / hz + ((b[2] / 2) & 1).to_u64()
+    out[1] = hz
+    out[2] = 1152
+    out[0] >= 7
+}
+
+priv fn demux_ts_mpa_ac3(b: [u8], start: u64, stop: u64, pts: u64, dts: u64, typ: u64, mut rec: [u64], count: u64) -> u64 {
+    if start >= stop || stop > b.len() || !demux_ts_valid_time(pts) || (dts != 8589934592 && dts != pts) { return 0 }
+    let header = Vec.filled<u64>(3, 0)
+    let p = start
+    let n = count
+    let tick = pts
+    let sample_rate: u64 = 0
+    while p < stop {
+        if !demux_ts_audio_header(b[p..stop], typ, mut header) { return 0 }
+        let len = header[0]
+        let hz = header[1]
+        let step = header[2] * 90000
+        if len > stop - p || n >= rec.len() / 8 || !demux_ts_valid_time(tick) { return 0 }
+        if sample_rate != 0 && sample_rate != hz { return 0 }
+        sample_rate = hz
+        let at = n * 8
+        rec[at] = p
+        rec[at + 1] = len
+        rec[at + 2] = demux_ts_time(tick)
+        rec[at + 3] = rec[at + 2]
+        rec[at + 4] = ((step / hz) * 100 + 4) / 9
+        rec[at + 5] = 1
+        n += 1
+        tick += step / hz
+        p += len
+    }
+    n + 1
+}
+
+// For MP2 and AC-3, carry a frame across one PES boundary only after its
+// complete elementary header is present and the following PTS is unambiguous.
+priv fn demux_ts_legacy_cross(b: [u8], start: u64, stop: u64, pts: u64, dts: u64, typ: u64, mut rec: [u64], count: u64, mut carry: [u64]) -> u64 {
+    if carry.len() < 3 || start > stop || stop > b.len() || !demux_ts_valid_time(pts) || (dts != 8589934592 && dts != pts) { return 0 }
+    let header = Vec.filled<u64>(3, 0)
+    let p = start
+    let n = count
+    if carry[0] != 0 {
+        let c = carry[1]
+        if c >= start || !demux_ts_audio_header(b[c..stop], typ, mut header) { return 0 }
+        let len = header[0]
+        if len > stop - c || c + len <= start { return 0 }
+        let step = header[2] * 90000 / header[1]
+        if pts != carry[2] + step { return 0 }
+        let emitted = demux_ts_mpa_ac3(b, c, c + len, carry[2], 8589934592, typ, mut rec, n)
+        if emitted == 0 { return 0 }
+        n = emitted - 1
+        p = c + len
+        carry[0] = 0
+    }
+    let first = p
+    let tick = pts
+    while p < stop {
+        if !demux_ts_audio_header(b[p..stop], typ, mut header) { return 0 }
+        let len = header[0]
+        if len > stop - p { break }
+        tick += header[2] * 90000 / header[1]
+        p += len
+    }
+    if p > first {
+        let emitted = demux_ts_mpa_ac3(b, first, p, pts, dts, typ, mut rec, n)
+        if emitted == 0 { return 0 }
+        n = emitted - 1
+    }
+    if p < stop { carry[0] = 1; carry[1] = p; carry[2] = tick }
+    n + 1
+}
+
+priv fn demux_ts_stamp(b: [u8], p: u64, prefix: u8) -> u64 {
+    if b[p] / 16 != prefix || b[p] & 1 == 0 || b[p + 2] & 1 == 0 || b[p + 4] & 1 == 0 { return 8589934592 }
+    ((b[p] & 14).to_u64() / 2) * 1073741824 + b[p + 1].to_u64() * 4194304 + (b[p + 2].to_u64() / 2) * 32768 + b[p + 3].to_u64() * 128 + b[p + 4].to_u64() / 2
+}
+
+// Parse an assembled MPEG-2 PES header. Missing timestamps use 2^33.
+@export("redux_demux_ts_pes")
+pub fn demux_ts_pes(b: [u8], mut out: [u64]) -> u32 {
+    demux_ts_pes_impl(b, mut out)
+}
+priv fn demux_ts_pes_impl(b: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 4 || b.len() < 9 || b[0] != 0 || b[1] != 0 || b[2] != 1 || b[6] & 192 != 128 || b[6] & 48 != 0 { return 0 }
+    let h = b[8].to_u64()
+    if h > b.len() - 9 { return 0 }
+    let flags = b[7] / 64
+    let pts: u64 = 8589934592
+    let dts: u64 = 8589934592
+    if flags == 1 { return 0 }
+    if flags >= 2 {
+        if h < 5 { return 0 }
+        pts = demux_ts_stamp(b, 9, if flags == 2 { 2 } else { 3 })
+        if pts == 8589934592 { return 0 }
+    }
+    if flags == 3 {
+        if h < 10 { return 0 }
+        dts = demux_ts_stamp(b, 14, 1)
+        if dts == 8589934592 { return 0 }
+    }
+    let length = b[4].to_u64() * 256 + b[5].to_u64()
+    if length != 0 && length < 3 + h { return 0 }
+    out[0] = 9 + h
+    out[1] = pts
+    out[2] = dts
+    out[3] = if length == 0 { 0 } else { length - 3 - h }
+    1
+}
+
+priv fn demux_ts_crc(b: [u8]) -> u64 {
+    let crc: u64 = 4294967295
+    for x in b {
+        crc = crc ^ (x.to_u64() * 16777216)
+        for i in 0..8 {
+            let top = crc & 2147483648
+            crc = (crc * 2) & 4294967295
+            if top != 0 { crc = crc ^ 79764919 }
+        }
+    }
+    crc
+}
+
+// Compare PAT content independently of its version while preserving all other
+// fields; the caller has already verified the section CRC.
+priv fn demux_ts_pat_fingerprint(b: [u8]) -> u64 {
+    if b.len() < 6 { return 0 }
+    let normalized = Vec.filled<u8>(b.len(), 0)
+    for i in 0..b.len() { normalized[i] = b[i] }
+    normalized[5] = normalized[5] & 193
+    demux_ts_crc(normalized)
+}
+
+// Values above the marker represent an unwrapped clock biased by 2^33 ticks.
+// Return signed microseconds as their two's-complement u64 bit pattern.
+priv fn demux_ts_valid_time(t: u64) -> bool {
+    t < 4294967296 || (t >= 17179869184 && t < 34359738368)
+}
+priv fn demux_ts_time(t: u64) -> u64 {
+    if t < 17179869184 { return (t * 100 + 4) / 9 }
+    if t >= 25769803776 { return ((t - 25769803776) * 100 + 4) / 9 }
+    let magnitude = ((25769803776 - t) * 100 + 4) / 9
+    std.u64.MAX - magnitude + 1
+}
+
+// Finish a PES only if it contains exactly one MPEG-2 picture.
+// records: payload offset, size, PTS and DTS in microseconds, duration, key.
+priv fn demux_ts_frame(b: [u8], start: u64, stop: u64, pts: u64, dts: u64, mut rate: [u64], mut rec: [u64], count: u64) -> bool {
+    if start >= stop || stop > b.len() || count >= rec.len() / 8 || !demux_ts_valid_time(pts) || (!demux_ts_valid_time(dts) && dts != 8589934592) { return false }
+    let pictures: u64 = 0
+    let key: u64 = 0
+    let picture_kind: u8 = 0
+    let p = start
+    while p + 4 <= stop {
+        if b[p] == 0 && b[p + 1] == 0 && b[p + 2] == 1 {
+            let code = b[p + 3]
+            if code == 179 {
+                if stop - p < 8 { return false }
+                let fps = b[p + 7] & 15
+                if fps == 1 { rate[0] = 24000; rate[1] = 1001 }
+                else if fps == 2 { rate[0] = 24; rate[1] = 1 }
+                else if fps == 3 { rate[0] = 25; rate[1] = 1 }
+                else if fps == 4 { rate[0] = 30000; rate[1] = 1001 }
+                else if fps == 5 { rate[0] = 30; rate[1] = 1 }
+                else if fps == 6 { rate[0] = 50; rate[1] = 1 }
+                else if fps == 7 { rate[0] = 60000; rate[1] = 1001 }
+                else if fps == 8 { rate[0] = 60; rate[1] = 1 }
+                else { return false }
+                rate[2] = 0
+            }
+            if code == 181 && stop - p >= 10 && b[p + 4] / 16 == 1 {
+                if rate[0] == 0 || rate[2] != 0 { return false }
+                rate[0] *= ((b[p + 9] / 32) & 3).to_u64() + 1
+                rate[1] *= (b[p + 9] & 31).to_u64() + 1
+                rate[2] = 1
+            }
+            if code == 0 {
+                if stop - p < 6 { return false }
+                let kind = (b[p + 5] / 8) & 7
+                if kind != 1 && kind != 2 && kind != 3 { return false }
+                pictures += 1
+                picture_kind = kind
+                if kind == 1 { key = 1 }
+            }
+            p += 4
+        } else { p += 1 }
+    }
+    if pictures != 1 || rate[0] == 0 || rate[2] == 0 { return false }
+    if dts == 8589934592 && picture_kind != 3 { return false }
+    let actual_dts = if dts == 8589934592 { pts } else { dts }
+    let at = count * 8
+    rec[at] = start
+    rec[at + 1] = stop - start
+    rec[at + 2] = demux_ts_time(pts)
+    rec[at + 3] = demux_ts_time(actual_dts)
+    let duration = 90000 * rate[1] / rate[0]
+    rec[at + 4] = (duration * 100 + 4) / 9
+    rec[at + 5] = key
+    true
+}
+
+// A bounded ADTS PES must start and end on AAC frame boundaries.
+priv fn demux_ts_audio(b: [u8], start: u64, stop: u64, pts: u64, dts: u64, mut rec: [u64], count: u64) -> u64 {
+    if start >= stop || stop > b.len() || !demux_ts_valid_time(pts) || (dts != 8589934592 && dts != pts) { return 0 }
+    let p = start
+    let n = count
+    let tick = pts
+    let sample_rate: u64 = 0
+    while p < stop {
+        if stop - p < 7 || b[p] != 255 || b[p + 1] & 246 != 240 || b[p + 6] & 3 != 0 { return 0 }
+        let index = (b[p + 2] / 4) & 15
+        let hz: u64 = 0
+        if index == 0 { hz = 96000 } else if index == 1 { hz = 88200 }
+        else if index == 2 { hz = 64000 } else if index == 3 { hz = 48000 }
+        else if index == 4 { hz = 44100 } else if index == 5 { hz = 32000 }
+        else if index == 6 { hz = 24000 } else if index == 7 { hz = 22050 }
+        else if index == 8 { hz = 16000 } else if index == 9 { hz = 12000 }
+        else if index == 10 { hz = 11025 } else if index == 11 { hz = 8000 }
+        else if index == 12 { hz = 7350 } else { return 0 }
+        if sample_rate != 0 && sample_rate != hz { return 0 }
+        sample_rate = hz
+        let len = (b[p + 3] & 3).to_u64() * 2048 + b[p + 4].to_u64() * 8 + (b[p + 5] / 32).to_u64()
+        let header: u64 = if b[p + 1] & 1 == 0 { 9 } else { 7 }
+        if len < header || len > stop - p || n >= rec.len() / 8 { return 0 }
+        if !demux_ts_valid_time(tick) { return 0 }
+        let at = n * 8
+        rec[at] = p
+        rec[at + 1] = len
+        rec[at + 2] = demux_ts_time(tick)
+        rec[at + 3] = rec[at + 2]
+        let duration = 92160000 / hz
+        rec[at + 4] = (duration * 100 + 4) / 9
+        rec[at + 5] = 1
+        n += 1
+        // Advance in the 90 kHz time base with FFmpeg's stable rational phase.
+        if tick >= 17179869184 {
+            if 92160000 % hz != 0 { return 0 }
+            tick += 92160000 / hz
+        } else {
+            let old = (tick * hz + 46080000) / 92160000
+            let old_ts = (old * 92160000 + hz / 2) / hz
+            let next_ts = ((old + 1) * 92160000 + hz / 2) / hz
+            if tick >= old_ts { tick = next_ts + tick - old_ts }
+            else { tick = next_ts - (old_ts - tick) }
+        }
+        p += len
+    }
+    n + 1
+}
+
+priv fn demux_ts_aac_step(tick: u64, hz: u64) -> u64 {
+    if hz == 0 || !demux_ts_valid_time(tick) { return std.u64.MAX }
+    if tick >= 17179869184 {
+        if 92160000 % hz != 0 { return std.u64.MAX }
+        return tick + 92160000 / hz
+    }
+    let old = (tick * hz + 46080000) / 92160000
+    let old_ts = (old * 92160000 + hz / 2) / hz
+    let next_ts = ((old + 1) * 92160000 + hz / 2) / hz
+    if tick >= old_ts { next_ts + tick - old_ts } else { next_ts - (old_ts - tick) }
+}
+
+// Complete ADTS frames are emitted immediately. A single incomplete tail can
+// cross one PES boundary when the next PES timestamp is unambiguous.
+priv fn demux_ts_aac_cross(b: [u8], start: u64, stop: u64, pts: u64, dts: u64, mut rec: [u64], count: u64, mut carry: [u64]) -> u64 {
+    if carry.len() < 3 || start > stop || stop > b.len() || !demux_ts_valid_time(pts) || (dts != 8589934592 && dts != pts) { return 0 }
+    let p = start
+    let n = count
+    if carry[0] != 0 {
+        let c = carry[1]
+        if c >= start || stop - c < 7 || b[c] != 255 || b[c + 1] & 246 != 240 || b[c + 6] & 3 != 0 { return 0 }
+        let len = (b[c + 3] & 3).to_u64() * 2048 + b[c + 4].to_u64() * 8 + (b[c + 5] / 32).to_u64()
+        let header: u64 = if b[c + 1] & 1 == 0 { 9 } else { 7 }
+        if len < header || len > stop - c || c + len <= start { return 0 }
+        let index = (b[c + 2] / 4) & 15
+        let rates: Vec<u64> = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350]
+        if index >= 13 { return 0 }
+        let next = demux_ts_aac_step(carry[2], rates[index.to_u64()])
+        if next == std.u64.MAX || pts != next { return 0 }
+        let emitted = demux_ts_audio(b, c, c + len, carry[2], 8589934592, mut rec, n)
+        if emitted == 0 { return 0 }
+        n = emitted - 1
+        p = c + len
+        carry[0] = 0
+    }
+    let first = p
+    let tick = pts
+    while p < stop {
+        if b[p] != 255 || (stop - p >= 2 && b[p + 1] & 246 != 240) { return 0 }
+        if stop - p < 7 { break }
+        if b[p + 6] & 3 != 0 { return 0 }
+        let len = (b[p + 3] & 3).to_u64() * 2048 + b[p + 4].to_u64() * 8 + (b[p + 5] / 32).to_u64()
+        let header: u64 = if b[p + 1] & 1 == 0 { 9 } else { 7 }
+        if len < header { return 0 }
+        if len > stop - p { break }
+        let index = (b[p + 2] / 4) & 15
+        let rates: Vec<u64> = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350]
+        if index >= 13 { return 0 }
+        tick = demux_ts_aac_step(tick, rates[index.to_u64()])
+        if tick == std.u64.MAX { return 0 }
+        p += len
+    }
+    if p > first {
+        let emitted = demux_ts_audio(b, first, p, pts, dts, mut rec, n)
+        if emitted == 0 { return 0 }
+        n = emitted - 1
+    }
+    if p < stop { carry[0] = 1; carry[1] = p; carry[2] = tick }
+    n + 1
+}
+
+priv fn demux_ts_bits(b: [u8], mut state: [u64], n: u64) -> u64 {
+    if n > 32 || state[0] > b.len() * 8 || n > b.len() * 8 - state[0] {
+        state[0] = b.len() * 8 + 1
+        return 0
+    }
+    let v: u64 = 0
+    for i in 0..n {
+        let bit = state[0]
+        v = v * 2 + ((b[bit / 8].to_u64() / (1 << (7 - bit % 8))) & 1)
+        state[0] += 1
+    }
+    v
+}
+
+priv fn demux_ts_ue(b: [u8], mut state: [u64]) -> u64 {
+    if state[0] >= b.len() * 8 { state[0] = b.len() * 8 + 1; return 0 }
+    let zeros: u64 = 0
+    while state[0] < b.len() * 8 && demux_ts_bits(b, mut state, 1) == 0 {
+        zeros += 1
+        if zeros > 30 { state[0] = b.len() * 8 + 1; return 0 }
+    }
+    if state[0] >= b.len() * 8 && zeros != 0 { state[0] = b.len() * 8 + 1; return 0 }
+    (1 << zeros) - 1 + demux_ts_bits(b, mut state, zeros)
+}
+
+// Read progressive H.264 SPS VUI timing from RBSP; unsupported syntax fails.
+priv fn demux_ts_sps(b: [u8], mut rate: [u64]) -> bool {
+    if b.len() < 4 || b.len() > 1024 { return false }
+    let rbsp: Vec<u8> = []
+    let zeros: u64 = 0
+    for x in b {
+        if zeros >= 2 && x == 3 { zeros = 0; continue }
+        rbsp.push(x)
+        if x == 0 { zeros += 1 } else { zeros = 0 }
+    }
+    let s: Vec<u64> = [0]
+    let profile = demux_ts_bits(rbsp, mut s, 8)
+    demux_ts_bits(rbsp, mut s, 16)
+    demux_ts_ue(rbsp, mut s)
+    if profile == 100 || profile == 110 || profile == 122 || profile == 244 || profile == 44 || profile == 83 || profile == 86 || profile == 118 || profile == 128 || profile == 138 || profile == 139 || profile == 134 || profile == 135 {
+        let chroma = demux_ts_ue(rbsp, mut s)
+        if chroma > 3 { return false }
+        if chroma == 3 { demux_ts_bits(rbsp, mut s, 1) }
+        demux_ts_ue(rbsp, mut s)
+        demux_ts_ue(rbsp, mut s)
+        demux_ts_bits(rbsp, mut s, 1)
+        if demux_ts_bits(rbsp, mut s, 1) != 0 { return false }
+    }
+    demux_ts_ue(rbsp, mut s)
+    let order = demux_ts_ue(rbsp, mut s)
+    if order == 0 { demux_ts_ue(rbsp, mut s) } else if order != 2 { return false }
+    demux_ts_ue(rbsp, mut s)
+    demux_ts_bits(rbsp, mut s, 1)
+    demux_ts_ue(rbsp, mut s)
+    demux_ts_ue(rbsp, mut s)
+    if demux_ts_bits(rbsp, mut s, 1) != 1 { return false }
+    demux_ts_bits(rbsp, mut s, 1)
+    if demux_ts_bits(rbsp, mut s, 1) != 0 {
+        for i in 0..4 { demux_ts_ue(rbsp, mut s) }
+    }
+    if demux_ts_bits(rbsp, mut s, 1) != 1 { return false }
+    if demux_ts_bits(rbsp, mut s, 1) != 0 {
+        if demux_ts_bits(rbsp, mut s, 8) == 255 { demux_ts_bits(rbsp, mut s, 32) }
+    }
+    if demux_ts_bits(rbsp, mut s, 1) != 0 { demux_ts_bits(rbsp, mut s, 1) }
+    if demux_ts_bits(rbsp, mut s, 1) != 0 {
+        demux_ts_bits(rbsp, mut s, 4)
+        if demux_ts_bits(rbsp, mut s, 1) != 0 { demux_ts_bits(rbsp, mut s, 24) }
+    }
+    if demux_ts_bits(rbsp, mut s, 1) != 0 { demux_ts_ue(rbsp, mut s); demux_ts_ue(rbsp, mut s) }
+    if demux_ts_bits(rbsp, mut s, 1) != 1 { return false }
+    let units = demux_ts_bits(rbsp, mut s, 32)
+    let scale = demux_ts_bits(rbsp, mut s, 32)
+    demux_ts_bits(rbsp, mut s, 1)
+    // HRD and pic_struct require additional access-unit timing rules.
+    if demux_ts_bits(rbsp, mut s, 1) != 0 || demux_ts_bits(rbsp, mut s, 1) != 0 || demux_ts_bits(rbsp, mut s, 1) != 0 { return false }
+    // An explicit VUI restriction may prove zero reorder even for High
+    // profile. Without that proof retain the conservative profile rule.
+    let restriction = demux_ts_bits(rbsp, mut s, 1)
+    let reorder: u64 = 100
+    if restriction == 1 {
+        demux_ts_bits(rbsp, mut s, 1)
+        for i in 0..4 { if demux_ts_ue(rbsp, mut s) > 65535 { return false } }
+        reorder = demux_ts_ue(rbsp, mut s)
+        let buffering = demux_ts_ue(rbsp, mut s)
+        if reorder > 16 || buffering > 16 || reorder > buffering { return false }
+    }
+    if s[0] > rbsp.len() * 8 || units == 0 || units > 1000000 || scale == 0 || scale > 100000000 { return false }
+    rate[0] = scale
+    rate[1] = units * 2
+    // Baseline profile or explicit zero reorder allows PTS-only I/P timing.
+    rate[2] = if profile == 66 || (restriction == 1 && reorder == 0) { 2 } else { 1 }
+    true
+}
+
+priv fn demux_ts_avc(b: [u8], start: u64, stop: u64, pts: u64, dts: u64, mut rate: [u64], mut rec: [u64], count: u64) -> bool {
+    if start >= stop || stop > b.len() || count >= rec.len() / 8 || !demux_ts_valid_time(pts) || (!demux_ts_valid_time(dts) && dts != 8589934592) { return false }
+    let p = start
+    let aud: u64 = 0
+    let slices: u64 = 0
+    let key: u64 = 0
+    let kind: u64 = 0
+    while p + 4 <= stop {
+        if b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 { p += 1; continue }
+        let nal = b[p + 3] & 31
+        let next = p + 4
+        while next + 3 <= stop && !(b[next] == 0 && b[next + 1] == 0 && b[next + 2] == 1) { next += 1 }
+        if next + 3 > stop { next = stop }
+        if nal == 9 { aud += 1 }
+        if nal == 7 && !demux_ts_sps(b[p + 4..next], mut rate) { return false }
+        if nal == 1 || nal == 5 {
+            let state: Vec<u64> = [0]
+            let naldata = b[p + 4..next]
+            if demux_ts_ue(naldata, mut state) != 0 { return false }
+            kind = demux_ts_ue(naldata, mut state) % 5
+            if state[0] > naldata.len() * 8 || (nal == 1 && kind >= 2) || (nal == 5 && kind != 2) { return false }
+            if nal == 5 { key = 1 }
+            slices += 1
+        }
+        p = next
+    }
+    if aud != 1 || slices != 1 || rate[0] == 0 || rate[2] == 0 { return false }
+    if rate[2] == 2 && kind == 1 { return false }
+    if dts == 8589934592 && kind != 1 && rate[2] != 2 { return false }
+    let actual_dts = if dts == 8589934592 { pts } else { dts }
+    let at = count * 8
+    rec[at] = start
+    rec[at + 1] = stop - start
+    rec[at + 2] = demux_ts_time(pts)
+    rec[at + 3] = demux_ts_time(actual_dts)
+    let duration = 90000 * rate[1] / rate[0]
+    rec[at + 4] = (duration * 100 + 4) / 9
+    rec[at + 5] = key
+    true
+}
+
+// Verify that the exposed teletext PID contains only the advertised page.
+// Exact Hamming codewords are required; corrected or ambiguous headers fall back.
+priv fn demux_ts_tele_hamming(input: u8) -> u64 {
+    let value = input.to_u64()
+    let reversed: u64 = 0
+    for i in 0..8 { reversed = reversed * 2 + (value / (1 << i)) % 2 }
+    let words: Vec<u64> = [21,2,73,94,100,115,56,47,208,199,140,155,161,182,253,234]
+    for i in 0..16 { if reversed == words[i] { return i } }
+    256
+}
+priv fn demux_ts_teletext_page(b: [u8], magazine: u64, page: u64, mut state: [u64]) -> bool {
+    if b.len() < 3 || state.len() < 1 || magazine == 0 || magazine > 8 { return false }
+    let p: u64 = 1
+    while p < b.len() {
+        if b.len() - p < 2 { return false }
+        let n = b[p + 1].to_u64()
+        if n > b.len() - p - 2 { return false }
+        if b[p] == 2 || b[p] == 3 {
+            if n != 44 || b[p + 3] != 39 { return false }
+            let low = demux_ts_tele_hamming(b[p + 4])
+            let high = demux_ts_tele_hamming(b[p + 5])
+            if low == 256 || high == 256 { return false }
+            let address = low + high * 16
+            let mag = if address % 8 == 0 { 8 } else { address % 8 }
+            if mag != magazine { return false }
+            if address / 8 == 0 {
+                let a = demux_ts_tele_hamming(b[p + 6])
+                let c = demux_ts_tele_hamming(b[p + 7])
+                let flags = demux_ts_tele_hamming(b[p + 11])
+                if a > 9 || c > 9 || a + c * 16 != page || flags < 8 || flags > 15 { return false }
+                state[0] = 1
+            } else if state[0] == 0 { return false }
+        }
+        p += 2 + n
+    }
+    state[0] == 1
+}
+
+// HDMV LPCM is a complete four-byte header plus one padded PCM payload.
+// These checks mirror the route 7 helper; exported Blood functions cannot
+// be called by a private parser helper in this toolchain.
+priv fn demux_ts_hdmv_info(b: [u8], mut row: [u64]) -> bool {
+    if b.len() < 4 || row.len() < 16 { return false }
+    let code = b[2] / 16
+    let channels: i32 = if code == 1 { 1 } else if code == 3 { 2 } else if code == 4 || code == 5 { 3 } else if code == 6 || code == 7 { 4 } else if code == 8 { 5 } else if code == 9 { 6 } else if code == 10 { 7 } else if code == 11 { 8 } else { 0 }
+    let rate_code = b[2] % 16
+    let hz: i32 = if rate_code == 1 { 48000 } else if rate_code == 4 { 96000 } else if rate_code == 5 { 192000 } else { 0 }
+    let bits: i32 = if b[3] / 64 == 1 { 16 } else if b[3] / 64 == 2 { 20 } else if b[3] / 64 == 3 { 24 } else { 0 }
+    if channels == 0 || hz == 0 || bits == 0 { return false }
+    let payload = b[0].to_u64() * 256 + b[1].to_u64()
+    let width: u64 = if bits == 16 { 2 } else { 3 }
+    let frame = ((channels.to_u64() + 1) / 2) * 2 * width
+    if payload == 0 || payload != b.len() - 4 || payload % frame != 0 { return false }
+    let mask: u64 = if code == 1 { 4 } else if code == 3 { 3 } else if code == 4 { 7 } else if code == 5 { 259 } else if code == 6 { 263 } else if code == 7 { 1539 } else if code == 8 { 1543 } else if code == 9 { 1551 } else if code == 10 { 1591 } else if code == 11 { 1599 } else { 0 }
+    if mask == 0 { return false }
+    row[9] = hz.to_u64()
+    row[10] = channels.to_u64()
+    row[11] = mask
+    let stored_width: u64 = if bits == 16 { 16 } else { 24 }
+    row[12] = ((channels.to_u64() + 1) / 2) * 2 * stored_width * hz.to_u64()
+    true
+}
+
+// A PGS composition segment declares the display canvas dimensions.
+// Zero values mean that the packet has no composition segment.
+priv fn demux_ts_pgs_size(b: [u8], mut dims: [u64]) -> bool {
+    if dims.len() < 2 { return false }
+    dims[0] = 0
+    dims[1] = 0
+    let p: u64 = 0
+    while p < b.len() {
+        if b.len() - p < 3 { return false }
+        let n = b[p + 1].to_u64() * 256 + b[p + 2].to_u64()
+        if n > b.len() - p - 3 { return false }
+        if b[p] == 22 {
+            if n < 11 { return false }
+            let width = b[p + 3].to_u64() * 256 + b[p + 4].to_u64()
+            let height = b[p + 5].to_u64() * 256 + b[p + 6].to_u64()
+            if width == 0 || height == 0 || width > 8192 || height > 8192 || (dims[0] != 0 && (dims[0] != width || dims[1] != height)) { return false }
+            dims[0] = width
+            dims[1] = height
+        }
+        p += 3 + n
+    }
+    true
+}
+
+priv fn demux_ts_finish(b: [u8], start: u64, stop: u64, pts: u64, dts: u64, typ: u64, mut rate: [u64], mut rec: [u64], count: u64) -> u64 {
+    if typ == 15 { return demux_ts_audio(b, start, stop, pts, dts, mut rec, count) }
+    if typ == 3 || typ == 4 || typ == 129 { return demux_ts_mpa_ac3(b, start, stop, pts, dts, typ, mut rec, count) }
+    if typ == 144 {
+        if start >= stop || stop > b.len() || stop - start < 3 || count >= rec.len() / 8 || !demux_ts_valid_time(pts) || (!demux_ts_valid_time(dts) && dts != 8589934592) { return 0 }
+        let p = start
+        let segments: u64 = 0
+        while p < stop {
+            if stop - p < 3 { return 0 }
+            let kind = b[p]
+            let size = b[p + 1].to_u64() * 256 + b[p + 2].to_u64()
+            if size > stop - p - 3 { return 0 }
+            if kind != 20 && kind != 21 && kind != 22 && kind != 23 && kind != 24 && kind != 128 && kind != 129 && kind != 130 { return 0 }
+            if (kind == 20 && (size < 2 || (size - 2) % 5 != 0)) || (kind == 21 && size < 4) || (kind == 22 && size < 11) || (kind == 23 && size < 1) || (kind == 128 && size != 0) { return 0 }
+            p += 3 + size
+            segments += 1
+        }
+        if segments == 0 { return 0 }
+        let at = count * 8
+        rec[at] = start
+        rec[at + 1] = stop - start
+        rec[at + 2] = demux_ts_time(pts)
+        rec[at + 3] = if dts == 8589934592 { rec[at + 2] } else { demux_ts_time(dts) }
+        rec[at + 4] = 0
+        rec[at + 5] = 1
+        return count + 2
+    }
+    if typ == 128 {
+        if start >= stop || stop > b.len() || count >= rec.len() / 8 || !demux_ts_valid_time(pts) || (dts != 8589934592 && dts != pts) { return 0 }
+        let row = Vec.filled<u64>(16, 0)
+        let data = b[start..stop]
+        if !demux_ts_hdmv_info(data, mut row) { return 0 }
+        let width: u64 = if data[3] / 64 == 1 { 2 } else { 3 }
+        let frame = ((row[10] + 1) / 2) * 2 * width
+        let frames = (data.len() - 4) / frame
+        let ticks = frames * 90000 / row[9]
+        let at = count * 8
+        rec[at] = start
+        rec[at + 1] = stop - start
+        rec[at + 2] = demux_ts_time(pts)
+        rec[at + 3] = rec[at + 2]
+        rec[at + 4] = (ticks * 100 + 4) / 9
+        rec[at + 5] = 1
+        return count + 2
+    }
+    if typ == 257 {
+        if start >= stop || stop > b.len() || stop - start < 3 || count >= rec.len() / 8 || !demux_ts_valid_time(pts) || (dts != 8589934592 && dts != pts) { return 0 }
+        if b[start] < 16 || b[start] > 31 { return 0 }
+        let p = start + 1
+        let units: u64 = 0
+        while p < stop {
+            if stop - p < 2 { return 0 }
+            let n = b[p + 1].to_u64()
+            if n > stop - p - 2 { return 0 }
+            if b[p] == 2 || b[p] == 3 {
+                if n != 44 { return 0 }
+                units += 1
+            } else if b[p] != 255 { return 0 }
+            p += 2 + n
+        }
+        if units == 0 { return 0 }
+        let at = count * 8
+        rec[at] = start
+        rec[at + 1] = stop - start
+        rec[at + 2] = demux_ts_time(pts)
+        rec[at + 3] = rec[at + 2]
+        rec[at + 4] = 0
+        rec[at + 5] = 1
+        return count + 2
+    }
+    if typ == 256 {
+        if start >= stop || stop > b.len() || stop - start < 9 || count >= rec.len() / 8 || !demux_ts_valid_time(pts) || (dts != 8589934592 && dts != pts) { return 0 }
+        if b[start] != 32 || b[start + 1] != 0 || b[stop - 1] != 255 { return 0 }
+        let p = start + 2
+        let segments: u64 = 0
+        while p < stop - 1 {
+            if stop - 1 - p < 6 || b[p] != 15 { return 0 }
+            let n = b[p + 4].to_u64() * 256 + b[p + 5].to_u64()
+            if n > stop - 1 - p - 6 { return 0 }
+            p += 6 + n
+            segments += 1
+        }
+        if p != stop - 1 || segments == 0 { return 0 }
+        let at = count * 8
+        rec[at] = start + 2
+        rec[at + 1] = stop - start - 3
+        rec[at + 2] = demux_ts_time(pts)
+        rec[at + 3] = rec[at + 2]
+        rec[at + 4] = 0
+        rec[at + 5] = 1
+        return count + 2
+    }
+    if typ == 36 {
+        if !demux_ts_hevc_frame(b, start, stop, pts, dts, mut rate, mut rec, count) { return 0 }
+    } else if typ == 27 {
+        if !demux_ts_avc(b, start, stop, pts, dts, mut rate, mut rec, count) { return 0 }
+    } else if typ != 2 || !demux_ts_frame(b, start, stop, pts, dts, mut rate, mut rec, count) { return 0 }
+    count + 2
+}
+
+// Reassemble a bounded PSI section across TS packets. Return 0 on malformed
+// input, 1 while incomplete and 2 when a complete section is available.
+priv fn demux_ts_psi(payload: [u8], start: u64, cc: u64, discontinuity: u64, mut buf: [u8], mut state: [u64]) -> u64 {
+    if buf.len() < 1024 || state.len() < 3 || payload.len() == 0 { return 0 }
+    if discontinuity != 0 && state[2] != 16 { return 0 }
+    if state[2] != 16 && cc != (state[2] + 1) % 16 { return 0 }
+    state[2] = cc
+    let p: u64 = 0
+    if start != 0 {
+        if state[0] != 0 || payload[0] != 0 { return 0 }
+        p = 1
+    } else if state[0] == 0 { return 0 }
+    while p < payload.len() {
+        if state[1] != 0 && state[0] == state[1] {
+            if payload[p] != 255 { return 0 }
+            p += 1
+            continue
+        }
+        if state[0] >= 1024 { return 0 }
+        buf[state[0]] = payload[p]
+        state[0] += 1
+        p += 1
+        if state[0] == 3 {
+            let size = ((buf[1] & 15).to_u64() * 256) + buf[2].to_u64() + 3
+            if size < 7 || size > 1024 { return 0 }
+            state[1] = size
+        }
+    }
+    if state[1] != 0 && state[0] == state[1] { 2 } else { 1 }
+}
+
+// Assemble just the PES header across packets without consuming elementary
+// bytes. The caller's normal pass checks and consumes the same packets.
+priv fn demux_ts_peek_pes(b: [u8], stride: u64, sync: u64, start: u64, pid: u64, mut header: [u8], mut out: [u64]) -> bool {
+    if header.len() < 264 || out.len() < 4 { return false }
+    let h = Vec.filled<u64>(7, 0)
+    let pos = start
+    let got: u64 = 0
+    let need: u64 = 9
+    let cc: u64 = 16
+    let previous = b.len()
+    while pos < b.len() {
+        let base = pos + sync
+        if demux_ts_packet_impl(b[base..base + 188], mut h) == 0 { return false }
+        if h[0] == pid && h[6] != 0 {
+            if cc == 16 {
+                if pos != start || h[1] == 0 { return false }
+            } else {
+                if h[2] == cc && previous != b.len() {
+                    let same = for i in 0..188 { if b[base + i] != b[previous + i] { break false } } else { true }
+                    if same { pos += stride; continue }
+                    return false
+                }
+                if h[1] != 0 || h[5] != 0 || h[2] != (cc + 1) % 16 { return false }
+            }
+            cc = h[2]
+            previous = base
+            let p = base + h[3]
+            let end = base + 188
+            while p < end && got < need {
+                header[got] = b[p]
+                got += 1
+                p += 1
+                if got == 9 { need = 9 + header[8].to_u64() }
+            }
+            if got == need { return demux_ts_pes_impl(header[0..got], mut out) == 1 }
+        }
+        pos += stride
+    }
+    false
+}
+
+// One pass per supported stream, recording when each PES becomes available.
+priv fn demux_ts_one(b: [u8], mut bytes: [u8], mut rec: [u64], select: u64, mut meta: [u64]) -> u64 {
+    if b.len() < 564 || meta.len() < 3 { return 0 }
+    let explicit = meta.len() >= 6 && meta[5] == 1
+    if (explicit && b.len() > 1073741824) || (!explicit && b.len() > 268435456) { return 0 }
+    let stride: u64 = 188
+    let sync: u64 = 0
+    if b.len() % 188 != 0 || b[0] != 71 {
+        if b.len() % 192 != 0 || b.len() < 576 || b[4] != 71 { return 0 }
+        stride = 192
+        sync = 4
+    }
+    let h = Vec.filled<u64>(7, 0)
+    let tmp = Vec.filled<u64>(8, 0)
+    let pes_header = Vec.filled<u8>(264, 0)
+    let audio_carry = Vec.filled<u64>(3, 0)
+    let ac3_held = false
+    let rate = Vec.filled<u64>(16, 0)
+    let psi = Vec.filled<u8>(2048, 0)
+    let pat_state: Vec<u64> = [0,0,16]
+    let pmt_state: Vec<u64> = [0,0,16]
+    let pmt: u64 = 8192
+    let pmt_other: u64 = 8192
+    let programs: u64 = 0
+    let video: u64 = 8192
+    let stream_type: u64 = 0
+    if explicit { video = meta[3]; stream_type = meta[4] }
+    let pat_crc: u64 = 0
+    let cc: u64 = 16
+    let last_payload = b.len()
+    let discontinuity_pending = false
+    let active = false
+    let first: u64 = 0
+    let used: u64 = 0
+    let count: u64 = 0
+    let pts: u64 = 0
+    let dts: u64 = 0
+    let remaining: u64 = 0
+    let skip: u64 = 0
+    let completion: u64 = 0
+    let limited = false
+    let last_short = false
+    let wrap_mode = false
+    let wrap_low = false
+    let avc_pts_only = false
+    let avc_distinct_dts = false
+    let avc_have_pts = false
+    let avc_last_pts: u64 = 0
+    let avc_nonmonotonic = false
+    let hevc_have_pts = false
+    let hevc_last_pts: u64 = 0
+    let pgs_have_pts = false
+    let pgs_last_pts: u64 = 0
+    let pcr_pid: u64 = if explicit && meta.len() >= 7 { meta[6] } else { 8192 }
+    let pcr: u64 = 8589934592
+    let previous_sub: u64 = 8589934592
+    let pos: u64 = 0
+    while pos < b.len() {
+        let base = pos + sync
+        if demux_ts_packet_impl(b[base..base + 188], mut h) == 0 { return 0 }
+        let pid = h[0]
+        if pid == pcr_pid && b[base + 3] & 32 != 0 && b[base + 4] >= 7 && b[base + 5] & 16 != 0 {
+            pcr = b[base + 6].to_u64() * 33554432 + b[base + 7].to_u64() * 131072 + b[base + 8].to_u64() * 512 + b[base + 9].to_u64() * 2 + (b[base + 10] / 128).to_u64()
+        }
+        if !explicit && (pid == 0 || pid == pmt) && h[6] == 1 {
+            let begin = base + h[3]
+            let off: u64 = if pid == 0 { 0 } else { 1024 }
+            let status = if pid == 0 { demux_ts_psi(b[begin..base + 188], h[1], h[2], h[5], mut psi[0..1024], mut pat_state) }
+                else { demux_ts_psi(b[begin..base + 188], h[1], h[2], h[5], mut psi[1024..2048], mut pmt_state) }
+            if status == 0 { return 0 }
+            if status == 1 { pos += stride; continue }
+            let length = if pid == 0 { pat_state[0] } else { pmt_state[0] }
+            let table = psi[off..off + length]
+            if demux_ts_crc(table) != 0 { return 0 }
+            let fingerprint = if pid == 0 { demux_ts_pat_fingerprint(table[0..length - 4]) } else { demux_ts_crc(table[0..length - 4]) }
+            if pid == 0 {
+                let total = demux_ts_programs(table, mut tmp)
+                if total == 0 || select >= total && total != 1 { return 0 }
+                let pmt_pid = if total == 1 { tmp[0] } else { tmp[select] }
+                if pmt != 8192 && (pmt != pmt_pid || programs != total || pat_crc != fingerprint) { return 0 }
+                pmt = pmt_pid
+                programs = total
+                if total == 2 { pmt_other = tmp[1 - select] }
+                pat_crc = fingerprint
+            } else {
+                let streams = demux_ts_pmt_impl(table, mut tmp)
+                if streams == 0 || streams > 2 { return 0 }
+                if programs == 2 && streams != 1 { return 0 }
+                if programs == 1 && select >= streams { return 0 }
+                if streams == 2 && ((tmp[1] != 2 && tmp[1] != 27) || (tmp[3] != 15 && tmp[3] != 3 && tmp[3] != 4 && tmp[3] != 129 && !(stride == 192 && tmp[3] == 6)) || tmp[0] == tmp[2]) { return 0 }
+                let slot = if programs == 2 { 0 } else { select }
+                let id = tmp[slot * 2]
+                let typ = tmp[slot * 2 + 1]
+                if stride == 192 && typ == 6 { typ = 15 }
+                if (typ != 2 && typ != 15 && typ != 27 && typ != 3 && typ != 4 && typ != 129) || id == 0 || id >= 8191 { return 0 }
+                // Never silently omit elementary data preceding the first PMT.
+                if video == 8192 {
+                    let earlier: u64 = 0
+                    let other_seen = false
+                    while earlier < pos {
+                        let q = earlier + sync
+                        let old_pid = (b[q + 1] & 31).to_u64() * 256 + b[q + 2].to_u64()
+                        if old_pid == id { return 0 }
+                        if old_pid == pmt_other { other_seen = true }
+                        earlier += stride
+                    }
+                    if programs == 2 && ((select == 0 && other_seen) || (select == 1 && !other_seen)) { return 0 }
+                }
+                let total_streams = if programs == 2 { 2 } else { streams }
+                if video != 8192 && (video != id || stream_type != typ || meta[0] != total_streams) { return 0 }
+                video = id
+                stream_type = typ
+                meta[0] = total_streams
+                meta[2] = id
+            }
+            if pid == 0 { pat_state[0] = 0; pat_state[1] = 0 }
+            else { pmt_state[0] = 0; pmt_state[1] = 0 }
+        } else if pid == video && h[6] == 0 {
+            if h[5] != 0 {
+                if active && (!limited || remaining != 0) { return 0 }
+                cc = 16
+                last_payload = b.len()
+                discontinuity_pending = true
+            }
+        } else if pid == video && h[6] == 1 {
+            if cc != 16 && h[2] == cc && last_payload != b.len() {
+                let same = for i in 0..188 { if b[base + i] != b[last_payload + i] { break false } } else { true }
+                if same { pos += stride; continue }
+                if h[5] == 0 { return 0 }
+            }
+            if h[5] != 0 {
+                if h[1] == 0 || (active && (!limited || remaining != 0)) { return 0 }
+                cc = 16
+                discontinuity_pending = true
+            }
+            if cc != 16 && h[2] != (cc + 1) % 16 { return 0 }
+            cc = h[2]
+            last_payload = base
+            let payload = base + h[3]
+            let n = h[4]
+            if h[1] != 0 {
+                if active {
+                    if skip != 0 || (limited && remaining != 0) { return 0 }
+                    let next = if explicit && stream_type == 15 { demux_ts_aac_cross(bytes, first, used, pts, dts, mut rec, count, mut audio_carry) }
+                        else if explicit && (stream_type == 3 || stream_type == 4 || stream_type == 129) { demux_ts_legacy_cross(bytes, first, used, pts, dts, stream_type, mut rec, count, mut audio_carry) }
+                        else { demux_ts_finish(bytes, first, used, pts, dts, stream_type, mut rate, mut rec, count) }
+                    if next == 0 || (discontinuity_pending && audio_carry[0] != 0) { return 0 }
+                    let event = if limited { completion } else { pos }
+                    if stream_type == 129 {
+                        if count > 0 && (!explicit || ac3_held) { rec[(count - 1) * 8 + 6] = event }
+                        ac3_held = false
+                        for i in count..next - 1 { rec[i * 8 + 6] = event; rec[i * 8 + 7] = select }
+                        if next > count + 1 && (!explicit || audio_carry[0] == 0) { rec[(next - 2) * 8 + 6] = b.len(); ac3_held = true }
+                    } else if stream_type == 15 || stream_type == 3 || stream_type == 4 || stream_type == 128 || stream_type == 144 || stream_type == 256 || stream_type == 257 {
+                        for i in count..next - 1 { rec[i * 8 + 6] = event; rec[i * 8 + 7] = select }
+                    } else {
+                        if count > 0 { rec[(count - 1) * 8 + 6] = event }
+                        rec[count * 8 + 6] = b.len()
+                        rec[count * 8 + 7] = select
+                    }
+                    count = next - 1
+                }
+                discontinuity_pending = false
+                if !demux_ts_peek_pes(b, stride, sync, pos, video, mut pes_header, mut tmp) || tmp[1] == 8589934592 { return 0 }
+                if explicit && (stream_type == 15 || stream_type == 3 || stream_type == 4 || stream_type == 128 || stream_type == 129 || stream_type == 144 || stream_type == 256 || stream_type == 257) && tmp[3] == 0 { return 0 }
+                // DVB end-of-display packets from common muxers can carry a
+                // PTS exactly one millisecond before the preceding display.
+                // FFmpeg uses the current program PCR for this case.
+                if stream_type == 256 && previous_sub != 8589934592 && tmp[1] < previous_sub {
+                    if previous_sub - tmp[1] != 90 || pcr == 8589934592 || pcr < previous_sub || pcr - previous_sub > 5400000 { return 0 }
+                    tmp[1] = pcr
+                    if tmp[2] != 8589934592 { tmp[2] = pcr }
+                }
+                if stream_type == 256 { previous_sub = tmp[1] }
+                if !active && (tmp[1] >= 8584534592 || (tmp[2] != 8589934592 && tmp[2] >= 8584534592)) { wrap_mode = true }
+                if wrap_mode {
+                    let clock = if tmp[2] == 8589934592 { tmp[1] } else { tmp[2] }
+                    if clock < 4294967296 { wrap_low = true }
+                    else if wrap_low { return 0 }
+                    if tmp[1] >= 4294967296 && tmp[1] < 8584534592 { return 0 }
+                    if tmp[2] != 8589934592 && tmp[2] >= 4294967296 && tmp[2] < 8584534592 { return 0 }
+                    tmp[1] += if tmp[1] >= 4294967296 { 17179869184 } else { 25769803776 }
+                    if tmp[2] != 8589934592 { tmp[2] += if tmp[2] >= 4294967296 { 17179869184 } else { 25769803776 } }
+                }
+                if stream_type == 36 {
+                    let now = demux_ts_time(tmp[1])
+                    if (tmp[2] != 8589934592 && tmp[2] != tmp[1]) || (hevc_have_pts && (now ^ 9223372036854775808) <= (hevc_last_pts ^ 9223372036854775808)) { return 0 }
+                    hevc_last_pts = now
+                    hevc_have_pts = true
+                }
+                if stream_type == 144 {
+                    let now = demux_ts_time(tmp[1])
+                    if pgs_have_pts && (now ^ 9223372036854775808) < (pgs_last_pts ^ 9223372036854775808) { return 0 }
+                    pgs_last_pts = now
+                    pgs_have_pts = true
+                }
+                if stream_type == 27 {
+                    let now = demux_ts_time(tmp[1])
+                    if avc_have_pts && (now ^ 9223372036854775808) <= (avc_last_pts ^ 9223372036854775808) { avc_nonmonotonic = true }
+                    avc_last_pts = now
+                    avc_have_pts = true
+                    if tmp[2] == 8589934592 { avc_pts_only = true }
+                    else if tmp[1] != tmp[2] { avc_distinct_dts = true }
+                }
+                pts = tmp[1]
+                dts = tmp[2]
+                limited = tmp[3] != 0
+                remaining = tmp[3]
+                first = used
+                active = true
+                skip = tmp[0]
+                let omitted = std.num.min(skip, n)
+                skip -= omitted
+                let start = payload + omitted
+                let len = n - omitted
+                if limited && len > remaining { return 0 }
+                if limited { remaining -= len }
+                if len > bytes.len() - used { return 0 }
+                for i in 0..len { bytes[used + i] = b[start + i] }
+                used += len
+            } else {
+                if !active { return 0 }
+                let omitted = std.num.min(skip, n)
+                skip -= omitted
+                let len = n - omitted
+                if limited && len > remaining { return 0 }
+                if limited { remaining -= len }
+                if len > bytes.len() - used { return 0 }
+                for i in 0..len { bytes[used + i] = b[payload + omitted + i] }
+                used += len
+            }
+            if limited && remaining == 0 { completion = pos }
+            last_short = h[3] > 4
+        }
+        pos += stride
+    }
+    if !active || video == 8192 || skip != 0 || pat_state[0] != 0 || pmt_state[0] != 0 || (limited && remaining != 0) || (!limited && !last_short) { return 0 }
+    let next = if explicit && stream_type == 15 { demux_ts_aac_cross(bytes, first, used, pts, dts, mut rec, count, mut audio_carry) }
+        else if explicit && (stream_type == 3 || stream_type == 4 || stream_type == 129) { demux_ts_legacy_cross(bytes, first, used, pts, dts, stream_type, mut rec, count, mut audio_carry) }
+        else { demux_ts_finish(bytes, first, used, pts, dts, stream_type, mut rate, mut rec, count) }
+    if next == 0 { return 0 }
+    // A mixed or non-monotonic timeline cannot safely infer DTS from PTS.
+    if audio_carry[0] != 0 || (stream_type == 27 && rate[2] == 2 && avc_pts_only && (avc_distinct_dts || avc_nonmonotonic)) { return 0 }
+    if stream_type == 129 {
+        let event = if limited { completion } else { b.len() }
+        if count > 0 && (!explicit || ac3_held) { rec[(count - 1) * 8 + 6] = event }
+        for i in count..next - 1 { rec[i * 8 + 6] = event; rec[i * 8 + 7] = select }
+        rec[(next - 2) * 8 + 6] = b.len()
+    } else if stream_type == 15 || stream_type == 3 || stream_type == 4 || stream_type == 128 || stream_type == 144 || stream_type == 256 || stream_type == 257 {
+        for i in count..next - 1 { rec[i * 8 + 6] = if limited { completion } else { b.len() }; rec[i * 8 + 7] = select }
+    } else {
+        if count > 0 { rec[(count - 1) * 8 + 6] = if limited { completion } else { b.len() } }
+        rec[count * 8 + 6] = b.len()
+        rec[count * 8 + 7] = select
+    }
+    meta[1] = used
+    next - 1
+}
+
+// Stable merge of per-stream packet records by demuxer delivery time.
+@export("redux_demux_ts_index")
+pub fn demux_ts_index(b: [u8], mut bytes: [u8], mut rec: [u64]) -> u64 {
+    if bytes.len() < b.len() { return 0 }
+    let meta: Vec<u64> = [0, 0, 0]
+    let first = demux_ts_one(b, mut bytes, mut rec, 0, mut meta)
+    if first == 0 || first > rec.len() / 8 { return 0 }
+    if meta[0] == 1 { return first }
+    let used = meta[1]
+    let first_pid = meta[2]
+    if used > bytes.len() || first * 8 > rec.len() { return 0 }
+    let bytes_len = bytes.len()
+    let rec_len = rec.len()
+    let second = demux_ts_one(b, mut bytes[used..bytes_len], mut rec[first * 8..rec_len], 1, mut meta)
+    if second == 0 || meta[0] != 2 || meta[2] == first_pid || second > rec.len() / 8 - first { return 0 }
+    for i in first..first + second { rec[i * 8] += used }
+    let merged = Vec.filled<u64>((first + second) * 8, 0)
+    let a: u64 = 0
+    let c = first
+    for i in 0..first + second {
+        let take_first = a < first && (c >= first + second || rec[a * 8 + 6] <= rec[c * 8 + 6])
+        let from = if take_first { a } else { c }
+        for j in 0..8 { merged[i * 8 + j] = rec[from * 8 + j] }
+        if take_first { a += 1 } else { c += 1 }
+    }
+    for i in 0..merged.len() { rec[i] = merged[i] }
+    first + second
+}
+
+priv fn demux_ts_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 { let z = x % y; x = y; y = z }
+    if x == 0 { 1 } else { x }
+}
+
+// SPS dimensions and sample aspect ratio for progressive 8-bit 4:2:0 AVC.
+priv fn demux_ts_direct_sps(b: [u8], mut out: [u64]) -> bool {
+    if b.len() < 4 || b.len() > 1024 || out.len() < 4 { return false }
+    let rbsp: Vec<u8> = []
+    let zeros: u64 = 0
+    for x in b {
+        if zeros >= 2 && x == 3 { zeros = 0; continue }
+        rbsp.push(x)
+        if x == 0 { zeros += 1 } else { zeros = 0 }
+    }
+    let state: Vec<u64> = [0]
+    let profile = demux_ts_bits(rbsp, mut state, 8)
+    demux_ts_bits(rbsp, mut state, 16)
+    demux_ts_ue(rbsp, mut state)
+    if profile == 100 || profile == 110 || profile == 122 || profile == 244 || profile == 44 || profile == 83 || profile == 86 || profile == 118 || profile == 128 || profile == 138 || profile == 139 || profile == 134 || profile == 135 {
+        if demux_ts_ue(rbsp, mut state) != 1 { return false }
+        if demux_ts_ue(rbsp, mut state) != 0 || demux_ts_ue(rbsp, mut state) != 0 { return false }
+        demux_ts_bits(rbsp, mut state, 1)
+        if demux_ts_bits(rbsp, mut state, 1) != 0 { return false }
+    } else if profile != 66 && profile != 77 && profile != 88 { return false }
+    demux_ts_ue(rbsp, mut state)
+    let order = demux_ts_ue(rbsp, mut state)
+    if order == 0 { demux_ts_ue(rbsp, mut state) } else if order != 2 { return false }
+    demux_ts_ue(rbsp, mut state)
+    demux_ts_bits(rbsp, mut state, 1)
+    let w = demux_ts_ue(rbsp, mut state)
+    let h = demux_ts_ue(rbsp, mut state)
+    if w > 1023 || h > 1023 || demux_ts_bits(rbsp, mut state, 1) != 1 { return false }
+    demux_ts_bits(rbsp, mut state, 1)
+    let cropx: u64 = 0
+    let cropy: u64 = 0
+    if demux_ts_bits(rbsp, mut state, 1) != 0 {
+        let l = demux_ts_ue(rbsp, mut state)
+        let r = demux_ts_ue(rbsp, mut state)
+        let t = demux_ts_ue(rbsp, mut state)
+        let bottom = demux_ts_ue(rbsp, mut state)
+        if l > 8192 || r > 8192 || t > 8192 || bottom > 8192 { return false }
+        cropx = (l + r) * 2
+        cropy = (t + bottom) * 2
+    }
+    let width = (w + 1) * 16
+    let height = (h + 1) * 16
+    if cropx >= width || cropy >= height { return false }
+    out[0] = width - cropx
+    out[1] = height - cropy
+    out[2] = 0
+    out[3] = 0
+    if demux_ts_bits(rbsp, mut state, 1) != 0 && demux_ts_bits(rbsp, mut state, 1) != 0 {
+        let idc = demux_ts_bits(rbsp, mut state, 8)
+        if idc == 255 { out[2] = demux_ts_bits(rbsp, mut state, 16); out[3] = demux_ts_bits(rbsp, mut state, 16) }
+        else if idc == 1 { out[2] = 1; out[3] = 1 }
+        else if idc == 2 { out[2] = 12; out[3] = 11 }
+        else if idc == 3 { out[2] = 10; out[3] = 11 }
+        else if idc == 4 { out[2] = 16; out[3] = 11 }
+        else if idc == 5 { out[2] = 40; out[3] = 33 }
+        else if idc == 6 { out[2] = 24; out[3] = 11 }
+        else if idc == 7 { out[2] = 20; out[3] = 11 }
+        else if idc == 8 { out[2] = 32; out[3] = 11 }
+        else if idc == 9 { out[2] = 80; out[3] = 33 }
+        else if idc == 10 { out[2] = 18; out[3] = 11 }
+        else if idc == 11 { out[2] = 15; out[3] = 11 }
+        else if idc == 12 { out[2] = 64; out[3] = 33 }
+        else if idc == 13 { out[2] = 160; out[3] = 99 }
+        else if idc == 14 { out[2] = 4; out[3] = 3 }
+        else if idc == 15 { out[2] = 3; out[3] = 2 }
+        else if idc == 16 { out[2] = 2; out[3] = 1 }
+        else { return false }
+        if out[2] == 0 || out[3] == 0 { return false }
+    }
+    state[0] <= rbsp.len() * 8
+}
+
+// Metadata record fields: codec type, PID, codec tag, width, height, frame
+// rate numerator/denominator, SAR numerator/denominator, audio Hz/channels/mask,
+// bit rate, packed ISO-639 language, extra-data offset and length.
+priv fn demux_ts_direct_pmt(b: [u8], stride: u64, mut rows: [u64]) -> u64 {
+    let parsed = Vec.filled<u64>(8, 0)
+    let count = demux_ts_pmt_impl(b, mut parsed)
+    if count == 0 || count > 2 || rows.len() < count * 16 { return 0 }
+    let end = b.len() - 4
+    let p = 12 + ((b[10] & 15).to_u64() * 256) + b[11].to_u64()
+    for i in 0..count {
+        if p + 5 > end { return 0 }
+        let extra = ((b[p + 3] & 15).to_u64() * 256) + b[p + 4].to_u64()
+        if extra > end - p - 5 { return 0 }
+        let tag = b[p].to_u64()
+        let typ = if stride == 192 && tag == 6 { 15 } else { tag }
+        if typ != 2 && typ != 27 && typ != 15 && typ != 3 && typ != 4 { return 0 }
+        if parsed[i * 2 + 1] != typ && !(stride == 192 && parsed[i * 2 + 1] == 6 && typ == 15) { return 0 }
+        if count == 2 && ((i == 0 && typ != 2 && typ != 27) || (i == 1 && typ != 15 && typ != 3 && typ != 4)) { return 0 }
+        let at = i * 16
+        rows[at] = typ
+        rows[at + 1] = parsed[i * 2]
+        rows[at + 2] = tag
+        let d = p + 5
+        while d < p + 5 + extra {
+            if p + 5 + extra - d < 2 { return 0 }
+            let len = b[d + 1].to_u64()
+            if len > p + 5 + extra - d - 2 { return 0 }
+            if b[d] == 10 {
+                if len != 4 || rows[at + 13] != 0 { return 0 }
+                if b[d + 5] > 3 || (b[d + 5] != 0 && typ != 15 && typ != 3 && typ != 4) { return 0 }
+                let a = b[d + 2]
+                let c = b[d + 3]
+                let e = b[d + 4]
+                if a < 97 || a > 122 || c < 97 || c > 122 || e < 97 || e > 122 { return 0 }
+                rows[at + 13] = a.to_u64() * 65536 + c.to_u64() * 256 + e.to_u64() + b[d + 5].to_u64() * 16777216
+            }
+            d += 2 + len
+        }
+        p += 5 + extra
+    }
+    count
+}
+
+priv fn demux_ts_direct_avc(b: [u8], mut row: [u64], mut extra: [u8]) -> bool {
+    let p: u64 = 0
+    let used: u64 = 0
+    let sps = false
+    let pps = false
+    let rate = Vec.filled<u64>(3, 0)
+    let dims = Vec.filled<u64>(4, 0)
+    while p + 4 <= b.len() {
+        if b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 { p += 1; continue }
+        let typ = b[p + 3] & 31
+        let first = if typ != 7 && p > 0 && b[p - 1] == 0 { p - 1 } else { p }
+        let next = p + 4
+        while next + 3 <= b.len() && !(b[next] == 0 && b[next + 1] == 0 && b[next + 2] == 1) { next += 1 }
+        let stop = if next + 3 > b.len() { b.len() } else if next > 0 && b[next - 1] == 0 { next - 1 } else { next }
+        if typ == 7 {
+            if sps || pps || !demux_ts_sps(b[p + 4..stop], mut rate) || !demux_ts_direct_sps(b[p + 4..stop], mut dims) { return false }
+            sps = true
+        }
+        if typ == 8 { if !sps || pps { return false }; pps = true }
+        if typ == 7 || typ == 8 {
+            let n = stop - first
+            if n > extra.len() - used { return false }
+            for i in 0..n { extra[used + i] = b[first + i] }
+            used += n
+        }
+        p = if next + 3 > b.len() { b.len() } else { next }
+    }
+    if !sps || !pps || rate[0] == 0 || rate[1] == 0 { return false }
+    let g = demux_ts_gcd(rate[0], rate[1])
+    row[3] = dims[0]
+    row[4] = dims[1]
+    row[5] = rate[0] / g
+    row[6] = rate[1] / g
+    row[7] = dims[2]
+    row[8] = dims[3]
+    row[15] = used
+    true
+}
+
+priv fn demux_ts_direct_mpeg(b: [u8], mut row: [u64], mut extra: [u8]) -> bool {
+    let rate = Vec.filled<u64>(3, 0)
+    let scratch = Vec.filled<u64>(8, 0)
+    if !demux_ts_frame(b, 0, b.len(), 0, 0, mut rate, mut scratch, 0) { return false }
+    let p: u64 = 0
+    let start: u64 = b.len()
+    let stop: u64 = b.len()
+    while p + 8 <= b.len() {
+        if b[p] == 0 && b[p + 1] == 0 && b[p + 2] == 1 {
+            let typ = b[p + 3]
+            if typ == 179 {
+                if start != b.len() { return false }
+                start = p
+                row[3] = b[p + 4].to_u64() * 16 + (b[p + 5] / 16).to_u64()
+                row[4] = (b[p + 5] & 15).to_u64() * 256 + b[p + 6].to_u64()
+                if row[3] == 0 || row[4] == 0 { return false }
+                let aspect = b[p + 7] / 16
+                if aspect == 1 { row[7] = 1; row[8] = 1 }
+                else if aspect == 2 { row[7] = 4 * row[4]; row[8] = 3 * row[3] }
+                else if aspect == 3 { row[7] = 16 * row[4]; row[8] = 9 * row[3] }
+                else if aspect == 4 { row[7] = 221 * row[4]; row[8] = 100 * row[3] }
+                else { return false }
+                let g = demux_ts_gcd(row[7], row[8])
+                row[7] /= g
+                row[8] /= g
+            }
+            if typ == 181 && b[p + 4] / 16 == 1 {
+                if p + 10 > b.len() { return false }
+                let state: Vec<u64> = [0]
+                let ext = b[p + 4..p + 10]
+                demux_ts_bits(ext, mut state, 15)
+                if demux_ts_bits(ext, mut state, 2) != 0 || demux_ts_bits(ext, mut state, 2) != 0 { return false }
+            }
+            if start != b.len() && (typ == 0 || typ == 184) { stop = p; break }
+            p += 4
+        } else { p += 1 }
+    }
+    if start >= stop || stop - start > extra.len() { return false }
+    let n = stop - start
+    for i in 0..n { extra[i] = b[start + i] }
+    let g = demux_ts_gcd(rate[0], rate[1])
+    row[5] = rate[0] / g
+    row[6] = rate[1] / g
+    row[15] = n
+    true
+}
+
+priv fn demux_ts_direct_audio(b: [u8], mut row: [u64]) -> bool {
+    if b.len() < 7 { return false }
+    let typ = row[0]
+    if typ == 15 {
+        // Accept only common AAC-LC ADTS rates on the direct path. Other AAC
+        // profiles and lower rates need additional extension configuration.
+        if b[0] != 255 || b[1] & 246 != 240 || b[2] / 64 != 1 { return false }
+        let index = (b[2] / 4) & 15
+        let rates: Vec<u64> = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350]
+        if index >= 13 { return false }
+        row[9] = rates[index.to_u64()]
+        if row[9] != 44100 && row[9] != 48000 { return false }
+        row[10] = (b[2] & 1).to_u64() * 4 + (b[3] / 64).to_u64()
+    } else if typ == 129 {
+        let header = Vec.filled<u64>(3, 0)
+        if !demux_ts_audio_header(b, typ, mut header) { return false }
+        row[9] = header[1]
+        let state: Vec<u64> = [0]
+        let bits = b[6..b.len()]
+        let mode = demux_ts_bits(bits, mut state, 3)
+        if mode & 1 != 0 && mode != 1 { demux_ts_bits(bits, mut state, 2) }
+        if mode & 4 != 0 { demux_ts_bits(bits, mut state, 2) }
+        if mode == 2 { demux_ts_bits(bits, mut state, 2) }
+        let lfe = demux_ts_bits(bits, mut state, 1)
+        if state[0] > bits.len() * 8 { return false }
+        let channels: Vec<u64> = [2,1,2,3,3,4,4,5]
+        let masks: Vec<u64> = [3,4,3,7,259,263,1539,1543]
+        row[10] = channels[mode] + lfe
+        row[11] = masks[mode] + lfe * 8
+        let rates: Vec<u64> = [32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640]
+        row[12] = rates[(b[4] & 63).to_u64() / 2] * 1000
+        return true
+    } else {
+        let header = Vec.filled<u64>(3, 0)
+        if !demux_ts_audio_header(b, typ, mut header) { return false }
+        row[9] = header[1]
+        row[10] = if b[3] / 64 == 3 { 1 } else { 2 }
+        let br = b[2] / 16
+        let version = (b[1] / 8) & 3
+        let v1: Vec<u64> = [0,32,48,56,64,80,96,112,128,160,192,224,256,320,384]
+        let v2: Vec<u64> = [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160]
+        row[12] = (if version == 3 { v1[br.to_u64()] } else { v2[br.to_u64()] }) * 1000
+    }
+    if row[10] == 1 { row[11] = 4 }
+    else if row[10] == 2 { row[11] = 3 }
+    else { return false }
+    true
+}
+
+priv fn demux_ts_direct_header(b: [u8], typ: u64) -> bool {
+    let p: u64 = 0
+    while p + 4 <= b.len() {
+        if b[p] == 0 && b[p + 1] == 0 && b[p + 2] == 1 {
+            if (typ == 27 && b[p + 3] & 31 == 7) || (typ == 36 && (b[p + 3] / 2) % 64 >= 32 && (b[p + 3] / 2) % 64 <= 34) || (typ == 2 && b[p + 3] == 179) { return true }
+            p += 4
+        } else { p += 1 }
+    }
+    false
+}
+
+priv fn demux_ts_direct_aac_signature(b: [u8]) -> u64 {
+    (b[1] & 8).to_u64() * 65536 + (b[2] & 253).to_u64() * 256 + (b[3] & 192).to_u64()
+}
+
+// Called only after the full index has succeeded. Repeat the PSI scan so the
+// metadata decision is independent of file-name or libavformat probing.
+@export("redux_demux_ts_direct")
+pub fn demux_ts_direct(b: [u8], bytes: [u8], rec: [u64], mut out: [u64], mut extra: [u8]) -> u32 {
+    if b.len() < 564 || out.len() < 36 || extra.len() < 4096 || rec.len() < 8 || rec.len() % 8 != 0 { return 0 }
+    let stride: u64 = 188
+    let sync: u64 = 0
+    if b.len() % 188 != 0 || b[0] != 71 {
+        if b.len() % 192 != 0 || b[4] != 71 { return 0 }
+        stride = 192
+        sync = 4
+    }
+    let h = Vec.filled<u64>(7, 0)
+    let psi = Vec.filled<u8>(2048, 0)
+    let pat: Vec<u64> = [0,0,16]
+    let pmtstate: Vec<u64> = [0,0,16]
+    let tmp = Vec.filled<u64>(8, 0)
+    let rows = Vec.filled<u64>(32, 0)
+    let pmt: u64 = 8192
+    let number: u64 = 0
+    let streams: u64 = 0
+    let pos: u64 = 0
+    while pos < b.len() {
+        let base = pos + sync
+        if demux_ts_packet_impl(b[base..base + 188], mut h) == 0 { return 0 }
+        let pid = h[0]
+        if (pid == 0 || pid == pmt) && h[6] == 1 {
+            let begin = base + h[3]
+            let off: u64 = if pid == 0 { 0 } else { 1024 }
+            let status = if pid == 0 { demux_ts_psi(b[begin..base + 188], h[1], h[2], h[5], mut psi[0..1024], mut pat) }
+                else { demux_ts_psi(b[begin..base + 188], h[1], h[2], h[5], mut psi[1024..2048], mut pmtstate) }
+            if status == 0 { return 0 }
+            if status == 1 { pos += stride; continue }
+            let length = if pid == 0 { pat[0] } else { pmtstate[0] }
+            let table = psi[off..off + length]
+            if demux_ts_crc(table) != 0 { return 0 }
+            if pid == 0 {
+                if demux_ts_programs(table, mut tmp) != 1 || (pmt != 8192 && pmt != tmp[0]) { return 0 }
+                pmt = tmp[0]
+                pat[0] = 0
+                pat[1] = 0
+            } else {
+                let current = Vec.filled<u64>(32, 0)
+                let n = demux_ts_direct_pmt(table, stride, mut current)
+                if n == 0 || (streams != 0 && n != streams) { return 0 }
+                let service = table[3].to_u64()*256 + table[4].to_u64()
+                if service == 0 || (number != 0 && service != number) { return 0 }
+                number = service
+                if streams != 0 {
+                    for i in 0..n {
+                        let at = i * 16
+                        if rows[at] != current[at] || rows[at + 1] != current[at + 1] || rows[at + 2] != current[at + 2] || rows[at + 13] != current[at + 13] { return 0 }
+                    }
+                } else { for i in 0..n * 16 { rows[i] = current[i] } }
+                streams = n
+                pmtstate[0] = 0
+                pmtstate[1] = 0
+            }
+        }
+        pos += stride
+    }
+    if streams == 0 || pat[0] != 0 || pmtstate[0] != 0 { return 0 }
+    let best = rec[2]
+    let used: u64 = 0
+    for i in 0..rec.len() / 8 {
+        let at = i * 8
+        if rec[at + 7] >= streams { return 0 }
+        if (rec[at + 2] ^ 9223372036854775808) < (best ^ 9223372036854775808) { best = rec[at + 2] }
+    }
+    for stream in 0..streams {
+        let first = rec.len()
+        for i in 0..rec.len() / 8 { if rec[i * 8 + 7] == stream { first = i * 8; break } }
+        if first == rec.len() { return 0 }
+        let start = rec[first]
+        let size = rec[first + 1]
+        if start > bytes.len() || size > bytes.len() - start { return 0 }
+        let data = bytes[start..start + size]
+        let at = stream * 16
+        let typ = rows[at]
+        let extra_len = extra.len()
+        let valid = if typ == 27 { demux_ts_direct_avc(data, mut rows[at..at + 16], mut extra[used..extra_len]) }
+            else if typ == 2 { demux_ts_direct_mpeg(data, mut rows[at..at + 16], mut extra[used..extra_len]) }
+            else { demux_ts_direct_audio(data, mut rows[at..at + 16]) }
+        if !valid { return 0 }
+        rows[at + 14] = used
+        if rows[at + 15] > extra.len() - used { return 0 }
+        used += rows[at + 15]
+    }
+    // A codec change after opening needs new decoder parameters. Refuse the
+    // direct path unless every audio header and repeated video header agrees.
+    let signatures = Vec.filled<u64>(2, 0)
+    let seen = Vec.filled<u64>(2, 0)
+    let current = Vec.filled<u64>(16, 0)
+    let private_extra = Vec.filled<u8>(4096, 0)
+    for i in 0..rec.len() / 8 {
+        let r = i * 8
+        let stream = rec[r + 7]
+        let start = rec[r]
+        let size = rec[r + 1]
+        if stream >= streams || start > bytes.len() || size > bytes.len() - start { return 0 }
+        let data = bytes[start..start + size]
+        let at = stream * 16
+        let typ = rows[at]
+        if typ == 15 || typ == 3 || typ == 4 {
+            for j in 0..16 { current[j] = 0 }
+            current[0] = typ
+            if !demux_ts_direct_audio(data, mut current) { return 0 }
+            if current[9] != rows[at + 9] || current[10] != rows[at + 10] || current[11] != rows[at + 11] || current[12] != rows[at + 12] { return 0 }
+            if typ == 15 {
+                let signature = demux_ts_direct_aac_signature(data)
+                if seen[stream] != 0 && signatures[stream] != signature { return 0 }
+                signatures[stream] = signature
+                seen[stream] = 1
+            }
+        } else if demux_ts_direct_header(data, typ) {
+            for j in 0..16 { current[j] = 0 }
+            let valid = if typ == 27 { demux_ts_direct_avc(data, mut current, mut private_extra) }
+                else if typ == 36 { demux_ts_hevc_metadata(data, mut current, mut private_extra) }
+                else { demux_ts_direct_mpeg(data, mut current, mut private_extra) }
+            if !valid || current[15] != rows[at + 15] { return 0 }
+            for j in 3..9 { if current[j] != rows[at + j] { return 0 } }
+            for j in 0..current[15] { if private_extra[j] != extra[rows[at + 14] + j] { return 0 } }
+        }
+    }
+    out[0] = streams
+    out[1] = best
+    out[2] = number
+    for i in 0..streams * 16 { out[4 + i] = rows[i] }
+    1
+}
+
+// Bounded program catalogue used by the multi-program path. Program rows are
+// number, PMT PID, first stream ordinal, stream count; stream rows retain the
+// direct metadata layout and temporarily store DVB page IDs in fields 9..11.
+priv fn demux_ts_catalog_pat(b: [u8], mut programs: [u64]) -> u64 {
+    if b.len() < 16 || programs.len() < 256 || b[0] != 0 || b[1] & 240 != 176 { return 0 }
+    let size = ((b[1] & 15).to_u64() * 256) + b[2].to_u64() + 3
+    if size != b.len() || size > 1024 || b[5] & 1 == 0 || b[6] != 0 || b[7] != 0 { return 0 }
+    let p: u64 = 8
+    let count: u64 = 0
+    while p + 4 <= b.len() - 4 {
+        let number = b[p].to_u64() * 256 + b[p + 1].to_u64()
+        let pid = (b[p + 2] & 31).to_u64() * 256 + b[p + 3].to_u64()
+        if number != 0 {
+            if count >= 64 || pid == 0 || pid >= 8191 { return 0 }
+            for j in 0..count { if programs[j * 4] == number || programs[j * 4 + 1] == pid { return 0 } }
+            programs[count * 4] = number
+            programs[count * 4 + 1] = pid
+            count += 1
+        }
+        p += 4
+    }
+    if p != b.len() - 4 { return 0 }
+    count
+}
+
+priv fn demux_ts_catalog_pmt(b: [u8], stride: u64, mut rows: [u64]) -> u64 {
+    if b.len() < 16 || rows.len() < 2048 || b[0] != 2 || b[1] & 240 != 176 { return 0 }
+    let size = ((b[1] & 15).to_u64() * 256) + b[2].to_u64() + 3
+    if size != b.len() || size > 1024 || b[5] & 1 == 0 || b[6] != 0 || b[7] != 0 { return 0 }
+    let end = b.len() - 4
+    let info = ((b[10] & 15).to_u64() * 256) + b[11].to_u64()
+    if info > end - 12 { return 0 }
+    let p = 12 + info
+    let count: u64 = 0
+    while p < end {
+        if end - p < 5 || count >= 128 { return 0 }
+        let tag = b[p].to_u64()
+        let pid = (b[p + 1] & 31).to_u64() * 256 + b[p + 2].to_u64()
+        let n = ((b[p + 3] & 15).to_u64() * 256) + b[p + 4].to_u64()
+        if pid == 0 || pid >= 8191 || n > end - p - 5 { return 0 }
+        let at = count * 16
+        rows[at + 1] = pid
+        rows[at + 2] = tag
+        let is_subtitle = false
+        let is_teletext = false
+        let audio_role: u64 = 0
+        let is_ac3 = tag == 129
+        let d = p + 5
+        while d < p + 5 + n {
+            if p + 5 + n - d < 2 { return 0 }
+            let len = b[d + 1].to_u64()
+            if len > p + 5 + n - d - 2 { return 0 }
+            if b[d] == 10 || b[d] == 89 {
+                if rows[at + 13] != 0 { return 0 }
+                if (b[d] == 10 && (len != 4 || b[d + 5] > 3)) || (b[d] == 89 && (tag != 6 || len != 8)) { return 0 }
+                let a = b[d + 2]
+                let c = b[d + 3]
+                let e = b[d + 4]
+                if a < 97 || a > 122 || c < 97 || c > 122 || e < 97 || e > 122 { return 0 }
+                rows[at + 13] = a.to_u64() * 65536 + c.to_u64() * 256 + e.to_u64()
+                if b[d] == 10 { audio_role = b[d + 5].to_u64(); rows[at + 13] += audio_role * 16777216 }
+                if b[d] == 89 {
+                    let sub = b[d + 5].to_u64()
+                    if (sub < 16 || sub > 20) && (sub < 32 || sub > 36) { return 0 }
+                    is_subtitle = true
+                    rows[at + 9] = b[d + 6].to_u64() * 256 + b[d + 7].to_u64()
+                    rows[at + 10] = b[d + 8].to_u64() * 256 + b[d + 9].to_u64()
+                    rows[at + 11] = sub
+                }
+            }
+            if b[d] == 86 {
+                if tag != 6 || len != 5 || rows[at + 13] != 0 { return 0 }
+                let a = b[d + 2]
+                let c = b[d + 3]
+                let e = b[d + 4]
+                let page = b[d + 6]
+                let sub = b[d + 5] / 8
+                if a < 97 || a > 122 || c < 97 || c > 122 || e < 97 || e > 122 || (sub != 2 && sub != 5) || page / 16 > 9 || page % 16 > 9 { return 0 }
+                rows[at + 13] = a.to_u64() * 65536 + c.to_u64() * 256 + e.to_u64()
+                rows[at + 9] = if b[d + 5] % 8 == 0 { 8 } else { (b[d + 5] % 8).to_u64() }
+                rows[at + 10] = page.to_u64()
+                rows[at + 11] = b[d + 5].to_u64()
+                is_teletext = true
+            }
+            if tag == 36 && b[d] == 5 {
+                if len < 4 || rows[at + 2] != 36 || b[d + 2] != 72 || b[d + 3] != 69 || b[d + 4] != 86 || b[d + 5] != 67 { return 0 }
+                rows[at + 2] = 1129727304
+            }
+            if tag == 6 && b[d] == 122 { return 0 }
+            if tag == 6 && b[d] == 106 { is_ac3 = true }
+            if (tag == 6 || tag == 129) && b[d] == 5 && len >= 4 && b[d + 2] == 65 && b[d + 3] == 67 && b[d + 4] == 45 && b[d + 5] == 51 {
+                is_ac3 = true
+                rows[at + 2] = 858604353
+            }
+            d += 2 + len
+        }
+        if (is_subtitle && (is_ac3 || is_teletext)) || (is_teletext && is_ac3) { return 0 }
+        let typ = if is_subtitle { 256 } else if is_teletext { 257 } else if is_ac3 { 129 } else if stride == 192 && tag == 6 { 15 } else { tag }
+        if typ != 2 && typ != 27 && typ != 36 && typ != 15 && typ != 3 && typ != 4 && typ != 128 && typ != 129 && typ != 144 && typ != 256 && typ != 257 { return 0 }
+        if typ == 6 || (is_subtitle && tag != 6) || (audio_role != 0 && typ != 15 && typ != 3 && typ != 4 && typ != 128 && typ != 129) { return 0 }
+        if (typ == 128 || typ == 144) && stride != 192 { return 0 }
+        rows[at] = typ
+        rows[at + 14] = (b[8] & 31).to_u64() * 256 + b[9].to_u64()
+        count += 1
+        p += 5 + n
+    }
+    count
+}
+
+@export("redux_demux_ts_catalog")
+pub fn demux_ts_catalog(b: [u8], mut out: [u64]) -> u32 {
+    if b.len() < 564 || b.len() > 1073741824 || out.len() < 2306 { return 0 }
+    let stride: u64 = 188
+    let sync: u64 = 0
+    if b.len() % 188 != 0 || b[0] != 71 {
+        if b.len() % 192 != 0 || b[4] != 71 { return 0 }
+        stride = 192
+        sync = 4
+    }
+    let psi = Vec.filled<u8>(66560, 0)
+    let states = Vec.filled<u64>(195, 0)
+    let last_psi = Vec.filled<u64>(65, b.len())
+    for i in 0..65 { states[i * 3 + 2] = 16 }
+    let hdr = Vec.filled<u64>(7, 0)
+    let programs = Vec.filled<u64>(256, 0)
+    let rows = Vec.filled<u64>(2048, 0)
+    let nprograms: u64 = 0
+    let nstreams: u64 = 0
+    let next_program: u64 = 0
+    let pat_crc: u64 = 0
+    let pos: u64 = 0
+    while pos < b.len() {
+        let base = pos + sync
+        if demux_ts_packet_impl(b[base..base + 188], mut hdr) == 0 { return 0 }
+        let pid = hdr[0]
+        let which: u64 = 65
+        if pid == 0 { which = 0 }
+        else { for j in 0..nprograms { if programs[j * 4 + 1] == pid { which = j + 1; break } } }
+        if which < 65 && hdr[6] == 1 {
+            let begin = base + hdr[3]
+            let po = which * 1024
+            let so = which * 3
+            if states[so + 2] != 16 && hdr[2] == states[so + 2] && last_psi[which] != b.len() {
+                let same = for i in 0..188 { if b[base + i] != b[last_psi[which] + i] { break false } } else { true }
+                if same { pos += stride; continue }
+                if hdr[5] == 0 { return 0 }
+            }
+            if hdr[5] != 0 && states[so + 2] != 16 {
+                if states[so] != 0 { return 0 }
+                states[so + 2] = 16
+            }
+            let status = demux_ts_psi(b[begin..base + 188], hdr[1], hdr[2], hdr[5], mut psi[po..po + 1024], mut states[so..so + 3])
+            if status == 0 { return 0 }
+            last_psi[which] = base
+            if status == 2 {
+                let length = states[so]
+                let table = psi[po..po + length]
+                if demux_ts_crc(table) != 0 { return 0 }
+                if which == 0 {
+                    let temp = Vec.filled<u64>(256, 0)
+                    let total = demux_ts_catalog_pat(table, mut temp)
+                    if total == 0 { return 0 }
+                    let crc = demux_ts_pat_fingerprint(table[0..length - 4])
+                    if nprograms != 0 && (total != nprograms || crc != pat_crc) { return 0 }
+                    if nprograms == 0 { for i in 0..total { programs[i * 4] = temp[i * 4]; programs[i * 4 + 1] = temp[i * 4 + 1] } }
+                    nprograms = total
+                    pat_crc = crc
+                } else {
+                    let program = which - 1
+                    if b[base] != 71 || table[3].to_u64() * 256 + table[4].to_u64() != programs[program * 4] { return 0 }
+                    let temp = Vec.filled<u64>(2048, 0)
+                    let count = demux_ts_catalog_pmt(table, stride, mut temp)
+                    if count == 0 { return 0 }
+                    let pa = program * 4
+                    if programs[pa + 3] == 0 {
+                        if program != next_program || count > 128 - nstreams { return 0 }
+                        for i in 0..count {
+                            let id = temp[i * 16 + 1]
+                            for j in 0..nstreams { if rows[j * 16 + 1] == id { return 0 } }
+                            for j in 0..i { if temp[j * 16 + 1] == id { return 0 } }
+                            let prior: u64 = 0
+                            while prior < pos {
+                                let q = prior + sync
+                                if (b[q + 1] & 31).to_u64() * 256 + b[q + 2].to_u64() == id { return 0 }
+                                prior += stride
+                            }
+                        }
+                        programs[pa + 2] = nstreams
+                        programs[pa + 3] = count
+                        for i in 0..count * 16 { rows[nstreams * 16 + i] = temp[i] }
+                        nstreams += count
+                        next_program += 1
+                    } else {
+                        if programs[pa + 3] != count { return 0 }
+                        let first = programs[pa + 2]
+                        for i in 0..count {
+                            for j in 0..16 { if rows[(first + i) * 16 + j] != temp[i * 16 + j] { return 0 } }
+                        }
+                    }
+                }
+                states[so] = 0
+                states[so + 1] = 0
+            }
+        }
+        pos += stride
+    }
+    if nprograms == 0 || nstreams == 0 || next_program != nprograms { return 0 }
+    for i in 0..nprograms + 1 { if states[i * 3] != 0 { return 0 } }
+    out[0] = nprograms
+    out[1] = nstreams
+    for i in 0..256 { out[2 + i] = programs[i] }
+    for i in 0..nstreams * 16 { out[258 + i] = rows[i] }
+    1
+}
+
+@export("redux_demux_ts_all_index")
+pub fn demux_ts_all_index(b: [u8], catalog: [u64], mut bytes: [u8], mut rec: [u64]) -> u64 {
+    if b.len() > 1073741824 || catalog.len() < 2306 || catalog[0] == 0 || catalog[0] > 64 || catalog[1] == 0 || catalog[1] > 128 || bytes.len() > 536870912 || rec.len() % 8 != 0 || rec.len() / 8 > 524288 { return 0 }
+    let streams = catalog[1]
+    let groups = Vec.filled<u64>(384, 0)
+    let total: u64 = 0
+    let used: u64 = 0
+    let bytes_len = bytes.len()
+    let rec_len = rec.len()
+    for stream in 0..streams {
+        if used > bytes_len || total > rec_len / 8 { return 0 }
+        let at = 258 + stream * 16
+        let typ = catalog[at]
+        let pid = catalog[at + 1]
+        if pid == 0 || pid >= 8191 || (typ != 2 && typ != 27 && typ != 36 && typ != 15 && typ != 3 && typ != 4 && typ != 128 && typ != 129 && typ != 144 && typ != 256 && typ != 257) { return 0 }
+        let meta: Vec<u64> = [0,0,0,pid,typ,1,catalog[at + 14]]
+        let n = demux_ts_one(b, mut bytes[used..bytes_len], mut rec[total * 8..rec_len], stream, mut meta)
+        if n == 0 || n > rec_len / 8 - total || meta[1] > bytes_len - used { return 0 }
+        groups[stream * 3] = total
+        groups[stream * 3 + 1] = total + n
+        groups[stream * 3 + 2] = total
+        for i in total..total + n { rec[i * 8] += used }
+        total += n
+        used += meta[1]
+    }
+    if streams == 1 { return total }
+    let merged = Vec.filled<u64>(total * 8, 0)
+    let tail = Vec.filled<u64>(128, 0)
+    // AC-3's parser retains one additional frame until the EOF flush.
+    for stream in 0..streams { if catalog[258 + stream * 16] == 129 { tail[stream] = 1 } }
+    for i in 0..total {
+        let selected: u64 = 128
+        let event: u64 = std.u64.MAX
+        for stream in 0..streams {
+            let current = groups[stream * 3 + 2]
+            if current < groups[stream * 3 + 1] {
+                let candidate = rec[current * 8 + 6]
+                if candidate < event || (candidate == event && candidate == b.len() && selected < 128 && tail[stream] < tail[selected]) {
+                    selected = stream
+                    event = candidate
+                }
+            }
+        }
+        if selected == 128 { return 0 }
+        let from = groups[selected * 3 + 2]
+        for j in 0..8 { merged[i * 8 + j] = rec[from * 8 + j] }
+        groups[selected * 3 + 2] += 1
+        if event == b.len() { tail[selected] += 1 }
+    }
+    for i in 0..total * 8 { rec[i] = merged[i] }
+    total
+}
+
+@export("redux_demux_ts_all_metadata")
+pub fn demux_ts_all_metadata(catalog: [u64], bytes: [u8], rec: [u64], mut out: [u64], mut extra: [u8]) -> u32 {
+    if catalog.len() < 2306 || bytes.len() > 536870912 || out.len() < 2307 || extra.len() < 524288 || rec.len() < 8 || rec.len() % 8 != 0 || rec.len() / 8 > 524288 { return 0 }
+    let streams = catalog[1]
+    if catalog[0] == 0 || catalog[0] > 64 || streams == 0 || streams > 128 { return 0 }
+    for i in 0..2306 { out[i] = catalog[i] }
+    let best = rec[2]
+    for i in 0..rec.len() / 8 {
+        let at = i * 8
+        if rec[at + 7] >= streams { return 0 }
+        if (rec[at + 2] ^ 9223372036854775808) < (best ^ 9223372036854775808) { best = rec[at + 2] }
+    }
+    let used: u64 = 0
+    let extra_len = extra.len()
+    for stream in 0..streams {
+        let first = rec.len()
+        for i in 0..rec.len() / 8 { if rec[i * 8 + 7] == stream { first = i * 8; break } }
+        if first == rec.len() { return 0 }
+        let start = rec[first]
+        let size = rec[first + 1]
+        if start > bytes.len() || size > bytes.len() - start { return 0 }
+        let data = bytes[start..start + size]
+        let at = 258 + stream * 16
+        let typ = out[at]
+        if typ == 144 {
+            let dims = Vec.filled<u64>(2, 0)
+            if !demux_ts_pgs_size(data, mut dims) || dims[0] == 0 { return 0 }
+            out[at + 3] = dims[0]
+            out[at + 4] = dims[1]
+            out[at + 15] = 0
+        } else if typ == 128 {
+            if !demux_ts_hdmv_info(data, mut out[at..at + 16]) { return 0 }
+        } else if typ == 257 {
+            if used + 2 > extra_len { return 0 }
+            extra[used] = out[at + 11].to_u8()
+            extra[used + 1] = out[at + 10].to_u8()
+            out[at + 9] = 0
+            out[at + 10] = 0
+            out[at + 11] = 0
+            out[at + 15] = 2
+        } else if typ == 256 {
+            if used + 5 > extra_len { return 0 }
+            extra[used] = (out[at + 9] / 256).to_u8()
+            extra[used + 1] = (out[at + 9] % 256).to_u8()
+            extra[used + 2] = (out[at + 10] / 256).to_u8()
+            extra[used + 3] = (out[at + 10] % 256).to_u8()
+            extra[used + 4] = out[at + 11].to_u8()
+            out[at + 9] = 0
+            out[at + 10] = 0
+            out[at + 11] = 0
+            out[at + 15] = 5
+        } else {
+            let valid = if typ == 27 { demux_ts_direct_avc(data, mut out[at..at + 16], mut extra[used..extra_len]) }
+                else if typ == 36 { demux_ts_hevc_metadata(data, mut out[at..at + 16], mut extra[used..extra_len]) }
+                else if typ == 2 { demux_ts_direct_mpeg(data, mut out[at..at + 16], mut extra[used..extra_len]) }
+                else { demux_ts_direct_audio(data, mut out[at..at + 16]) }
+            if !valid { return 0 }
+        }
+        out[at + 14] = used
+        if out[at + 15] > extra_len - used { return 0 }
+        used += out[at + 15]
+    }
+    let signatures = Vec.filled<u64>(128, 0)
+    let seen = Vec.filled<u64>(128, 0)
+    let tele_seen = Vec.filled<u64>(128, 0)
+    let current = Vec.filled<u64>(16, 0)
+    let private_extra = Vec.filled<u8>(4096, 0)
+    for i in 0..rec.len() / 8 {
+        let r = i * 8
+        let stream = rec[r + 7]
+        let start = rec[r]
+        let size = rec[r + 1]
+        if stream >= streams || start > bytes.len() || size > bytes.len() - start { return 0 }
+        let data = bytes[start..start + size]
+        let at = 258 + stream * 16
+        let typ = out[at]
+        if typ == 144 {
+            let dims = Vec.filled<u64>(2, 0)
+            if !demux_ts_pgs_size(data, mut dims) || (dims[0] != 0 && (dims[0] != out[at + 3] || dims[1] != out[at + 4])) { return 0 }
+        } else if typ == 128 {
+            for j in 0..16 { current[j] = 0 }
+            if !demux_ts_hdmv_info(data, mut current) { return 0 }
+            if current[9] != out[at + 9] || current[10] != out[at + 10] || current[11] != out[at + 11] || current[12] != out[at + 12] { return 0 }
+            let signature = (data[2] / 16).to_u64() * 256 + (data[2] % 16).to_u64() * 4 + (data[3] / 64).to_u64()
+            if seen[stream] != 0 && signatures[stream] != signature { return 0 }
+            signatures[stream] = signature
+            seen[stream] = 1
+        } else if typ == 257 {
+            if !demux_ts_teletext_page(data, catalog[at + 9], catalog[at + 10], mut tele_seen[stream..stream + 1]) { return 0 }
+        } else if typ == 15 || typ == 3 || typ == 4 || typ == 129 {
+            for j in 0..16 { current[j] = 0 }
+            current[0] = typ
+            if !demux_ts_direct_audio(data, mut current) { return 0 }
+            if current[9] != out[at + 9] || current[10] != out[at + 10] || current[11] != out[at + 11] || current[12] != out[at + 12] { return 0 }
+            if typ == 15 {
+                let signature = demux_ts_direct_aac_signature(data)
+                if seen[stream] != 0 && signatures[stream] != signature { return 0 }
+                signatures[stream] = signature
+                seen[stream] = 1
+            }
+        } else if typ != 144 && typ != 256 && typ != 257 && demux_ts_direct_header(data, typ) {
+            for j in 0..16 { current[j] = 0 }
+            let valid = if typ == 27 { demux_ts_direct_avc(data, mut current, mut private_extra) }
+                else if typ == 36 { demux_ts_hevc_metadata(data, mut current, mut private_extra) }
+                else { demux_ts_direct_mpeg(data, mut current, mut private_extra) }
+            if !valid || current[15] != out[at + 15] { return 0 }
+            for j in 3..9 { if current[j] != out[at + j] { return 0 } }
+            for j in 0..current[15] { if private_extra[j] != extra[out[at + 14] + j] { return 0 } }
+        }
+    }
+    out[2306] = best
+    1
+}
+
+// Produce original-to-local stream mappings and selected PTS origin. The caller
+// only moves packets and streams according to this Blood-computed selection.
+@export("redux_demux_ts_select")
+pub fn demux_ts_select(routes: [u64], packets: [u64], program: u64, mut out: [u64]) -> u32 {
+    if routes.len() == 0 || routes.len() % 4 != 0 || routes.len() / 4 > 128 || packets.len() == 0 || packets.len() % 2 != 0 || packets.len() / 2 > 524288 || out.len() < 130 || program == 0 || program > 65535 { return 0 }
+    for i in 0..130 { out[i] = 0 }
+    let count: u64 = 0
+    for i in 0..routes.len() / 4 {
+        let at = i * 4
+        if routes[at] == program {
+            let stream = routes[at + 1]
+            if stream >= 128 || out[2 + stream] != 0 { return 0 }
+            count += 1
+            out[2 + stream] = count
+        }
+    }
+    if count == 0 { return 0 }
+    let have = false
+    let best: u64 = 0
+    for i in 0..packets.len() / 2 {
+        let stream = packets[i * 2]
+        if stream >= 128 { return 0 }
+        if out[2 + stream] != 0 {
+            let pts = packets[i * 2 + 1]
+            if !have || (pts ^ 9223372036854775808) < (best ^ 9223372036854775808) { best = pts }
+            have = true
+        }
+    }
+    if !have { return 0 }
+    out[0] = count
+    out[1] = best
+    1
+}

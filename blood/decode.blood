@@ -1,0 +1,436 @@
+// Blood owns demux, send/receive, draining, and seek sequencing. The C adapter
+// exposes FFmpeg structures and conversion through a flat ABI.
+extern service DecodeCodec {
+    fn open_indexed(input: u64, cancel: u64) -> u64 = "redux_codec_open_indexed"
+    fn mark_direct_mp4(handle: u64) -> i32 = "redux_codec_mark_direct_mp4"
+    fn open_reader(reader: u64, cancel: u64, seekable: i32) -> u64 = "redux_codec_open_reader"
+    fn cancelled(cancel: u64) -> i32 = "redux_codec_cancelled"
+    fn open(path: u64) -> u64 = "redux_codec_open"
+    fn open_cancelable(path: u64, cancel: u64) -> u64 = "redux_codec_open_cancelable"
+    fn open_station(path: u64, cancel: u64) -> u64 = "redux_codec_open_station"
+    fn ranges_new() -> u64 = "redux_codec_ranges_new"
+    fn ranges_add(ranges: u64, path: u64, offset: u64, length: u64) -> i32 = "redux_codec_ranges_add"
+    fn ranges_free(ranges: u64) = "redux_codec_ranges_free"
+    fn open_ranges(ranges: u64, cancel: u64) -> u64 = "redux_codec_open_ranges"
+    fn xa_layout(ranges: u64, size: u64) -> i32 = "redux_codec_xa_layout"
+    fn hardware_preference() -> i32 = "redux_codec_hardware_preference"
+    fn hardware_eligible(handle: u64) -> i32 = "redux_codec_hardware_eligible"
+    fn hardware_enable(handle: u64) -> i32 = "redux_codec_hardware_enable"
+    fn begin_replay(handle: u64) -> i32 = "redux_codec_begin_replay"
+    fn replay_packet(handle: u64) -> i32 = "redux_codec_replay_packet"
+    fn keyframe(handle: u64, index: i32) -> i64 = "redux_codec_keyframe"
+    fn monotonic_ms() -> i64 = "redux_codec_monotonic_ms"
+    fn check_cancel(handle: u64) -> i32 = "redux_codec_check_cancel"
+    fn open_error() -> u64 = "redux_codec_open_error"
+    fn cancel_new() -> u64 = "redux_codec_cancel_new"
+    fn cancel_set(cancel: u64) = "redux_codec_cancel_set"
+    fn cancel_free(cancel: u64) = "redux_codec_cancel_free"
+    fn close(handle: u64) = "redux_codec_close"
+    fn read(handle: u64) -> i32 = "redux_codec_read"
+    fn format_name(handle: u64) -> u64 = "redux_codec_format_name"
+    fn attach_index(handle: u64, table: u64, count: u64) -> i32 = "redux_codec_attach_index"
+    fn send(handle: u64, kind: i32, drain: i32) -> i32 = "redux_codec_send"
+    fn receive(handle: u64, kind: i32) -> i32 = "redux_codec_receive"
+    fn seek(handle: u64, ms: i64) -> i32 = "redux_codec_seek"
+    fn seek_ts_preroll(handle: u64, ms: i64) -> i32 = "redux_codec_seek_ts_preroll"
+    fn state(handle: u64, key: i32) -> i32 = "redux_codec_state"
+    fn set_state(handle: u64, key: i32, value: i32) = "redux_codec_set_state"
+    fn info(handle: u64, key: i32) -> i64 = "redux_codec_info"
+    fn icy(handle: u64, packet: i32, out: u64, limit: i32) -> i32 = "redux_codec_icy"
+    fn data(handle: u64) -> u64 = "redux_codec_data"
+    fn size(handle: u64) -> i64 = "redux_codec_size"
+    fn flush_audio(handle: u64) -> i32 = "redux_codec_flush_audio"
+    fn error(handle: u64) -> u64 = "redux_codec_error"
+    fn select(handle: u64, kind: i32, index: i32) -> i32 = "redux_codec_select"
+    fn track_info(handle: u64, index: i32, key: i32) -> i64 = "redux_codec_track_info"
+    fn program_info(handle: u64, index: i32, key: i32) -> i64 = "redux_codec_program_info"
+    fn track_text(handle: u64, index: i32, key: i32) -> u64 = "redux_codec_track_text"
+    fn chapter_info(handle: u64, index: i32, key: i32) -> i64 = "redux_codec_chapter_info"
+    fn chapter_text(handle: u64, index: i32) -> u64 = "redux_codec_chapter_text"
+}
+
+@export("redux_decode_cancelled")
+pub fn decode_cancelled(cancel: u64) -> i32 needs { DecodeCodec } {
+    DecodeCodec.cancelled(cancel)
+}
+@export("redux_decode_open_indexed")
+pub fn decode_open_indexed(input: u64, cancel: u64, hardware: i32) -> u64 needs { DecodeCodec } {
+    if input == 0 || DecodeCodec.cancelled(cancel) != 0 { return 0 }
+    let handle = DecodeCodec.open_indexed(input, cancel)
+    if handle != 0 && hardware != 0 && DecodeCodec.hardware_preference() != 0 && DecodeCodec.hardware_eligible(handle) != 0 {
+        let _enabled = DecodeCodec.hardware_enable(handle)
+    }
+    handle
+}
+@export("redux_decode_open_mp4_indexed")
+pub fn decode_open_mp4_indexed(input: u64, cancel: u64, hardware: i32) -> u64 needs { DecodeCodec } {
+    let handle = decode_open_indexed(input,cancel,hardware)
+    if handle != 0 && DecodeCodec.mark_direct_mp4(handle) == 0 {
+        DecodeCodec.close(handle)
+        return 0
+    }
+    handle
+}
+@export("redux_decode_format_name")
+pub fn decode_format_name(handle: u64) -> u64 needs { DecodeCodec } {
+    if handle == 0 { return 0 }
+    DecodeCodec.format_name(handle)
+}
+@export("redux_decode_attach_index")
+pub fn decode_attach_index(handle: u64, table: u64, count: u64) -> i32 needs { DecodeCodec } {
+    if handle == 0 || table == 0 || count == 0 || count > 524288 { return 0 }
+    DecodeCodec.attach_index(handle, table, count)
+}
+@export("redux_decode_interrupted")
+pub fn decode_interrupted(handle: u64) -> i32 needs { DecodeCodec } {
+    if handle == 0 { return 1 }
+    if DecodeCodec.check_cancel(handle) < 0 { return 1 }
+    0
+}
+@export("redux_decode_open")
+pub fn decode_open(path: u64) -> u64 needs { DecodeCodec } {
+    decode_open_cancelable(path, 0)
+}
+@export("redux_decode_open_station")
+pub fn decode_open_station(path:u64, cancel:u64)->u64 needs { DecodeCodec } {
+    if path==0 || DecodeCodec.cancelled(cancel)!=0 {return 0}
+    DecodeCodec.open_station(path,cancel)
+}
+@export("redux_decode_close")
+pub fn decode_close(handle: u64) needs { DecodeCodec } {
+    if handle != 0 { DecodeCodec.close(handle) }
+}
+@export("redux_decode_seek")
+pub fn decode_seek(handle: u64, ms: i64) -> i32 needs { DecodeCodec } {
+    if handle == 0 { return -1 }
+    let result = if DecodeCodec.info(handle, 20) != 0 { DecodeCodec.seek_ts_preroll(handle, ms) } else { DecodeCodec.seek(handle, ms) }
+    if result == 0 { DecodeCodec.set_state(handle, 8, 1) }
+    result
+}
+@export("redux_decode_icy")
+pub fn decode_icy(handle: u64, packet: i32, out: u64, limit: i32) -> i32 needs { DecodeCodec } {
+    if handle == 0 || out == 0 || limit < 1 || limit > 16384 { return 0 }
+    if packet != 0 && (packet != 1 || limit > 4080) { return 0 }
+    DecodeCodec.icy(handle, packet, out, limit)
+}
+@export("redux_decode_info")
+pub fn decode_info(handle: u64, key: i32) -> i64 needs { DecodeCodec } {
+    if handle == 0 { return -1 }
+    DecodeCodec.info(handle, key)
+}
+@export("redux_decode_data")
+pub fn decode_data(handle: u64) -> u64 needs { DecodeCodec } {
+    if handle == 0 { return 0 }
+    DecodeCodec.data(handle)
+}
+@export("redux_decode_size")
+pub fn decode_size(handle: u64) -> i64 needs { DecodeCodec } {
+    if handle == 0 { return -1 }
+    DecodeCodec.size(handle)
+}
+@export("redux_decode_error")
+pub fn decode_error(handle: u64) -> u64 needs { DecodeCodec } {
+    if handle == 0 { return 0 }
+    DecodeCodec.error(handle)
+}
+// A software replacement must drain video again if the GPU failed at EOF.
+// Do not reset audio, subtitles, demux position or the unsent input packet.
+@export("redux_decode_software")
+pub fn decode_software(handle: u64) -> i32 needs { DecodeCodec } {
+    if handle == 0 || DecodeCodec.begin_replay(handle) != 1 { return 0 }
+    DecodeCodec.set_state(handle, 1, 0)
+    DecodeCodec.set_state(handle, 4, 0)
+    1
+}
+
+// Returns 1 video, 2 audio, 3 subtitle, 0 drained EOF, -1 error.
+@export("redux_decode_next")
+pub fn decode_next(handle: u64) -> i32 needs { DecodeCodec } {
+    if handle == 0 { return -1 }
+    loop {
+        if DecodeCodec.check_cancel(handle) < 0 { return -1 }
+        let kind: i32 = 1
+        while kind <= 2 {
+            if DecodeCodec.state(handle, kind + 3) == 0 {
+                let result = DecodeCodec.receive(handle, kind)
+                if kind == 1 {
+                    if result == -3 && decode_software(handle) == 1 { continue }
+                    if result == 3 { continue }
+                    if result == 0 {
+                        let replayed = DecodeCodec.replay_packet(handle)
+                        if replayed < 0 { return -1 }
+                        if replayed == 1 { continue }
+                    }
+                }
+                if result == -2 && kind == 2 && DecodeCodec.state(handle, 8) == 1 && DecodeCodec.state(handle, 9) < 32 {
+                    DecodeCodec.set_state(handle, 9, DecodeCodec.state(handle, 9) + 1)
+                } else if result < 0 { return -1 }
+                if result == 1 {
+                    if DecodeCodec.check_cancel(handle) < 0 { return -1 }
+                    if kind == 2 { DecodeCodec.set_state(handle, 8, 0) }
+                    return kind
+                }
+                if result == 2 { DecodeCodec.set_state(handle, kind + 3, 1) }
+            }
+            kind += 1
+        }
+        let pending = DecodeCodec.state(handle, 3)
+        if pending != 0 {
+            let sent = DecodeCodec.send(handle, pending, 0)
+            if sent == -3 && pending == 1 && decode_software(handle) == 1 { continue }
+            if sent == -2 && pending == 2 && DecodeCodec.state(handle, 8) == 1 && DecodeCodec.state(handle, 9) < 32 {
+                DecodeCodec.set_state(handle, 9, DecodeCodec.state(handle, 9) + 1)
+                DecodeCodec.set_state(handle, 3, 0)
+            } else if sent < 0 { return -1 }
+            if sent == 0 { DecodeCodec.set_state(handle, 3, 0) }
+            continue
+        }
+        if DecodeCodec.state(handle, 0) == 0 {
+            let packet = DecodeCodec.read(handle)
+            if packet < 0 { return -1 }
+            if packet == 0 { DecodeCodec.set_state(handle, 0, 1) }
+            if packet == 3 {
+                if DecodeCodec.check_cancel(handle) < 0 { return -1 }
+                return 3
+            }
+            if packet == 1 || packet == 2 { DecodeCodec.set_state(handle, 3, packet) }
+            continue
+        }
+        let drain_kind: i32 = 1
+        while drain_kind <= 2 {
+            if DecodeCodec.state(handle, drain_kind) == 0 {
+                let sent = DecodeCodec.send(handle, drain_kind, 1)
+                if sent == -3 && drain_kind == 1 && decode_software(handle) == 1 { break }
+                if sent < 0 { return -1 }
+                if sent == 0 { DecodeCodec.set_state(handle, drain_kind, 1) }
+            }
+            drain_kind += 1
+        }
+        if DecodeCodec.state(handle, 4) == 1 && DecodeCodec.state(handle, 5) == 1 {
+            if DecodeCodec.state(handle, 6) == 0 {
+                let flushed = DecodeCodec.flush_audio(handle)
+                if flushed < 0 { return -1 }
+                if flushed == 1 {
+                    if DecodeCodec.check_cancel(handle) < 0 { return -1 }
+                    return 2
+                }
+                DecodeCodec.set_state(handle, 6, 1)
+            }
+            return 0
+        }
+    }
+}
+
+@export("redux_decode_select")
+pub fn decode_select(handle: u64, kind: i32, index: i32) -> i32 needs { DecodeCodec } {
+    if handle == 0 { return -1 }
+    if DecodeCodec.check_cancel(handle) < 0 { return -1 }
+    let result = DecodeCodec.select(handle, kind, index)
+    if result == 0 && (kind == 1 || kind == 2) {
+        // Keep the other decoder's delayed frames, drain state and pending
+        // packet. An actual seek resets both streams separately.
+        DecodeCodec.set_state(handle, kind, 0)
+        DecodeCodec.set_state(handle, kind + 3, 0)
+        if DecodeCodec.state(handle, 3) == kind { DecodeCodec.set_state(handle, 3, 0) }
+        if kind == 2 {
+            DecodeCodec.set_state(handle, 6, 0)
+            DecodeCodec.set_state(handle, 8, 0)
+            DecodeCodec.set_state(handle, 9, 0)
+        }
+    }
+    result
+}
+@export("redux_decode_program_info")
+pub fn decode_program_info(handle: u64, index: i32, key: i32) -> i64 needs { DecodeCodec } {
+    if handle == 0 { return -1 }
+    DecodeCodec.program_info(handle, index, key)
+}
+@export("redux_decode_track_info")
+pub fn decode_track_info(handle: u64, index: i32, key: i32) -> i64 needs { DecodeCodec } {
+    if handle == 0 { return -1 }
+    DecodeCodec.track_info(handle, index, key)
+}
+// Source dimensions, audio rate and channel count, raw and coded depths,
+// and nominal bitrate. Keep this snapshot attached to the individual stream.
+@export("redux_decode_track_format")
+pub fn decode_track_format(handle: u64, index: i32, mut format: [i64]) -> i32 needs { DecodeCodec } {
+    if handle == 0 || index < 0 || format.len() != 7 || DecodeCodec.track_info(handle, index, 1) < 1 { return 0 }
+    for i in 0..7 {
+        let value = DecodeCodec.track_info(handle, index, 9 + i.to_i32())
+        format[i] = std.num.max(value, 0)
+    }
+    1
+}
+
+@export("redux_decode_track_text")
+pub fn decode_track_text(handle: u64, index: i32, key: i32) -> u64 needs { DecodeCodec } {
+    if handle == 0 { return 0 }
+    DecodeCodec.track_text(handle, index, key)
+}
+@export("redux_decode_chapter_info")
+pub fn decode_chapter_info(handle: u64, index: i32, key: i32) -> i64 needs { DecodeCodec } {
+    if handle == 0 { return -1 }
+    DecodeCodec.chapter_info(handle, index, key)
+}
+@export("redux_decode_chapter_text")
+pub fn decode_chapter_text(handle: u64, index: i32) -> u64 needs { DecodeCodec } {
+    if handle == 0 { return 0 }
+    DecodeCodec.chapter_text(handle, index)
+}
+
+
+@export("redux_decode_cancel_new")
+pub fn decode_cancel_new() -> u64 needs { DecodeCodec } { DecodeCodec.cancel_new() }
+@export("redux_decode_cancel_set")
+pub fn decode_cancel_set(cancel: u64) needs { DecodeCodec } { DecodeCodec.cancel_set(cancel) }
+@export("redux_decode_cancel_free")
+pub fn decode_cancel_free(cancel: u64) needs { DecodeCodec } { DecodeCodec.cancel_free(cancel) }
+@export("redux_decode_open_cancelable")
+pub fn decode_open_cancelable(path: u64, cancel: u64) -> u64 needs { DecodeCodec } {
+    decode_open_options(path, cancel, 1)
+}
+@export("redux_decode_open_options")
+pub fn decode_open_options(path: u64, cancel: u64, hardware: i32) -> u64 needs { DecodeCodec } {
+    let handle = DecodeCodec.open_cancelable(path, cancel)
+    if handle != 0 && hardware != 0 && DecodeCodec.hardware_preference() != 0 && DecodeCodec.hardware_eligible(handle) != 0 {
+        let _enabled = DecodeCodec.hardware_enable(handle)
+    }
+    handle
+}
+@export("redux_decode_ranges_new")
+pub fn decode_ranges_new() -> u64 needs { DecodeCodec } { DecodeCodec.ranges_new() }
+@export("redux_decode_ranges_add")
+pub fn decode_ranges_add(ranges: u64, path: u64, offset: u64, length: u64) -> i32 needs { DecodeCodec } {
+    if ranges == 0 || path == 0 || length == 0 { return -1 }
+    DecodeCodec.ranges_add(ranges, path, offset, length)
+}
+@export("redux_decode_ranges_free")
+pub fn decode_ranges_free(ranges: u64) needs { DecodeCodec } { if ranges != 0 { DecodeCodec.ranges_free(ranges) } }
+// A local reader can seek. A live capture is sequential and must never be
+// reopened for frame scanning or hardware fallback.
+@export("redux_decode_open_reader")
+pub fn decode_open_reader(reader: u64, cancel: u64, seekable: i32, hw: i32) -> u64 needs { DecodeCodec } {
+    if reader == 0 || (seekable != 0 && seekable != 1) || DecodeCodec.cancelled(cancel) != 0 { return 0 }
+    let handle = DecodeCodec.open_reader(reader,cancel,seekable)
+    if handle != 0 && seekable == 1 && hw != 0 && DecodeCodec.hardware_eligible(handle) != 0 {
+        let _enabled = DecodeCodec.hardware_enable(handle)
+    }
+    handle
+}
+
+@export("redux_decode_open_ranges")
+pub fn decode_open_ranges(ranges: u64, cancel: u64) -> u64 needs { DecodeCodec } {
+    decode_open_ranges_options(ranges,cancel,1)
+}
+@export("redux_decode_open_ranges_options")
+pub fn decode_open_ranges_options(ranges: u64, cancel: u64, hw: i32) -> u64 needs { DecodeCodec } {
+    let handle = DecodeCodec.open_ranges(ranges, cancel)
+    if handle != 0 && hw != 0 && DecodeCodec.hardware_preference() != 0 && DecodeCodec.hardware_eligible(handle) != 0 {
+        let _enabled = DecodeCodec.hardware_enable(handle)
+    }
+    handle
+}
+// A single physical extent backs the entire CD-XA payload. Its logical
+// length excludes the sync header, the subheader and the error check bytes.
+@export("redux_decode_open_xa")
+pub fn decode_open_xa(path: u64, base: u64, sectors: u64, cancel: u64) -> u64 needs { DecodeCodec } {
+    decode_open_xa_options(path,base,sectors,cancel,1)
+}
+@export("redux_decode_open_xa_options")
+pub fn decode_open_xa_options(path: u64, base: u64, sectors: u64, cancel: u64, hw: i32) -> u64 needs { DecodeCodec } {
+    if path == 0 || sectors == 0 || sectors > 1000000 || base > 9223372036854775807 - sectors * 2352 { return 0 }
+    let ranges = DecodeCodec.ranges_new()
+    if ranges == 0 { return 0 }
+    if DecodeCodec.ranges_add(ranges, path, base, sectors * 2352) < 0 ||
+        DecodeCodec.xa_layout(ranges, sectors * 2324) < 0 {
+        DecodeCodec.ranges_free(ranges)
+        return 0
+    }
+    decode_open_ranges_options(ranges,cancel,hw)
+}
+
+@export("redux_decode_xa_read")
+pub fn decode_xa_read(position: i64, sectors: i64, mut span: [i64]) -> i32 {
+    if span.len() < 2 || position < 0 || sectors < 1 || sectors > 1000000 || position >= sectors * 2324 { return 0 }
+    let inner = position % 2324
+    span[0] = (position / 2324) * 2352 + 24 + inner
+    span[1] = 2324 - inner
+    1
+}
+
+@export("redux_decode_keyframe")
+pub fn decode_keyframe(handle: u64, index: i32) -> i64 needs { DecodeCodec } {
+    if handle == 0 { return 0 }
+    DecodeCodec.keyframe(handle, index)
+}
+// Scan a separate decoder from the beginning. Status in slot 7: 1 found,
+// 0 absent, -1 decode/seek error, -2 scan bound, -3 unordered timestamps,
+// -4 missing video timestamps.
+@export("redux_decode_neighbor_keyframe")
+pub fn decode_neighbor_keyframe(handle: u64, from_ms: i64, forward: i32) -> i64 needs { DecodeCodec } {
+    if handle == 0 { return 0 }
+    if decode_seek(handle, 0) < 0 {
+        DecodeCodec.set_state(handle, 7, -1)
+        return 0
+    }
+    let start = DecodeCodec.monotonic_ms()
+    let count: i32 = 0
+    let found: i32 = 0
+    let candidate: i64 = 0
+    let last: i64 = 0
+    let have_last: i32 = 0
+    loop {
+        if DecodeCodec.check_cancel(handle) < 0 {
+            DecodeCodec.set_state(handle, 7, -1)
+            return 0
+        }
+        if count >= 1000000 || DecodeCodec.monotonic_ms() - start >= 15000 {
+            DecodeCodec.set_state(handle, 7, -2)
+            return 0
+        }
+        let kind = decode_next(handle)
+        if kind < 0 {
+            DecodeCodec.set_state(handle, 7, -1)
+            return 0
+        }
+        if kind == 0 {
+            DecodeCodec.set_state(handle, 7, found)
+            return candidate
+        }
+        count += 1
+        if kind == 1 && DecodeCodec.info(handle, 17) == 0 {
+            DecodeCodec.set_state(handle, 7, -4)
+            return 0
+        }
+        if kind == 1 && DecodeCodec.info(handle, 17) != 0 {
+            let timestamp = DecodeCodec.info(handle, 3)
+            if have_last != 0 && timestamp < last {
+                DecodeCodec.set_state(handle, 7, -3)
+                return 0
+            }
+            have_last = 1
+            last = timestamp
+            if timestamp >= from_ms && forward == 0 {
+                DecodeCodec.set_state(handle, 7, found)
+                return candidate
+            }
+            if DecodeCodec.info(handle, 16) != 0 {
+                if forward != 0 && timestamp > from_ms {
+                    DecodeCodec.set_state(handle, 7, 1)
+                    return timestamp
+                }
+                if forward == 0 && timestamp < from_ms {
+                    found = 1
+                    candidate = timestamp
+                }
+            }
+        }
+    }
+}
+@export("redux_decode_neighbor_status")
+pub fn decode_neighbor_status(handle: u64) -> i32 needs { DecodeCodec } {
+    if handle == 0 { return -1 }
+    DecodeCodec.state(handle, 7)
+}
+@export("redux_decode_open_error")
+pub fn decode_open_error() -> u64 needs { DecodeCodec } { DecodeCodec.open_error() }

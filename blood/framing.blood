@@ -1,0 +1,100 @@
+// Framing policy for unrotated decoded pixels, matching MPC-BE frame modes.
+@export("redux_framing_layout")
+pub fn framing_layout(width: u32, height: u32, vw: u32, vh: u32, par: f64, rotation: u32, size: u32, keep: u32, zx: f64, zy: f64, px: f64, py: f64, mut out: [i32]) -> u32 {
+    if (width == 0 || height == 0 || vw == 0 || vh == 0 || width > 1000000 || height > 1000000 || vw > 1000000 || vh > 1000000 || out.len() < 4) { return 0 }
+    if (!(par >= 0.01 && par <= 100.0) || !(zx >= 0.2 && zx <= 5.0) || !(zy >= 0.2 && zy <= 5.0) || !(px >= 0.0 && px <= 1.0) || !(py >= 0.0 && py <= 1.0)) { return 0 }
+    if (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) { return 0 }
+    if (size < 835 || size > 842) { return 0 }
+    let effective_par = if (keep != 0) { par } else { 1.0 }
+    let sw = width.to_f64() * effective_par
+    let sh = height.to_f64()
+    if (rotation == 90 || rotation == 270) { let tmp = sw
+        sw = sh
+        sh = tmp }
+    let w = vw.to_f64()
+    let h = vh.to_f64()
+    if (size == 835 || size == 836 || size == 837) {
+        let factor = if (size == 835) { 0.5 } else if (size == 837) { 2.0 } else { 1.0 }
+        w = sw * factor
+        h = sh * factor
+    } else if (size != 838) {
+        let fit = std.num.min(w / sw, h / sh)
+        let fill = std.num.max(w / sw, h / sh)
+        let factor = if (size == 840) { fill } else if (size == 841) { fit + (fill - fit) * 0.333 } else if (size == 842) { fit + (fill - fit) * 0.667 } else { fit }
+        w = sw * factor
+        h = sh * factor
+    }
+    if (w * zx > 1000000000.0 || h * zy > 1000000000.0) { return 0 }
+    let sx = vw.to_f64() * (px * 2.0 - 1.0)
+    let sy = vh.to_f64() * (py * 2.0 - 1.0)
+    let l = std.f64.round(((sx - w) * zx + vw.to_f64()) / 2.0).to_i32()
+    let t = std.f64.round(((sy - h) * zy + vh.to_f64()) / 2.0).to_i32()
+    let r = std.f64.round(((sx + w) * zx + vw.to_f64()) / 2.0).to_i32()
+    let b = std.f64.round(((sy + h) * zy + vh.to_f64()) / 2.0).to_i32()
+    out[0] = l
+    out[1] = t
+    out[2] = r - l
+    out[3] = b - t
+    1
+}
+
+// In/out: zoom X/Y, position X/Y. Returns zero for unsupported IDs.
+@export("redux_framing_adjust")
+pub fn framing_adjust(id: u32, mut v: [f64]) -> u32 {
+    if (v.len() < 4) { return 0 }
+    if (id == 861) { v[0] = 1.0
+        v[1] = 1.0
+        v[2] = 0.5
+        v[3] = 0.5
+        return 1 }
+    if (id == 876) { v[2] = 0.5
+        v[3] = 0.5
+        return 1 }
+    if (id >= 862 && id <= 867) {
+        if (id == 862 || id == 863 || id == 864 || id == 865) { v[0] = std.num.clamp(if (id == 862 || id == 864) { v[0] * 1.02 } else { v[0] / 1.02 }, 0.2, 5.0) }
+        if (id == 862 || id == 863 || id == 866 || id == 867) { v[1] = std.num.clamp(if (id == 862 || id == 866) { v[1] * 1.02 } else { v[1] / 1.02 }, 0.2, 5.0) }
+        if (std.f64.abs(v[0] - 1.0) < 0.01) { v[0] = 1.0 }
+        if (std.f64.abs(v[1] - 1.0) < 0.01) { v[1] = 1.0 }
+        return 1
+    }
+    if (id >= 868 && id <= 875) {
+        let dx = if (id == 868 || id == 872 || id == 874) { -0.005 } else if (id == 869 || id == 873 || id == 875) { 0.005 } else { 0.0 }
+        let dy = if (id == 870 || id == 872 || id == 873) { -0.005 } else if (id == 871 || id == 874 || id == 875) { 0.005 } else { 0.0 }
+        v[2] = std.num.clamp(v[2] + dx, 0.0, 1.0)
+        v[3] = std.num.clamp(v[3] + dy, 0.0, 1.0)
+        if (dx != 0.0 && std.f64.abs(v[2] - 0.5) < 0.0025) { v[2] = 0.5 }
+        if (dy != 0.0 && std.f64.abs(v[3] - 0.5) < 0.0025) { v[3] = 0.5 }
+        return 1
+    }
+    0
+}
+
+
+// Reduce either source sample aspect or decoded display aspect to a SAR pair.
+// 0/0 means absent; supplying a zero in only one component is invalid.
+@export("redux_framing_metadata")
+pub fn framing_metadata(width: u32, height: u32, sn: u32, sd: u32, dn: u32, dd: u32, mut out: [u32]) -> u32 {
+    if (width == 0 || height == 0 || out.len() < 2 || (sn == 0) != (sd == 0) || (dn == 0) != (dd == 0)) { return 0 }
+    if (sn == 0 && dn == 0) { out[0] = 0
+        out[1] = 0
+        return 1 }
+    let n = if (sn != 0) { sn.to_u64() } else { dn.to_u64() * height.to_u64() }
+    let d = if (sn != 0) { sd.to_u64() } else { dd.to_u64() * width.to_u64() }
+    let a = n
+    let b = d
+    while (b != 0) {
+        let remainder = a % b
+        a = b
+        b = remainder
+    }
+    let num = n / a
+    let den = d / a
+    if (num > 4294967295 || den > 4294967295) { return 0 }
+    let ratio = num.to_f64() / den.to_f64()
+    if (ratio < 0.01 || ratio > 100.0) { return 0 }
+    out[0] = num.to_u32()
+    out[1] = den.to_u32()
+    1
+}
+
+

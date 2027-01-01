@@ -1,0 +1,34 @@
+// Selection results: 0 = no open, 1 = replace/open, 2 = append only,
+// 3 = append and open first new item, 4 = open current existing item.
+// Mirrors CMainFrame::HandleCmdLine for ordinary files and clipboard items.
+@export("redux_opening_selection")
+pub fn opening_selection(append: i32, mode: i32, sources: i64, entries: i64) -> i32 {
+    if (append != 0 && append != 1) || mode < 0 || mode > 2 || sources < 0 || entries < 0 { return -1 }
+    if sources == 0 {
+        if mode != 0 && entries > 0 { return 4 }
+        return 0
+    }
+    if append == 0 { return 1 }
+    if mode != 0 || entries == 0 { return 3 }
+    return 2
+}
+
+// Native groups dubs and subtitles only with one input. In multi-selection
+// mode it parses each source independently; no grouped tracks are attached.
+// Bits: 1 audio, 2 subtitles. -1 denotes invalid counts.
+@export("redux_opening_group_fields")
+pub fn opening_group_fields(sources: i64, audio: i64, subtitles: i64) -> i32 {
+    if sources < 1 || audio < 0 || subtitles < 0 || audio > 4096 || subtitles > 4096 || audio + subtitles > 4096 { return -1 }
+    if sources != 1 { return 0 }
+    let bits: i32 = 0
+    if audio > 0 { bits = bits | 1 }
+    if subtitles > 0 { bits = bits | 2 }
+    return bits
+}
+
+// The playlist append APIs accept no launch offset; replacement opens do.
+@export("redux_opening_group_start")
+pub fn opening_group_start(start: i64, append: i32) -> i64 {
+    if append != 0 || start < 0 { return -1 }
+    return start / 10000
+}

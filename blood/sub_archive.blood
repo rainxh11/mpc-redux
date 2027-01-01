@@ -1,0 +1,278 @@
+// Bounded RAR5 stored-file reader. Only simple regular members are accepted.
+@derive(Copy)
+priv struct SubArchiveVar { value: u64, next: u64, valid: bool }
+
+priv fn sub_archive_var(data: [u8], at: u64, end: u64) -> SubArchiveVar {
+    let value: u64 = 0
+    let p = at
+    for i in 0..10 {
+        if p >= end { return SubArchiveVar { value: 0, next: 0, valid: false } }
+        let b = data[p].to_u64()
+        p += 1
+        let part = b % 128
+        if i == 9 && part > 1 { return SubArchiveVar { value: 0, next: 0, valid: false } }
+        value = value | (part << (i * 7))
+        if b < 128 { return SubArchiveVar { value: value, next: p, valid: true } }
+    }
+    return SubArchiveVar { value: 0, next: 0, valid: false }
+}
+
+priv fn sub_archive_le32(d: [u8], p: u64) -> u64 {
+    return d[p].to_u64() | (d[p + 1].to_u64() << 8) | (d[p + 2].to_u64() << 16) | (d[p + 3].to_u64() << 24)
+}
+priv fn sub_archive_le16(d: [u8], p: u64) -> u64 { return d[p].to_u64() | (d[p + 1].to_u64() << 8) }
+
+priv fn sub_archive_crc(d: [u8]) -> u64 {
+    let table = Vec.filled<u64>(256, 0)
+    for i in 0..256 {
+        let v = i
+        for _ in 0..8 { v = if v % 2 == 1 { (v >> 1) ^ 3988292384 } else { v >> 1 } }
+        table[i] = v
+    }
+    let crc: u64 = 4294967295
+    for b in d {
+        crc = (crc >> 8) ^ table[(crc ^ b.to_u64()) % 256]
+    }
+    return crc ^ 4294967295
+}
+
+priv fn sub_archive_lower(c: u8) -> u8 { return if c >= 65 && c <= 90 { c + 32 } else { c } }
+priv fn sub_archive_safe_name(n: [u8]) -> bool {
+    if n.len() == 0 || n.len() > 255 || n[n.len() - 1] == 46 || n[n.len() - 1] == 32 { return false }
+    for c in n { if c < 32 || c == 127 || c == 47 || c == 92 || c == 58 || c == 42 || c == 63 || c == 34 || c == 60 || c == 62 || c == 124 { return false } }
+    return true
+}
+priv fn sub_archive_name_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if sub_archive_lower(a[i]) != sub_archive_lower(b[i]) { return false } }
+    return true
+}
+
+priv fn sub_archive_rar4(data: [u8], expected: [u8], probe: bool, mut out: [u8]) -> u64 {
+    let at: u64 = 7
+    let main = false
+    let found = false
+    let ended = false
+    let selected: u64 = 0
+    let length: u64 = 0
+    let checksum: u64 = 0
+    let compressed = false
+    let blocks: u64 = 0
+    while at < data.len() {
+        blocks += 1
+        if blocks > 1024 || data.len() - at < 7 { return std.u64.MAX }
+        let crc = sub_archive_le16(data, at)
+        let kind = data[at + 2].to_u64()
+        let flags = sub_archive_le16(data, at + 3)
+        let hsize = sub_archive_le16(data, at + 5)
+        if hsize < 7 || hsize > data.len() - at { return std.u64.MAX }
+        let end = at + hsize
+        if sub_archive_crc(data[at + 2..end]) % 65536 != crc { return std.u64.MAX }
+        let packed: u64 = 0
+        if kind == 115 {
+            if main || blocks != 1 || flags != 0 || hsize != 13 { return std.u64.MAX }
+            main = true
+        } else if kind == 116 {
+            if !main || found || ended || flags & 32768 == 0 || flags & 32543 != 0 || flags & 224 == 224 || hsize < 32 { return std.u64.MAX }
+            packed = sub_archive_le32(data, at + 7)
+            let unpacked = sub_archive_le32(data, at + 11)
+            let host = data[at + 15].to_u64()
+            let file_crc = sub_archive_le32(data, at + 16)
+            let version = data[at + 24].to_u64()
+            let method = data[at + 25].to_u64()
+            let namelen = sub_archive_le16(data, at + 26)
+            let attrs = sub_archive_le32(data, at + 28)
+            if packed == 0 || unpacked == 0 || unpacked > 67108864 || packed > data.len() - end || version > 50 || method < 48 || method > 53 || host > 3 || namelen != hsize - 32 { return std.u64.MAX }
+            if method == 48 && packed != unpacked { return std.u64.MAX }
+            if method != 48 && !probe { return std.u64.MAX }
+            if host < 3 && attrs & 17488 != 0 { return std.u64.MAX }
+            if host == 3 && attrs & 61440 != 32768 { return std.u64.MAX }
+            let name = data[at + 32..end]
+            if !sub_archive_safe_name(name) || !sub_archive_name_eq(name, expected) { return std.u64.MAX }
+            if method == 48 && sub_archive_crc(data[end..end + packed]) != file_crc { return std.u64.MAX }
+            found = true
+            selected = end
+            length = unpacked
+            checksum = file_crc
+            compressed = method != 48
+        } else if kind == 123 {
+            if !main || !found || ended || flags != 0 || hsize != 7 || end != data.len() { return std.u64.MAX }
+            ended = true
+        } else { return std.u64.MAX }
+        at = end + packed
+    }
+    if !ended || !found { return std.u64.MAX }
+    if probe {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_u64_le(length)
+        bytes.push_u64_le(checksum)
+        bytes.push_u64_le(if compressed { 1 } else { 0 })
+        let v = bytes.view_of()
+        for i in 0..std.num.min(24, out.len()) { out[i] = v[i] }
+        return 24
+    }
+    let n = std.num.min(length, out.len())
+    for i in 0..n { out[i] = data[selected + i] }
+    return length
+}
+
+// Returns MAX on invalid/unsupported archive; otherwise copies the one member.
+priv fn sub_archive_parse(data: [u8], expected: [u8], probe: bool, mut out: [u8]) -> u64 {
+    if data.len() < 8 || data.len() > 67108864 || !sub_archive_safe_name(expected) { return std.u64.MAX }
+    let rar4: Vec<u8> = [82,97,114,33,26,7,0]
+    let old = true
+    for i in 0..7 { if data[i] != rar4[i] { old = false } }
+    if old { return sub_archive_rar4(data, expected, probe, mut out) }
+    let sig: Vec<u8> = [82,97,114,33,26,7,1,0]
+    for i in 0..8 { if data[i] != sig[i] { return std.u64.MAX } }
+    let at: u64 = 8
+    let blocks: u64 = 0
+    let seen_main = false
+    let seen_end = false
+    let found = false
+    let members: u64 = 0
+    let selected_at: u64 = 0
+    let selected_len: u64 = 0
+    let selected_crc: u64 = 0
+    let selected_compressed = false
+    while at < data.len() {
+        blocks += 1
+        if blocks > 1024 || data.len() - at < 7 { return std.u64.MAX }
+        let checksum = sub_archive_le32(data, at)
+        let start = at + 4
+        let sz = sub_archive_var(data, start, data.len())
+        if !sz.valid || sz.value == 0 || sz.value > 65536 || sz.value > data.len() - sz.next { return std.u64.MAX }
+        let end = sz.next + sz.value
+        if sub_archive_crc(data[start..end]) != checksum { return std.u64.MAX }
+        let typ = sub_archive_var(data, sz.next, end)
+        if !typ.valid { return std.u64.MAX }
+        let flag = sub_archive_var(data, typ.next, end)
+        if !flag.valid || flag.value > 7 { return std.u64.MAX }
+        let p = flag.next
+        let extra: u64 = 0
+        let packed: u64 = 0
+        if flag.value & 1 != 0 { let v = sub_archive_var(data, p, end); if !v.valid { return std.u64.MAX }; extra = v.value; p = v.next }
+        if flag.value & 2 != 0 { let v = sub_archive_var(data, p, end); if !v.valid { return std.u64.MAX }; packed = v.value; p = v.next }
+        if extra > end - p || packed > data.len() - end { return std.u64.MAX }
+        let main_end = end - extra
+        if typ.value == 1 {
+            if seen_main || blocks != 1 || packed != 0 { return std.u64.MAX }
+            let flags = sub_archive_var(data, p, main_end)
+            if !flags.valid || flags.value != 0 || flags.next != main_end { return std.u64.MAX }
+            seen_main = true
+        } else if typ.value == 2 {
+            if !seen_main || seen_end || flag.value & 2 == 0 { return std.u64.MAX }
+            members += 1
+            if members > 1 { return std.u64.MAX }
+            let fileflags = sub_archive_var(data, p, main_end)
+            if !fileflags.valid || fileflags.value & 9 != 0 || fileflags.value > 15 { return std.u64.MAX }
+            p = fileflags.next
+            let size = sub_archive_var(data, p, main_end)
+            if !size.valid || size.value == 0 || size.value > 67108864 { return std.u64.MAX }
+            p = size.next
+            let attrs = sub_archive_var(data, p, main_end)
+            if !attrs.valid || attrs.value > 4294967295 { return std.u64.MAX }
+            p = attrs.next
+            if fileflags.value & 2 != 0 { if main_end - p < 4 { return std.u64.MAX }; p += 4 }
+            if fileflags.value & 4 == 0 || main_end - p < 4 { return std.u64.MAX }
+            let file_crc = sub_archive_le32(data, p)
+            p += 4
+            let comp = sub_archive_var(data, p, main_end)
+            if !comp.valid || comp.value & 64 != 0 || comp.value & 63 > 1 || comp.value > 2097151 || ((comp.value >> 10) % 32) > 8 { return std.u64.MAX }
+            let method = (comp.value >> 7) % 8
+            if method > 5 || (method == 0 && size.value != packed) || (method != 0 && !probe) { return std.u64.MAX }
+            p = comp.next
+            let host = sub_archive_var(data, p, main_end)
+            if !host.valid || host.value > 1 { return std.u64.MAX }
+            if host.value == 0 && attrs.value & 17488 != 0 { return std.u64.MAX }
+            if host.value == 1 && attrs.value & 61440 != 32768 { return std.u64.MAX }
+            p = host.next
+            let namelen = sub_archive_var(data, p, main_end)
+            if !namelen.valid || namelen.value > main_end - namelen.next { return std.u64.MAX }
+            p = namelen.next
+            let name_end = p + namelen.value
+            if name_end != main_end || !sub_archive_safe_name(data[p..name_end]) { return std.u64.MAX }
+            if method == 0 && sub_archive_crc(data[end..end + packed]) != file_crc { return std.u64.MAX }
+            if sub_archive_name_eq(data[p..name_end], expected) {
+                if found || packed == 0 { return std.u64.MAX }
+                found = true
+                selected_at = end
+                selected_len = size.value
+                selected_crc = file_crc
+                selected_compressed = method != 0
+            }
+        } else if typ.value == 5 {
+            if !seen_main || seen_end || packed != 0 || extra != 0 { return std.u64.MAX }
+            let flags = sub_archive_var(data, p, main_end)
+            if !flags.valid || flags.value != 0 || flags.next != main_end || end != data.len() { return std.u64.MAX }
+            seen_end = true
+        } else { return std.u64.MAX }
+        // The only accepted extras are main locator (1) and file timestamps (3).
+        let q = main_end
+        while q < end {
+            let size = sub_archive_var(data, q, end)
+            if !size.valid || size.value == 0 || size.value > end - size.next { return std.u64.MAX }
+            let limit = size.next + size.value
+            let kind = sub_archive_var(data, size.next, limit)
+            if !kind.valid || !((typ.value == 1 && kind.value == 1) || (typ.value == 2 && kind.value == 3)) { return std.u64.MAX }
+            q = limit
+        }
+        at = end + packed
+    }
+    if !seen_end || !found { return std.u64.MAX }
+    if probe {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_u64_le(selected_len)
+        bytes.push_u64_le(selected_crc)
+        bytes.push_u64_le(if selected_compressed { 1 } else { 0 })
+        let v = bytes.view_of()
+        for i in 0..std.num.min(24, out.len()) { out[i] = v[i] }
+        return 24
+    }
+    let n = std.num.min(selected_len, out.len())
+    for i in 0..n { out[i] = data[selected_at + i] }
+    return selected_len
+}
+
+@export("redux_sub_archive_read")
+pub fn sub_archive_read(data: [u8], expected: [u8], mut out: [u8]) -> u64 { return sub_archive_parse(data, expected, false, mut out) }
+
+@export("redux_sub_archive_probe")
+pub fn sub_archive_probe(data: [u8], expected: [u8], mut out: [u8]) -> u64 { return sub_archive_parse(data, expected, true, mut out) }
+
+@export("redux_sub_archive_crc")
+pub fn sub_archive_checksum(data: [u8]) -> u64 { return sub_archive_crc(data) }
+
+test "sub archive checks names and crc" {
+    let text: Vec<u8> = [49,50,51,52,53,54,55,56,57]
+    assert(sub_archive_crc(text.view_of()) == 3421780262)
+    let good = std.bytes.of_str("Movie.SUB")
+    let expected = std.bytes.of_str("movie.sub")
+    let bad = std.bytes.of_str("../movie.sub")
+    assert(sub_archive_safe_name(good.view_of()) && sub_archive_name_eq(good.view_of(), expected.view_of()))
+    assert(!sub_archive_safe_name(bad.view_of()))
+    let empty: Vec<u8> = []
+    let output = Vec.filled<u8>(16, 0)
+    assert(sub_archive_read(empty.view_of(), expected.view_of(), mut output.items.slice_mut(0, 16)) == std.u64.MAX)
+}
+
+test "sub archive extracts real stored rar5 and rejects corruption" {
+    let data: Vec<u8> = [82,97,114,33,26,7,1,0,51,146,181,229,10,1,5,6,0,5,1,1,128,128,0,156,228,6,31,37,2,3,11,150,0,4,150,0,32,95,68,118,202,128,0,0,9,109,111,118,105,101,46,115,117,98,10,3,2,72,141,226,1,71,151,221,1,83,121,110,116,104,101,116,105,99,32,86,111,98,83,117,98,32,98,121,116,101,115,29,119,86,81,3,5,4,0]
+    let expected = std.bytes.of_str("movie.sub")
+    let out = Vec.filled<u8>(32, 0)
+    assert(sub_archive_read(data.view_of(), expected.view_of(), mut out.items.slice_mut(0, 32)) == 22)
+    assert(out[0] == 83 && out[21] == 115)
+    assert(sub_archive_read(data.view_of(), expected.view_of(), mut out.items.slice_mut(0, 0)) == 22)
+    data[65] = 0
+    assert(sub_archive_read(data.view_of(), expected.view_of(), mut out.items.slice_mut(0, 32)) == std.u64.MAX)
+}
+
+test "sub archive extracts stored rar4 and rejects data corruption" {
+    let data: Vec<u8> = [82,97,114,33,26,7,0,207,144,115,0,0,13,0,0,0,0,0,0,0,227,117,116,0,128,41,0,22,0,0,0,22,0,0,0,2,95,68,118,202,0,0,0,0,20,48,9,0,32,0,0,0,109,111,118,105,101,46,115,117,98,83,121,110,116,104,101,116,105,99,32,86,111,98,83,117,98,32,98,121,116,101,115,4,176,123,0,0,7,0]
+    let expected = std.bytes.of_str("movie.sub")
+    let out = Vec.filled<u8>(32, 0)
+    assert(sub_archive_read(data.view_of(), expected.view_of(), mut out.items.slice_mut(0, 32)) == 22)
+    assert(out[0] == 83 && out[21] == 115)
+    data[61] = 0
+    assert(sub_archive_read(data.view_of(), expected.view_of(), mut out.items.slice_mut(0, 32)) == std.u64.MAX)
+}

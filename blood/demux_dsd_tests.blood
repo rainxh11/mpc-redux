@@ -1,0 +1,67 @@
+test "demux_dsd amr complete frames and truncation" {
+    let out: Vec<u64> = Vec.filled<u64>(16, 0)
+    let good: Vec<u8> = [35,33,65,77,82,10,4,0,0,0,0,0,0,0,0,0,0,0,0,124]
+    assert(demux_dsd_parse(good, mut out) == 2)
+    assert(out[0] == 6 && out[1] == 13 && out[4] == 19 && out[5] == 1 && out[6] == 20000)
+    let bad: Vec<u8> = [35,33,65,77,82,10,4,0]
+    assert(demux_dsd_parse(bad, mut out) == 0)
+    let wb: Vec<u8> = [35,33,65,77,82,45,87,66,10,84]
+    assert(demux_dsd_parse(wb, mut out) == 0)
+}
+test "demux_dsd malformed headers fail closed" {
+    let out: Vec<u64> = Vec.filled<u64>(32, 0)
+    let bad: Vec<u8> = [70,82,77,56,0,0,0,0,0,0,0,4,68,83,68,32]
+    assert(demux_dsd_parse(bad, mut out) == 0)
+    assert(demux_dsd_time(4096, 352800) == 11610)
+}
+priv fn demux_dsd_test_le(mut b: [u8], p: u64, n: u64) {
+    b[p] = (n % 256).to_u8()
+    b[p + 1] = ((n / 256) % 256).to_u8()
+    b[p + 2] = ((n / 65536) % 256).to_u8()
+    b[p + 3] = ((n / 16777216) % 256).to_u8()
+}
+test "demux_dsd direct validates sample counts and layout" {
+    let b: Vec<u8> = Vec.filled<u8>(100, 0)
+    b[0] = 68
+    b[1] = 83
+    b[2] = 68
+    b[3] = 32
+    b[28] = 102
+    b[29] = 109
+    b[30] = 116
+    b[31] = 32
+    b[80] = 100
+    b[81] = 97
+    b[82] = 116
+    b[83] = 97
+    demux_dsd_test_le(mut b, 4, 28)
+    demux_dsd_test_le(mut b, 12, 100)
+    demux_dsd_test_le(mut b, 32, 52)
+    demux_dsd_test_le(mut b, 40, 1)
+    demux_dsd_test_le(mut b, 48, 2)
+    demux_dsd_test_le(mut b, 52, 2)
+    demux_dsd_test_le(mut b, 56, 2822400)
+    demux_dsd_test_le(mut b, 60, 1)
+    demux_dsd_test_le(mut b, 64, 32)
+    demux_dsd_test_le(mut b, 72, 4)
+    demux_dsd_test_le(mut b, 84, 20)
+    let out: Vec<u64> = Vec.filled<u64>(8, 0)
+    assert(demux_dsd_direct(b, mut out) == 1)
+    assert(out[0] == 1 && out[1] == 352800 && out[2] == 2 && out[3] == 3 && out[7] == 11)
+    demux_dsd_test_le(mut b, 60, 8)
+    assert(demux_dsd_direct(b, mut out) == 1 && out[0] == 2)
+    demux_dsd_test_le(mut b, 64, 31)
+    assert(demux_dsd_direct(b, mut out) == 0)
+    demux_dsd_test_le(mut b, 64, 32)
+    demux_dsd_test_le(mut b, 48, 1)
+    assert(demux_dsd_direct(b, mut out) == 0)
+}
+
+test "demux_dsd direct validates DFF labels and chunk bounds" {
+    let b: Vec<u8> = [70,82,77,56,0,0,0,0,0,0,0,108,68,83,68,32,70,86,69,82,0,0,0,0,0,0,0,4,1,5,0,0,80,82,79,80,0,0,0,0,0,0,0,60,83,78,68,32,70,83,32,32,0,0,0,0,0,0,0,4,0,43,17,0,67,72,78,76,0,0,0,0,0,0,0,10,0,2,83,76,70,84,83,82,71,84,67,77,80,82,0,0,0,0,0,0,0,5,68,83,68,32,0,0,68,83,68,32,0,0,0,0,0,0,0,4,1,2,3,4]
+    let out: Vec<u64> = Vec.filled<u64>(8, 0)
+    assert(demux_dsd_direct(b, mut out) == 1)
+    assert(out[0] == 3 && out[1] == 352800 && out[2] == 2 && out[3] == 3 && out[6] == 541348676 && out[7] == 6)
+    b[78] = 82
+    assert(demux_dsd_direct(b, mut out) == 0)
+}

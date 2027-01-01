@@ -1,0 +1,280 @@
+// MPC Video Renderer 0.11.1-derived conversion, GPL-3.0-or-later.
+// Upstream renderer sources: (C) 2018-2026 and 2019-2026; see Authors.txt.
+// BT.2020 PQ to SDR, including fixed Hable and metadata spline.
+// Input planes are tightly packed or have explicit byte strides.
+priv fn mpcvr_word(p: [u8], i: u64, shift: u32) -> f64 {
+    ((p[i].to_u32() | (p[i + 1].to_u32() << 8)) >> shift).to_f64()
+}
+priv fn mpcvr_chroma(p: [u8], pitch: u32, width: u64, height: u64, x: f64, y: f64, stride: u64, component: u64, shift: u32) -> f64 {
+    let fx = std.num.clamp(x, 0.0, (width - 1).to_f64())
+    let fy = std.num.clamp(y, 0.0, (height - 1).to_f64())
+    let x0 = std.f64.floor(fx).to_u64()
+    let y0 = std.f64.floor(fy).to_u64()
+    let x1 = std.num.min(x0 + 1, width - 1)
+    let y1 = std.num.min(y0 + 1, height - 1)
+    let tx = fx - x0.to_f64()
+    let ty = fy - y0.to_f64()
+    let a = mpcvr_word(p, y0 * pitch.to_u64() + x0 * stride + component, shift)
+    let b = mpcvr_word(p, y0 * pitch.to_u64() + x1 * stride + component, shift)
+    let c = mpcvr_word(p, y1 * pitch.to_u64() + x0 * stride + component, shift)
+    let d = mpcvr_word(p, y1 * pitch.to_u64() + x1 * stride + component, shift)
+    (a * (1.0 - tx) + b * tx) * (1.0 - ty) + (c * (1.0 - tx) + d * tx) * ty
+}
+priv fn mpcvr_pq(x: f64, target: f64) -> f64 {
+    let p = std.f64.pow(std.num.clamp(x, 0.0, 1.0), 1.0 / 78.84375)
+    let q = std.num.max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p)
+    std.f64.pow(q, 1.0 / 0.1593017578125) * (10000.0 / target)
+}
+priv fn mpcvr_hable(x: f64) -> f64 {
+    ((x * (0.15 * x + 0.05) + 0.004) / (x * (0.15 * x + 0.5) + 0.06)) - 0.02 / 0.3
+}
+// ST 2084 encoder and the upstream metadata-driven BT.2390 spline.
+priv fn mpcvr_encode(nits: f64) -> f64 {
+    let x = std.f64.pow(std.num.max(nits, 0.0) / 10000.0, 0.1593017578125)
+    std.f64.pow((0.8359375 + 18.8515625 * x) / (1.0 + 18.6875 * x), 78.84375)
+}
+priv fn mpcvr_curve(nits: f64, knee: f64, width: f64, end: f64, top: f64) -> f64 {
+    let e = mpcvr_encode(nits)
+    if (e <= knee) { return nits }
+    let t = std.num.clamp((e - knee) / width, 0.0, 1.0)
+    let t2 = t * t
+    let t3 = t2 * t
+    let h = (2.0 * t3 - 3.0 * t2 + 1.0) * knee + (t3 - 2.0 * t2 + t) * width + (-2.0 * t3 + 3.0 * t2) * end
+    mpcvr_pq(std.num.min(h, top), 1.0)
+}
+priv fn mpcvr_spline_plan(target: f64, peak: f64, mut config: [f64]) {
+    let top = mpcvr_encode(target)
+    let knee = std.num.max(1.5 * top - 0.5, 0.0)
+    let width = mpcvr_encode(std.num.max(peak, 4000.0)) - knee
+    let end = top
+    if (peak < 4000.0) {
+        let t = (mpcvr_encode(peak) - knee) / width
+        let t2 = t * t
+        let t3 = t2 * t
+        end = (top - (2.0 * t3 - 3.0 * t2 + 1.0) * knee - (t3 - 2.0 * t2 + t) * width) / (-2.0 * t3 + 3.0 * t2)
+    }
+    config[0] = top
+    config[1] = knee
+    config[2] = width
+    config[3] = end
+}
+priv fn mpcvr_spline(r: f64, g: f64, b: f64, target: f64, peak: f64, config: [f64], mut out: [f64]) {
+    let m = std.num.max(r, std.num.max(g, b))
+    let yr = 0.2627 * r + 0.6780 * g + 0.0593 * b
+    if (m <= 0.000001 || peak <= target || yr <= 0.000001) { out[0] = r; out[1] = g; out[2] = b; return }
+    let top = config[0]
+    let knee = config[1]
+    let width = config[2]
+    let end = config[3]
+    let er = mpcvr_encode(r)
+    let eg = mpcvr_encode(g)
+    let eb = mpcvr_encode(b)
+    let em = std.num.max(er, std.num.max(eg, eb))
+    let saturation = if (em > 0.000001) { std.num.clamp(1.0 - std.num.min(er, std.num.min(eg, eb)) / em, 0.0, 1.0) } else { 0.0 }
+    let n = yr * std.f64.pow(std.num.max(m / yr, 1.0), saturation)
+    let k = mpcvr_curve(n, knee, width, end, top) / n
+    let sr = r * k
+    let sg = g * k
+    let sb = b * k
+    let l = std.num.max(0.412109375 * r + 0.523925781 * g + 0.063964844 * b, 0.0)
+    let mm = std.num.max(0.166748047 * r + 0.720458984 * g + 0.112792969 * b, 0.0)
+    let ss = std.num.max(0.024169922 * r + 0.075439453 * g + 0.900390625 * b, 0.0)
+    let lc = mpcvr_curve(l, knee, width, end, top)
+    let mc = mpcvr_curve(mm, knee, width, end, top)
+    let sc = mpcvr_curve(ss, knee, width, end, top)
+    let pr = std.num.max(3.436606694 * lc - 2.506452119 * mc + 0.069845424 * sc, 0.0)
+    let pg = std.num.max(-0.791329556 * lc + 1.983600452 * mc - 0.192270896 * sc, 0.0)
+    let pb = std.num.max(-0.025949900 * lc - 0.098913715 * mc + 1.124863614 * sc, 0.0)
+    let dr = 1.660491 * sr - 0.587641 * sg - 0.072850 * sb
+    let dg = -0.124550 * sr + 1.132900 * sg - 0.008349 * sb
+    let db = -0.018151 * sr - 0.100579 * sg + 1.118730 * sb
+    let rho = std.num.max(std.num.max(dr, std.num.max(dg, db)) / target, 1.0)
+    let mu = 0.2003 + (1.0 - 0.2003) * (1.0 - std.f64.pow(rho, -2.73))
+    let cr = std.num.max(sr * (1.0 - mu) + pr * mu, 0.0)
+    let cg = std.num.max(sg * (1.0 - mu) + pg * mu, 0.0)
+    let cb = std.num.max(sb * (1.0 - mu) + pb * mu, 0.0)
+    let rr = 1.660491 * cr - 0.587641 * cg - 0.072850 * cb
+    let gg = -0.124550 * cr + 1.132900 * cg - 0.008349 * cb
+    let bb = -0.018151 * cr - 0.100579 * cg + 1.118730 * cb
+    let maximum = std.num.max(rr, std.num.max(gg, bb))
+    let factor = if (maximum > target) { target / maximum } else { 1.0 }
+    out[0] = cr * factor
+    out[1] = cg * factor
+    out[2] = cb * factor
+}
+priv fn mpcvr_byte(x: f64) -> u8 {
+    (std.f64.pow(std.num.clamp(x, 0.0, 1.0), 1.0 / 2.2) * 255.0 + 0.5).to_u8()
+}
+// layout 0/1 = P010/planar 10-bit, 2/3 = P012/planar 12-bit;
+// siting 1 = MPEG-2 left, 2 = MPEG-1 center, 3 = top-left.
+// range 0 = full, 1 = limited. Unsupported/unknown metadata is rejected.
+@export("redux_mpcvr_pq420")
+pub fn mpcvr_pq420(yp: [u8], up: [u8], vp: [u8], mut out: [u8], width: u32, height: u32, ys: u32, us: u32, vs: u32, layout: u32, siting: u32, range: u32, target: f64, peak: f64) -> u32 {
+    if (width == 0 || height == 0 || width > 8192 || height > 8192 || width.to_u64() * height.to_u64() > 16777216 || layout > 3 || siting < 1 || siting > 3 || range > 1 || !(target >= 50.0 && target <= 1000.0) || !(peak == 0.0 || (peak > target && peak <= 10000.0))) { return 0 }
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let cw = (w + 1) / 2
+    let ch = (h + 1) / 2
+    let planar = layout % 2 == 1
+    let uvstride: u64 = if (planar) { 2 } else { 4 }
+    if (ys.to_u64() < w * 2 || us.to_u64() < cw * uvstride || (planar && vs.to_u64() < cw * 2)) { return 0 }
+    if (yp.len() < (h - 1) * ys.to_u64() + w * 2 || up.len() < (ch - 1) * us.to_u64() + cw * uvstride || out.len() != w * h * 4) { return 0 }
+    if ((planar && vp.len() < (ch - 1) * vs.to_u64() + cw * 2) || (!planar && (vp.len() != 0 || vs != 0))) { return 0 }
+    let depth12 = layout >= 2
+    let shift: u32 = if (planar) { 0 } else if (depth12) { 4 } else { 6 }
+    let max = if (depth12) { 4095.0 } else { 1023.0 }
+    let scale = if (depth12) { 4.0 } else { 1.0 }
+    let white = mpcvr_hable(4.8)
+    let mapped = Vec.filled<f64>(3, 0.0)
+    let config = Vec.filled<f64>(4, 0.0)
+    if (peak != 0.0) { mpcvr_spline_plan(target, peak, mut config.items.slice_mut(0,4)) }
+    for y in 0..h {
+        for x in 0..w {
+            let ycode = mpcvr_word(yp, y * ys.to_u64() + x * 2, shift)
+            let fx = (x.to_f64() - (if (siting == 2) { 0.5 } else { 0.0 })) / 2.0
+            let fy = (y.to_f64() - (if (siting == 3) { 0.0 } else { 0.5 })) / 2.0
+            let ucode = mpcvr_chroma(up, us, cw, ch, fx, fy, uvstride, 0, shift)
+            let vcode = if (planar) { mpcvr_chroma(vp, vs, cw, ch, fx, fy, 2, 0, shift) } else { mpcvr_chroma(up, us, cw, ch, fx, fy, 4, 2, shift) }
+            if (ycode > max || ucode > max || vcode > max) { return 0 }
+            let yy = if (range == 1) { (ycode - 64.0 * scale) / (876.0 * scale) } else { ycode / max }
+            let cb = if (range == 1) { (ucode - 512.0 * scale) / (896.0 * scale) } else { (ucode - 512.0 * scale) / max }
+            let cr = if (range == 1) { (vcode - 512.0 * scale) / (896.0 * scale) } else { (vcode - 512.0 * scale) / max }
+            let rp = yy + 1.4746 * cr
+            let bp = yy + 1.8814 * cb
+            let gp = (yy - 0.2627 * rp - 0.0593 * bp) / 0.6780
+            let r = mpcvr_pq(rp, target)
+            let g = mpcvr_pq(gp, target)
+            let b = mpcvr_pq(bp, target)
+            if (peak == 0.0) {
+                mapped[0] = mpcvr_hable(r) / white
+                mapped[1] = mpcvr_hable(g) / white
+                mapped[2] = mpcvr_hable(b) / white
+            } else {
+                mpcvr_spline(r * target, g * target, b * target, target, peak, config, mut mapped.items.slice_mut(0,3))
+                mapped[0] /= target
+                mapped[1] /= target
+                mapped[2] /= target
+            }
+            r = mapped[0]
+            g = mapped[1]
+            b = mapped[2]
+            let i = (y * w + x) * 4
+            out[i] = mpcvr_byte(-0.018151 * r - 0.100579 * g + 1.118730 * b)
+            out[i + 1] = mpcvr_byte(-0.124550 * r + 1.132900 * g - 0.008349 * b)
+            out[i + 2] = mpcvr_byte(1.660491 * r - 0.587641 * g - 0.072850 * b)
+            out[i + 3] = 255
+        }
+    }
+    1
+}
+test "mpcvr bilinear chroma locations and edges" {
+    let p: Vec<u8> = [0,0, 100,0, 200,0, 44,1]
+    assert mpcvr_chroma(p, 4, 2, 2, 0.5, 0.5, 2, 0, 0) == 150.0
+    assert mpcvr_chroma(p, 4, 2, 2, -1.0, 2.0, 2, 0, 0) == 200.0
+}
+test "mpcvr pq fixed reference endpoints and safety" {
+    assert std.f64.abs(mpcvr_pq(0.5080784215, 100.0) - 1.0) < 0.00001
+    assert std.f64.abs(mpcvr_hable(4.8) / mpcvr_hable(4.8) - 1.0) < 0.00001
+    let y: Vec<u8> = [64,0, 172,3]
+    let uv: Vec<u8> = [0,2]
+    let out = Vec.filled<u8>(8, 0)
+    assert mpcvr_pq420(y, uv, uv, mut out.items.slice_mut(0,8), 2,1,4,2,2,1,2,1,100.0,0.0) == 1
+    assert out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 255
+    assert out[4] == 255 && out[5] == 255 && out[6] == 255 && out[7] == 255
+    assert mpcvr_pq420(y, uv, uv, mut out.items.slice_mut(0,8), 2,1,4,2,2,1,0,1,100.0,0.0) == 0
+}
+test "mpcvr left and center chroma affect PQ output" {
+    let y: Vec<u8> = [253,1, 253,1, 253,1, 253,1, 253,1, 253,1, 253,1, 253,1]
+    let u: Vec<u8> = [0,1, 0,3]
+    let v: Vec<u8> = [0,2, 0,2]
+    let out = Vec.filled<u8>(32, 0)
+    assert mpcvr_pq420(y, u, v, mut out.items.slice_mut(0,32), 4,2,8,4,4,1,1,1,100.0,0.0) == 1
+    assert out[0] == 0 && out[1] == 198 && out[2] == 154
+    assert out[4] == 167 && out[5] == 167 && out[6] == 167
+    assert out[8] == 255 && out[9] == 134 && out[10] == 164
+    assert mpcvr_pq420(y, u, v, mut out.items.slice_mut(0,32), 4,2,8,4,4,1,2,1,100.0,0.0) == 1
+    assert out[4] == 0 && out[5] == 183 && out[6] == 164
+    assert out[8] == 255 && out[9] == 150 && out[10] == 161
+}
+test "mpcvr metadata spline maps peak to display white" {
+    let out = Vec.filled<f64>(3, 0.0)
+    let config = Vec.filled<f64>(4, 0.0)
+    mpcvr_spline_plan(125.0, 1000.0, mut config.items.slice_mut(0,4))
+    mpcvr_spline(1000.0, 1000.0, 1000.0, 125.0, 1000.0, config, mut out.items.slice_mut(0,3))
+    assert std.f64.abs(out[0] - 125.0) < 0.1
+    assert std.f64.abs(out[1] - 125.0) < 0.1
+    assert std.f64.abs(out[2] - 125.0) < 0.1
+    mpcvr_spline(10.0, 10.0, 10.0, 125.0, 1000.0, config, mut out.items.slice_mut(0,3))
+    assert std.f64.abs(out[0] - 10.0) < 0.01
+}
+// Select default MPCVR SDR conversion for reported BT.2020 PQ or HLG with
+// known chroma location and range. The returned peak follows VideoProcessor.h.
+@export("redux_mpcvr_pq_plan")
+pub fn mpcvr_pq_plan(transfer: i32, primaries: i32, matrix: i32, range: i32, siting: i32, interlaced: u32, dolby: u32, cll: f64, mastering: f64, target: f64, mut result: [f64]) -> u32 {
+    if (result.len() < 2 || (transfer != 16 && transfer != 18) || primaries != 9 || matrix != 9 || (range != 1 && range != 2) || siting < 1 || siting > 3 || interlaced != 0 || dolby != 0 || !(cll >= 0.0 && cll <= 1000000.0) || !(mastering >= 0.0 && mastering <= 1000000.0) || !(target >= 50.0 && target <= 1000.0)) { return 0 }
+    let peak = if (cll > 10.0) { cll } else if (mastering > 10.0) { mastering } else { 1000.0 }
+    result[0] = std.num.clamp(peak, target + 1.0, 10000.0)
+    result[1] = if (range == 1) { 1.0 } else { 0.0 }
+    1
+}
+test "mpcvr PQ metadata choice and unsupported siting" {
+    let out = Vec.filled<f64>(2, 0.0)
+    assert mpcvr_pq_plan(16,9,9,1,1,0,0,800.0,4000.0,125.0,mut out.items.slice_mut(0,2)) == 1
+    assert out[0] == 800.0 && out[1] == 1.0
+    assert mpcvr_pq_plan(16,9,9,2,2,0,0,0.0,0.0,125.0,mut out.items.slice_mut(0,2)) == 1
+    assert out[0] == 1000.0 && out[1] == 0.0
+    assert mpcvr_pq_plan(16,9,9,1,0,0,0,0.0,0.0,125.0,mut out.items.slice_mut(0,2)) == 0
+}
+
+priv fn mpcvr_format_same(a: [u8], b: str) -> bool {
+    if (a.len() != b.len()) { return false }
+    for i in 0..a.len() { if (a[i] != b.byte(i)) { return false } }
+    true
+}
+// 0 rejects. 1..4 identify P010, planar 10, P012, planar 12.
+@export("redux_mpcvr_format")
+pub fn mpcvr_format(name: [u8], depth: u32) -> u32 {
+    if (depth == 10 && mpcvr_format_same(name, "p010le")) { return 1 }
+    if (depth == 10 && mpcvr_format_same(name, "yuv420p10le")) { return 2 }
+    if (depth == 12 && mpcvr_format_same(name, "p012le")) { return 3 }
+    if (depth == 12 && mpcvr_format_same(name, "yuv420p12le")) { return 4 }
+    0
+}
+test "mpcvr rejects unsupported pixel formats and bit depths" {
+    assert mpcvr_format(std.bytes.of_str("p010le"), 10) == 1
+    assert mpcvr_format(std.bytes.of_str("yuv420p12le"), 12) == 4
+    assert mpcvr_format(std.bytes.of_str("p010le"), 12) == 0
+    assert mpcvr_format(std.bytes.of_str("p016le"), 16) == 0
+}
+// Cheap pre-copy policy for the renderer. Generic raw-capture users do not use it.
+@export("redux_mpcvr_capture_info")
+pub fn mpcvr_capture_info(info: [i64], format: [u8]) -> u32 {
+    if (info.len() < 42 || info[0] <= 0 || info[1] <= 0 || info[0] > 8192 || info[1] > 8192 || info[0] % 2 != 0 || info[1] % 2 != 0 || info[0].to_u64() * info[1].to_u64() > 16777216) { return 0 }
+    if (info[2] < 0 || info[2] > 32 || mpcvr_format(format, info[2].to_u32()) == 0) { return 0 }
+    if (info[3] < 0 || info[3] > 2 || info[4] < 0 || info[4] > 255 || info[5] < 0 || info[5] > 255 || info[6] < 0 || info[6] > 255 || info[40] < 0 || info[40] > 255) { return 0 }
+    let master: f64 = 0.0
+    if (info[14] != 0 && info[16] != 0) {
+        if (info[35] < 0 || info[36] <= 0) { return 0 }
+        master = info[35].to_f64() / info[36].to_f64()
+    }
+    let cll = if (info[37] != 0) { info[38].to_f64() } else { 0.0 }
+    let out = Vec.filled<f64>(2, 0.0)
+    mpcvr_pq_plan(info[5].to_i32(), info[6].to_i32(), info[4].to_i32(), info[3].to_i32(), info[40].to_i32(), (if (info[10] != 0) { 1 } else { 0 }), (if (info[41] != 0) { 1 } else { 0 }), cll, master, 125.0, mut out.items.slice_mut(0,2))
+}
+test "renderer raw capture policy rejects SDR unknown siting and Dolby Vision" {
+    let info = Vec.filled<i64>(42, 0)
+    info[0] = 1920; info[1] = 1080; info[2] = 10
+    info[3] = 1; info[4] = 9; info[5] = 16; info[6] = 9; info[40] = 1
+    assert mpcvr_capture_info(info, std.bytes.of_str("yuv420p10le")) == 1
+    info[5] = 1
+    assert mpcvr_capture_info(info, std.bytes.of_str("yuv420p10le")) == 0
+    info[5] = 18; info[40] = 0
+    assert mpcvr_capture_info(info, std.bytes.of_str("yuv420p10le")) == 0
+    info[40] = 3; info[41] = 1
+    assert mpcvr_capture_info(info, std.bytes.of_str("yuv420p10le")) == 0
+    info[41] = 0; info[10] = 1
+    assert mpcvr_capture_info(info, std.bytes.of_str("yuv420p10le")) == 0
+    info[10] = 0
+    assert mpcvr_capture_info(info, std.bytes.of_str("nv12")) == 0
+    assert mpcvr_capture_info(info, std.bytes.of_str("yuv420p10le")) == 1
+}

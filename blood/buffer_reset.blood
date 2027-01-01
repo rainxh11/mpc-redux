@@ -1,0 +1,12 @@
+// One-slot mailbox for complete seek and track-selection snapshots.
+// Offer: 0 reject (worker gone), 1 fill empty slot, 2 replace pending slot.
+@export("redux_buffer_reset_offer")
+pub fn buffer_reset_offer(consumer_alive: u32, pending: u32) -> u32 {
+    if consumer_alive == 0 { 0 } else if pending == 0 { 1 } else { 2 }
+}
+
+// Take: 0 wait/empty, 1 consume latest snapshot, 2 producer closed (abort).
+@export("redux_buffer_reset_take")
+pub fn buffer_reset_take(producer_alive: u32, pending: u32) -> u32 {
+    if producer_alive == 0 { 2 } else if pending != 0 { 1 } else { 0 }
+}

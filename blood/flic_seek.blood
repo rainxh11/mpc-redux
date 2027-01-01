@@ -1,0 +1,67 @@
+// Indexed native FLIC packets are in presentation order and carry microsecond
+// timestamps. Validate once at admission; seek uses an upper-bound search.
+@export("redux_flic_seek_validate")
+pub fn flic_seek_validate(rows: [i64], stream: i32) -> u32 {
+    if stream < 0 || rows.len() == 0 || rows.len() % 10 != 0 || rows.len() / 10 > 500000 { return 0 }
+    let count=rows.len()/10
+    let previous=std.i64.MIN
+    for i in 0..count {
+        let pts=rows[i*10+3]
+        let duration=rows[i*10+5]
+        if rows[i*10] != stream.to_i64() || pts < 0 || duration < 0 || pts > std.i64.MAX-duration || (i > 0 && pts < previous) { return 0 }
+        previous=pts
+    }
+    1
+}
+// Returns the final presentation timestamp at or before target, or the first
+// packet before the stream starts. Call only after successful validation.
+@export("redux_flic_seek_index")
+pub fn flic_seek_index(rows: [i64], stream: i32, target_ms: i64) -> i64 {
+    if stream < 0 || rows.len() == 0 || rows.len() % 10 != 0 || rows.len()/10 > 500000 { return -1 }
+    let lo: u64=0
+    let hi=rows.len()/10
+    while lo < hi {
+        let mid=lo+(hi-lo)/2
+        let pts=rows[mid*10+3]
+        if rows[mid*10] != stream.to_i64() || pts < 0 { return -1 }
+        // Match FFmpeg's nearest-millisecond display timestamps without overflow.
+        let display_ms=pts/1000 + if pts%1000 >= 500 { 1 } else { 0 }
+        if display_ms <= target_ms { lo=mid+1 } else { hi=mid }
+    }
+    if lo == 0 { 0 } else { (lo-1).to_i64() }
+}
+
+test "flic seek variable intervals first last gaps and repeated times" {
+    let rows: Vec<i64>=[0,1,16,0,0,40000,1,0,0,0, 0,1,16,40000,40000,160000,0,0,0,0, 0,1,16,200000,200000,30000,0,0,0,0, 0,1,16,200000,200000,0,0,0,0,0, 0,1,16,230000,230000,80000,0,0,0,0]
+    assert(flic_seek_validate(rows,0)==1)
+    assert(flic_seek_index(rows,0,-1)==0 && flic_seek_index(rows,0,0)==0 && flic_seek_index(rows,0,39)==0)
+    assert(flic_seek_index(rows,0,40)==1 && flic_seek_index(rows,0,199)==1)
+    assert(flic_seek_index(rows,0,200)==3 && flic_seek_index(rows,0,229)==3)
+    assert(flic_seek_index(rows,0,230)==4 && flic_seek_index(rows,0,999)==4)
+    let invalid=rows.clone(); invalid[23]=100
+    assert(flic_seek_validate(invalid,0)==0)
+    invalid[23]=200000;invalid[25]=-1
+    assert(flic_seek_validate(invalid,0)==0)
+    invalid[25]=30000;invalid[20]=1
+    assert(flic_seek_validate(invalid,0)==0)
+}
+
+
+test "flic seek rounds source microseconds like displayed timestamps" {
+    let rows: Vec<i64>=[0,1,16,0,0,571429,1,0,0,0, 0,1,16,571429,571429,571429,0,0,0,0, 0,1,16,1142857,1142857,571429,0,0,0,0]
+    assert(flic_seek_validate(rows,0)==1)
+    assert(flic_seek_index(rows,0,570)==0 && flic_seek_index(rows,0,571)==1)
+    assert(flic_seek_index(rows,0,1142)==1 && flic_seek_index(rows,0,1143)==2)
+}
+
+test "flic seek validates overflow and invalid indexes" {
+    let row: Vec<i64>=[0,1,16,std.i64.MAX,0,1,1,0,0,0]
+    assert(flic_seek_validate(row,0)==0)
+    row[5]=0
+    assert(flic_seek_validate(row,0)==1)
+    assert(flic_seek_index(row,0,std.i64.MAX)==0)
+    row[3]=-1
+    assert(flic_seek_validate(row,0)==0 && flic_seek_index(row,0,0)==-1)
+    assert(flic_seek_validate(row,-1)==0)
+    assert(flic_seek_index(row.view_of()[0..9],0,0)==-1)
+}

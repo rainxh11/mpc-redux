@@ -1,0 +1,13 @@
+# 460 - navigation
+
+Source: current candidate checkout copied to `.temp/action-460/source`. Reference: `native/navigation.cpp`, `src/navigation.rs`, MPC-BE `MainFrm.cpp` device-open behavior, and the experimental `mpc_navigation_tune` / asynchronous broadcast loader.
+
+Implemented: Blood policy for a loaded live capture with a verified digital channel, current issued binding and active service, plus one request per generation and stale-request rejection. The existing command drain performs an in-memory poll and queues `0x10018` through the normal player queue, preserving input priority. The exported auto-show callback rechecks current state; close, source replacement, failed/loading state, user hide and mismatched service prevent a stale show. Explicit visibility updates persist the hide preference in `blood-navigation-v1.txt`. A narrow Player live-state accessor and a test-only synthetic live setter were assigned explicitly; no tuner schedule code was changed.
+
+Integration: compared input.rs, devices.rs and engine.rs against captured root hashes before copying. Copied only `crates/blood-ui/src/{devices.rs,input.rs,engine.rs,navigation_visibility.rs,navigation_tests.rs}` and `blood/navigation.blood`; verified each copy by hash.
+
+Checks: final native `blood test --engine native navigation.blood` passed 1/1; `blood check` passed; `blood lint` reported zero findings. The linked Rust test `navigation_drain_tracks_live_load_hide_close_and_stale_sources` passed 1/1 with final source digest. Existing `ordered_input_and_player_queues` and `imported_channels_round_trip_and_stale_selection_is_rejected` passed. Tests use synthetic player states and private profile data; no windows, scanning, hardware or real media were opened. Cargo emitted existing unrelated warnings.
+
+Limit: the current experimental backend does not yet implement command 802 or default capture selection; the coordinator assigned that separately. This unit follows the existing real `mpc_navigation_tune` path and does not invent device selection semantics. The normal UI commonly invokes that path from an already visible navigation window; end-to-end physical tuner and visual acceptance remain untested.
+
+Attempts: no implementation repair failures. One early helper invocation lacked the required FFmpeg environment and failed; the corrected run initially hit an OS-level inaccessible pinned header. The coordinator restored the verified pinned SDK, after which the focused Cargo builds passed. Scratch `.temp/action-460` and its action-specific Blood database were left for coordinator cleanup per the stop instruction.

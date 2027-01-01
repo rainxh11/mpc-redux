@@ -1,0 +1,16 @@
+MPC Video Renderer attribution
+
+The experimental Blood backend contains adaptations of MPC Video Renderer,
+a project by Aleksoid1978 and contributors. Source:
+https://github.com/Aleksoid1978/VideoRenderer
+Reference: tag 0.11.1, commit 6be828bfc415aa72286862e6e262eb652abd9a53.
+
+Adapted renderer code and shaders are distributed under the GNU General Public
+License, version 3 or later. The accompanying LICENSE.txt is the unmodified
+license distributed with the reference source. Relevant upstream source files
+include the following notice: Copyright (C) 2018-2026 and 2019-2026, see
+Authors.txt. The referenced Authors.txt was not present in the supplied source
+snapshot. Upstream shader sources also acknowledge zimg where indicated.
+
+The experimental backend is a partial adaptation; it is not a distribution of
+the original renderer binary and does not claim full renderer feature parity.

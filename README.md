@@ -129,6 +129,8 @@ The films pictured belong to their respective rights holders. No video files are
 
 ## Build and licensing
 
+The default Windows build uses MPC-BE. To try the [experimental Blood backend](docs/guide.md#experimental-blood-backend), run `./scripts/build.ps1 -Backend Blood` in PowerShell 7. It produces a separate player and uses its own settings directory by default.
+
 The [build guide](docs/guide.md#build) covers the Windows toolchain, native build, packaging and playback tests. See the [MPC-BE license](MPC-BE-1.9.3/LICENSE.txt) and [third-party notices](licenses/README.md) for license details.
 
 ## Acknowledgements

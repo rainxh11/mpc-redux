@@ -59,6 +59,8 @@ struct Source {
     bitmap: bool,
     format: usize,
     encoding: usize,
+    #[cfg(feature = "blood-backend")]
+    source_encoding: Option<u32>,
     style: bool,
 }
 
@@ -85,7 +87,13 @@ impl Source {
             encoding: ENCODINGS
                 .iter()
                 .position(|item| item.1 == code)
-                .unwrap_or(0),
+                .unwrap_or_else(|| {
+                    #[cfg(feature = "blood-backend")]
+                    if code != 12000 && code != 12001 { return ENCODINGS.len(); }
+                    0
+                }),
+            #[cfg(feature = "blood-backend")]
+            source_encoding: (!ENCODINGS.iter().any(|item| item.1 == code) && code != 12000 && code != 12001).then_some(code),
             style: style != 0,
         })
     }
@@ -96,6 +104,12 @@ impl Source {
         } else {
             FORMATS[self.format]
         }
+    }
+
+    fn encoding_code(&self) -> u32 {
+        #[cfg(feature = "blood-backend")]
+        if self.encoding == ENCODINGS.len() { return self.source_encoding.unwrap_or(65001); }
+        ENCODINGS[self.encoding].1
     }
 }
 
@@ -326,7 +340,7 @@ impl Export {
                 s.handle.as_ptr(),
                 name.as_ptr(),
                 s.format as i32,
-                ENCODINGS[s.encoding].1,
+                s.encoding_code(),
                 s.style.into(),
             )
         };
@@ -402,6 +416,17 @@ impl Export {
                         if let Some(s) = this.source.as_mut() {
                             s.encoding = index;
                         }
+                        cx.notify();
+                    })),
+            );
+        }
+        #[cfg(feature = "blood-backend")]
+        if let Some(code) = source.source_encoding {
+            codes = codes.child(
+                button("source-encoding", source.encoding == ENCODINGS.len(), t)
+                    .flex_1().justify_center().child(format!("CP {code}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(s) = this.source.as_mut() { s.encoding = ENCODINGS.len(); }
                         cx.notify();
                     })),
             );

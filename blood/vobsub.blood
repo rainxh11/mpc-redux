@@ -1,0 +1,621 @@
+// DVD SPU control sequences and two-field nibble RLE. Output contains a
+// little-endian geometry/timing header followed by palette indices.
+priv fn vobsub_word(d: [u8], i: u64) -> u64 {
+    return d[i].to_u64() * 256 + d[i + 1].to_u64()
+}
+
+priv fn vobsub_nibble(d: [u8], n: u64) -> u64 {
+    let b = d[n / 2].to_u64()
+    return if n % 2 == 0 { b / 16 } else { b % 16 }
+}
+
+@export("redux_vobsub_decode")
+pub fn vobsub_decode(d: [u8], mut out: [u8]) -> u64 {
+    if d.len() < 4 { return std.u64.MAX }
+    let size = vobsub_word(d, 0)
+    let control = vobsub_word(d, 2)
+    if size != d.len() || control < 4 || control + 4 > size { return std.u64.MAX }
+    let x0: u64 = 0
+    let x1: u64 = 0
+    let y0: u64 = 0
+    let y1: u64 = 0
+    let offsets: Vec<u64> = [0, 0]
+    let colors: u64 = 0
+    let alpha: u64 = 0
+    let start: u64 = 0
+    let stop: u64 = std.u64.MAX
+    let forced = false
+    let have_geometry = false
+    let have_offsets = false
+    let have_start = false
+    let at = control
+    let count: u64 = 0
+    loop {
+        if at + 4 > size || count > 1024 { return std.u64.MAX }
+        let time = vobsub_word(d, at) * 1024 / 90
+        let next = vobsub_word(d, at + 2)
+        let p = at + 4
+        let ended = false
+        loop {
+            if p >= size { return std.u64.MAX }
+            let op = d[p]
+            p += 1
+            if op == 255 { ended = true; break }
+            if have_start && time > start && op != 2 { return std.u64.MAX }
+            if op == 0 || op == 1 {
+                start = time
+                have_start = true
+                forced = op == 0
+            } else if op == 2 {
+                stop = time
+            } else if op == 3 || op == 4 {
+                if p + 2 > size { return std.u64.MAX }
+                if op == 3 { colors = vobsub_word(d, p) } else { alpha = vobsub_word(d, p) }
+                p += 2
+            } else if op == 5 {
+                if p + 6 > size { return std.u64.MAX }
+                x0 = d[p].to_u64() * 16 + d[p + 1].to_u64() / 16
+                x1 = (d[p + 1].to_u64() % 16) * 256 + d[p + 2].to_u64()
+                y0 = d[p + 3].to_u64() * 16 + d[p + 4].to_u64() / 16
+                y1 = (d[p + 4].to_u64() % 16) * 256 + d[p + 5].to_u64()
+                have_geometry = true
+                p += 6
+            } else if op == 6 {
+                if p + 4 > size { return std.u64.MAX }
+                offsets[0] = vobsub_word(d, p)
+                offsets[1] = vobsub_word(d, p + 2)
+                have_offsets = true
+                p += 4
+            } else { return std.u64.MAX }
+        }
+        if !ended { return std.u64.MAX }
+        count += 1
+        if next == at { break }
+        if next <= at || next < p || next + 4 > size { return std.u64.MAX }
+        at = next
+    }
+    if !have_start || !have_geometry || !have_offsets { return std.u64.MAX }
+    return vobsub_frame(d, control, x0, x1, y0, y1, offsets[0], offsets[1], colors, alpha, start, stop, forced, mut out)
+}
+
+priv fn vobsub_frame(d: [u8], control: u64, x0: u64, x1: u64, y0: u64, y1: u64, top: u64, bottom: u64, colors: u64, alpha: u64, start: u64, stop: u64, forced: bool, mut out: [u8]) -> u64 {
+    if x1 < x0 || y1 < y0 || stop < start { return std.u64.MAX }
+    let w = x1 - x0 + 1
+    let h = y1 - y0 + 1
+    if w * h > 4194304 { return std.u64.MAX }
+    if top < 4 || bottom < 4 || top >= control || bottom >= control { return std.u64.MAX }
+    let pixels = Vec.filled<u8>(w * h, 0)
+    for field in 0..2 {
+        let nibble = (if field == 0 { top } else { bottom }) * 2
+        let y = field
+        while y < h {
+            let x: u64 = 0
+            while x < w {
+                if nibble >= control * 2 { return std.u64.MAX }
+                let code = vobsub_nibble(d, nibble)
+                nibble += 1
+                if code < 4 {
+                    if nibble >= control * 2 { return std.u64.MAX }
+                    code = code * 16 + vobsub_nibble(d, nibble)
+                    nibble += 1
+                    if code < 16 {
+                        if nibble >= control * 2 { return std.u64.MAX }
+                        code = code * 16 + vobsub_nibble(d, nibble)
+                        nibble += 1
+                        if code < 64 {
+                            if nibble >= control * 2 { return std.u64.MAX }
+                            code = code * 16 + vobsub_nibble(d, nibble)
+                            nibble += 1
+                        }
+                    }
+                }
+                let run = code / 4
+                if run == 0 { run = w - x }
+                if run > w - x { return std.u64.MAX }
+                for j in 0..run { pixels[y * w + x + j] = (code % 4).to_u8() }
+                x += run
+            }
+            if nibble % 2 != 0 { nibble += 1 }
+            y += 2
+        }
+    }
+    let result = std.bytes.Bytes.new()
+    result.push_u64_le(x0)
+    result.push_u64_le(y0)
+    result.push_u64_le(w)
+    result.push_u64_le(h)
+    result.push_u64_le(start)
+    result.push_u64_le(stop)
+    result.push_u64_le(colors)
+    result.push_u64_le(alpha)
+    result.push_u64_le(if forced { 1 } else { 0 })
+    result.push_bytes(pixels.view_of())
+    let bytes = result.view_of()
+    let n = std.num.min(bytes.len(), out.len())
+    for i in 0..n { out[i] = bytes[i] }
+    return bytes.len()
+}
+
+@derive(Copy)
+priv struct VobsubTimedState {
+    priv active: bool
+    priv forced: bool
+    priv geometry: bool
+    priv offsets: bool
+    priv x0: u64
+    priv x1: u64
+    priv y0: u64
+    priv y1: u64
+    priv top: u64
+    priv bottom: u64
+    priv colors: u32
+    priv alpha: u32
+}
+priv fn vobsub_changed(a: VobsubTimedState, b: VobsubTimedState) -> bool {
+    return a.active != b.active || a.forced != b.forced || a.geometry != b.geometry || a.offsets != b.offsets || a.x0 != b.x0 || a.x1 != b.x1 || a.y0 != b.y0 || a.y1 != b.y1 || a.top != b.top || a.bottom != b.bottom || a.colors != b.colors || a.alpha != b.alpha
+}
+priv fn vobsub_emit(d: [u8], control: u64, state: VobsubTimedState, start: u64, end: u64, mut result: std.bytes.Bytes) -> bool {
+    if !state.geometry || !state.offsets { return false }
+    let empty = Vec.filled<u8>(0, 0)
+    let n = vobsub_frame(d, control, state.x0, state.x1, state.y0, state.y1, state.top, state.bottom, state.colors.to_u64(), state.alpha.to_u64(), start, end, state.forced, mut empty.items.slice_mut(0, 0))
+    if n == std.u64.MAX || n < 72 || n > 4194376 || result.len() + 8 + n > 16777216 { return false }
+    let frame = Vec.filled<u8>(n, 0)
+    if vobsub_frame(d, control, state.x0, state.x1, state.y0, state.y1, state.top, state.bottom, state.colors.to_u64(), state.alpha.to_u64(), start, end, state.forced, mut frame.items.slice_mut(0, n)) != n { return false }
+    result.push_u64_le(n)
+    result.push_bytes(frame.view_of())
+    return true
+}
+
+// Result is a u64 frame count followed by [u64 size, decoded frame] records.
+// Every interval is half-open, relative to the packet timestamp. An unbounded
+// final interval has MAX as its stop and is bounded by the adapter's duration.
+@export("redux_vobsub_decode_timed")
+pub fn vobsub_decode_timed(d: [u8], mut out: [u8]) -> u64 {
+    if d.len() < 4 { return std.u64.MAX }
+    let size = vobsub_word(d, 0)
+    let control = vobsub_word(d, 2)
+    if size != d.len() || control < 4 || control + 4 > size { return std.u64.MAX }
+    let state = VobsubTimedState { active:false, forced:false, geometry:false, offsets:false, x0:0, x1:0, y0:0, y1:0, top:0, bottom:0, colors:0, alpha:0 }
+    let result = std.bytes.Bytes.new()
+    result.push_u64_le(0)
+    let frames: u64 = 0
+    let begun: u64 = 0
+    let at = control
+    let previous: u64 = 0
+    let sequences: u64 = 0
+    loop {
+        if at + 4 > size || sequences >= 1024 { return std.u64.MAX }
+        let time = vobsub_word(d, at) * 1024 / 90
+        if sequences > 0 && time < previous { return std.u64.MAX }
+        previous = time
+        let next = vobsub_word(d, at + 2)
+        if next != at && (next <= at || next + 4 > size) { return std.u64.MAX }
+        let limit = if next == at { size } else { next }
+        let p = at + 4
+        let old = state
+        let ended = false
+        loop {
+            if p >= limit { return std.u64.MAX }
+            let op = d[p]
+            p += 1
+            if op == 255 { ended = true; break }
+            if op == 0 || op == 1 { state.active = true; state.forced = op == 0 }
+            else if op == 2 { state.active = false }
+            else if op == 3 || op == 4 {
+                if limit - p < 2 { return std.u64.MAX }
+                if op == 3 { state.colors = vobsub_word(d, p).to_u32() } else { state.alpha = vobsub_word(d, p).to_u32() }
+                p += 2
+            } else if op == 5 {
+                if limit - p < 6 { return std.u64.MAX }
+                state.x0 = d[p].to_u64() * 16 + d[p + 1].to_u64() / 16
+                state.x1 = (d[p + 1].to_u64() % 16) * 256 + d[p + 2].to_u64()
+                state.y0 = d[p + 3].to_u64() * 16 + d[p + 4].to_u64() / 16
+                state.y1 = (d[p + 4].to_u64() % 16) * 256 + d[p + 5].to_u64()
+                state.geometry = true
+                p += 6
+            } else if op == 6 {
+                if limit - p < 4 { return std.u64.MAX }
+                state.top = vobsub_word(d, p)
+                state.bottom = vobsub_word(d, p + 2)
+                state.offsets = true
+                p += 4
+            } else { return std.u64.MAX }
+        }
+        if !ended { return std.u64.MAX }
+        if old.active && vobsub_changed(old, state) && time > begun {
+            if frames >= 64 || !vobsub_emit(d, control, old, begun, time, mut result) { return std.u64.MAX }
+            frames += 1
+        }
+        if state.active && (!old.active || vobsub_changed(old, state)) { begun = time }
+        sequences += 1
+        if next == at { break }
+        at = next
+    }
+    if state.active {
+        if frames >= 64 || !vobsub_emit(d, control, state, begun, std.u64.MAX, mut result) { return std.u64.MAX }
+        frames += 1
+    }
+    if frames == 0 { return std.u64.MAX }
+    let header = result.slice_mut(0, 1)
+    header[0] = frames.to_u8()
+    let bytes = result.view_of()
+    for i in 0..std.num.min(bytes.len(), out.len()) { out[i] = bytes[i] }
+    return bytes.len()
+}
+
+test "vobsub timed controls split palette alpha forced and stop" {
+    let data: Vec<u8> = [0,48,0,6, 0x90,0xa0,
+        0,0,0,30, 1,3,0x32,0x10,4,0xff,0xff,5,0,0,1,0,0,1,6,0,4,0,5,255,
+        0,45,0,42, 0,3,0x32,0x20,4,0xff,0x8f,255,
+        0,90,0,42,2,255]
+    let out = Vec.filled<u8>(176, 0)
+    assert(vobsub_decode(data.view_of(), mut out.items.slice_mut(0, 0)) == std.u64.MAX)
+    assert(vobsub_decode_timed(data.view_of(), mut out.items.slice_mut(0, 176)) == 176)
+    assert(out[0] == 2 && out[8] == 76 && out[92] == 76)
+    assert(out[16 + 40] == 0 && out[16 + 41] == 2)
+    assert(out[100 + 32] == 0 && out[100 + 33] == 2 && out[100 + 40] == 0 && out[100 + 41] == 4)
+    assert(out[16 + 48] == 16 && out[100 + 48] == 32 && out[100 + 56] == 143 && out[100 + 64] == 1)
+    let bad = data.clone()
+    bad[31] = 0
+    bad[30] = 0
+    bad[7] = 1
+    assert(vobsub_decode_timed(bad.view_of(), mut out.items.slice_mut(0, 176)) == std.u64.MAX)
+    let truncated = data.slice(0, data.len() - 1)
+    assert(vobsub_decode_timed(truncated.view_of(), mut out.items.slice_mut(0, 176)) == std.u64.MAX)
+    data[34] = 7
+    assert(vobsub_decode_timed(data.view_of(), mut out.items.slice_mut(0, 176)) == std.u64.MAX)
+}
+
+test "vobsub nonzero control dates and same date updates" {
+    // 1, 2, 3, 4 DVD ticks map to 11, 22, 34, 45 milliseconds.
+    let packet: Vec<u8> = [0,56,0,6,144,160,0,1,0,30,0,3,50,16,4,255,255,5,0,0,1,0,0,1,6,0,4,0,5,255,0,2,0,36,2,255,0,3,0,42,1,255,0,3,0,50,3,50,32,255,0,4,0,50,2,255]
+    let out = Vec.filled<u8>(176, 0)
+    assert(vobsub_decode_timed(packet.view_of(), mut out.items.slice_mut(0, 176)) == 176)
+    assert(out[0] == 2 && out[48] == 11 && out[56] == 22 && out[80] == 1)
+    assert(out[132] == 34 && out[140] == 45 && out[148] == 32 && out[164] == 0)
+}
+
+test "vobsub decodes fields and rejects truncated data" {
+    let d: Vec<u8> = [0,30,0,6, 0x90,0xa0, 0,0,0,6, 1,3,0x32,0x10,4,0xff,0xff,5,0,0,1,0,0,1,6,0,4,0,5,255]
+    let out = Vec.filled<u8>(76, 0)
+    assert(vobsub_decode(d.view_of(), mut out.items.slice_mut(0, 76)) == 76)
+    assert(out[16] == 2 && out[24] == 2 && out[72] == 1 && out[73] == 1 && out[74] == 2 && out[75] == 2)
+    assert(vobsub_decode(d.view_of(), mut out.items.slice_mut(0, 0)) == 76)
+    let bad: Vec<u8> = [0,4,0,4]
+    assert(vobsub_decode(bad.view_of(), mut out.items.slice_mut(0, 76)) == std.u64.MAX)
+}
+
+test "vobsub forced timing and invalid RLE" {
+    let d: Vec<u8> = [0,36,0,6, 0x90,0xa0, 0,0,0,30, 0,3,0x32,0x10,4,0xff,0xff,5,0,0,1,0,0,1,6,0,4,0,5,255, 0,90,0,30,2,255]
+    let out = Vec.filled<u8>(76, 0)
+    assert(vobsub_decode(d.view_of(), mut out.items.slice_mut(0, 76)) == 76)
+    assert(out[48] == 0x10 && out[49] == 0x32 && out[64] == 1)
+    assert(out[40] == 0 && out[41] == 4)
+    d[4] = 0xf0
+    assert(vobsub_decode(d.view_of(), mut out.items.slice_mut(0, 76)) == std.u64.MAX)
+}
+
+priv fn vobsub_hex(s: str) -> u64 {
+    let v: u64 = 0
+    if s.is_empty() || s.len() > 16 { return std.u64.MAX }
+    for i in 0..s.len() {
+        let c = s.byte(i).to_u64()
+        let n = if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { return std.u64.MAX }
+        if v > (std.u64.MAX - n) / 16 { return std.u64.MAX }
+        v = v * 16 + n
+    }
+    return v
+}
+
+priv fn vobsub_dec(s: str) -> u64 {
+    return std.num.parse_u64(s.trim()) ?? std.u64.MAX
+}
+
+priv fn vobsub_origin(s: str) -> u64 {
+    if s.starts_with("-") {
+        let n = vobsub_dec(s[1..s.len()])
+        return if n <= 4096 { 4096 - n } else { std.u64.MAX }
+    }
+    let n = vobsub_dec(s)
+    return if n <= 4096 { 4096 + n } else { std.u64.MAX }
+}
+
+priv fn vobsub_percent(s: str) -> u64 {
+    if s.len() < 2 || !s.ends_with("%") { return std.u64.MAX }
+    return vobsub_dec(s[0..s.len() - 1])
+}
+
+// IDX metadata is normalized for the ownership layer. Select the first track.
+@export("redux_vobsub_idx")
+pub fn vobsub_idx(data: [u8], mut out: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(data) ?? { return std.u64.MAX }
+    let width: u64 = 720
+    let height: u64 = 480
+    let palette = Vec.filled<u64>(16, 0)
+    for i in 0..16 { palette[i] = i * 17 * 65793 }
+    let entries = std.bytes.Bytes.new()
+    let track: u64 = 0
+    let found_palette = false
+    let forced_only = false
+    let forced_present = false
+    let origin_x: u64 = 4096
+    let origin_y: u64 = 4096
+    let scale_x: u64 = 100
+    let scale_y: u64 = 100
+    let delay: i64 = 0
+    let previous = Vec.filled<i64>(32, 0)
+    let have_previous = Vec.filled<bool>(32, false)
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("size:") {
+            let parts = line[5..line.len()].trim().split("x")
+            if parts.len() != 2 { return std.u64.MAX }
+            width = vobsub_dec(parts[0])
+            height = vobsub_dec(parts[1])
+            if width == 0 || height == 0 || width > 4096 || height > 4096 { return std.u64.MAX }
+        } else if line.starts_with("palette:") {
+            let parts = line[8..line.len()].trim().split(",")
+            if parts.len() != 16 { return std.u64.MAX }
+            for i in 0..16 {
+                let n = vobsub_hex(parts[i].trim())
+                if n > 16777215 { return std.u64.MAX }
+                palette[i] = n
+            }
+            found_palette = true
+        } else if line.starts_with("id:") {
+            let parts = line.split(",")
+            if parts.len() < 2 { return std.u64.MAX }
+            let index = parts[1].trim()
+            if !index.starts_with("index:") { return std.u64.MAX }
+            track = vobsub_dec(index[6..index.len()])
+            if track > 31 { return std.u64.MAX }
+            delay = 0
+        } else if line.starts_with("delay:") {
+            let value = line[6..line.len()].trim()
+            let delay_negative = value.starts_with("-")
+            let v = value.clone()
+            if value.starts_with("-") || value.starts_with("+") { v = value[1..value.len()].clone() }
+            let magnitude: u64 = 0
+            if v != "0" {
+                let parts = v.split(":")
+                if parts.len() != 4 { return std.u64.MAX }
+                let h = vobsub_dec(parts[0])
+                let m = vobsub_dec(parts[1])
+                let s = vobsub_dec(parts[2])
+                let ms = vobsub_dec(parts[3])
+                if h > 100000 || m > 59 || s > 59 || ms > 999 { return std.u64.MAX }
+                magnitude = ((h * 60 + m) * 60 + s) * 1000 + ms
+            }
+            delay += if delay_negative { 0 - magnitude.to_i64() } else { magnitude.to_i64() }
+            if delay < -3600000000000 || delay > 3600000000000 { return std.u64.MAX }
+        } else if line.starts_with("org:") {
+            let parts = line[4..line.len()].trim().split(",")
+            if parts.len() != 2 { return std.u64.MAX }
+            origin_x = vobsub_origin(parts[0].trim())
+            origin_y = vobsub_origin(parts[1].trim())
+            if origin_x > 8192 || origin_y > 8192 { return std.u64.MAX }
+        } else if line.starts_with("scale:") {
+            let parts = line[6..line.len()].trim().split(",")
+            if parts.len() != 2 { return std.u64.MAX }
+            scale_x = vobsub_percent(parts[0].trim())
+            scale_y = vobsub_percent(parts[1].trim())
+            if scale_x == 0 || scale_y == 0 || scale_x > 1000 || scale_y > 1000 { return std.u64.MAX }
+        } else if line.starts_with("alpha:") {
+            if line[6..line.len()].trim() != "100%" { return std.u64.MAX }
+        } else if line.starts_with("forced subs:") {
+            let setting = line[12..line.len()].trim()
+            if setting != "ON" && setting != "OFF" { return std.u64.MAX }
+            forced_present = true
+            forced_only = setting == "ON"
+        } else if line.starts_with("custom colors:") {
+            if !line[14..line.len()].trim().starts_with("OFF") { return std.u64.MAX }
+        } else if line.starts_with("timestamp:") {
+            let parts = line[10..line.len()].trim().split(",")
+            if parts.len() != 2 { return std.u64.MAX }
+            let time = parts[0].trim().split(":")
+            let file = parts[1].trim()
+            if time.len() != 4 || !file.starts_with("filepos:") { return std.u64.MAX }
+            let hour = time[0].trim()
+            let negative_time = hour.starts_with("-")
+            let digits = hour.clone()
+            if hour.starts_with("-") || hour.starts_with("+") { digits = hour[1..hour.len()].clone() }
+            let h = vobsub_dec(digits)
+            let m = vobsub_dec(time[1])
+            let s = vobsub_dec(time[2])
+            let ms = vobsub_dec(time[3])
+            let offset = vobsub_hex(file[8..file.len()].trim())
+            if h > 100000 || m > 59 || s > 59 || ms > 999 || offset == std.u64.MAX { return std.u64.MAX }
+            let magnitude = (((h * 60 + m) * 60 + s) * 1000 + ms).to_i64()
+            let timestamp = (if negative_time { 0 - magnitude } else { magnitude }) + delay
+            // Match VobSub's negative-delay discontinuity repair per language.
+            if delay < 0 && have_previous[track] && timestamp < previous[track] {
+                delay += previous[track] - timestamp
+                if delay > 3600000000000 { return std.u64.MAX }
+                timestamp = previous[track]
+            }
+            previous[track] = timestamp
+            have_previous[track] = true
+            let adjusted = if timestamp < 0 { std.u64.MAX - ((0 - timestamp).to_u64() - 1) } else { timestamp.to_u64() }
+            entries.push_u64_le(adjusted)
+            entries.push_u64_le(offset)
+            entries.push_u64_le(track)
+        }
+    }
+    let result = std.bytes.Bytes.new()
+    result.push_u64_le(width)
+    result.push_u64_le(height)
+    result.push_u64_le((if found_palette { 1 } else { 0 }) + (if forced_only { 2 } else { 0 }) + (if forced_present { 4 } else { 0 }))
+    for n in palette { result.push_u64_le(n) }
+    result.push_u64_le(origin_x)
+    result.push_u64_le(origin_y)
+    result.push_u64_le(scale_x)
+    result.push_u64_le(scale_y)
+    result.push_bytes(entries.view_of())
+    let bytes = result.view_of()
+    let n = std.num.min(bytes.len(), out.len())
+    for i in 0..n { out[i] = bytes[i] }
+    return bytes.len()
+}
+
+// Extract the first private-stream-1 DVD subpicture from MPEG-PS packets.
+@export("redux_vobsub_extract")
+pub fn vobsub_extract(data: [u8], wanted: u64, mut out: [u8]) -> u64 {
+    if wanted > 31 { return std.u64.MAX }
+    let result = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let expected: u64 = 0
+    while at + 4 <= data.len() {
+        if data[at] != 0 || data[at + 1] != 0 || data[at + 2] != 1 { at += 1; continue }
+        let id = data[at + 3]
+        if id == 186 {
+            if at + 14 > data.len() { return std.u64.MAX }
+            if data[at + 4] / 64 == 1 { at += 14 + (data[at + 13].to_u64() % 8) } else { at += 12 }
+            continue
+        }
+        if id == 185 { at += 4; continue }
+        if at + 6 > data.len() { return std.u64.MAX }
+        let size = vobsub_word(data, at + 4)
+        let end = at + 6 + size
+        if size == 0 || end > data.len() { return std.u64.MAX }
+        if id == 189 {
+            let p = at + 6
+            if p >= end { return std.u64.MAX }
+            if data[p] / 64 == 2 {
+                if p + 3 > end { return std.u64.MAX }
+                if (data[p].to_u64() / 16) % 4 != 0 { return std.u64.MAX }
+                p += 3 + data[p + 2].to_u64()
+            } else {
+                while p < end && data[p] == 255 { p += 1 }
+                if p >= end { return std.u64.MAX }
+                if data[p] / 64 == 1 { p += 2 }
+                if p >= end { return std.u64.MAX }
+                let flags = data[p].to_u64() / 16
+                if flags == 2 { p += 5 } else if flags == 3 { p += 10 } else if data[p] == 15 { p += 1 } else { return std.u64.MAX }
+            }
+            if p >= end { return std.u64.MAX }
+            let sub = data[p].to_u64()
+            p += 1
+            if sub == 32 + wanted {
+                while p < end && (expected == 0 || result.len() < expected) {
+                    result.push_byte(data[p])
+                    p += 1
+                    if result.len() == 2 { expected = result.view_of()[0].to_u64() * 256 + result.view_of()[1].to_u64(); if expected < 4 { return std.u64.MAX } }
+                }
+                if expected > 0 && result.len() == expected { break }
+            }
+        }
+        at = end
+    }
+    if expected == 0 || result.len() != expected { return std.u64.MAX }
+    let bytes = result.view_of()
+    let n = std.num.min(bytes.len(), out.len())
+    for i in 0..n { out[i] = bytes[i] }
+    return bytes.len()
+}
+
+// Source-over composition into a premultiplied BGRA target.
+@export("redux_vobsub_blend")
+pub fn vobsub_blend(frame: [u8], palette: [u8], sw: u64, sh: u64, ox: u64, oy: u64, zx: u64, zy: u64, mut dst: [u8], dw: u64, dh: u64) -> i32 {
+    if frame.len() < 72 || palette.len() != 64 || sw == 0 || sh == 0 || dw == 0 || dh == 0 || sw > 4096 || sh > 4096 || dw > 8192 || dh > 8192 || ox > 8192 || oy > 8192 || zx == 0 || zy == 0 || zx > 1000 || zy > 1000 || dw * dh > 33554432 || dst.len() != dw * dh * 4 { return 0 }
+    let fields = Vec.filled<u64>(9, 0)
+    for i in 0..9 {
+        let v: u64 = 0
+        for j in 0..8 { v += frame[i * 8 + j].to_u64() * (1 << (j * 8)) }
+        fields[i] = v
+    }
+    let x0 = fields[0]
+    let y0 = fields[1]
+    let w = fields[2]
+    let h = fields[3]
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 4194304 || frame.len() != 72 + w * h || x0 >= sw || y0 >= sh || x0 + w > sw || y0 + h > sh { return 0 }
+    for y in 0..dh {
+        let transformed_y = (y * sh / dh).to_i64() - (oy.to_i64() - 4096)
+        if transformed_y < 0 { continue }
+        let sy = transformed_y.to_u64() * 100 / zy
+        if sy < y0 || sy >= y0 + h { continue }
+        for x in 0..dw {
+            let transformed_x = (x * sw / dw).to_i64() - (ox.to_i64() - 4096)
+            if transformed_x < 0 { continue }
+            let sx = transformed_x.to_u64() * 100 / zx
+            if sx < x0 || sx >= x0 + w { continue }
+            let code = frame[72 + (sy - y0) * w + sx - x0].to_u64()
+            if code > 3 { return 0 }
+            let color = (fields[6] >> (code * 4)) % 16
+            let alpha = ((fields[7] >> (code * 4)) % 16) * 17
+            let dest = (y * dw + x) * 4
+            for ch in 0..3 {
+                let src = palette[color * 4 + ch].to_u64() * alpha / 255
+                dst[dest + ch] = std.num.min(255, src + (dst[dest + ch].to_u64() * (255 - alpha) + 127) / 255).to_u8()
+            }
+            dst[dest + 3] = std.num.min(255, alpha + (dst[dest + 3].to_u64() * (255 - alpha) + 127) / 255).to_u8()
+        }
+    }
+    return 1
+}
+
+test "vobsub idx negative delay repairs ordering per track" {
+    let idx = std.bytes.of_str("id: en, index: 0\ntimestamp: 00:00:01:000, filepos: 0\ndelay: -00:00:01:000\ntimestamp: 00:00:01:200, filepos: 1\ntimestamp: 00:00:02:200, filepos: 2\nid: fr, index: 1\ndelay: -00:00:01:000\ntimestamp: 00:00:00:500, filepos: 3\nid: en, index: 0\ndelay: -00:00:01:000\ntimestamp: 00:00:02:100, filepos: 4\n")
+    let out = Vec.filled<u8>(304, 0)
+    assert(vobsub_idx(idx.view_of(), mut out.items.slice_mut(0, 304)) == 304)
+    assert(out[184] == 232 && out[185] == 3)
+    assert(out[208] == 232 && out[209] == 3)
+    assert(out[232] == 208 && out[233] == 7)
+    assert(out[256] == 12 && out[257] == 254 && out[263] == 255)
+    assert(out[280] == 208 && out[281] == 7)
+}
+
+test "vobsub idx and program stream extraction" {
+    let idx = std.bytes.of_str("size: 2x2\npalette: 000000, ff0000, 00ff00, 0000ff, 444444, 555555, 666666, 777777, 888888, 999999, aaaaaa, bbbbbb, cccccc, dddddd, eeeeee, ffffff\nid: en, index: 0\ntimestamp: 00:00:01:250, filepos: 000000000\nid: fr, index: 1\ntimestamp: 00:00:02:000, filepos: 000000100\n")
+    let parsed = Vec.filled<u8>(232, 0)
+    assert(vobsub_idx(idx.view_of(), mut parsed.items.slice_mut(0, 232)) == 232)
+    assert(parsed[0] == 2 && parsed[8] == 2 && parsed[16] == 1 && parsed[184] == 226 && parsed[185] == 4)
+    let delayed = std.bytes.of_str("delay: -00:00:01:000\ntimestamp: 00:00:00:500, filepos: 000000000\n")
+    assert(vobsub_idx(delayed.view_of(), mut parsed.items.slice_mut(0, 232)) == 208)
+    assert(parsed[184] == 12 && parsed[185] == 254 && parsed[191] == 255)
+    let advanced = std.bytes.of_str("org: -1, 2\nscale: 200%, 50%\nforced subs: ON\nid: fr, index: 4\ndelay: +00:00:01:000\ndelay: +00:00:00:500\ntimestamp: 00:00:00:500, filepos: 000000000\n")
+    assert(vobsub_idx(advanced.view_of(), mut parsed.items.slice_mut(0, 232)) == 208)
+    assert(parsed[16] == 6 && parsed[152] == 255 && parsed[153] == 15 && parsed[160] == 2 && parsed[161] == 16)
+    assert(parsed[168] == 200 && parsed[176] == 50 && parsed[184] == 208 && parsed[185] == 7 && parsed[200] == 4)
+    let pes: Vec<u8> = [0,0,1,189,0,34, 128,0,0,32, 0,30,0,6, 0x90,0xa0, 0,0,0,6, 1,3,0x32,0x10,4,0xff,0xff,5,0,0,1,0,0,1,6,0,4,0,5,255]
+    let output = Vec.filled<u8>(30, 0)
+    assert(vobsub_extract(pes.view_of(), 0, mut output.items.slice_mut(0, 30)) == 30)
+    assert(output[1] == 30 && output[29] == 255)
+    pes[6] = 144
+    assert(vobsub_extract(pes.view_of(), 0, mut output.items.slice_mut(0, 30)) == std.u64.MAX)
+}
+
+test "vobsub blends palette and alpha" {
+    let packet: Vec<u8> = [0,30,0,6, 0x90,0xa0, 0,0,0,6, 1,3,0x32,0x10,4,0xff,0xff,5,0,0,1,0,0,1,6,0,4,0,5,255]
+    let frame = Vec.filled<u8>(76, 0)
+    assert(vobsub_decode(packet.view_of(), mut frame.items.slice_mut(0, 76)) == 76)
+    let palette = Vec.filled<u8>(64, 0)
+    palette[6] = 255
+    palette[9] = 255
+    let dst = Vec.filled<u8>(16, 0)
+    assert(vobsub_blend(frame.view_of(), palette.view_of(), 2, 2, 4096, 4096, 100, 100, mut dst.items.slice_mut(0, 16), 2, 2) == 1)
+    assert(dst[2] == 255 && dst[3] == 255 && dst[9] == 255 && dst[11] == 255)
+    assert(vobsub_blend(frame.view_of(), palette.view_of(), 2, 2, 4096, 4096, 100, 100, mut dst.items.slice_mut(0, 15), 2, 2) == 0)
+    frame[56] = 0x80
+    frame[57] = 0
+    let under = Vec.filled<u8>(16, 0)
+    under[0] = 64
+    under[3] = 255
+    assert(vobsub_blend(frame.view_of(), palette.view_of(), 2, 2, 4096, 4096, 100, 100, mut under.items.slice_mut(0, 16), 2, 2) == 1)
+    assert(under[0] == 30 && under[2] == 136 && under[3] == 255)
+}
+
+test "vobsub extracts fragmented private packets after a pack header" {
+    let packet: Vec<u8> = [0,30,0,6, 0x90,0xa0, 0,0,0,6, 1,3,0x32,0x10,4,0xff,0xff,5,0,0,1,0,0,1,6,0,4,0,5,255]
+    let ps = std.bytes.Bytes.new()
+    let pack: Vec<u8> = [0,0,1,186,0x44,0,0,0,0,0,0,0,0,0]
+    let header: Vec<u8> = [0,0,1,189,0,19,0x80,0,0,0x20]
+    ps.push_bytes(pack.view_of())
+    ps.push_bytes(header.view_of())
+    for i in 0..15 { ps.push_byte(packet[i]) }
+    ps.push_bytes(header.view_of())
+    for i in 15..30 { ps.push_byte(packet[i]) }
+    let out = Vec.filled<u8>(30, 0)
+    assert(vobsub_extract(ps.view_of(), 0, mut out.items.slice_mut(0, 30)) == 30)
+    for i in 0..30 { assert(out[i] == packet[i]) }
+    assert(vobsub_extract(ps.view_of()[0..ps.len() - 1], 0, mut out.items.slice_mut(0, 30)) == std.u64.MAX)
+}

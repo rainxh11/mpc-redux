@@ -155,6 +155,12 @@ pub(super) fn launch(player: &mut Player, queued: bool, cx: &App) {
             &mut start,
         )
     };
+    #[cfg(feature = "blood-backend")]
+    {
+        // A duplicate wake-up must not cancel a pending open or reuse its flags.
+        if flags < 0 { return; }
+        player.supersede_blood_launch();
+    }
     let [mut sources, audio, subtitles, member] = paths;
     if flags & 1 != 0 {
         sources = media::read_clipboard(cx).unwrap_or_default();
@@ -167,11 +173,14 @@ pub(super) fn launch(player: &mut Player, queued: bool, cx: &App) {
         start,
     };
     let generation = player.session.generation;
+    #[cfg(not(feature = "blood-backend"))]
     player.open_selection(
         &sources,
         append,
         (!tracks.is_empty() || start >= 0).then_some(tracks),
     );
+    #[cfg(feature = "blood-backend")]
+    player.open_blood_launch(&sources, append, tracks);
     // Subtitle-only launches and failed appends leave the current session intact.
     if generation != player.session.generation && player.error.is_empty() {
         player.session.fullscreen = fullscreen;
@@ -209,6 +218,35 @@ impl Tracks {
 
     fn is_empty(&self) -> bool {
         self.audio.is_empty() && self.subtitles.is_empty()
+    }
+
+    #[cfg(feature = "blood-backend")]
+    pub(super) fn has_companions(&self) -> bool { !self.is_empty() }
+
+    #[cfg(feature = "blood-backend")]
+    pub(super) fn append_to_playlist(&self, source: &str) -> bool { self.submit(source, true) }
+
+    #[cfg(feature = "blood-backend")]
+    pub(super) fn companion_counts(&self) -> (usize, usize) {
+        (self.audio.len(), self.subtitles.len())
+    }
+
+    #[cfg(feature = "blood-backend")]
+    pub(super) fn add_subtitles(&mut self, subtitles: Vec<PathBuf>) {
+        let mut combined = std::mem::take(&mut self.subtitles);
+        combined.extend(subtitles);
+        for subtitle in combined {
+            let subtitle = media::subtitle_path(&subtitle);
+            let key = media::subtitle_key(&subtitle);
+            if !self.subtitles.iter().any(|p| media::subtitle_key(p) == key) {
+                self.subtitles.push(subtitle);
+            }
+        }
+    }
+
+    #[cfg(feature = "blood-backend")]
+    pub(super) fn into_subtitles(self) -> Vec<PathBuf> {
+        self.subtitles
     }
 }
 
@@ -1460,6 +1498,16 @@ mod tests {
             [PathBuf::from("Movie 1.srt"), PathBuf::from("other.ass")]
         );
         assert!(Selection::parse(["a.mkv|b.mkv", "c.ac3", ""], false).is_err());
+    }
+
+    #[cfg(feature = "blood-backend")]
+    #[test]
+    fn launch_tracks_merge_caption_paths_without_duplicates() {
+        let mut tracks = Tracks { audio: vec![PathBuf::from("audio.ac3")], subtitles: vec![PathBuf::from("caption.srt"), PathBuf::from("caption.srt")], start: 17_000_000 };
+        tracks.add_subtitles(vec![PathBuf::from("caption.srt"), PathBuf::from("other.ass")]);
+        assert_eq!(tracks.companion_counts(), (1, 2));
+        assert_eq!(tracks.start, 17_000_000);
+        assert_eq!(tracks.into_subtitles(), [PathBuf::from("caption.srt"), PathBuf::from("other.ass")]);
     }
 
     #[test]

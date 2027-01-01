@@ -1,0 +1,160 @@
+// Bounded PCM container parsing; only uncompressed formats with byte-aligned frames.
+priv fn demux_pcm_num(b: [u8], p: u64, n: u64, le: bool) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { let j = if le { n - 1 - i } else { i }; v = v * 256 + b[p+j].to_u64() }
+    v
+}
+priv fn demux_pcm_tag(b: [u8], p: u64, a: u8, c: u8, d: u8, e: u8) -> bool {
+    p <= b.len() && b.len() - p >= 4 && b[p] == a && b[p+1] == c && b[p+2] == d && b[p+3] == e
+}
+// First six fields preserve packet ABI; optional fields: channels, bits, codec, frames, channel mask.
+@export("redux_demux_pcm_inspect")
+pub fn demux_pcm_inspect(b: [u8], mut out: [u64]) -> u32 {
+    if b.len() < 12 || b.len() > 68719476736 || out.len() < 6 { return 0 }
+    let kind: u64 = 0
+    let pos: u64 = 0
+    let end: u64 = b.len()
+    let start: u64 = 0
+    let size: u64 = 0
+    let rate: u64 = 0
+    let align: u64 = 0
+    let fmt: bool = false
+    let data: bool = false
+    let rfsize: u64 = 0
+    let rf: bool = false
+    let ds64: bool = false
+    let frames: u64 = 0
+    let channels: u64 = 0
+    let bits: u64 = 0
+    let codec: u64 = 0
+    let mask: u64 = 0
+    let metadata_valid: bool = true
+    if demux_pcm_tag(b,0,46,115,110,100) {
+        if b.len() < 24 { return 0 }
+        start = demux_pcm_num(b,4,4,false)
+        size = demux_pcm_num(b,8,4,false)
+        let enc = demux_pcm_num(b,12,4,false)
+        rate = demux_pcm_num(b,16,4,false)
+        channels = demux_pcm_num(b,20,4,false)
+        let bytes: u64 = if enc == 1 || enc == 2 || enc == 27 { 1 } else if enc == 3 { 2 } else if enc == 4 { 3 } else if enc == 5 || enc == 6 { 4 } else if enc == 7 { 8 } else { 0 }
+        if start < 24 || start > b.len() || bytes == 0 || channels == 0 || channels > 64 || rate == 0 || rate > 768000 { return 0 }
+        if size == 4294967295 { size = b.len() - start }
+        align = channels * bytes
+        bits = bytes * 8
+        codec = if enc == 1 { 16 } else if enc == 2 { 2 } else if enc == 3 { 4 } else if enc == 4 { 6 } else if enc == 5 { 8 } else if enc == 6 { 12 } else if enc == 7 { 14 } else if enc == 27 { 15 } else { 0 }
+        kind = 4
+        fmt = true
+        data = true
+    } else if demux_pcm_tag(b,0,82,73,70,70) || demux_pcm_tag(b,0,82,70,54,52) {
+        if !demux_pcm_tag(b,8,87,65,86,69) { return 0 }
+        rf = b[1] == 70
+        if !rf { end = demux_pcm_num(b,4,4,true) + 8; if end > b.len() || end < 12 { return 0 } }
+        pos = 12
+        kind = 1
+    } else if demux_pcm_tag(b,0,70,79,82,77) && (demux_pcm_tag(b,8,65,73,70,70) || demux_pcm_tag(b,8,65,73,70,67)) {
+        end = demux_pcm_num(b,4,4,false) + 8
+        if end > b.len() || end < 12 { return 0 }
+        pos = 12
+        kind = 2
+    } else if b.len() >= 40 && demux_pcm_tag(b,0,114,105,102,102) && demux_pcm_tag(b,24,119,97,118,101) {
+        let riff: Vec<u8> = [46,145,207,17,165,214,40,219,4,193,0,0]
+        let guid: Vec<u8> = [243,172,211,17,140,209,0,192,79,142,219,138]
+        for i in 0..12 { if b[4+i] != riff[i] || b[28+i] != guid[i] { return 0 } }
+        end = demux_pcm_num(b,16,8,true)
+        if end < 40 || end > b.len() { return 0 }
+        pos = 40
+        kind = 3
+    } else { return 0 }
+    while pos < end && kind != 4 {
+        let header: u64 = if kind == 3 { 24 } else { 8 }
+        if end - pos < header { return 0 }
+        let le = kind != 2
+        let n: u64 = if kind == 3 { demux_pcm_num(b,pos+16,8,true) } else { demux_pcm_num(b,pos+4,4,le) }
+        if kind == 3 { if n < 24 { return 0 }; n -= 24 }
+        if kind == 3 {
+            let guid: Vec<u8> = [243,172,211,17,140,209,0,192,79,142,219,138]
+            for i in 0..12 { if b[pos+4+i] != guid[i] { return 0 } }
+        }
+        let body = pos + header
+        if rf && demux_pcm_tag(b,pos,100,97,116,97) && n == 4294967295 { if rfsize == 0 { return 0 }; n = rfsize }
+        if n > end - body { return 0 }
+        if rf && demux_pcm_tag(b,pos,100,115,54,52) { if n < 28 || ds64 { return 0 }; ds64 = true; rfsize = demux_pcm_num(b,body+8,8,true); let riffsize = demux_pcm_num(b,body,8,true); if riffsize < 4 || riffsize > b.len()-8 { return 0 }; end = riffsize + 8; if body + n > end { return 0 } }
+        if (kind == 1 || kind == 3) && demux_pcm_tag(b,pos,102,109,116,32) {
+            if fmt || n < 16 { return 0 }
+            let tag = demux_pcm_num(b,body,2,true)
+            channels = demux_pcm_num(b,body+2,2,true)
+            rate = demux_pcm_num(b,body+4,4,true)
+            align = demux_pcm_num(b,body+12,2,true)
+            bits = demux_pcm_num(b,body+14,2,true)
+            if tag == 65534 { if n < 40 || demux_pcm_num(b,body+16,2,true) < 22 { return 0 }; let validbits = demux_pcm_num(b,body+18,2,true); if validbits > bits { metadata_valid = false }; mask = demux_pcm_num(b,body+20,4,true); let maskbits: u64 = 0; let m = mask; while m != 0 { maskbits += m & 1; m = m >> 1 }; if mask != 0 && maskbits != channels { metadata_valid = false }; tag = demux_pcm_num(b,body+24,4,true); let tail: Vec<u8> = [0,0,16,0,128,0,0,170,0,56,155,113]; for i in 0..12 { if b[body+28+i] != tail[i] { return 0 } } }
+            if (tag == 1 && bits != 8 && bits != 16 && bits != 24 && bits != 32 && bits != 64) { return 0 }
+            if (tag != 1 && tag != 3 && tag != 6 && tag != 7) || channels == 0 || channels > 64 || bits == 0 || bits > 64 || bits % 8 != 0 || align != channels * (bits / 8) || ((tag == 6 || tag == 7) && bits != 8) || (tag == 3 && bits != 32 && bits != 64) { return 0 }
+            codec = if tag == 6 { 15 } else if tag == 7 { 16 } else if tag == 3 { if bits == 32 { 11 } else { 13 } } else if bits == 8 { 1 } else if bits == 16 { 3 } else if bits == 24 { 5 } else if bits == 32 { 7 } else if bits == 64 { 9 } else { 0 }
+            fmt = true
+        }
+        if kind == 2 && demux_pcm_tag(b,pos,67,79,77,77) {
+            if fmt || n < 18 { return 0 }
+            channels = demux_pcm_num(b,body,2,false)
+            bits = demux_pcm_num(b,body+6,2,false)
+            frames = demux_pcm_num(b,body+2,4,false)
+            let exponent = demux_pcm_num(b,body+8,2,false)
+            let mant = demux_pcm_num(b,body+10,8,false)
+            if exponent < 16383 || exponent > 16402 || mant < 9223372036854775808 || channels == 0 || channels > 64 || bits == 0 || bits > 64 || bits % 8 != 0 { return 0 }
+            let shift = 63 - (exponent - 16383)
+            rate = mant >> shift
+            if mant != (rate << shift) { return 0 }
+            align = channels * (bits / 8)
+            if b[11] == 67 { if n < 22 { return 0 }; if !(demux_pcm_tag(b,body+18,78,79,78,69) || demux_pcm_tag(b,body+18,116,119,111,115) || demux_pcm_tag(b,body+18,115,111,119,116) || demux_pcm_tag(b,body+18,102,108,51,50) || demux_pcm_tag(b,body+18,102,108,54,52) || demux_pcm_tag(b,body+18,114,97,119,32)) { return 0 } }
+            if b[11] == 67 && ((demux_pcm_tag(b,body+18,102,108,51,50) && bits != 32) || (demux_pcm_tag(b,body+18,102,108,54,52) && bits != 64) || (demux_pcm_tag(b,body+18,114,97,119,32) && bits != 8)) { return 0 }
+            let little = b[11] == 67 && demux_pcm_tag(b,body+18,115,111,119,116)
+            let raw = b[11] == 67 && demux_pcm_tag(b,body+18,114,97,119,32)
+            let fl32 = b[11] == 67 && demux_pcm_tag(b,body+18,102,108,51,50)
+            let fl64 = b[11] == 67 && demux_pcm_tag(b,body+18,102,108,54,52)
+            codec = if raw { 1 } else if fl32 { 12 } else if fl64 { 14 } else if bits == 8 { 2 } else if bits == 16 { if little { 3 } else { 4 } } else if bits == 24 { if little { 5 } else { 6 } } else if bits == 32 { if little { 7 } else { 8 } } else if bits == 64 { if little { 9 } else { 10 } } else { 0 }
+            fmt = true
+        }
+        if ((kind == 1 || kind == 3) && demux_pcm_tag(b,pos,100,97,116,97)) || (kind == 2 && demux_pcm_tag(b,pos,83,83,78,68)) {
+            if data { return 0 }
+            start = body
+            size = n
+            if kind == 2 { if n < 8 { return 0 }; let skip = demux_pcm_num(b,body,4,false); if skip > n-8 { return 0 }; start += 8 + skip; size -= 8 + skip }
+            data = true
+        }
+        let pad: u64 = if kind == 3 { (8 - (n % 8)) % 8 } else { n % 2 }
+        if pad > end - body - n { return 0 }
+        pos = body + n + pad
+    }
+    if !fmt || !data || rate == 0 || rate > 768000 || align == 0 || size == 0 || start > b.len() || size > b.len()-start || (kind != 3 && size % align != 0) || size < align { return 0 }
+    if rf && !ds64 { return 0 }
+    if kind == 2 && frames != size / align { return 0 }
+    let samples: u64 = 1
+    while samples * 2 <= rate / 10 { samples *= 2 }
+    let packet: u64 = if kind == 2 { std.num.max(align, (4096 / align) * align) } else { samples * align }
+    out[0] = kind
+    out[1] = start
+    out[2] = size
+    out[3] = rate
+    out[4] = align
+    out[5] = packet
+    if out.len() >= 11 {
+        out[6] = channels
+        out[7] = bits
+        out[8] = if metadata_valid { codec } else { 0 }
+        out[9] = size / align
+        out[10] = mask
+    }
+    1
+}
+// Offset and timestamp calculation are also performed in Blood.
+@export("redux_demux_pcm_packet")
+pub fn demux_pcm_packet(info: [u64], cursor: u64, mut out: [u64]) -> u32 {
+    if info.len() < 6 || out.len() < 4 || info[3] == 0 || info[4] == 0 || info[5] == 0 || cursor >= info[2] || cursor % info[4] != 0 { return 0 }
+    let size = std.num.min(info[5], info[2] - cursor)
+    let samples = cursor / info[4]
+    let duration = size / info[4]
+    out[0] = info[1] + cursor
+    out[1] = size
+    out[2] = (samples * 1000000 + info[3] / 2) / info[3]
+    out[3] = (duration * 1000000 + info[3] / 2) / info[3]
+    1
+}

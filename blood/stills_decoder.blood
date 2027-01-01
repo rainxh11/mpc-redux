@@ -1,0 +1,60 @@
+// Policy for replaying selected embedded subtitle packets.
+@export("redux_stills_subtitle_kind")
+pub fn stills_subtitle_kind(bytes: [u8]) -> i32 {
+    let name = std.text.from_utf8_slice(bytes) ?? ""
+    if (name == "ass" || name == "ssa" || name == "subrip" || name == "srt" || name == "webvtt" || name == "text" || name == "mov_text") { return 1 }
+    if (name == "xsub" || name == "dxsb" || name == "dxsa") { return 3 }
+    if (name == "hdmv_pgs_subtitle" || name == "pgssub" || name == "pgs" || name == "dvd_subtitle" || name == "dvdsub" || name == "vobsub" || name == "dvb_subtitle" || name == "dvbsub" || name == "dvb_teletext") { return 2 }
+    0
+}
+// 1 accepts, -1 exceeds limits, -2 is an unordered bitmap packet.
+@export("redux_stills_subtitle_packet")
+pub fn stills_subtitle_packet(kind: i32, start: i64, previous: i64, count: u64, bytes: u64) -> i32 {
+    if (kind < 1 || kind > 3 || count > 500000 || bytes > 134217728) { return -1 }
+    if (kind != 1 && start < previous) { return -2 }
+    1
+}
+@export("redux_stills_subtitle_due")
+pub fn stills_subtitle_due(start: i64, time: i64, delay: i64) -> i32 {
+    let min: i64 = -9223372036854775807 - 1
+    let max: i64 = 9223372036854775807
+    let cutoff = if (delay > 0 && time < min + delay) { min } else if (delay < 0 && time > max + delay) { max } else { time - delay }
+    if (start <= cutoff) { 1 } else { 0 }
+}
+test "stills codec and ordered packet policy" {
+    assert stills_subtitle_kind([115, 114, 116]) == 1
+    assert stills_subtitle_kind([100, 118, 98, 115, 117, 98]) == 2
+    assert stills_subtitle_kind([120, 115, 117, 98]) == 3
+    assert stills_subtitle_kind([111, 116, 104, 101, 114]) == 0
+    assert stills_subtitle_packet(1, 1, 2, 500000, 134217728) == 1
+    assert stills_subtitle_packet(2, 1, 2, 1, 1) == -2
+    assert stills_subtitle_packet(3, 2, 2, 500001, 1) == -1
+}
+test "stills delayed subtitle eligibility saturates" {
+    assert stills_subtitle_due(100, 199, 100) == 0
+    assert stills_subtitle_due(100, 200, 100) == 1
+    assert stills_subtitle_due(-9223372036854775807 - 1, -9223372036854775807 - 1, 1) == 1
+    assert stills_subtitle_due(9223372036854775807, 9223372036854775807, -1) == 1
+}
+// XSUB packet timestamps are inside the packet, independent of container PTS.
+@export("redux_stills_xsub_start")
+pub fn stills_xsub_start(data: [u8], width: u32, height: u32, tag: u32, codec: [u8]) -> i64 {
+    let name = std.text.from_utf8_slice(codec) ?? ""
+    let mode: u64 = if (tag == 1112758340 || (tag == 0 && name == "dxsb")) { 0 } else if (tag == 1095981124 || (tag == 0 && name == "dxsa")) { 1 } else if (tag == 0) { 2 } else { return -1 }
+    let header = Vec.filled<u8>(48, 0)
+    let size = xsub_decode(data, width.to_u64(), height.to_u64(), mode, mut header.items.slice_mut(0, 48))
+    if (size == std.u64.MAX || size < 48) { return -1 }
+    let value: u64 = 0
+    for i in 0..8 { value += header[i].to_u64() << (i * 8) }
+    if (value > 9223372036854775807) { return -1 }
+    value.to_i64()
+}
+test "stills xsub uses packet time and codec tag" {
+    let data = std.bytes.Bytes.new()
+    data.push_str("[00:00:01.250-00:00:03.500]")
+    let body: Vec<u8> = [4,0,2,0,1,0,2,0,4,0,3,0,1,0, 0,0,0, 255,0,0, 0,255,0, 0,0,255, 0x9a,0x10]
+    data.push_bytes(body.view_of())
+    assert stills_xsub_start(data.view_of(), 6, 4, 1112758340, [120,115,117,98]) == 1250
+    assert stills_xsub_start(data.view_of(), 6, 4, 1095981124, [120,115,117,98]) == -1
+    assert stills_xsub_start(data.view_of(), 6, 4, 0, [100,120,115,98]) == 1250
+}

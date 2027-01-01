@@ -1,0 +1,13 @@
+test "ima4 aiff rejects incomplete and non aifc" {
+    let b: Vec<u8> = [70,79,82,77,0,0,0,4,65,73,70,70]
+    let meta = Vec.filled<u64>(7,0)
+    assert(adpcm_ima4_aiff(b,mut meta) == 0)
+    for i in 0..b.len() { let p=b.slice(0,i); assert(adpcm_ima4_aiff(p,mut meta) == 0) }
+}
+test "ima4 packet offsets and rounded timestamp" {
+    let meta: Vec<u64> = [48000,2,72,68,5,6667]
+    let out = Vec.filled<u64>(4,0)
+    assert(adpcm_ima4_aiff_packet(meta,3,mut out) == 1)
+    assert(out[0] == 276 && out[1] == 68 && out[2] == 4000 && out[3] == 1333)
+    assert(adpcm_ima4_aiff_packet(meta,5,mut out) == 0)
+}

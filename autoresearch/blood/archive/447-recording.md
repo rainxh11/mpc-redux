@@ -1,0 +1,11 @@
+# Action 447 — recording reconciliation
+
+Status: incomplete. User-visible live recording remains gated. The only live source change is the independently requested fixture fallback in `crates/blood-ui/src/tuner_record_tests.rs`: use `REDUX_TEST_TMP` when set, otherwise the absolute workspace `.temp`, creating the root if absent. Verified in private source with pinned FFmpeg and ffprobe, no REDUX_TEST_TMP, all original assertions: generated two-program fixture 1 passed.
+
+The coordinator hard-links the staged stream to its destination and only then commits state 2. A crash or commit failure between these operations leaves a published file with persisted state 1; the schedule loader converts state 1 to state 3. The output path alone does not prove ownership, so recovery must not infer success merely from its existence. A durable protocol needs a persisted operation identity and verifiable file identity, guarded collision handling, and restart tests for every transition, including commit success before cleanup. Atomicity and durability semantics must be verified on Windows; stale, corrupt, modified, or foreign artifacts must fail closed without deleting user data.
+
+A partial reader bridge is drafted only at `.temp/action-447/source/crates/blood-ui/src/tuner_schedule_coordinator.rs` against `.temp/integration-jan01/base01`. It shares the native Cancel token and its reader flag with the coordinator; `Recording` is created and consumed inside its worker, so it need not be Send. Focused linked-ABI synthetic coordinator suite passed: 3 tests, including a new cancellation-during-open case and the existing coordinator scenarios. The real reader was not exercised through the bridge. It is not integrated into polling and must not enable live starts. No crash reconciliation, device-change integration, or exactly-once claim is made. Preserve this unique scratch draft.
+
+MPC-BE reference: `MPC-BE-1.9.3/src/apps/mplayerc/PlayerCaptureDialog.cpp` OnRecord constructs a file sink, starts capture, and stops it on a later action; the timer also stops on low disk space. Its overwrite behavior differs from the experimental coordinator collision guard.
+
+Repair attempts: zero. No real recording, hardware, or UI test was run.

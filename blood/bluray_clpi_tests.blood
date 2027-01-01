@@ -1,0 +1,40 @@
+test "bluray CLPI language lookup validates the full program info" {
+    let data: Vec<u8> = [72,68,77,86,48,50,48,48,0,0,0,0,0,0,0,20,0,0,0,0,0,0,0,18,0,1,0,0,0,0,0,0,1,0,17,0,5,129,49,101,110,103]
+    assert bluray_clpi_language(data.view_of(), 4352, 129) == 6647399
+    assert bluray_clpi_language(data.view_of(), 4353, 129) == std.u64.MAX
+    assert bluray_clpi_language(data.view_of(), 4352, 130) == std.u64.MAX
+    assert bluray_clpi_language(data.view_of()[0..41], 4352, 129) == std.u64.MAX
+}
+
+test "bluray CLPI rejects conflicting repeated PIDs and malformed tails" {
+    let data: Vec<u8> = [72,68,77,86,48,50,48,48,0,0,0,0,0,0,0,20,0,0,0,0,0,0,0,34,0,2,0,0,0,0,0,0,1,0,17,0,5,129,49,101,110,103,0,0,0,0,0,0,1,0,17,0,5,129,49,101,110,103]
+    assert bluray_clpi_language(data.view_of(),4352,129) == 6647399
+    assert bluray_clpi_coding(data.view_of(),4352) == 129
+    data[53] = 130
+    assert bluray_clpi_coding(data.view_of(),4352) == std.u64.MAX
+    data[53] = 129
+    data[57] = 97
+    assert bluray_clpi_language(data.view_of(),4352,129) == std.u64.MAX
+    assert bluray_clpi_language(data.view_of()[0..57],4352,129) == std.u64.MAX
+}
+
+test "bluray language follows the authored subpath and treats und as absent" {
+    let eng: u64 = 6647399
+    let fra: u64 = 6713953
+    let und: u64 = 7695972
+    assert bluray_language_choice(fra,eng,1) == fra
+    assert bluray_language_choice(und,eng,1) == eng
+    assert bluray_language_choice(0,eng,1) == eng
+    assert bluray_language_choice(und,eng,2) == 0
+    assert bluray_language_choice(und,eng,3) == 0
+    assert bluray_language_choice(und,eng,4) == 0
+    assert bluray_language_choice(fra,eng,2) == fra
+    assert bluray_language_choice(und,und,1) == 0
+}
+
+test "bluray CLPI coding lookup rejects unknown and truncated streams" {
+    let data: Vec<u8> = [72,68,77,86,48,50,48,48,0,0,0,0,0,0,0,20,0,0,0,0,0,0,0,18,0,1,0,0,0,0,0,0,1,0,17,0,5,129,49,101,110,103]
+    assert bluray_clpi_coding(data.view_of(),4352) == 129
+    assert bluray_clpi_coding(data.view_of(),4353) == std.u64.MAX
+    assert bluray_clpi_coding(data.view_of()[0..41],4352) == std.u64.MAX
+}

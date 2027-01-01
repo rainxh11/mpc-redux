@@ -1,0 +1,72 @@
+// Some compressed decoders keep per-frame noise and overlap state that is not
+// exposed for checkpointing. A verified indexed stream can replay from its
+// first selected packet through a fresh decoder. Other streams retain their
+// existing seek path. State: first ordinal, selected count, last PTS, retain
+// audio ending after this presentation millisecond.
+@export("redux_compressed_replay_begin")
+pub fn compressed_replay_begin(indexed:i32,codec:i32,ms:i64,rows:u64,stream:i32,mut state:[i64])->i32 {
+    if indexed!=1 || codec<1 || codec>5 || ms<=0 || ms>std.i64.MAX/1000 || rows==0 || rows>524288 || stream<0 || stream>=1024 || state.len()!=4 {return 0}
+    // Preserve the existing 250 ms MP3 near-origin seek preroll. A request
+    // wholly inside that interval remains a rewind, as before.
+    if codec==3 && ms<=250 {return 0}
+    state[0]= -1
+    state[1]=0
+    state[2]=std.i64.MIN
+    state[3]=if ms>100 {ms-100} else {0}
+    1
+}
+
+// Coalesce the existing near-origin MP3 preroll through its 250 ms window.
+// This retains all decoded samples while giving the presentation layer a
+// first block on which it can trim an integral-millisecond seek precisely.
+@export("redux_compressed_preroll_frames")
+pub fn compressed_preroll_frames(indexed:i32,codec:i32,streams:i32,video:i32,ms:i64)->i32 {
+    if indexed==1 && codec==3 && streams==1 && video==0 && ms>0 && ms<=250 {return 12000}
+    0
+}
+
+// Validate one row at a time so the host can observe cancellation between
+// calls. Unselected audio/video/subtitle packets are not inspected or copied.
+@export("redux_compressed_replay_row")
+pub fn compressed_replay_row(row:[i64],stream:i32,ordinal:u64,mut state:[i64])->i32 {
+    if row.len()!=10 || state.len()!=4 || ordinal>=524288 || stream<0 || stream>=1024 || state[1]<0 || state[1]>524288 {return 0}
+    if row[0]!=stream.to_i64() {return 1}
+    if row[1]==0 || row[2]<1 || row[2]>67108864 || row[3]==std.i64.MIN || row[5]<0 || row[6]<0 || row[6]>7 || row[7]<0 || row[7]>4294967295 || row[8]<0 || row[8]>4294967295 {return 0}
+    if state[1]>0 && row[3]<state[2] {return 0}
+    if state[0]<0 {state[0]=ordinal.to_i64()}
+    state[1]+=1
+    state[2]=row[3]
+    1
+}
+
+test "compressed replay checks bounded stream rows and keeps presentation preroll" {
+    let state:Vec<i64>=[9,9,9,9]
+    assert compressed_replay_begin(1,1,500,4,1,mut state)==1
+    assert state[0]==-1 && state[1]==0 && state[3]==400
+    let video:Vec<i64>=[0,1,5,0,0,32000,1,0,0,20]
+    let a:Vec<i64>=[1,1,32,-5000,-5000,32000,1,256,0,40]
+    let b:Vec<i64>=[1,2,32,27000,27000,32000,1,0,0,72]
+    assert compressed_replay_row(video,1,0,mut state)==1 && state[0]==-1
+    assert compressed_replay_row(a,1,1,mut state)==1 && state[0]==1 && state[1]==1
+    assert compressed_replay_row(b,1,2,mut state)==1 && state[1]==2
+    b[3]= -6000
+    assert compressed_replay_row(b,1,3,mut state)==0
+    assert compressed_replay_begin(1,1,0,4,1,mut state)==0
+    assert compressed_replay_begin(1,2,500,4,1,mut state)==1
+    assert compressed_replay_begin(1,3,250,4,1,mut state)==0
+    assert compressed_replay_begin(1,3,251,4,1,mut state)==1
+    assert compressed_replay_begin(1,3,500,4,1,mut state)==1
+    assert compressed_replay_begin(1,4,500,4,1,mut state)==1
+    assert compressed_replay_begin(1,5,500,4,1,mut state)==1
+    assert compressed_replay_begin(1,6,500,4,1,mut state)==0
+    assert compressed_replay_begin(1,1,500,524289,1,mut state)==0
+}
+
+test "near-origin MP3 buffering follows existing audio preroll" {
+    assert compressed_preroll_frames(1,3,1,0,1)==12000
+    assert compressed_preroll_frames(1,3,1,0,250)==12000
+    assert compressed_preroll_frames(1,3,1,0,251)==0
+    assert compressed_preroll_frames(1,3,1,1,1)==0
+    assert compressed_preroll_frames(1,2,1,0,1)==0
+    assert compressed_preroll_frames(0,3,1,0,1)==0
+}

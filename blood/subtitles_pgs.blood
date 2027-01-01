@@ -1,0 +1,459 @@
+// Blu-ray Presentation Graphics segment parsing and composition.
+// PGS colors use studio-range Y'CbCr; HD uses BT.709, SD uses BT.601.
+priv struct SubtitlesPgsObject {
+    priv id: u64
+    priv version: u64
+    priv width: u64
+    priv height: u64
+    priv expected: u64
+    priv rle: Vec<u8>
+    priv complete: bool
+}
+priv struct SubtitlesPgsRef {
+    priv id: u64
+    priv window: u64
+    priv x: u64
+    priv y: u64
+    priv crop_x: u64
+    priv crop_y: u64
+    priv crop_w: u64
+    priv crop_h: u64
+    priv cropped: bool
+    priv forced: bool
+}
+@derive(Copy)
+priv struct SubtitlesPgsWindow {
+    priv id: u64
+    priv x: u64
+    priv y: u64
+    priv width: u64
+    priv height: u64
+}
+priv fn subtitles_pgs_u16(data: [u8], at: u64) -> u64 {
+    return data[at].to_u64() * 256 + data[at + 1].to_u64()
+}
+priv fn subtitles_pgs_u24(data: [u8], at: u64) -> u64 {
+    return data[at].to_u64() * 65536 + data[at + 1].to_u64() * 256 + data[at + 2].to_u64()
+}
+priv fn subtitles_pgs_clamp(n: i64) -> u32 {
+    if n < 0 { return 0 }
+    if n > 255 { return 255 }
+    return n.to_u32()
+}
+priv fn subtitles_pgs_color(y: u8, cr: u8, cb: u8, alpha: u8, hd: bool) -> u32 {
+    let luma = std.num.max(0, y.to_i64() - 16) * 298
+    let u = cb.to_i64() - 128
+    let v = cr.to_i64() - 128
+    let r = subtitles_pgs_clamp((luma + (if hd { 459 } else { 409 }) * v + 128) / 256)
+    let g = subtitles_pgs_clamp((luma - (if hd { 55 } else { 100 }) * u - (if hd { 136 } else { 208 }) * v + 128) / 256)
+    let b = subtitles_pgs_clamp((luma + (if hd { 541 } else { 516 }) * u + 128) / 256)
+    let a = alpha.to_u32()
+    return ((b * a + 127) / 255) + ((g * a + 127) / 255) * 256 + ((r * a + 127) / 255) * 65536 + a * 16777216
+}
+
+// Render one RLE object into a premultiplied cropped full-screen buffer.
+// Returns false on a malformed or truncated run; object placement is clipped.
+priv fn subtitles_pgs_object(mut pixels: [u8], canvas_w: u64, canvas_h: u64, obj: SubtitlesPgsObject, pos: SubtitlesPgsRef, palette: [u32], win: SubtitlesPgsWindow) -> bool {
+    if obj.width == 0 || obj.height == 0 || obj.rle.len() != obj.expected || !obj.complete { return false }
+    let crop_x = if pos.cropped { pos.crop_x } else { 0 }
+    let crop_y = if pos.cropped { pos.crop_y } else { 0 }
+    let crop_w = if pos.cropped { pos.crop_w } else { obj.width }
+    let crop_h = if pos.cropped { pos.crop_h } else { obj.height }
+    if crop_x + crop_w > obj.width || crop_y + crop_h > obj.height { return false }
+    let x: u64 = 0
+    let y: u64 = 0
+    let offset: u64 = 0
+    while y < obj.height {
+        if offset >= obj.rle.len() { return false }
+        let first = obj.rle[offset]
+        offset += 1
+        let run: u64 = 1
+        let color = first.to_u64()
+        if first == 0 {
+            if offset >= obj.rle.len() { return false }
+            let code = obj.rle[offset]
+            offset += 1
+            run = (code % 64).to_u64()
+            if (code / 64) % 2 == 1 {
+                if offset >= obj.rle.len() { return false }
+                run = run * 256 + obj.rle[offset].to_u64()
+                offset += 1
+            }
+            if code >= 128 {
+                if offset >= obj.rle.len() { return false }
+                color = obj.rle[offset].to_u64()
+                offset += 1
+            } else { color = 0 }
+            if run == 0 { y += 1; x = 0; continue }
+        }
+        if run > obj.width - std.num.min(x, obj.width) { return false }
+        if y >= crop_y && y < crop_y + crop_h {
+            for i in 0..run {
+                let xx = x + i
+                if xx >= crop_x && xx < crop_x + crop_w {
+                    let dx = pos.x + xx - crop_x
+                    let dy = pos.y + y - crop_y
+                    if dx < canvas_w && dy < canvas_h && dx >= win.x && dy >= win.y && dx < win.x + win.width && dy < win.y + win.height {
+                        let c = palette[color]
+                        let a = c / 16777216
+                        let p = (dy * canvas_w + dx) * 4
+                        // Source-over, with both source and destination premultiplied.
+                        for channel in 0..4 {
+                            let divisor: u32 = if channel == 0 { 1 } else if channel == 1 { 256 } else if channel == 2 { 65536 } else { 16777216 }
+                            let src = (c / divisor) % 256
+                            let dst = pixels[p + channel].to_u32()
+                            pixels[p + channel] = std.num.min(255, src + (dst * (255 - a) + 127) / 255).to_u8()
+                        }
+                    }
+                }
+            }
+        }
+        x += run
+    }
+    return true
+}
+
+test "pgs palette and rle draw a red object at its position" {
+    let colors = Vec.filled<u32>(256, 0)
+    colors[1] = subtitles_pgs_color(81, 240, 90, 255, false)
+    let obj = SubtitlesPgsObject { id: 2, version: 0, width: 2, height: 1, expected: 4, rle: [1, 1, 0, 0], complete: true }
+    let pos = SubtitlesPgsRef { id: 2, window: 0, x: 1, y: 1, crop_x: 0, crop_y: 0, crop_w: 0, crop_h: 0, cropped: false, forced: false }
+    let win = SubtitlesPgsWindow { id: 0, x: 0, y: 0, width: 4, height: 3 }
+    let pixels = Vec.filled<u8>(48, 0)
+    assert(subtitles_pgs_object(mut pixels.items.slice_mut(0, 48), 4, 3, obj, pos, colors.view_of(), win))
+    assert(pixels[20] < 4 && pixels[21] < 4 && pixels[22] > 248 && pixels[23] == 255)
+    assert(pixels[24] < 4 && pixels[26] > 248 && pixels[27] == 255)
+    assert(pixels[0] == 0 && pixels[3] == 0)
+}
+
+// Return 0 for an incomplete display set, u64.MAX for malformed data,
+// otherwise the required packed size: width, height, PCS offset, pixel bytes,
+// a safe epoch compaction offset, forced-only byte length, then both canvases.
+// Raw Matroska PGS segments and SUP's 10-byte PG timestamp prefix are accepted.
+@export("redux_subtitles_pgs_decode")
+pub fn subtitles_pgs_decode(data: [u8], mut output: [u8]) -> u64 {
+    let palettes = Vec.filled<u8>(262144, 0)
+    let palette_ready = Vec.filled<bool>(256, false)
+    let objects: Vec<SubtitlesPgsObject> = []
+    let refs: Vec<SubtitlesPgsRef> = []
+    let windows: Vec<SubtitlesPgsWindow> = []
+    let video_w: u64 = 0
+    let video_h: u64 = 0
+    let palette_id: u64 = 0
+    let presentation_offset: u64 = 0
+    let epoch_offset: u64 = 0
+    let have_epoch = false
+    let epoch_palette = Vec.filled<bool>(256, false)
+    let epoch_windows = false
+    let have_pcs = false
+    let at_end = false
+    let at: u64 = 0
+    while at < data.len() {
+        let segment_at = at
+        if data.len() - at < 3 { return 0 }
+        let head: u64 = 3
+        if data[at] == 80 && data[at + 1] == 71 {
+            if data.len() - at < 13 { return 0 }
+            at += 10
+            head = 3
+        }
+        let kind = data[at]
+        let length = subtitles_pgs_u16(data, at + 1)
+        if length > data.len() - at - head { return 0 }
+        let p = at + head
+        let end = p + length
+        if at_end { presentation_offset = segment_at }
+        at_end = false
+        if kind == 20 {
+            if length < 2 || (length - 2) % 5 != 0 { return std.u64.MAX }
+            let id = data[p].to_u64()
+            // A partial palette after an epoch may still depend on older entries.
+            // Such a palette cannot prove that history before the epoch is disposable.
+            if have_epoch && !palette_ready[id] { epoch_palette[id] = true }
+            palette_ready[id] = true
+            let i = p + 2
+            while i < end {
+                let color = data[i].to_u64()
+                let base = (id * 256 + color) * 4
+                for k in 0..4 { palettes[base + k] = data[i + 1 + k] }
+                i += 5
+            }
+        } else if kind == 21 {
+            if length < 4 { return std.u64.MAX }
+            let id = subtitles_pgs_u16(data, p)
+            let version = data[p + 2].to_u64()
+            let flags = data[p + 3]
+            let index = objects.len()
+            for i in 0..objects.len() { if objects[i].id == id { index = i; break } }
+            if flags >= 128 {
+                if length < 11 { return std.u64.MAX }
+                let size = subtitles_pgs_u24(data, p + 4)
+                let w = subtitles_pgs_u16(data, p + 7)
+                let h = subtitles_pgs_u16(data, p + 9)
+                if size < 4 || size > 16777220 || w == 0 || h == 0 || w > 8192 || h > 8192 { return std.u64.MAX }
+                if index == objects.len() {
+                    if objects.len() >= 256 { return std.u64.MAX }
+                    objects.push(SubtitlesPgsObject { id: id, version: version, width: w, height: h, expected: size - 4, rle: [], complete: false })
+                } else {
+                    objects[index] = SubtitlesPgsObject { id: id, version: version, width: w, height: h, expected: size - 4, rle: [], complete: false }
+                }
+                for i in p + 11..end { objects[index].rle.push(data[i]) }
+            } else {
+                if index == objects.len() || objects[index].complete || objects[index].version != version { return std.u64.MAX }
+                for i in p + 4..end { objects[index].rle.push(data[i]) }
+            }
+            if objects[index].rle.len() > objects[index].expected { return std.u64.MAX }
+            if (flags / 64) % 2 == 1 {
+                if objects[index].rle.len() != objects[index].expected { return std.u64.MAX }
+                objects[index].complete = true
+            }
+        } else if kind == 22 {
+            if length < 11 { return std.u64.MAX }
+            video_w = subtitles_pgs_u16(data, p)
+            video_h = subtitles_pgs_u16(data, p + 2)
+            if video_w == 0 || video_h == 0 || video_w > 8192 || video_h > 8192 || video_w * video_h > 8294400 { return std.u64.MAX }
+            if data[p + 7] >= 128 {
+                objects.clear()
+                epoch_offset = segment_at
+                have_epoch = true
+                epoch_palette.clear()
+                for _ in 0..256 { epoch_palette.push(false) }
+                epoch_windows = false
+            }
+            palette_id = data[p + 9].to_u64()
+            let count = data[p + 10].to_u64()
+            refs.clear()
+            let i = p + 11
+            for _ in 0..count {
+                if end - i < 8 { return std.u64.MAX }
+                let id = subtitles_pgs_u16(data, i)
+                let window = data[i + 2].to_u64()
+                let cropped = data[i + 3] >= 128
+                let forced = (data[i + 3] / 64) % 2 == 1
+                let x = subtitles_pgs_u16(data, i + 4)
+                let y = subtitles_pgs_u16(data, i + 6)
+                i += 8
+                let cx: u64 = 0
+                let cy: u64 = 0
+                let cw: u64 = 0
+                let ch: u64 = 0
+                if cropped {
+                    if end - i < 8 { return std.u64.MAX }
+                    cx = subtitles_pgs_u16(data, i)
+                    cy = subtitles_pgs_u16(data, i + 2)
+                    cw = subtitles_pgs_u16(data, i + 4)
+                    ch = subtitles_pgs_u16(data, i + 6)
+                    i += 8
+                }
+                refs.push(SubtitlesPgsRef { id: id, window: window, x: x, y: y, crop_x: cx, crop_y: cy, crop_w: cw, crop_h: ch, cropped: cropped, forced: forced })
+            }
+            have_pcs = true
+            presentation_offset = segment_at
+        } else if kind == 23 {
+            if length < 1 { return std.u64.MAX }
+            let count = data[p].to_u64()
+            if length < 1 + count * 9 { return std.u64.MAX }
+            windows.clear()
+            if have_epoch { epoch_windows = true }
+            for j in 0..count {
+                let i = p + 1 + j * 9
+                windows.push(SubtitlesPgsWindow { id: data[i].to_u64(), x: subtitles_pgs_u16(data, i + 1), y: subtitles_pgs_u16(data, i + 3), width: subtitles_pgs_u16(data, i + 5), height: subtitles_pgs_u16(data, i + 7) })
+            }
+        } else if kind == 128 {
+            if length != 0 || !have_pcs { return std.u64.MAX }
+            at_end = true
+        } else if kind != 24 && kind != 129 && kind != 130 {
+            return std.u64.MAX
+        }
+        at = end
+    }
+    if !at_end { return 0 }
+    let result = std.bytes.Bytes.new()
+    result.push_u64_le(video_w)
+    result.push_u64_le(video_h)
+    result.push_u64_le(presentation_offset)
+    let can_compact = have_epoch && epoch_palette[palette_id] && (epoch_windows || windows.is_empty())
+    for i in 0..256 { if palette_ready[i] && !epoch_palette[i] { can_compact = false } }
+    let compact = if can_compact { epoch_offset } else { 0 }
+    if refs.is_empty() {
+        result.push_u64_le(0)
+        result.push_u64_le(compact)
+        result.push_u64_le(0)
+    } else {
+        if !palette_ready[palette_id] { return std.u64.MAX }
+        let colors = Vec.filled<u32>(256, 0)
+        for color in 0..256 {
+            let base = (palette_id * 256 + color) * 4
+            colors[color] = subtitles_pgs_color(palettes[base], palettes[base + 1], palettes[base + 2], palettes[base + 3], video_w >= 1280)
+        }
+        let pixel_count = video_w * video_h * 4
+        let pixels = Vec.filled<u8>(pixel_count, 0)
+        let has_forced = for pos in refs { if pos.forced { break true } } else { false }
+        let forced_pixels = if has_forced { Vec.filled<u8>(pixel_count, 0) } else { Vec.new<u8>() }
+        for pos in refs {
+            let index = objects.len()
+            for i in 0..objects.len() { if objects[i].id == pos.id { index = i; break } }
+            if index == objects.len() { return std.u64.MAX }
+            let win = SubtitlesPgsWindow { id: pos.window, x: 0, y: 0, width: video_w, height: video_h }
+            for candidate in windows { if candidate.id == pos.window { win = candidate; break } }
+            if !subtitles_pgs_object(mut pixels.items.slice_mut(0, pixel_count), video_w, video_h, objects[index], pos, colors.view_of(), win) { return std.u64.MAX }
+            if pos.forced && !subtitles_pgs_object(mut forced_pixels.items.slice_mut(0, pixel_count), video_w, video_h, objects[index], pos, colors.view_of(), win) { return std.u64.MAX }
+        }
+        let visible = for i in 0..video_w * video_h { if pixels[i * 4 + 3] != 0 { break true } } else { false }
+        let forced_visible = if has_forced { for i in 0..video_w * video_h { if forced_pixels[i * 4 + 3] != 0 { break true } } else { false } } else { false }
+        result.push_u64_le(if visible { pixel_count } else { 0 })
+        result.push_u64_le(compact)
+        result.push_u64_le(if forced_visible { pixel_count } else { 0 })
+        if visible { result.push_bytes(pixels.view_of()) }
+        if forced_visible { result.push_bytes(forced_pixels.view_of()) }
+    }
+    let bytes = result.view_of()
+    let n = std.num.min(bytes.len(), output.len())
+    for i in 0..n { output[i] = bytes[i] }
+    return bytes.len()
+}
+
+test "pgs epoch compaction retains inherited palette entries" {
+    let data: Vec<u8> = [22,0,19,0,4,0,2,16,0,1,128,0,0,1,0,2,0,0,0,0,0,0,20,0,12,0,0,1,81,240,90,255,2,145,34,54,255,21,0,15,0,2,0,192,0,0,8,0,2,0,1,2,2,0,0,128,0,0,22,0,19,0,4,0,2,16,0,1,128,0,0,1,0,2,0,0,0,0,0,0,20,0,7,0,1,1,41,110,240,255,21,0,15,0,2,1,192,0,0,8,0,2,0,1,2,2,0,0,128,0,0]
+    let out = Vec.filled<u8>(80, 0)
+    assert(subtitles_pgs_decode(data.view_of(), mut out.items.slice_mut(0, 80)) == 80)
+    assert(out[32] == 0 && out[33] == 0 && out[34] == 0 && out[35] == 0)
+    assert(out[49] > 248 && out[51] == 255)
+}
+
+test "pgs display set parses palette object composition and clear" {
+    let data: Vec<u8> = [22,0,19, 0,4,0,3,16,0,1,128,0,0,1, 0,2,0,0,0,1,0,1,
+        20,0,7, 0,0,1,81,240,90,255,
+        21,0,15, 0,2,0,192,0,0,8,0,2,0,1,1,1,0,0,
+        128,0,0]
+    let result = Vec.filled<u8>(96, 0)
+    let n = subtitles_pgs_decode(data.view_of(), mut result.items.slice_mut(0, 96))
+    assert(n == 96 && result[0] == 4 && result[8] == 3 && result[24] == 48 && result[40] == 0)
+    assert(result[48 + 20] < 4 && result[48 + 22] > 248 && result[48 + 23] == 255)
+    let partial: Vec<u8> = [22,0,19,0,4]
+    assert(subtitles_pgs_decode(partial.view_of(), mut result.items.slice_mut(0, 96)) == 0)
+    let bad: Vec<u8> = [20,0,3,0,0,0]
+    assert(subtitles_pgs_decode(bad.view_of(), mut result.items.slice_mut(0, 96)) == std.u64.MAX)
+    let clear: Vec<u8> = [22,0,11, 0,4,0,3,16,0,2,0,0,0,0, 128,0,0]
+    assert(subtitles_pgs_decode(clear.view_of(), mut result.items.slice_mut(0, 96)) == 48)
+    assert(result[24] == 0)
+}
+
+// Scale a premultiplied PGS canvas onto a premultiplied BGRA target.
+@export("redux_subtitles_pgs_blend")
+pub fn subtitles_pgs_blend(source: [u8], sw: u64, sh: u64, mut target: [u8], tw: u64, th: u64, opacity: u32) -> i32 {
+    if sw == 0 || sh == 0 || tw == 0 || th == 0 || sw > 8192 || sh > 8192 || tw > 8192 || th > 8192 { return 0 }
+    if opacity > 255 || sw * sh > 8294400 || tw * th > 33554432 || source.len() != sw * sh * 4 || target.len() != tw * th * 4 { return 0 }
+    for y in 0..th {
+        let sy = y * sh / th
+        for x in 0..tw {
+            let sx = x * sw / tw
+            let from = (sy * sw + sx) * 4
+            let to = (y * tw + x) * 4
+            let alpha = (source[from + 3].to_u32() * opacity + 127) / 255
+            if alpha > 0 {
+                for channel in 0..4 {
+                    let src = (source[from + channel].to_u32() * opacity + 127) / 255
+                    let dst = target[to + channel].to_u32()
+                    target[to + channel] = std.num.min(255, src + (dst * (255 - alpha) + 127) / 255).to_u8()
+                }
+            }
+        }
+    }
+    return 1
+}
+
+test "pgs blend scales and combines premultiplied opacity" {
+    let src: Vec<u8> = [0, 0, 128, 128]
+    let dst = Vec.filled<u8>(8, 0)
+    dst[0] = 64
+    dst[3] = 255
+    assert(subtitles_pgs_blend(src.view_of(), 1, 1, mut dst.items.slice_mut(0, 8), 2, 1, 255) == 1)
+    assert(dst[0] == 32 && dst[2] == 128 && dst[3] == 255)
+    assert(dst[4] == 0 && dst[6] == 128 && dst[7] == 128)
+    assert(subtitles_pgs_blend(src.view_of(), 1, 1, mut dst.items.slice_mut(0, 7), 2, 1, 255) == 0)
+}
+
+test "pgs object fragments assemble and cropped windows clip" {
+    let data: Vec<u8> = [22,0,27, 0,4,0,3,16,0,1,128,0,0,1, 0,2,1,128,0,1,0,1, 0,1,0,0,0,1,0,1,
+        23,0,10, 1,1,0,1,0,1,0,1,0,1,
+        20,0,7, 0,0,1,81,240,90,255,
+        21,0,13, 0,2,0,128,0,0,8,0,2,0,1,1,1,
+        21,0,6, 0,2,0,64,0,0,
+        128,0,0]
+    let result = Vec.filled<u8>(96, 0)
+    assert(subtitles_pgs_decode(data.view_of(), mut result.items.slice_mut(0, 96)) == 96)
+    assert(result[48 + 22] > 248 && result[48 + 23] == 255)
+    assert(result[48 + 26] == 0 && result[48 + 27] == 0)
+    // The continuation must belong to the version whose first fragment was accepted.
+    data[74] = 1
+    assert(subtitles_pgs_decode(data.view_of(), mut result.items.slice_mut(0, 96)) == std.u64.MAX)
+}
+
+
+test "pgs forced flag preserves a separate forced-only canvas" {
+    let data: Vec<u8> = [22,0,19, 0,4,0,3,16,0,1,128,0,0,1, 0,2,0,64,0,1,0,1,
+        20,0,7, 0,0,1,81,240,90,255,
+        21,0,15, 0,2,0,192,0,0,8,0,2,0,1,1,1,0,0,
+        128,0,0]
+    let result = Vec.filled<u8>(144, 0)
+    assert(subtitles_pgs_decode(data.view_of(), mut result.items.slice_mut(0, 144)) == 144)
+    assert(result[24] == 48 && result[40] == 48)
+    assert(result[48 + 22] > 248 && result[96 + 22] > 248)
+}
+
+// SUP records carry a 90 kHz PTS in each PG-prefixed segment. Index each
+// completed display set as (presentation milliseconds, file end offset).
+@export("redux_subtitles_sup_index")
+pub fn subtitles_sup_index(data: [u8], mut output: [u8]) -> u64 {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let timestamp: u64 = 0
+    let first = true
+    let has_pcs = false
+    let seen_segment = false
+    let seen_pts = false
+    let last_pts: u64 = 0
+    let wraps: u64 = 0
+    while at < data.len() {
+        if data.len() - at < 13 || data[at] != 80 || data[at + 1] != 71 { return std.u64.MAX }
+        let pts = data[at + 2].to_u64() * 16777216 + data[at + 3].to_u64() * 65536 + data[at + 4].to_u64() * 256 + data[at + 5].to_u64()
+        if seen_pts && last_pts > pts && last_pts - pts > 2147483648 { wraps += 4294967296 }
+        last_pts = pts
+        seen_pts = true
+        let ms = (wraps + pts) / 90
+        if first { timestamp = ms; first = false }
+        let kind = data[at + 10]
+        let length = subtitles_pgs_u16(data, at + 11)
+        if length > data.len() - at - 13 { return std.u64.MAX }
+        if kind == 22 { timestamp = ms; has_pcs = true }
+        at += 13 + length
+        seen_segment = true
+        if kind == 128 {
+            if length != 0 || !seen_segment { return std.u64.MAX }
+            // Palette-only updates may reuse the previous composition.
+            if !has_pcs && out.len() == 0 { return std.u64.MAX }
+            out.push_u64_le(timestamp)
+            out.push_u64_le(at)
+            first = true
+            has_pcs = false
+            seen_segment = false
+        }
+    }
+    if seen_segment || out.len() == 0 { return std.u64.MAX }
+    let bytes = out.view_of()
+    let n = std.num.min(bytes.len(), output.len())
+    for i in 0..n { output[i] = bytes[i] }
+    return bytes.len()
+}
+
+test "sup index reads pts and rejects truncated headers" {
+    let sup: Vec<u8> = [80,71,0,1,95,144,0,0,0,0,22,0,11, 0,4,0,3,16,0,1,128,0,0,0,
+        80,71,0,1,95,144,0,0,0,0,128,0,0]
+    let out = Vec.filled<u8>(16, 0)
+    assert(subtitles_sup_index(sup.view_of(), mut out.items.slice_mut(0, 16)) == 16)
+    assert(out[0] == 232 && out[1] == 3 && out[8] == 37)
+    let truncated: Vec<u8> = [80,71,0,0,0]
+    assert(subtitles_sup_index(truncated.view_of(), mut out.items.slice_mut(0, 16)) == std.u64.MAX)
+}
+

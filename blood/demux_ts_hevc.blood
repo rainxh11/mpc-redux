@@ -1,0 +1,485 @@
+// Bounded HEVC helpers adapted from the existing raw-video parser.
+priv fn demux_ts_hevc_bits(b: [u8], mut cursor: [u64], n: u64) -> u64 {
+    if n > 32 || cursor[0] > b.len() * 8 || n > b.len() * 8 - cursor[0] { return 18446744073709551615 }
+    let x: u64 = 0
+    for i in 0..n {
+        let bit = cursor[0] + i
+        x = x * 2 + (b[bit / 8].to_u64() / (1 << (7 - bit % 8))) % 2
+    }
+    cursor[0] += n
+    x
+}
+
+priv fn demux_ts_hevc_ue(b: [u8], mut cursor: [u64]) -> u64 {
+    let zeros: u64 = 0
+    while true {
+        let x = demux_ts_hevc_bits(b, mut cursor, 1)
+        if x > 1 { return 18446744073709551615 }
+        if x == 1 { break }
+        zeros += 1
+        if zeros > 31 { return 18446744073709551615 }
+    }
+    let suffix = demux_ts_hevc_bits(b, mut cursor, zeros)
+    if suffix == 18446744073709551615 { return suffix }
+    (1 << zeros) - 1 + suffix
+}
+
+priv fn demux_ts_hevc_rbsp(b: [u8], start: u64, end: u64, max: u64) -> Vec<u8> {
+    let r: Vec<u8> = []
+    let zeros: u64 = 0
+    let p = start
+    while p < end && r.len() < max {
+        let x = b[p]
+        if zeros >= 2 && x == 3 { zeros = 0
+            p += 1
+            continue }
+        r.push(x)
+        if x == 0 { zeros += 1 } else { zeros = 0 }
+        p += 1
+    }
+    r
+}
+
+priv fn demux_ts_hevc_start(b: [u8], from: u64) -> u64 {
+    let p = from
+    while p + 3 <= b.len() {
+        if b[p] == 0 && b[p + 1] == 0 && (b[p + 2] == 1 || (p + 4 <= b.len() && b[p + 2] == 0 && b[p + 3] == 1)) { return p }
+        p += 1
+    }
+    b.len()
+}
+
+priv fn demux_ts_hevc_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 { let r = x % y
+        x = y
+        y = r }
+    x
+}
+
+priv fn demux_ts_hevc_time(t: u64, scale: u64, rate: u64) -> u64 {
+    let factor = scale * 1000000
+    let q = t / rate
+    let rem = t % rate
+    if q > 9223372036854775807 / factor { return 9223372036854775808 }
+    let base = q * factor
+    let extra = (rem * factor + rate / 2) / rate
+    if extra > 9223372036854775807 - base { return 9223372036854775808 }
+    base + extra
+}
+
+priv fn demux_ts_hevc_annex_trailing(b: [u8], pos: u64) -> bool {
+    if pos >= b.len() * 8 { return false }
+    let c: Vec<u64> = [pos]
+    if demux_ts_hevc_bits(b,mut c,1) != 1 { return false }
+    while c[0] < b.len() * 8 { if demux_ts_hevc_bits(b,mut c,1) != 0 { return false } }
+    true
+}
+
+priv fn demux_ts_hevc_annex_sar(b: [u8], mut c: [u64], mut m: [u64]) -> bool {
+    let idc = demux_ts_hevc_bits(b,mut c,8)
+    if idc == 0 { return true }
+    if idc == 255 {
+        let n = demux_ts_hevc_bits(b,mut c,16)
+        let d = demux_ts_hevc_bits(b,mut c,16)
+        if n == 0 || n > 65535 || d == 0 || d > 65535 { return false }
+        let gcd = demux_ts_hevc_gcd(n,d)
+        m[5] = n / gcd
+        m[6] = d / gcd
+        return true
+    }
+    let nums: Vec<u64> = [0,1,12,10,16,40,24,20,32,80,18,15,64,160,4,3,2]
+    let dens: Vec<u64> = [0,1,11,11,11,33,11,11,11,33,11,11,33,99,3,2,1]
+    if idc > 16 { return false }
+    m[5] = nums[idc]
+    m[6] = dens[idc]
+    true
+}
+
+priv fn demux_ts_hevc_annex_hevc_sps(b: [u8], mut m: [u64]) -> u64 {
+    let c: Vec<u64> = [0]
+    let vps = demux_ts_hevc_bits(b, mut c, 4)
+    if vps > 15 { return 0 }
+    let layers = demux_ts_hevc_bits(b, mut c, 3)
+    if layers != 0 || demux_ts_hevc_bits(b, mut c, 1) > 1 { return 0 }
+    // general_profile_tier_level: 96 bits
+    for i in 0..3 { if demux_ts_hevc_bits(b, mut c, 32) == 18446744073709551615 { return 0 } }
+    let profiles: Vec<u64> = [0,0,0,0,0,0,0]
+    let levels: Vec<u64> = [0,0,0,0,0,0,0]
+    for i in 0..layers { profiles[i] = demux_ts_hevc_bits(b, mut c, 1)
+        levels[i] = demux_ts_hevc_bits(b, mut c, 1)
+        if profiles[i] > 1 || levels[i] > 1 { return 0 } }
+    if layers > 0 { for i in layers..8 { if demux_ts_hevc_bits(b, mut c, 2) == 18446744073709551615 { return 0 } } }
+    for i in 0..layers {
+        if profiles[i] == 1 { if demux_ts_hevc_bits(b, mut c, 32) == 18446744073709551615 || demux_ts_hevc_bits(b, mut c, 32) == 18446744073709551615 || demux_ts_hevc_bits(b, mut c, 24) == 18446744073709551615 { return 0 } }
+        if levels[i] == 1 && demux_ts_hevc_bits(b, mut c, 8) > 255 { return 0 }
+    }
+    let id = demux_ts_hevc_ue(b, mut c)
+    if id > 15 { return 0 }
+    let chroma = demux_ts_hevc_ue(b, mut c)
+    if chroma != 1 { return 0 }
+    let w = demux_ts_hevc_ue(b, mut c)
+    let h = demux_ts_hevc_ue(b, mut c)
+    if w == 0 || w > 8192 || h == 0 || h > 8192 { return 0 }
+    let crop = demux_ts_hevc_bits(b, mut c, 1)
+    if crop > 1 { return 0 }
+    let cuts: Vec<u64> = [0,0,0,0]
+    if crop == 1 { for i in 0..4 { cuts[i] = demux_ts_hevc_ue(b, mut c); if cuts[i] > 8192 { return 0 } } }
+    let cw = 2 * (cuts[0] + cuts[1])
+    let ch = 2 * (cuts[2] + cuts[3])
+    if cw >= w || ch >= h { return 0 }
+    m[0] = id
+    m[1] = w - cw
+    m[2] = h - ch
+    m[7] = vps
+    let luma = demux_ts_hevc_ue(b, mut c)
+    let chroma_depth = demux_ts_hevc_ue(b, mut c)
+    if (luma != 0 && luma != 2) || chroma_depth != luma { return 0 }
+    let poc_bits = demux_ts_hevc_ue(b, mut c)
+    if poc_bits > 12 { return 0 }
+    let ordering = demux_ts_hevc_bits(b, mut c, 1)
+    if ordering > 1 { return 0 }
+    let first = if ordering == 1 { 0 } else { layers }
+    for i in first..(layers + 1) {
+        if demux_ts_hevc_ue(b, mut c) > 65535 { return 0 }
+        if demux_ts_hevc_ue(b, mut c) != 0 { return 0 }
+        if demux_ts_hevc_ue(b, mut c) > 65535 { return 0 }
+    }
+    // slice_segment_address is measured in coding tree blocks, using the
+    // coded dimensions before applying the conformance window.
+    let min_cb = demux_ts_hevc_ue(b, mut c)
+    let diff_cb = demux_ts_hevc_ue(b, mut c)
+    if min_cb > 3 || diff_cb > 3 || min_cb + diff_cb > 3 { return 0 }
+    let log_ctb = min_cb + diff_cb + 3
+    let ctb: u64 = 1
+    for i in 0..log_ctb { ctb *= 2 }
+    let count = ((w + ctb - 1) / ctb) * ((h + ctb - 1) / ctb)
+    let address_bits: u64 = 0
+    let span: u64 = 1
+    while span < count { span *= 2; address_bits += 1 }
+    m[8] = count
+    m[9] = address_bits
+    for i in 0..4 { if demux_ts_hevc_ue(b, mut c) > 65535 { return 0 } }
+    let scaling = demux_ts_hevc_bits(b, mut c, 1)
+    if scaling > 1 { return 0 }
+    if scaling == 1 && demux_ts_hevc_bits(b, mut c, 1) != 0 { return 0 }
+    if demux_ts_hevc_bits(b, mut c, 1) > 1 || demux_ts_hevc_bits(b, mut c, 1) > 1 { return 0 }
+    let pcm = demux_ts_hevc_bits(b, mut c, 1)
+    if pcm > 1 { return 0 }
+    if pcm == 1 { if demux_ts_hevc_bits(b, mut c, 8) > 255 || demux_ts_hevc_ue(b, mut c) > 65535 || demux_ts_hevc_ue(b, mut c) > 65535 || demux_ts_hevc_bits(b, mut c, 1) > 1 { return 0 } }
+    let nsets = demux_ts_hevc_ue(b, mut c)
+    if nsets > 64 { return 0 }
+    let counts: Vec<u64> = Vec.filled<u64>(64, 0)
+    for i in 0..nsets {
+        let predicted: u64 = 0
+        if i > 0 { predicted = demux_ts_hevc_bits(b, mut c, 1) }
+        if predicted > 1 { return 0 }
+        if predicted == 1 {
+            if demux_ts_hevc_bits(b, mut c, 1) > 1 || demux_ts_hevc_ue(b, mut c) > 65535 { return 0 }
+            let n = counts[i - 1]
+            let used: u64 = 0
+            for j in 0..(n + 1) {
+                let flag = demux_ts_hevc_bits(b, mut c, 1)
+                if flag > 1 { return 0 }
+                let include = if flag == 1 { 1 } else { demux_ts_hevc_bits(b, mut c, 1) }
+                if include > 1 { return 0 }
+                if include == 1 { used += 1 }
+            }
+            if used > 64 { return 0 }
+            counts[i] = used
+        } else {
+            let neg = demux_ts_hevc_ue(b, mut c)
+            let pos = demux_ts_hevc_ue(b, mut c)
+            if neg > 64 || pos > 64 || neg + pos > 64 { return 0 }
+            counts[i] = neg + pos
+            for j in 0..(neg + pos) { if demux_ts_hevc_ue(b, mut c) > 65535 || demux_ts_hevc_bits(b, mut c, 1) > 1 { return 0 } }
+        }
+    }
+    let longterm = demux_ts_hevc_bits(b, mut c, 1)
+    if longterm > 1 { return 0 }
+    if longterm == 1 {
+        let n = demux_ts_hevc_ue(b, mut c)
+        if n > 32 { return 0 }
+        for i in 0..n { if demux_ts_hevc_bits(b, mut c, poc_bits + 4) == 18446744073709551615 || demux_ts_hevc_bits(b, mut c, 1) > 1 { return 0 } }
+    }
+    if demux_ts_hevc_bits(b, mut c, 1) > 1 || demux_ts_hevc_bits(b, mut c, 1) > 1 || demux_ts_hevc_bits(b, mut c, 1) != 1 { return 0 }
+    let aspect = demux_ts_hevc_bits(b, mut c, 1)
+    if aspect > 1 { return 0 }
+    if aspect == 1 { if !demux_ts_hevc_annex_sar(b,mut c,mut m) { return 0 } }
+    let over = demux_ts_hevc_bits(b, mut c, 1)
+    if over > 1 { return 0 }
+    if over == 1 { if demux_ts_hevc_bits(b, mut c, 1) > 1 { return 0 } }
+    let video = demux_ts_hevc_bits(b, mut c, 1)
+    if video > 1 { return 0 }
+    if video == 1 {
+        if demux_ts_hevc_bits(b, mut c, 4) > 15 { return 0 }
+        let color = demux_ts_hevc_bits(b, mut c, 1)
+        if color > 1 { return 0 }
+        if color == 1 && demux_ts_hevc_bits(b, mut c, 24) > 16777215 { return 0 }
+    }
+    let loc = demux_ts_hevc_bits(b, mut c, 1)
+    if loc > 1 { return 0 }
+    if loc == 1 { if demux_ts_hevc_ue(b, mut c) > 65535 || demux_ts_hevc_ue(b, mut c) > 65535 { return 0 } }
+    if demux_ts_hevc_bits(b, mut c, 1) > 1 { return 0 }
+    if demux_ts_hevc_bits(b, mut c, 1) != 0 { return 0 }
+    if demux_ts_hevc_bits(b, mut c, 1) > 1 { return 0 }
+    let window = demux_ts_hevc_bits(b, mut c, 1)
+    if window > 1 { return 0 }
+    if window == 1 { for i in 0..4 { if demux_ts_hevc_ue(b, mut c) > 65535 { return 0 } } }
+    if demux_ts_hevc_bits(b, mut c, 1) != 1 { return 0 }
+    let units = demux_ts_hevc_bits(b, mut c, 32)
+    let timescale = demux_ts_hevc_bits(b, mut c, 32)
+    if units == 0 || units > 1000000 || timescale == 0 || timescale > 1000000 { return 0 }
+    let proportional = demux_ts_hevc_bits(b, mut c, 1)
+    if proportional > 1 { return 0 }
+    if proportional == 1 && demux_ts_hevc_ue(b, mut c) != 0 { return 0 }
+    if demux_ts_hevc_bits(b, mut c, 1) != 0 { return 0 }
+    let restriction = demux_ts_hevc_bits(b, mut c, 1)
+    if restriction > 1 { return 0 }
+    if restriction == 1 {
+        if demux_ts_hevc_bits(b, mut c, 3) > 7 { return 0 }
+        for i in 0..5 { if demux_ts_hevc_ue(b, mut c) > 65535 { return 0 } }
+    }
+    if demux_ts_hevc_bits(b, mut c, 1) != 0 || !demux_ts_hevc_annex_trailing(b,c[0]) { return 0 }
+    let divisor = demux_ts_hevc_gcd(timescale,units)
+    m[3] = timescale / divisor
+    m[4] = units / divisor
+    demux_ts_hevc_time(1, units, timescale)
+}
+
+priv fn demux_ts_hevc_annex_hevc_pps(b: [u8], mut ids: [u64]) -> bool {
+    let c: Vec<u64> = [0]
+    let pps = demux_ts_hevc_ue(b,mut c)
+    let sps = demux_ts_hevc_ue(b,mut c)
+    if pps > 63 || sps > 15 || demux_ts_hevc_bits(b,mut c,1) != 0 || demux_ts_hevc_bits(b,mut c,1) != 0 || demux_ts_hevc_bits(b,mut c,3) != 0 { return false }
+    if demux_ts_hevc_bits(b,mut c,1) > 1 || demux_ts_hevc_bits(b,mut c,1) > 1 || demux_ts_hevc_ue(b,mut c) > 14 || demux_ts_hevc_ue(b,mut c) > 14 || demux_ts_hevc_ue(b,mut c) > 103 { return false }
+    if demux_ts_hevc_bits(b,mut c,1) > 1 || demux_ts_hevc_bits(b,mut c,1) > 1 { return false }
+    let qp = demux_ts_hevc_bits(b,mut c,1)
+    if qp > 1 { return false }
+    if qp == 1 && demux_ts_hevc_ue(b,mut c) > 16 { return false }
+    if demux_ts_hevc_ue(b,mut c) > 103 || demux_ts_hevc_ue(b,mut c) > 103 { return false }
+    for i in 0..4 { if demux_ts_hevc_bits(b,mut c,1) > 1 { return false } }
+    if demux_ts_hevc_bits(b,mut c,1) != 0 || demux_ts_hevc_bits(b,mut c,1) > 1 || demux_ts_hevc_bits(b,mut c,1) > 1 { return false }
+    let deblock = demux_ts_hevc_bits(b,mut c,1)
+    if deblock > 1 { return false }
+    if deblock == 1 {
+        if demux_ts_hevc_bits(b,mut c,1) > 1 { return false }
+        let disabled = demux_ts_hevc_bits(b,mut c,1)
+        if disabled > 1 { return false }
+        if disabled == 0 && (demux_ts_hevc_ue(b,mut c) > 103 || demux_ts_hevc_ue(b,mut c) > 103) { return false }
+    }
+    if demux_ts_hevc_bits(b,mut c,1) != 0 || demux_ts_hevc_bits(b,mut c,1) > 1 || demux_ts_hevc_ue(b,mut c) > 16 || demux_ts_hevc_bits(b,mut c,1) > 1 || demux_ts_hevc_bits(b,mut c,1) != 0 { return false }
+    if !demux_ts_hevc_annex_trailing(b,c[0]) { return false }
+    ids[0] = pps
+    ids[1] = sps
+    true
+}
+
+priv fn demux_ts_hevc_annex_hevc_vps(b: [u8]) -> u64 {
+    let c: Vec<u64> = [0]
+    let bad: u64 = 18446744073709551615
+    let id = demux_ts_hevc_bits(b,mut c,4)
+    if id > 15 || demux_ts_hevc_bits(b,mut c,2) != 3 || demux_ts_hevc_bits(b,mut c,6) != 0 || demux_ts_hevc_bits(b,mut c,3) != 0 || demux_ts_hevc_bits(b,mut c,1) > 1 || demux_ts_hevc_bits(b,mut c,16) != 65535 { return bad }
+    for i in 0..3 { if demux_ts_hevc_bits(b,mut c,32) == bad { return bad } }
+    if demux_ts_hevc_bits(b,mut c,1) > 1 { return bad }
+    for i in 0..3 { if demux_ts_hevc_ue(b,mut c) > 65535 { return bad } }
+    if demux_ts_hevc_bits(b,mut c,6) != 0 || demux_ts_hevc_ue(b,mut c) != 0 { return bad }
+    let timing = demux_ts_hevc_bits(b,mut c,1)
+    if timing > 1 { return bad }
+    if timing == 1 {
+        let units = demux_ts_hevc_bits(b,mut c,32)
+        let rate = demux_ts_hevc_bits(b,mut c,32)
+        if units == 0 || units > 1000000 || rate == 0 || rate > 1000000 { return bad }
+        let proportional = demux_ts_hevc_bits(b,mut c,1)
+        if proportional > 1 { return bad }
+        if proportional == 1 && demux_ts_hevc_ue(b,mut c) > 65535 { return bad }
+        if demux_ts_hevc_ue(b,mut c) != 0 { return bad }
+    }
+    if demux_ts_hevc_bits(b,mut c,1) != 0 || !demux_ts_hevc_annex_trailing(b,c[0]) { return bad }
+    id
+}
+
+priv fn demux_ts_hevc_annex_hevc_segment(b: [u8], typ: u64, pps: u64, blocks: u64, address_bits: u64, mut result: [u64]) -> bool {
+    if blocks == 0 || address_bits > 24 || result.len() < 3 { return false }
+    let c: Vec<u64> = [0]
+    let first = demux_ts_hevc_bits(b,mut c,1)
+    if first > 1 { return false }
+    if typ >= 16 && typ <= 23 && demux_ts_hevc_bits(b,mut c,1) > 1 { return false }
+    if demux_ts_hevc_ue(b,mut c) != pps { return false }
+    let address: u64 = 0
+    if first == 0 {
+        address = demux_ts_hevc_bits(b,mut c,address_bits)
+        if address == 0 || address >= blocks { return false }
+    }
+    let stype = demux_ts_hevc_ue(b,mut c)
+    if stype > 2 || ((typ == 19 || typ == 20) && stype != 2) || c[0] > b.len() * 8 || b.len() * 8 - c[0] < 8 { return false }
+    result[0] = first
+    result[1] = address
+    result[2] = stype
+    true
+}
+
+priv fn demux_ts_hevc_annex_ebsp(b: [u8], start: u64, end: u64) -> bool {
+    if start >= end || end > b.len() { return false }
+    let zeros: u64 = 0
+    let p = start
+    while p < end {
+        let x = b[p]
+        if zeros >= 2 && x == 3 {
+            if p + 1 >= end || b[p + 1] > 3 { return false }
+            zeros = 0
+        } else {
+            if zeros >= 2 && x <= 2 { return false }
+            if x == 0 { zeros += 1 } else { zeros = 0 }
+        }
+        p += 1
+    }
+    true
+}
+
+priv fn demux_ts_hevc_sei_ok(b: [u8], start: u64, end: u64) -> bool {
+    if end <= start || end - start > 65536 { return false }
+    let rb = demux_ts_hevc_rbsp(b, start, end, 65536)
+    let p: u64 = 0
+    while p < rb.len() {
+        if rb[p] == 128 && p + 1 == rb.len() { return true }
+        let typ: u64 = 0
+        while p < rb.len() && rb[p] == 255 { typ += 255
+            p += 1 }
+        if p >= rb.len() { return false }
+        typ += rb[p].to_u64()
+        p += 1
+        let size: u64 = 0
+        while p < rb.len() && rb[p] == 255 { size += 255
+            p += 1 }
+        if p >= rb.len() { return false }
+        size += rb[p].to_u64()
+        p += 1
+        if size > rb.len() - p || typ == 6 { return false }
+        p += size
+    }
+    false
+}
+
+// One complete Annex-B access unit per PES, single independent slice and no
+// reordered pictures. `state` carries parameter identities and VUI timing.
+priv fn demux_ts_hevc_au(b: [u8], mut state: [u64], mut extra: [u8], collect: bool, mut result: [u64]) -> bool {
+    if b.len() < 8 || state.len() < 16 || result.len() < 2 || demux_ts_hevc_start(b, 0) != 0 { return false }
+    let pos: u64 = 0
+    let aud: u64 = 0
+    let pictures: u64 = 0
+    let key: u64 = 0
+    let used: u64 = 0
+    let vps_seen = false
+    let sps_seen = false
+    let pps_seen = false
+    while pos < b.len() {
+        if pos + 4 > b.len() { return false }
+        let prefix: u64 = if b[pos + 2] == 1 { 3 } else { 4 }
+        let h = pos + prefix
+        if h + 2 >= b.len() { return false }
+        let next = demux_ts_hevc_start(b, h + 2)
+        let end = next
+        while end > h + 2 && b[end - 1] == 0 { end -= 1 }
+        if end <= h + 2 || !demux_ts_hevc_annex_ebsp(b, h + 2, end) { return false }
+        let first = b[h].to_u64()
+        let second = b[h + 1].to_u64()
+        if first >= 128 || first % 2 != 0 || second != 1 { return false }
+        let typ = first / 2 % 64
+        if typ == 32 || typ == 33 || typ == 34 {
+            if pictures != 0 || end - h > 65536 { return false }
+            let rb = demux_ts_hevc_rbsp(b, h + 2, end, 65536)
+            if typ == 32 {
+                if vps_seen || sps_seen || pps_seen { return false }
+                let id = demux_ts_hevc_annex_hevc_vps(rb)
+                if id > 15 || (state[3] != 0 && state[3] != id + 1) { return false }
+                state[3] = id + 1
+                vps_seen = true
+            } else if typ == 33 {
+                if sps_seen || pps_seen || state[3] == 0 { return false }
+                let details = Vec.filled<u64>(10, 0)
+                if demux_ts_hevc_annex_hevc_sps(rb, mut details) == 0 || details[7] + 1 != state[3] { return false }
+                if state[4] != 0 && (state[4] != details[0] + 1 || state[0] != details[3] || state[1] != details[4] || state[6] != details[8] || state[7] != details[9] || state[8] != details[1] || state[9] != details[2] || state[10] != details[5] || state[11] != details[6]) { return false }
+                state[4] = details[0] + 1
+                state[0] = details[3]
+                state[1] = details[4]
+                state[6] = details[8]
+                state[7] = details[9]
+                state[8] = details[1]
+                state[9] = details[2]
+                state[10] = details[5]
+                state[11] = details[6]
+                sps_seen = true
+            } else {
+                if pps_seen || state[4] == 0 { return false }
+                let ids: Vec<u64> = [0,0]
+                if !demux_ts_hevc_annex_hevc_pps(rb, mut ids) || ids[1] + 1 != state[4] || (state[5] != 0 && state[5] != ids[0] + 1) { return false }
+                state[5] = ids[0] + 1
+                pps_seen = true
+            }
+            if collect {
+                let begin = if used == 0 && prefix == 4 { pos + 1 } else { pos }
+                let n = end - begin
+                if used > extra.len() || n > extra.len() - used { return false }
+                for i in 0..n { extra[used + i] = b[begin + i] }
+                used += n
+            }
+        } else if typ <= 5 || (typ >= 16 && typ <= 21) {
+            if state[5] == 0 || pictures != 0 { return false }
+            let rb = demux_ts_hevc_rbsp(b, h + 2, end, 128)
+            let segment: Vec<u64> = [0,0,0]
+            if !demux_ts_hevc_annex_hevc_segment(rb, typ, state[5] - 1, state[6], state[7], mut segment) || segment[0] != 1 || segment[2] == 0 { return false }
+            if typ >= 16 && segment[2] != 2 { return false }
+            key = if typ >= 16 { 1 } else { 0 }
+            if state[12] == 0 && key == 0 { return false }
+            pictures += 1
+        } else if typ == 35 {
+            if pictures != 0 { return false }
+            let rb = demux_ts_hevc_rbsp(b, h + 2, end, 64)
+            let c: Vec<u64> = [0]
+            if demux_ts_hevc_bits(rb, mut c, 3) > 2 || !demux_ts_hevc_annex_trailing(rb, c[0]) { return false }
+            aud += 1
+        } else if typ == 39 || typ == 40 {
+            if (typ == 39 && pictures != 0) || (typ == 40 && pictures == 0) || !demux_ts_hevc_sei_ok(b, h + 2, end) { return false }
+        } else { return false }
+        pos = next
+    }
+    if aud != 1 || pictures != 1 || state[0] == 0 || state[1] == 0 || state[3] == 0 || state[4] == 0 || state[5] == 0 { return false }
+    if (vps_seen || sps_seen || pps_seen || collect) && (!vps_seen || !sps_seen || !pps_seen) { return false }
+    state[12] += 1
+    result[0] = key
+    result[1] = used
+    true
+}
+
+priv fn demux_ts_hevc_frame(b: [u8], start: u64, stop: u64, pts: u64, dts: u64, mut state: [u64], mut rec: [u64], count: u64) -> bool {
+    if start >= stop || stop > b.len() || count >= rec.len() / 8 || !demux_ts_valid_time(pts) || (dts != 8589934592 && dts != pts) { return false }
+    let result: Vec<u64> = [0,0]
+    let empty: Vec<u8> = []
+    if !demux_ts_hevc_au(b[start..stop], mut state, mut empty, false, mut result) { return false }
+    let at = count * 8
+    rec[at] = start
+    rec[at + 1] = stop - start
+    rec[at + 2] = demux_ts_time(pts)
+    rec[at + 3] = rec[at + 2]
+    let ticks = 90000 * state[1] / state[0]
+    rec[at + 4] = (ticks * 100 + 4) / 9
+    rec[at + 5] = result[0]
+    true
+}
+
+priv fn demux_ts_hevc_metadata(b: [u8], mut row: [u64], mut extra: [u8]) -> bool {
+    if row.len() < 16 { return false }
+    let state = Vec.filled<u64>(16, 0)
+    let result: Vec<u64> = [0,0]
+    if !demux_ts_hevc_au(b, mut state, mut extra, true, mut result) { return false }
+    row[3] = state[8]
+    row[4] = state[9]
+    row[5] = state[0]
+    row[6] = state[1]
+    row[7] = state[10]
+    row[8] = state[11]
+    row[15] = result[1]
+    true
+}

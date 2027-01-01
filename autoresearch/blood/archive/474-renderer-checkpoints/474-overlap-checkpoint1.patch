@@ -1,0 +1,371 @@
+--- a/blood/codecs/decoder_planes.h
++++ b/blood/codecs/decoder_planes.h
+@@ -15,6 +15,52 @@
+ static AVFrame *raw_video_frame(Decode *d) {
+     if (!d || d->output_kind != 1 || !d->frame) return NULL;
+     return d->frame->format == AV_PIX_FMT_D3D11 ? d->software_frame : d->frame;
++}
++/* A renderer job may outlive the decoder's current frame. Retain only video
++   resources and the resolved color values, never a decoder or audio context.
++   materialize_video uses this private conversion state on its owner thread. */
++typedef struct RendererSnapshot {
++    Decode conversion;
++    int trc, primaries, matrix, range;
++} RendererSnapshot;
++void redux_codec_renderer_snapshot_free(uint64_t h) {
++    RendererSnapshot *s=(RendererSnapshot *)(uintptr_t)h;
++    if (!s) return;
++    av_frame_free(&s->conversion.frame);
++    av_frame_free(&s->conversion.software_frame);
++    sws_freeContext(s->conversion.sws);
++    av_free(s->conversion.output);
++    av_free(s->conversion.hdr_pixels);
++    av_free(s->conversion.hdr_lut);
++    av_free(s);
++}
++uint64_t redux_codec_renderer_snapshot(uint64_t h) {
++    Decode *d=ctx(h);
++    AVFrame *f=raw_video_frame(d);
++    if (!f || !d->renderer_raw_only || !d->codec[0]) return 0;
++    RendererSnapshot *s=av_mallocz(sizeof(*s));
++    if (!s) return 0;
++    s->conversion.frame=av_frame_clone(d->frame);
++    s->conversion.software_frame=av_frame_clone(f);
++    if (!s->conversion.frame || !s->conversion.software_frame) {
++        redux_codec_renderer_snapshot_free((uint64_t)(uintptr_t)s); return 0;
++    }
++    s->trc=redux_decoder_color_value(d->frame->color_trc,d->codec[0]->color_trc,AVCOL_TRC_UNSPECIFIED);
++    s->primaries=redux_decoder_color_value(d->frame->color_primaries,d->codec[0]->color_primaries,AVCOL_PRI_UNSPECIFIED);
++    s->matrix=redux_decoder_color_value(d->frame->colorspace,d->codec[0]->colorspace,AVCOL_SPC_UNSPECIFIED);
++    s->range=redux_decoder_color_value(d->frame->color_range,d->codec[0]->color_range,AVCOL_RANGE_UNSPECIFIED);
++    return (uint64_t)(uintptr_t)s;
++}
++uint64_t redux_codec_renderer_snapshot_pixels(uint64_t h, size_t *len) {
++    RendererSnapshot *s=(RendererSnapshot *)(uintptr_t)h;
++    if (!s || !len) return 0;
++    *len=0;
++    if (!s->conversion.output && materialize_video(&s->conversion,s->conversion.software_frame,
++            s->trc,s->primaries,s->matrix,s->range)!=1) {
++        av_freep(&s->conversion.output);s->conversion.output_size=0;return 0;
++    }
++    *len=(size_t)s->conversion.output_size;
++    return (uint64_t)(uintptr_t)s->conversion.output;
+ }
+ static int raw_video_format(AVFrame *f) {
+     switch (f->format) {
+--- a/crates/blood-ui/src/decode.rs
++++ b/crates/blood-ui/src/decode.rs
+@@ -197,6 +197,32 @@
+     pub(crate) materialized: bool,
+ }
+ 
++// Only the private pipeline can receive a deferred picture. Public Frame::Video
++// always contains full-resolution BGRA, including after a GPU failure.
++pub(crate) enum RendererOutput { Frame(Frame), Deferred(DeferredVideo) }
++pub(crate) struct DeferredVideo { pub raw:RawVideoFrame, fallback:RendererSnapshot }
++struct RendererSnapshot(u64);
++unsafe extern "C" {
++    fn redux_codec_renderer_snapshot(h:u64)->u64;
++    fn redux_codec_renderer_snapshot_free(h:u64);
++    fn redux_codec_renderer_snapshot_pixels(h:u64,len:*mut usize)->u64;
++}
++impl Drop for RendererSnapshot { fn drop(&mut self) { unsafe{redux_codec_renderer_snapshot_free(self.0)} } }
++impl DeferredVideo {
++    pub(crate) fn materialize(mut self)->Result<(Frame,Option<RawVideoFrame>),String> {
++        let raw=&self.raw;
++        let (bgra,gpu)=if let Some(pixels)=crate::video::render_raw_hdr(raw) {(pixels,true)} else {
++            let mut len=0usize;let ptr=unsafe{redux_codec_renderer_snapshot_pixels(self.fallback.0,&mut len)} as *const u8;
++            let expected=(raw.width as usize).checked_mul(raw.height as usize).and_then(|n|n.checked_mul(4)).ok_or("captured frame too large")?;
++            if ptr.is_null() || len!=expected {return Err("Could not materialize captured video frame".into())}
++            (unsafe{slice::from_raw_parts(ptr,len)}.to_vec(),false)
++        };
++        let frame=Frame::Video{timestamp_ms:raw.timestamp_ms,width:raw.width,height:raw.height,bgra};
++        self.raw.materialized=true;
++        Ok((frame,gpu.then_some(self.raw)))
++    }
++}
++
+ struct CancelInner {
+     raw: u64,
+     io: crate::cdda::Cancel,
+@@ -622,8 +648,11 @@
+                 let len = (row_bytes as usize).checked_mul(height as usize)?;
+                 total = total.checked_add(len)?;
+                 if len == 0 || total > 128 * 1024 * 1024 { return None; }
+-                let mut data = vec![0; len];
++                let mut data = Vec::with_capacity(len);
+                 if redux_codec_raw_plane(self.handle, index, 2, data.as_mut_ptr(), len) != len as i64 { return None; }
++                // Successful capture writes every tightly packed row. Keep the
++                // length zero until the native writer confirms all bytes.
++                data.set_len(len);
+                 planes.push(RawVideoPlane { data, row_bytes, height });
+             }
+             if planes.is_empty() || planes.len() > 3 { return None; }
+@@ -641,8 +670,15 @@
+         }
+     }
+     pub fn next_frame(&mut self) -> Result<Option<Frame>, String> {
++        match self.next_output(false)? {
++            Some(RendererOutput::Frame(frame))=>Ok(Some(frame)),None=>Ok(None),
++            Some(RendererOutput::Deferred(_))=>Err("Deferred frame escaped generic decoder".into()),
++        }
++    }
++    pub(crate) fn next_renderer_frame(&mut self)->Result<Option<RendererOutput>,String> {self.next_output(true)}
++    fn next_output(&mut self,defer:bool)->Result<Option<RendererOutput>,String> {
+         self.raw_video = None;
+-        if let Some(frame) = self.second_field.take() { return Ok(Some(frame)); }
++        if let Some(frame) = self.second_field.take() { return Ok(Some(RendererOutput::Frame(frame))); }
+         unsafe {
+             let kind = redux_decode_next(self.handle);
+             if kind == 0 {
+@@ -677,6 +713,12 @@
+                     let mut bgra = bytes;
+                     if redux_codec_renderer_raw_only(self.handle) == 1 {
+                         self.renderer_gpu_used=true;
++                        if defer && self.raw_video.is_some() {
++                            let snapshot=redux_codec_renderer_snapshot(self.handle);
++                            if snapshot!=0 {
++                                return Ok(Some(RendererOutput::Deferred(DeferredVideo{raw:self.raw_video.take().unwrap(),fallback:RendererSnapshot(snapshot)})));
++                            }
++                        }
+                         let converted=self.raw_video.as_ref().and_then(crate::video::render_raw_hdr);
+                         if let Some(pixels)=converted {
+                             bgra=pixels;
+@@ -727,7 +769,7 @@
+                 }),
+                 _ => return Err("unknown decoder frame type".into()),
+             };
+-            Ok(Some(frame))
++            Ok(Some(RendererOutput::Frame(frame)))
+         }
+     }
+ }
+--- a/crates/blood-ui/src/pipeline.rs
++++ b/crates/blood-ui/src/pipeline.rs
+@@ -1,7 +1,7 @@
+ //! A decoder belongs to exactly one worker. Its only outbound channel is
+ //! bounded, including while paused. Dropping the receiver unblocks a full
+ //! queue, and the interrupt token wakes a blocked FFmpeg protocol read.
+-use crate::decode::{Cancel, Decoder, Frame, Metadata, RawVideoFrame, TrackKind};
++use crate::decode::{Cancel, Decoder, Frame, Metadata, RawVideoFrame, TrackKind, RendererOutput, DeferredVideo};
+ use crate::decode::encoded::{self,Encoded,Route};
+ #[path="pipeline/buffer_filter.rs"]
+ mod buffer_filter;
+@@ -76,13 +76,38 @@
+     Failed(i64, String),
+ }
+ 
+-fn emit(events:&QueueSender<Event>,generation:u64,event:Event)->Result<(),()> {
++fn publish(events:&QueueSender<Event>,generation:u64,event:Event)->Result<(),()> {
+     let serial=match &event {
+         Event::Ready(_) | Event::Failed(..)=>None,
+         Event::Radio(s,..) | Event::VideoInfo(s,..) | Event::Reselected(s,..)
+         | Event::Decoded(s,..) | Event::End(s)=>Some(*s),
+     };
+     events.send(serial.map(|s|(s,generation)),event)
++}
++
++enum Work { Event(u64,Event), Video(u64,i64,DeferredVideo) }
++struct StageSender(std::sync::mpsc::SyncSender<Work>);
++fn emit(events:&StageSender,generation:u64,event:Event)->Result<(),()> {
++    events.0.send(Work::Event(generation,event)).map_err(|_|())
++}
++fn convert(staged:std::sync::mpsc::Receiver<Work>,events:QueueSender<Event>,serial:i64) {
++    let _scope=match crate::BloodThread::enter() {
++        Ok(scope)=>scope,Err(e)=>{events.startup_failure(Event::Failed(serial,e));return;}
++    };
++    for work in staged {
++        let (generation,event)=match work {
++            Work::Event(generation,event)=>(generation,event),
++            Work::Video(generation,serial,video)=>{
++                if !events.current(serial,generation) {continue}
++                match video.materialize() {
++                    Ok((frame,raw))=>(generation,Event::Decoded(serial,frame,None,raw)),
++                    Err(e)=>{let _=publish(&events,generation,Event::Failed(serial,e));break;}
++                }
++            }
++        };
++        if publish(&events,generation,event).is_err() {break}
++    }
++    crate::video::shutdown_renderer();
+ }
+ 
+ struct Reset {
+@@ -144,10 +169,25 @@
+                 Ok(scope) => scope,
+                 Err(e) => { sender.startup_failure(Event::Failed(serial, e)); return; }
+             };
++            let (staging,staged)=std::sync::mpsc::sync_channel(2);
++            let handoff=std::sync::Arc::new(std::sync::Mutex::new(Some(sender)));
++            let conversion_handoff=handoff.clone();
++            let converter=match thread::Builder::new().name("Blood video conversion".into()).spawn(move||{
++                let events=conversion_handoff.lock().unwrap_or_else(|e|e.into_inner()).take().unwrap();
++                convert(staged,events,serial);
++            }) {
++                Ok(worker)=>worker,Err(e)=>{
++                    if let Some(events)=handoff.lock().unwrap_or_else(|e|e.into_inner()).take() {events.startup_failure(Event::Failed(serial,e.to_string()));}
++                    return;
++                },
++            };
++            let sender=StageSender(staging);
+             let mut current = serial;
+             if let Err(error) = run(request, token, requests, &sender, &mut current) {
+                 let _ = emit(&sender,0,Event::Failed(current, error));
+             }
++            drop(sender);
++            let _=converter.join();
+             crate::video::shutdown_renderer();
+         }).map_err(|e| e.to_string())?;
+         Ok(Self { cancel, commands: Some(commands), events: Some(events), worker: Some(worker),pending:std::cell::RefCell::new(None) })
+@@ -179,7 +219,7 @@
+     }
+ }
+ 
+-fn run(request: Request, cancel: Cancel, commands: ResetReceiver<Reset>, events: &QueueSender<Event>,
++fn run(request: Request, cancel: Cancel, commands: ResetReceiver<Reset>, events: &StageSender,
+        serial: &mut i64) -> Result<(), String> {
+     let Request {path,audio_only,live,segment,options,service,hardware,deinterlace,encoded}=request;
+     let local = !live && !path.contains("://") && !path.starts_with(r"\\");
+@@ -318,8 +358,22 @@
+             radio_resync=radio;
+             drained = false;
+         }
+-        let event = match decoder.next_frame()? {
+-            Some(mut frame) => {
++        let event = match decoder.next_renderer_frame()? {
++            Some(RendererOutput::Deferred(mut video))=>{
++                video.raw.timestamp_ms=video.raw.timestamp_ms.saturating_sub(offset);
++                if clip_end.is_some_and(|end|video.raw.timestamp_ms>=end) {
++                    drained=true;
++                    if emit(events,generation,Event::End(*serial)).is_err(){return Ok(())}
++                    continue;
++                }
++                if reported_hardware!=Some(decoder.hardware_active()) {
++                    let accelerated=decoder.hardware_active();reported_hardware=Some(accelerated);
++                    if emit(events,generation,Event::VideoInfo(*serial,accelerated,decoder.keyframes())).is_err(){return Ok(())}
++                }
++                if events.0.send(Work::Video(generation,*serial,video)).is_err(){return Ok(())}
++                continue;
++            }
++            Some(RendererOutput::Frame(mut frame)) => {
+                 let mut raw = if matches!(frame, Frame::Video { .. }) { decoder.take_raw_video_frame() } else { None };
+                 if let (Some(info), Frame::Video { timestamp_ms, width, height, .. }) = (&raw, &frame) {
+                     if info.width != *width || info.height != *height || (info.timestamp_known && info.timestamp_ms != *timestamp_ms) { raw = None; }
+--- a/crates/blood-ui/src/pipeline/buffer_filter.rs
++++ b/crates/blood-ui/src/pipeline/buffer_filter.rs
+@@ -20,6 +20,10 @@
+ }
+ 
+ impl<T> QueueSender<T> {
++    pub(super) fn current(&self,serial:i64,generation:u64)->bool {
++        let state=self.shared.state.lock().unwrap_or_else(|e|e.into_inner());
++        state.receiver_alive && unsafe{redux_buffer_filter_keep(1,serial,state.serial,generation,state.generation)}!=0
++    }
+     // Used only if the worker cannot initialize Blood at all. Its queue is
+     // still empty at startup, so no normal admission policy can be called.
+     pub(super) fn startup_failure(&self,value:T) {
+@@ -107,6 +111,14 @@
+     impl Scope { fn enter()->Self { assert_eq!(unsafe{blood_thread_enter()},0); Self } }
+     impl Drop for Scope { fn drop(&mut self) { unsafe{blood_thread_leave()} } }
+ 
++    #[test] fn conversion_admission_rejects_superseded_generation_and_closed_consumer() {
++        let _scope=Scope::enter();let (tx,rx)=channel::<u32>(10,2);
++        assert!(tx.current(10,0));assert!(!tx.current(11,0));
++        assert!(rx.reset(11,|g|g==1));
++        assert!(!tx.current(10,0));assert!(!tx.current(11,0));assert!(tx.current(11,1));
++        drop(rx);assert!(!tx.current(11,1));
++    }
++
+     #[test]
+     fn paused_consumer_keeps_queue_bounded_and_resumes() {
+         let _scope=Scope::enter();
+--- a/crates/blood-ui/src/mpcvr_gpu.rs
++++ b/crates/blood-ui/src/mpcvr_gpu.rs
+@@ -59,7 +59,11 @@
+     self.context.PSSetShaderResources(0,Some(&[Some(t.views[0].clone()),Some(t.views[1].clone()),Some(t.views[2].clone())]));
+     self.context.OMSetRenderTargets(Some(&[Some(t.rtv.clone())]),None);self.context.Draw(3,0);self.context.PSSetShaderResources(0,Some(&[None,None,None]));self.context.OMSetRenderTargets(None,None);
+     self.context.CopyResource(&t.staging,&t.output);let mut map=D3D11_MAPPED_SUBRESOURCE::default();self.context.Map(&t.staging,0,D3D11_MAP_READ,0,Some(&mut map)).map_err(err)?;
+-    let row=w as usize*4;let mut result=vec![0;row*h as usize];for y in 0..h as usize {std::ptr::copy_nonoverlapping((map.pData as *const u8).add(y*map.RowPitch as usize),result.as_mut_ptr().add(y*row),row)}self.context.Unmap(&t.staging,0);Ok(result)
++    let row=w as usize*4;let len=row*h as usize;let mut result=Vec::<u8>::with_capacity(len);for y in 0..h as usize {std::ptr::copy_nonoverlapping((map.pData as *const u8).add(y*map.RowPitch as usize),result.as_mut_ptr().add(y*row),row)}self.context.Unmap(&t.staging,0);
++    // Each destination row is initialized by the copy above, without a second
++    // full-frame zero fill on this bandwidth-bound readback path.
++    result.set_len(len);
++    Ok(result)
+  }}
+ }
+ thread_local! {static GPU:RefCell<Option<Gpu>>=const {RefCell::new(None)};}
+--- a/crates/blood-ui/src/surface.rs
++++ b/crates/blood-ui/src/surface.rs
+@@ -3,6 +3,7 @@
+ use crate::{engine::Player, input, settings, video::Rect, with_player};
+ use gpui::{prelude::*, *};
+ use std::sync::Arc;
++#[cfg(test)] #[path="surface_motion_tests.rs"] mod motion_tests;
+ 
+ #[derive(Default)]
+ pub struct Surface {
+--- /dev/null
++++ b/crates/blood-ui/src/surface_motion_tests.rs
+@@ -0,0 +1,38 @@
++use super::{Key,render};
++use std::{collections::BTreeSet,time::{Duration,Instant}};
++
++fn marker(pixels:&image::RgbaImage)->u32 {
++    let width=pixels.width();let cell=width/32;
++    let first=width/2-11*cell/2+cell/2;
++    let values:Vec<_>=(0..11).map(|i|pixels.get_pixel(first+i*cell,pixels.height()/2)[1]).collect();
++    assert!(values[0]>190 && values[10]<55 && values.iter().all(|v|*v<60||*v>180),"invalid frame marker {values:?}");
++    let mut gray=values[1..10].iter().enumerate().fold(0u32,|v,(i,c)|v|u32::from(*c>128)<<i);
++    let mut frame=0;while gray!=0 {frame^=gray;gray>>=1;}frame
++}
++
++#[test]
++#[ignore="requires supplied 24fps motion-marker fixture and D3D11"]
++fn headless_motion_uses_distinct_rendered_markers() {
++    let source=std::env::var("REDUX_MOTION_FIXTURE").expect("supplied marker fixture");
++    crate::initialize().unwrap();
++    let path=crate::wide(&source);assert_eq!(unsafe{crate::playlist::mpc_open(path.as_ptr())},1);
++    let begin=Instant::now();let mut first=None;let mut last_revision=0;
++    let mut shown=BTreeSet::new();let mut samples=Vec::new();let mut next=Instant::now();
++    while begin.elapsed()<Duration::from_secs(10) && first.is_none_or(|t:Instant|t.elapsed()<Duration::from_secs(5)) {
++        crate::host::service();
++        crate::with_player(|p|{
++            if p.presented.is_some() && p.revision!=last_revision {
++                let key=Key{revision:p.revision,width:1280,height:720,scaler:0,keep_aspect:1};
++                let (_,pixels)=render(p,key).unwrap().unwrap();
++                let code=marker(&pixels);let picture=p.presented.as_ref().unwrap();
++                assert_eq!(code,(picture.timestamp*24+500) as u32/1000,"marker disagrees with decoded PTS");
++                first.get_or_insert_with(Instant::now);shown.insert(code);last_revision=p.revision;
++            }
++            if Instant::now()>=next {samples.push((p.transport.state().position,p.presented.as_ref().map(|f|f.timestamp),shown.len(),p.rendered,p.dropped));next=Instant::now()+Duration::from_secs(1);}
++        });
++        std::thread::sleep(Duration::from_millis(5));
++    }
++    eprintln!("MOTION_MARKERS samples={samples:?} unique={} codes={shown:?}",shown.len());
++    crate::shutdown();
++    assert!(shown.len()>=96,"less than 96 distinct rendered markers in five seconds: {}",shown.len());
++}
+--- a/crates/blood-ui/src/decode_planes_tests.rs
++++ b/crates/blood-ui/src/decode_planes_tests.rs
+@@ -1,4 +1,21 @@
+ use super::*;
++#[test]
++#[ignore="requires pinned FFmpeg HEVC encoder"]
++fn deferred_renderer_fallback_survives_decoder_seek_and_drop() {
++    let _blood=crate::BloodThread::enter().unwrap();
++    for (name,transfer,code) in [("pq","smpte2084",16),("hlg","arib-std-b67",18)] {
++        let options=format!("log-level=error:pools=none:frame-threads=1:keyint=1:chromaloc=0:colorprim=9:transfer={code}:colormatrix=9:range=limited");
++        let media=crate::fixtures::Media::new(&format!("deferred-{name}.mkv"),&["-f","lavfi","-i","testsrc2=size=64x48:rate=4:duration=1,format=yuv420p10le","-c:v","libx265","-preset","ultrafast","-x265-params",&options,"-color_primaries","bt2020","-color_trc",transfer,"-colorspace","bt2020nc","-color_range","tv","-chroma_sample_location","left"]);
++        let mut decoder=Decoder::open_options(media.0.to_str().unwrap(),&Cancel::default(),false).unwrap();
++        let Some(Frame::Video{bgra:expected,..})=decoder.next_frame().unwrap() else {panic!("generic reference")};
++        decoder.set_renderer_raw_video_enabled(true);decoder.seek(0).unwrap();
++        let Some(RendererOutput::Deferred(pending))=decoder.next_renderer_frame().unwrap() else {panic!("deferred video")};
++        decoder.seek(500).unwrap();let _=decoder.next_frame().unwrap();drop(decoder);
++        crate::video::renderer_force_failure(true);let result=pending.materialize();crate::video::renderer_force_failure(false);
++        let (Frame::Video{timestamp_ms,width,height,bgra},raw)=result.unwrap() else {panic!("fallback video")};
++        assert_eq!((timestamp_ms,width,height),(0,64,48));assert_eq!(bgra,expected,"{name} fallback differs from generic conversion");assert!(raw.is_none());
++    }
++}
+ #[test]
+ #[ignore = "requires pinned FFmpeg with lavfi and FFV1"]
+ fn raw_video_planes_match_lossless_reference_after_seeks() {

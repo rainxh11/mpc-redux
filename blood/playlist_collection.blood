@@ -1,0 +1,102 @@
+// Iterative depth-first collection controller. Each frame contains the row
+// count, next row, starting output count, XML flag and inherited metadata.
+// The host owns paths and performs IO; Blood controls traversal and limits.
+@export("redux_playlist_collection_push")
+pub fn playlist_collection_push(mut state:[u64], count:u64, start:u64, xml:u32, flags:u32)->i32 {
+    if state.len() < 81 {return -3}
+    let depth=state[0]
+    if depth>=16 {return -1}
+    if count>100000 || start>100000 || xml>1 || flags>31 {return -3}
+    let at=1+depth*5
+    state[at]=count
+    state[at+1]=0
+    state[at+2]=start
+    state[at+3]=xml.to_u64()
+    state[at+4]=flags.to_u64()
+    state[0]=depth+1
+    return 1
+}
+
+// 1: process row result[0], 2: completed nested frame, 0: root complete.
+// A completed nested frame returns its first output index and whether metadata
+// must be applied. Errors leave the caller's playlist transaction uncommitted.
+@export("redux_playlist_collection_next")
+pub fn playlist_collection_next(mut state:[u64], count:u64, mut result:[u64])->i32 {
+    if state.len()<81 || result.len()<2 || state[0]==0 || state[0]>16 || count>100000 {return -3}
+    let depth=state[0]
+    let at=1+(depth-1)*5
+    let n=state[at]
+    let cursor=state[at+1]
+    let start=state[at+2]
+    if cursor>n || count<start {return -3}
+    if cursor<n {
+        result[0]=cursor
+        state[at+1]=cursor+1
+        return 1
+    }
+    if state[at+3]!=0 && count==start {return -4}
+    if depth==1 {state[0]=0; return 0}
+    let decision=playlist_import_merge(count-start,state[at+4].to_u32())
+    if decision== -1 {return -5}
+    if decision== -2 {return -6}
+    result[0]=start
+    result[1]=decision.to_u64()
+    state[0]=depth-1
+    return 2
+}
+
+// Used when a nested playlist resolves directly to leaves, such as a CUE.
+@export("redux_playlist_collection_leaf")
+pub fn playlist_collection_leaf(start:u64, count:u64, flags:u32)->i32 {
+    if count<start || count>100000 || flags>31 {return -3}
+    let decision=playlist_import_merge(count-start,flags)
+    if decision== -1 {return -5}
+    if decision== -2 {return -6}
+    return decision
+}
+
+test "collection walks depth first without coalescing duplicates" {
+    let state=Vec.filled<u64>(81,0)
+    let out=Vec.filled<u64>(2,0)
+    assert(playlist_collection_push(mut state.items.slice_mut(0,81),3,0,0,0)==1)
+    assert(playlist_collection_next(mut state.items.slice_mut(0,81),0,mut out.items.slice_mut(0,2))==1 && out[0]==0)
+    assert(playlist_collection_push(mut state.items.slice_mut(0,81),2,0,0,1)==1)
+    assert(playlist_collection_next(mut state.items.slice_mut(0,81),0,mut out.items.slice_mut(0,2))==1 && out[0]==0)
+    assert(playlist_collection_next(mut state.items.slice_mut(0,81),1,mut out.items.slice_mut(0,2))==1 && out[0]==1)
+    assert(playlist_collection_next(mut state.items.slice_mut(0,81),2,mut out.items.slice_mut(0,2))== -6)
+    assert(playlist_collection_leaf(0,1,1)==1 && playlist_collection_leaf(0,2,1)== -6)
+}
+
+test "collection rejects empty xml and depth overflow" {
+    let state=Vec.filled<u64>(81,0)
+    let out=Vec.filled<u64>(2,0)
+    assert(playlist_collection_push(mut state.items.slice_mut(0,81),0,0,1,0)==1)
+    assert(playlist_collection_next(mut state.items.slice_mut(0,81),0,mut out.items.slice_mut(0,2))== -4)
+    state[0]=16
+    assert(playlist_collection_push(mut state.items.slice_mut(0,81),1,0,0,0)== -1)
+}
+
+
+test "collection propagates one nested item and preserves subsequent order" {
+    let state=Vec.filled<u64>(81,0)
+    let result=Vec.filled<u64>(2,0)
+    assert(playlist_collection_push(mut state.items.slice_mut(0,81),2,5,0,0)==1)
+    assert(playlist_collection_next(mut state.items.slice_mut(0,81),5,mut result.items.slice_mut(0,2))==1 && result[0]==0)
+    assert(playlist_collection_push(mut state.items.slice_mut(0,81),1,5,0,5)==1)
+    assert(playlist_collection_next(mut state.items.slice_mut(0,81),5,mut result.items.slice_mut(0,2))==1 && result[0]==0)
+    assert(playlist_collection_next(mut state.items.slice_mut(0,81),6,mut result.items.slice_mut(0,2))==2 && result[0]==5 && result[1]==1)
+    assert(playlist_collection_next(mut state.items.slice_mut(0,81),6,mut result.items.slice_mut(0,2))==1 && result[0]==1)
+    assert(playlist_collection_next(mut state.items.slice_mut(0,81),7,mut result.items.slice_mut(0,2))==0)
+    assert(state[0]==0)
+}
+
+test "collection reports empty nested batch and validates state" {
+    let state=Vec.filled<u64>(81,0)
+    let result=Vec.filled<u64>(2,0)
+    assert(playlist_collection_leaf(4,4,0)== -5)
+    assert(playlist_collection_leaf(4,3,0)== -3)
+    assert(playlist_collection_leaf(0,100001,0)== -3)
+    assert(playlist_collection_push(mut state.items.slice_mut(0,81),1,3,0,0)==1)
+    assert(playlist_collection_push(mut state.items.slice_mut(0,81),0,3,0,0)==1)
+    assert(playlist_collection_next(mut state.items.slice_mut(0,81),3,mut result.items.slice_mut(0,2))== -5)
+}

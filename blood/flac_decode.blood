@@ -1,0 +1,127 @@
+// Standalone FLAC packet decoder. Native Blood flac 0.1.0 provides RFC 9639
+// header, CRC, subframe, predictor, residual and stereo reconstruction logic.
+// STREAMINFO is the 34-byte body, not the marker or metadata-block header.
+// Each call owns an independent decoder, making seeks and concurrent streams
+// independent. The package internally allocates decoder and packed-PCM scratch.
+
+priv fn flac_decode_packet(info: [u8], packet: [u8], mut output: [f32], mut scratch: [u8], mut metadata: [u64], query: bool, seek: bool, target: u64) -> i64 fails { flac.Error } {
+    if (metadata.len() < 4 || (seek && metadata.len() < 6)) { return -2 }
+    let decoder = flac.Decoder.from_streaminfo(info)?
+    let format = decoder.info().format
+    let pcm: Vec<u8> = []
+    let frame = decoder.decode_frame_into(packet, mut pcm)?
+    let frames = frame.samples_per_channel
+    let block = info[2].to_u64() * 256 + info[3].to_u64()
+    let first = match frame.position {
+        flac.FramePosition.Frame(n) => n * block,
+        flac.FramePosition.Sample(n) => n,
+    }
+    let channels = format.channels.to_u64()
+    let depth = format.bits_per_sample.to_u64()
+    let width = (depth + 7) / 8
+    metadata[0] = frames
+    metadata[1] = channels
+    metadata[2] = depth
+    metadata[3] = format.sample_rate.to_u64()
+    if (metadata.len() >= 5) { metadata[4] = first }
+    if (metadata.len() >= 6) { metadata[5] = first + frames }
+    if (query) { return frames.to_i64() }
+    if (seek && (target < first || target - first >= frames)) { return -3 }
+    let skip = if (seek) { target - first } else { 0 }
+    let count = (frames - skip) * channels
+    if (output.len() < count || scratch.len() < pcm.len()) { return -2 }
+    for i in 0..pcm.len() { scratch[i] = pcm[i] }
+    let divisor = (1u64 << (depth - 1)).to_f64()
+    let sign_bit = 1u64 << (width * 8 - 1)
+    let modulus = (1u64 << (width * 8)).to_i64()
+    for i in 0..count {
+        let word: u64 = 0
+        for byte in 0..width { word = word | (scratch[(skip * channels + i) * width + byte].to_u64() << (byte * 8)) }
+        let sample = if ((word & sign_bit) != 0) { word.to_i64() - modulus } else { word.to_i64() }
+        output[i] = (sample.to_f64() / divisor).to_f32()
+    }
+    (frames - skip).to_i64()
+}
+
+// Returns validated frames per channel, -1 on invalid frame/STREAMINFO or
+// -2 on insufficient metadata. metadata = frames, channels, bits, rate.
+@export("redux_flac_decode_probe")
+pub fn flac_decode_probe(info: [u8], packet: [u8], mut metadata: [u64]) -> i64 {
+    let no_output: [f32; 0] = []
+    let no_scratch: [u8; 0] = []
+    flac_decode_packet(info, packet, mut no_output, mut no_scratch, mut metadata, true, false, 0) catch {
+        flac.Error.Truncated => -1,
+        flac.Error.Malformed => -1,
+        flac.Error.ChecksumMismatch => -1,
+        flac.Error.Unsupported => -1,
+        flac.Error.OutputTooLarge => -1,
+        flac.Error.InvalidInput => -1,
+    }
+}
+
+// Returns frames per channel, -1 on invalid input, -2 on insufficient output,
+// scratch or metadata. Insufficient output/scratch leaves metadata populated.
+// scratch needs frames * channels * ceil(bits/8) bytes; output needs
+// frames * channels floats. Neither buffer is modified on decode failure.
+@export("redux_flac_decode_frame")
+pub fn flac_decode_frame(info: [u8], packet: [u8], mut output: [f32], mut scratch: [u8], mut metadata: [u64]) -> i64 {
+    flac_decode_packet(info, packet, mut output, mut scratch, mut metadata, false, false, 0) catch {
+        flac.Error.Truncated => -1,
+        flac.Error.Malformed => -1,
+        flac.Error.ChecksumMismatch => -1,
+        flac.Error.Unsupported => -1,
+        flac.Error.OutputTooLarge => -1,
+        flac.Error.InvalidInput => -1,
+    }
+}
+
+// Validates and decodes a complete packet, returning only samples at and
+// after the requested absolute per-channel sample number. Metadata requires
+// six u64 values: full frame count, channels, depth, rate, start and end.
+// Returns -3 if target is outside this packet, -2 on short buffers, -1 for
+// invalid data. Output and scratch are unchanged on errors.
+@export("redux_flac_decode_seek")
+pub fn flac_decode_seek(info: [u8], packet: [u8], target: u64, mut output: [f32], mut scratch: [u8], mut metadata: [u64]) -> i64 {
+    flac_decode_packet(info, packet, mut output, mut scratch, mut metadata, false, true, target) catch {
+        flac.Error.Truncated => -1,
+        flac.Error.Malformed => -1,
+        flac.Error.ChecksumMismatch => -1,
+        flac.Error.Unsupported => -1,
+        flac.Error.OutputTooLarge => -1,
+        flac.Error.InvalidInput => -1,
+    }
+}
+
+test "FLAC frame adapter validates, queries and converts signed stereo" {
+    let format = flac.Format { sample_rate: 48000, channels: 2, bits_per_sample: 16 }
+    let encoder = flac.Encoder.new(format)?
+    let pcm: [u8; 16] = [0, 128, 255, 127, 0, 0, 0, 64, 0, 192, 0, 0, 255, 255, 1, 0]
+    let packet = encoder.encode_frame(pcm)?
+    let info = encoder.streaminfo()
+    let metadata = Vec.filled<u64>(4, 0)
+    assert flac_decode_probe(info, packet.view_of(), mut metadata.items.slice_mut(0, 4)) == 4
+    assert metadata[0] == 4 && metadata[1] == 2 && metadata[2] == 16 && metadata[3] == 48000
+    let output = Vec.filled<f32>(8, 0.0)
+    let scratch = Vec.filled<u8>(16, 0)
+    assert flac_decode_frame(info, packet.view_of(), mut output.items.slice_mut(0, 8), mut scratch.items.slice_mut(0, 16), mut metadata.items.slice_mut(0, 4)) == 4
+    assert output[0] == -1.0 && output[1] > 0.9999
+    assert output[3] == 0.5 && output[4] == -0.5
+    assert output[6] < 0.0 && output[7] > 0.0
+    let seekmeta = Vec.filled<u64>(6, 0)
+    let trimmed = Vec.filled<f32>(4, 0.0)
+    assert flac_decode_seek(info, packet.view_of(), 2, mut trimmed.items.slice_mut(0, 4), mut scratch.items.slice_mut(0, 16), mut seekmeta.items.slice_mut(0, 6)) == 2
+    assert seekmeta[0] == 4 && seekmeta[4] == 0 && seekmeta[5] == 4
+    assert trimmed[0] == -0.5 && trimmed[1] == 0.0 && trimmed[2] < 0.0 && trimmed[3] > 0.0
+    trimmed[0] = 0.125
+    assert flac_decode_seek(info, packet.view_of(), 4, mut trimmed.items.slice_mut(0, 4), mut scratch.items.slice_mut(0, 16), mut seekmeta.items.slice_mut(0, 6)) == -3
+    assert trimmed[0] == 0.125
+    output[0] = 0.125
+    scratch[0] = 123
+    assert flac_decode_frame(info, packet.view_of(), mut output.items.slice_mut(0, 2), mut scratch.items.slice_mut(0, 2), mut metadata.items.slice_mut(0, 4)) == -2
+    assert output[0] == 0.125 && scratch[0] == 123
+    packet[packet.len() - 1] = packet[packet.len() - 1] ^ 1
+    assert flac_decode_probe(info, packet.view_of(), mut metadata.items.slice_mut(0, 4)) == -1
+    assert flac_decode_frame(info, packet.view_of(), mut output.items.slice_mut(0, 8), mut scratch.items.slice_mut(0, 16), mut metadata.items.slice_mut(0, 4)) == -1
+    assert output[0] == 0.125 && scratch[0] == 123
+}
+

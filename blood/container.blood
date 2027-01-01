@@ -1,0 +1,367 @@
+// Bounded container metadata parsing based on MPC-BE MatroskaFile.cpp and
+// MP4Splitter.cpp / Bento4 Ap4ChplAtom.cpp. Values are offsets into the
+// caller-owned metadata buffer; no payload allocation occurs in Blood.
+priv fn container_be(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = v * 256 + b[p + i].to_u64() }
+    v
+}
+// EBML element: id, header length, payload length; unknown size is file end.
+@export("redux_container_ebml_header")
+pub fn container_ebml_header(b: [u8], remaining: u64, mut out: [u64]) -> u32 {
+    container_ebml_read(b, remaining, mut out)
+}
+priv fn container_ebml_read(b: [u8], remaining: u64, mut out: [u64]) -> u32 {
+    if b.len() < 2 || out.len() < 3 || b[0] == 0 { return 0 }
+    let mask: u8 = 128
+    let il: u64 = 1
+    while b[0] & mask == 0 && il < 4 { mask = mask / 2; il += 1 }
+    if b[0] & mask == 0 || b.len() <= il { return 0 }
+    let id = container_be(b, 0, il)
+    let first = b[il]
+    if first == 0 { return 0 }
+    let sm: u8 = 128
+    let sl: u64 = 1
+    while first & sm == 0 && sl < 8 { sm = sm / 2; sl += 1 }
+    if first & sm == 0 || b.len() < il + sl || remaining < il + sl { return 0 }
+    let size = (first & (sm - 1)).to_u64()
+    let unknown = size == (sm - 1).to_u64()
+    for i in 1..sl { size = size * 256 + b[il + i].to_u64(); if b[il + i] != 255 { unknown = false } }
+    let hdr = il + sl
+    if unknown { size = remaining - hdr }
+    if size > remaining - hdr { return 0 }
+    out[0] = id
+    out[1] = hdr
+    out[2] = size
+    1
+}
+@export("redux_container_mp4_header")
+pub fn container_mp4_header(b: [u8], remaining: u64, mut out: [u64]) -> u32 {
+    container_mp4_read(b, remaining, mut out)
+}
+priv fn container_mp4_read(b: [u8], remaining: u64, mut out: [u64]) -> u32 {
+    if b.len() < 8 || out.len() < 3 || remaining < 8 { return 0 }
+    let size = container_be(b, 0, 4)
+    let hdr: u64 = 8
+    if size == 1 {
+        if b.len() < 16 || remaining < 16 { return 0 }
+        size = container_be(b, 8, 8)
+        hdr = 16
+    } else if size == 0 { size = remaining }
+    if size < hdr || size > remaining { return 0 }
+    out[0] = container_be(b, 4, 4)
+    out[1] = hdr
+    out[2] = size - hdr
+    1
+}
+// I/O action: 1 descend segment, 2 read metadata, 0 skip.
+@export("redux_container_action")
+pub fn container_action(format: u32, id: u64) -> u32 {
+    if format == 1 {
+        if id == 408125543 { return 1 }
+        if id == 272869232 || id == 307544935 || id == 423732329 || id == 357149030 { return 2 }
+    }
+    if format == 2 && id == 1836019574 { return 2 }
+    0
+}
+priv fn container_ebml_at(b: [u8], p: u64, end: u64, mut h: [u64]) -> bool {
+    if p >= end || end > b.len() { return false }
+    container_ebml_read(b[p..end], end - p, mut h) == 1
+}
+priv fn container_emit(mut out: [u64], mut count: [u64], rec: [u64]) {
+    let p = count[0] * 12
+    if p <= out.len() && out.len() - p >= 12 {
+        for i in 0..12 { out[p + i] = rec[i] }
+        count[0] += 1
+    }
+}
+// Parse a chapter, simple tag or attached file and nested chapter display.
+priv fn container_mkv_record(b: [u8], start: u64, end: u64, typ: u64, mut out: [u64], mut count: [u64]) {
+    let rec: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0]
+    rec[0] = typ
+    let p = start
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !container_ebml_at(b, p, end, mut h) { return }
+        let id = h[0]
+        let body = p + h[1]
+        let len = h[2]
+        if typ == 1 && (id == 145 || id == 146) && len > 0 && len <= 8 {
+            let ns = container_be(b, body, len)
+            if id == 145 { rec[1] = ns / 1000000; rec[9] = 1 } else { rec[2] = ns / 1000000 }
+        }
+        if typ == 1 && id == 128 {
+            let q = body
+            while q < body + len {
+                let c: Vec<u64> = [0,0,0]
+                if !container_ebml_at(b, q, body + len, mut c) { return }
+                if c[0] == 133 && rec[4] == 0 { rec[3] = q + c[1]; rec[4] = c[2] }
+                q += c[1] + c[2]
+            }
+        }
+        if typ == 2 && id == 17827 { rec[1] = body; rec[2] = len }
+        if typ == 2 && id == 17543 { rec[3] = body; rec[4] = len }
+        if typ == 3 && id == 18030 { rec[1] = body; rec[2] = len }
+        if typ == 3 && id == 18046 { rec[3] = body; rec[4] = len }
+        if typ == 3 && id == 18016 { rec[5] = body; rec[6] = len }
+        if typ == 3 && id == 18012 { rec[7] = body; rec[8] = len }
+        p = body + len
+    }
+    if (typ == 1 && rec[9] == 1) || (typ == 2 && rec[2] > 0 && rec[4] > 0) || (typ == 3 && rec[2] > 0 && rec[8] > 0) { container_emit(mut out, mut count, rec) }
+}
+priv fn container_mkv_walk(b: [u8], start: u64, end: u64, depth: u32, mut out: [u64], mut count: [u64]) {
+    if depth > 12 { return }
+    let p = start
+    while p < end && count[0] < 512 {
+        let h: Vec<u64> = [0,0,0]
+        if !container_ebml_at(b, p, end, mut h) { return }
+        let id = h[0]
+        let body = p + h[1]
+        let stop = body + h[2]
+        if id == 31657 {
+            let rec: Vec<u64> = [6,0,0,0,0,0,0,0,0,0,0,0]
+            rec[3] = body
+            rec[4] = h[2]
+            container_emit(mut out, mut count, rec)
+        }
+        if id == 182 { container_mkv_record(b, body, stop, 1, mut out, mut count) }
+        if id == 26568 { container_mkv_record(b, body, stop, 2, mut out, mut count) }
+        if id == 24999 { container_mkv_record(b, body, stop, 3, mut out, mut count) }
+        if id == 17849 || id == 182 || id == 29555 || id == 26568 { container_mkv_walk(b, body, stop, depth + 1, mut out, mut count) }
+        p = stop
+    }
+}
+@export("redux_container_matroska")
+pub fn container_matroska(b: [u8], mut out: [u64]) -> u64 {
+    let count: Vec<u64> = [0]
+    container_mkv_walk(b, 0, b.len(), 0, mut out, mut count)
+    count[0]
+}
+
+priv fn container_mp4_at(b: [u8], p: u64, end: u64, mut h: [u64]) -> bool {
+    if p >= end || end > b.len() { return false }
+    container_mp4_read(b[p..end], end - p, mut h) == 1
+}
+priv fn container_chpl(b: [u8], start: u64, end: u64, mut out: [u64], mut count: [u64]) {
+    if end - start < 9 { return }
+    let n = b[start + 8].to_u64()
+    let p = start + 9
+    for i in 0..n {
+        if p > end || end - p < 9 { return }
+        let ticks = container_be(b, p, 8)
+        let len = b[p + 8].to_u64()
+        p += 9
+        if len > end - p { return }
+        let rec: Vec<u64> = [1,0,0,0,0,0,0,0,0,0,0,0]
+        rec[1] = ticks / 10000
+        rec[3] = p
+        rec[4] = len
+        if count[0] > 0 {
+            let previous = (count[0] - 1) * 12
+            if previous + 2 < out.len() && out[previous] == 1 && rec[1] >= out[previous + 1] { out[previous + 2] = rec[1] }
+        }
+        container_emit(mut out, mut count, rec)
+        p += len
+    }
+}
+priv fn container_ilst(b: [u8], start: u64, end: u64, mut out: [u64], mut count: [u64]) {
+    let p = start
+    while p < end && count[0] < 512 {
+        let item: Vec<u64> = [0,0,0]
+        if !container_mp4_at(b, p, end, mut item) { return }
+        let stop = p + item[1] + item[2]
+        let q = p + item[1]
+        while q < stop {
+            let h: Vec<u64> = [0,0,0]
+            if !container_mp4_at(b, q, stop, mut h) { break }
+            let body = q + h[1]
+            if h[0] == 1684108385 && h[2] >= 8 {
+                let value_type = container_be(b, body, 4) % 16777216
+                let rec: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0]
+                if item[0] == 1668249202 && (value_type == 13 || value_type == 14 || value_type == 27) {
+                    rec[0] = 4
+                    rec[1] = value_type
+                    rec[7] = body + 8
+                    rec[8] = h[2] - 8
+                } else if value_type == 1 && h[2] > 8 {
+                    rec[0] = 5
+                    rec[1] = item[0]
+                    rec[3] = body + 8
+                    rec[4] = h[2] - 8
+                } else if (item[0] == 1953655662 || item[0] == 1684632427) && h[2] >= 14 {
+                    rec[0] = 7
+                    rec[1] = item[0]
+                    rec[2] = container_be(b, body + 10, 2)
+                    rec[3] = container_be(b, body + 12, 2)
+                }
+                if rec[0] != 0 { container_emit(mut out, mut count, rec) }
+            }
+            q = body + h[2]
+        }
+        p = stop
+    }
+}
+priv fn container_mp4_walk(b: [u8], start: u64, end: u64, depth: u32, mut out: [u64], mut count: [u64]) {
+    if depth > 12 { return }
+    let p = start
+    while p < end && count[0] < 512 {
+        let h: Vec<u64> = [0,0,0]
+        if !container_mp4_at(b, p, end, mut h) { return }
+        let body = p + h[1]
+        let stop = body + h[2]
+        if h[0] == 1667788908 { container_chpl(b, body, stop, mut out, mut count) }
+        if h[0] == 1768715124 { container_ilst(b, body, stop, mut out, mut count) }
+        if h[0] == 1836019574 || h[0] == 1969517665 { container_mp4_walk(b, body, stop, depth + 1, mut out, mut count) }
+        if h[0] == 1835365473 && h[2] >= 4 { container_mp4_walk(b, body + 4, stop, depth + 1, mut out, mut count) }
+        p = stop
+    }
+}
+@export("redux_container_mp4")
+pub fn container_mp4(b: [u8], mut out: [u64]) -> u64 {
+    let count: Vec<u64> = [0]
+    container_mp4_walk(b, 0, b.len(), 0, mut out, mut count)
+    count[0]
+}
+
+// Locate a direct child atom, returning its payload bounds.
+priv fn container_child(b: [u8], start: u64, end: u64, id: u64, mut range: [u64]) -> bool {
+    let p = start
+    let steps: u64 = 0
+    while p < end && steps < 10000 {
+        let h: Vec<u64> = [0,0,0]
+        if !container_mp4_at(b, p, end, mut h) { return false }
+        let body = p + h[1]
+        let stop = body + h[2]
+        if h[0] == id { range[0] = body; range[1] = stop; return true }
+        p = stop
+        steps += 1
+    }
+    false
+}
+priv fn container_ms(ticks: u64, scale: u64) -> u64 {
+    if scale == 0 || ticks / scale > 9223372036854775 { return 0 }
+    ticks / scale * 1000 + ticks % scale * 1000 / scale
+}
+// Fallback for MP4 chapter text tracks referenced by tref/chap. Output is
+// file offset, size, start and end milliseconds per sample, bounded by out.
+@export("redux_container_mp4_chapter_samples")
+pub fn container_mp4_chapter_samples(b: [u8], mut out: [u64]) -> u64 {
+    let root: Vec<u64> = [0,0]
+    if !container_child(b, 0, b.len(), 1836019574, mut root) { return 0 }
+    let refs: Vec<u64> = []
+    let p = root[0]
+    while p < root[1] && refs.len() < 64 {
+        let h: Vec<u64> = [0,0,0]
+        if !container_mp4_at(b, p, root[1], mut h) { return 0 }
+        let body = p + h[1]
+        let end = body + h[2]
+        if h[0] == 1953653099 {
+            let tref: Vec<u64> = [0,0]
+            let chap: Vec<u64> = [0,0]
+            if container_child(b, body, end, 1953654118, mut tref) && container_child(b, tref[0], tref[1], 1667785072, mut chap) {
+                let q = chap[0]
+                while q <= chap[1] && chap[1] - q >= 4 && refs.len() < 64 { refs.push(container_be(b, q, 4)); q += 4 }
+            }
+        }
+        p = end
+    }
+    p = root[0]
+    while p < root[1] {
+        let h: Vec<u64> = [0,0,0]
+        if !container_mp4_at(b, p, root[1], mut h) { return 0 }
+        let body = p + h[1]
+        let end = body + h[2]
+        if h[0] == 1953653099 {
+            let tk: Vec<u64> = [0,0]
+            if container_child(b, body, end, 1953196132, mut tk) && tk[1] - tk[0] >= 16 {
+                let v = b[tk[0]]
+                let offset: u64 = if v == 0 { 12 } else if v == 1 { 20 } else { 0 }
+                if offset > 0 && tk[1] - tk[0] >= offset + 4 && refs.contains(container_be(b, tk[0] + offset, 4)) {
+                    return container_mp4_samples_for_track(b, body, end, mut out)
+                }
+            }
+        }
+        p = end
+    }
+    0
+}
+priv fn container_mp4_samples_for_track(b: [u8], start: u64, end: u64, mut out: [u64]) -> u64 {
+    let mdia: Vec<u64> = [0,0]
+    let minf: Vec<u64> = [0,0]
+    let stbl: Vec<u64> = [0,0]
+    let mdhd: Vec<u64> = [0,0]
+    let sz: Vec<u64> = [0,0]
+    let sc: Vec<u64> = [0,0]
+    let co: Vec<u64> = [0,0]
+    let ts: Vec<u64> = [0,0]
+    if !container_child(b, start, end, 1835297121, mut mdia) || !container_child(b, mdia[0], mdia[1], 1835296868, mut mdhd) || !container_child(b, mdia[0], mdia[1], 1835626086, mut minf) || !container_child(b, minf[0], minf[1], 1937007212, mut stbl) { return 0 }
+    if !container_child(b, stbl[0], stbl[1], 1937011578, mut sz) || !container_child(b, stbl[0], stbl[1], 1937011555, mut sc) || !container_child(b, stbl[0], stbl[1], 1937011827, mut ts) { return 0 }
+    let width: u64 = 4
+    if !container_child(b, stbl[0], stbl[1], 1937007471, mut co) {
+        if !container_child(b, stbl[0], stbl[1], 1668232756, mut co) { return 0 }
+        width = 8
+    }
+    if mdhd[1] - mdhd[0] < 16 || sz[1] - sz[0] < 12 || sc[1] - sc[0] < 8 || co[1] - co[0] < 8 || ts[1] - ts[0] < 8 { return 0 }
+    let off: u64 = if b[mdhd[0]] == 0 { 12 } else if b[mdhd[0]] == 1 { 20 } else { 0 }
+    if off == 0 || mdhd[1] - mdhd[0] < off + 4 { return 0 }
+    let scale = container_be(b, mdhd[0] + off, 4)
+    if scale == 0 { return 0 }
+    let fixed = container_be(b, sz[0] + 4, 4)
+    let samples = container_be(b, sz[0] + 8, 4)
+    let chunks = container_be(b, co[0] + 4, 4)
+    let maps = container_be(b, sc[0] + 4, 4)
+    let runs = container_be(b, ts[0] + 4, 4)
+    if samples > 512 || chunks > 10000 || maps == 0 || maps > 10000 || runs == 0 || runs > 10000 || samples > out.len() / 4 { return 0 }
+    if (fixed == 0 && samples > (sz[1] - sz[0] - 12) / 4) || chunks > (co[1] - co[0] - 8) / width || maps > (sc[1] - sc[0] - 8) / 12 || runs > (ts[1] - ts[0] - 8) / 8 { return 0 }
+    let sample: u64 = 0
+    let map: u64 = 0
+    let run: u64 = 0
+    let left: u64 = 0
+    let ticks: u64 = 0
+    for chunk in 1..(chunks + 1) {
+        while map + 1 < maps && container_be(b, sc[0] + 8 + (map + 1) * 12, 4) <= chunk { map += 1 }
+        if container_be(b, sc[0] + 8 + map * 12, 4) > chunk { return 0 }
+        let per = container_be(b, sc[0] + 12 + map * 12, 4)
+        if per == 0 || per > samples { return 0 }
+        let filepos = container_be(b, co[0] + 8 + (chunk - 1) * width, width)
+        for j in 0..per {
+            if sample >= samples { return sample }
+            if left == 0 {
+                if run >= runs { return 0 }
+                left = container_be(b, ts[0] + 8 + run * 8, 4)
+                if left == 0 { return 0 }
+            }
+            let delta = container_be(b, ts[0] + 12 + run * 8, 4)
+            if ticks > 9223372036854775807 - delta { return 0 }
+            let length = if fixed == 0 { container_be(b, sz[0] + 12 + sample * 4, 4) } else { fixed }
+            if filepos > 18446744073709551615 - length { return 0 }
+            out[sample * 4] = filepos
+            out[sample * 4 + 1] = length
+            out[sample * 4 + 2] = container_ms(ticks, scale)
+            ticks += delta
+            out[sample * 4 + 3] = container_ms(ticks, scale)
+            filepos += length
+            sample += 1
+            left -= 1
+            if left == 0 { run += 1 }
+        }
+    }
+    if sample != samples { return 0 }
+    sample
+}
+
+// QuickTime text sample: two-byte length and optional UTF-16 BOM.
+@export("redux_container_chapter_text")
+pub fn container_chapter_text(b: [u8], mut out: [u64]) -> u32 {
+    if b.len() < 2 || out.len() < 2 { return 0 }
+    let len = container_be(b, 0, 2)
+    if len > b.len() - 2 { return 0 }
+    let start: u64 = 2
+    let encoding: u32 = 1
+    if len >= 2 && b[2] == 254 && b[3] == 255 { start = 4; len -= 2; encoding = 2 }
+    if len >= 2 && start == 2 && b[2] == 255 && b[3] == 254 { start = 4; len -= 2; encoding = 3 }
+    if encoding != 1 && len % 2 != 0 { return 0 }
+    out[0] = start
+    out[1] = len
+    encoding
+}

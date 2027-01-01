@@ -1,0 +1,17 @@
+test "opening command switches and path safety" {
+    assert(opening_switch(std.bytes.of_str("/MoNiToR")) == 6)
+    assert(opening_switch(std.bytes.of_str("/sub")) == 3)
+    assert(opening_switch(std.bytes.of_str("-dub")) == 2)
+    assert(opening_switch(std.bytes.of_str("C:\\片.mkv")) == 0)
+    assert(opening_switch(std.bytes.of_str("/fullscreen")) == 7)
+    assert(opening_switch(std.bytes.of_str("/clipboard")) == 9)
+    assert(opening_tracks(std.bytes.of_str("C:\\片.M3U8")) == 0)
+    assert(opening_tracks(std.bytes.of_str("C:\\片.mkv")) == 1)
+}
+test "opening native time positions" {
+    assert(opening_startpos(std.bytes.of_str("01:02:03.500")) == 3723500)
+    assert(opening_startpos(std.bytes.of_str("00:15")) == 15000)
+    assert(opening_startpos(std.bytes.of_str("bad!")) == 0)
+    assert(opening_startpos(std.bytes.of_str(".:::")) == 0)
+}
+

@@ -7,6 +7,8 @@ mod torrent_reader;
 mod torrent_subtitles;
 pub use torrent_cache::{DEFAULT_KEEP_HOURS, TorrentOptions};
 mod vobsub_rar;
+#[cfg(windows)]
+pub use vobsub_rar::canopy_vobsub_rar;
 use axum::{
     Router,
     body::Body,

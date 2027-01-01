@@ -1,0 +1,54 @@
+// Active renderer and editor policy. The host owns strings, D3D objects and
+// persistence; Blood decides when their cached state remains valid.
+@export("redux_shaders_frame_valid")
+pub fn shaders_frame_valid(width: u32, height: u32, bytes: u64) -> u32 {
+    if width == 0 || height == 0 || width > 16384 || height > 16384 { return 0 }
+    let expected = width.to_u64() * height.to_u64() * 4
+    if expected > 67108864 || bytes != expected { return 0 }
+    1
+}
+// output: scaled width, height, byte count and operation bits (pre/resize/post).
+@export("redux_shaders_frame_plan")
+pub fn shaders_frame_plan(width: u32, height: u32, bytes: u64, vw: u32, vh: u32, scaler: u32, pre: u64, post: u64, mut out: [u64]) -> u32 {
+    if out.len() < 4 || pre > 1024 || post > 1024 || shaders_frame_valid(width,height,bytes) != 1 { return 0 }
+    let dimensions: Vec<u64> = [0,0,0]
+    if shaders_view_dimensions(width,height,vw,vh,scaler,mut dimensions) != 1 { return 0 }
+    out[0] = dimensions[0]; out[1] = dimensions[1]; out[2] = dimensions[2]
+    out[3] = (if pre != 0 { 1 } else { 0 }) + (if dimensions[0] != width.to_u64() || dimensions[1] != height.to_u64() { 2 } else { 0 }) + (if post != 0 { 4 } else { 0 })
+    1
+}
+// 0 invalid, otherwise bits: 1 rebuild pass list, 2 rebuild frame resources.
+@export("redux_shaders_resource_plan")
+pub fn shaders_resource_plan(same: u32, exists: u32, old_width: u32, old_height: u32, width: u32, height: u32, bytes: u64, passes: u64) -> u32 {
+    if same > 1 || exists > 1 || passes > 1024 || shaders_frame_valid(width,height,bytes) != 1 { return 0 }
+    4 + (if same == 0 { 1 } else { 0 }) + (if exists == 0 || old_width != width || old_height != height { 2 } else { 0 })
+}
+// 0 invalid; 1 reuse, 2 compile and insert, 3 compile, clear and insert.
+@export("redux_shaders_cache_action")
+pub fn shaders_cache_action(found: u32, entries: u64) -> u32 {
+    if found > 1 || entries > 64 { return 0 }
+    if found == 1 { return 1 }
+    if entries >= 64 { 3 } else { 2 }
+}
+@export("redux_shaders_pass_route")
+pub fn shaders_pass_route(index: u64, count: u64, mut out: [u32]) -> u32 {
+    if out.len() < 2 || count > 1024 || index >= count { return 0 }
+    out[0] = (index % 2).to_u32(); out[1] = 1 - out[0]
+    1
+}
+// 0 build, 1 reuse, 2 invalid. Revisions are host atomics, never guessed.
+@export("redux_shaders_prepared_action")
+pub fn shaders_prepared_action(present: u32, cached: u64, current: u64) -> u32 {
+    if present > 1 { return 2 }
+    if present == 1 && cached == current { 1 } else { 0 }
+}
+// Match the editor's existing ASCII-insensitive names without interpreting or
+// executing either source. Non-ASCII bytes compare exactly.
+@export("redux_shaders_edit_match")
+pub fn shaders_edit_match(stage: u32, dx: u32, label: [u8], name: [u8]) -> u32 {
+    let profile = shaders_stage_profile(stage)
+    if profile == 0 || (dx != 9 && dx != 11) { return 2 }
+    if profile != dx || label.len() != name.len() { return 0 }
+    for i in 0..label.len() { if shaders_ascii_upper(label[i]) != shaders_ascii_upper(name[i]) { return 0 } }
+    1
+}

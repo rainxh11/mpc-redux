@@ -1,0 +1,70 @@
+// State: written, byte limit, time limit ns, last time ns, pending bytes,
+// last read allowance, status (0 running, 1 EOF, 2 bytes, 3 time, 4 cancel,
+// 5 failure), error category.
+@export("redux_drive_through_init")
+pub fn drive_through_init(mut s: [u64], bytes: u64, nanos: u64) -> u32 {
+    if s.len() < 8 || bytes == 0 || nanos == 0 { return 0 }
+    for i in 0..8 { s[i] = 0 }
+    s[1] = bytes
+    s[2] = nanos
+    1
+}
+
+// 0 stopped, 1 read, 2 write. Checks occur before every blocking operation.
+@export("redux_drive_through_step")
+pub fn drive_through_step(mut s: [u64], now: u64, cancelled: u32, capacity: u64, mut out: [u64]) -> u32 {
+    if s.len() < 8 || out.len() < 1 || s[6] != 0 { return 0 }
+    if now < s[3] { s[6] = 5; s[7] = 1; return 0 }
+    s[3] = now
+    if cancelled != 0 { s[6] = 4; return 0 }
+    if now >= s[2] { s[6] = 3; return 0 }
+    if s[0] >= s[1] { s[6] = 2; return 0 }
+    if s[4] > 0 { out[0] = s[4]; return 2 }
+    if capacity == 0 { s[6] = 5; s[7] = 2; return 0 }
+    let n = s[1]-s[0]
+    if n > capacity { n = capacity }
+    if n > 65536 { n = 65536 }
+    s[5] = n
+    out[0] = n
+    1
+}
+
+@export("redux_drive_through_read")
+pub fn drive_through_read(mut s: [u64], n: u64, now: u64, cancelled: u32) -> u32 {
+    if s.len() < 8 || s[6] != 0 || s[4] != 0 || s[5] == 0 || n > s[5] { return 0 }
+    s[5] = 0
+    if now < s[3] { s[6] = 5; s[7] = 1; return 1 }
+    s[3] = now
+    if cancelled != 0 { s[6] = 4; return 1 }
+    if now >= s[2] { s[6] = 3; return 1 }
+    if n == 0 { s[6] = 1 } else { s[4] = n }
+    1
+}
+
+@export("redux_drive_through_written")
+pub fn drive_through_written(mut s: [u64], n: u64, now: u64, cancelled: u32) -> u32 {
+    if s.len() < 8 || s[6] != 0 || n == 0 || n > s[4] || s[0] > s[1] || n > s[1]-s[0] { return 0 }
+    s[4] -= n
+    s[0] += n
+    if now < s[3] { s[6] = 5; s[7] = 1; return 1 }
+    s[3] = now
+    if cancelled != 0 { s[6] = 4 }
+    else if now >= s[2] { s[6] = 3 }
+    1
+}
+
+// I/O errors are preserved by the caller; their category is recorded here.
+@export("redux_drive_through_fail")
+pub fn drive_through_fail(mut s: [u64], category: u64) -> u32 {
+    if s.len() < 8 || s[6] >= 4 || category == 0 { return 0 }
+    s[6] = 5
+    s[7] = category
+    1
+}
+
+@export("redux_drive_through_copy")
+pub fn drive_through_copy(src: [u8], mut dst: [u8], n: u64) -> u32 {
+    if n > src.len() || n > dst.len() { return 0 }
+    for i in 0..n { dst[i] = src[i] }
+    1
+}

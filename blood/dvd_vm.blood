@@ -1,0 +1,206 @@
+// Bounded, side-effect-free DVD PGC command interpreter. The caller validates
+// domain, target existence and resume state before applying the returned action.
+priv fn dvd_vm_u16(b:[u8],p:u64)->u64 {return b[p].to_u64()*256+b[p+1].to_u64()}
+priv fn dvd_vm_u32(b:[u8],p:u64)->u64 {return dvd_vm_u16(b,p)*65536+dvd_vm_u16(b,p+2)}
+priv fn dvd_vm_pack(kind:u64,target:u64,resume:u64)->u64 {return kind*4294967296+target*65536+resume}
+
+// Result 0 rejects, 1 is no-op; other kinds are documented in interface.md.
+@export("redux_dvd_vm_command")
+pub fn dvd_vm_command(c:[u8])->u64 {
+    if c.len()!=8 {return 0}
+    if c[0]==0 && c[1]==0 && c[2]==0 && c[3]==0 && c[4]==0 && c[5]==0 && c[6]==0 && c[7]==0 {return 1}
+    if c[0]==48 && c[1]==1 && c[2]==0 && c[3]==0 && c[4]==0 && c[5]==0 && c[6]==0 && c[7]==0 {return dvd_vm_pack(2,0,0)}
+    if c[0]==48 && (c[1]==2 || c[1]==3) && c[2]==0 && c[3]==0 && c[4]==0 && c[5]>0 && c[5]<=99 && c[6]==0 && c[7]==0 {return dvd_vm_pack(c[1].to_u64()+1,c[5].to_u64(),0)}
+    if c[0]==32 && c[1]==4 && c[2]==0 && c[3]==0 && c[4]==0 && c[5]==0 && c[6]==0 && c[7]>0 {return dvd_vm_pack(5,c[7].to_u64(),0)}
+    if c[0]==32 && (c[1]==6 || c[1]==7) && c[2]==0 && c[3]==0 && c[4]==0 && c[5]==0 && c[6]==0 && c[7]>0 {return dvd_vm_pack(if c[1]==7 {11} else {12},c[7].to_u64(),0)}
+    if c[0]==32 && c[1]==1 && c[2]==0 && c[3]==0 && c[4]==0 && c[5]==0 && c[6]==0 && c[7]==16 {return dvd_vm_pack(6,0,0)}
+    // JumpSS and CallSS can address a specific VMGM PGC instead of
+    // resolving the title menu entry. The high bit of the PGC is reserved.
+    if c[0]==48 && (c[1]==6 || c[1]==8) && c[2]<128 && c[5]==192 && c[6]==0 && c[7]==0 {
+        let pgc=dvd_vm_u16(c,2)
+        if pgc==0 {return 0}
+        if c[1]==8 {return dvd_vm_pack(14,pgc,c[4].to_u64())}
+        if c[4]!=0 {return 0}
+        return dvd_vm_pack(13,pgc,0)
+    }
+    if c[0]==48 && c[1]==6 && c[2]==0 && c[3]==0 && c[4]==0 && c[5]==66 && c[6]==0 && c[7]==0 {return dvd_vm_pack(7,0,0)}
+    if c[0]==48 && c[1]==6 && c[2]==0 && c[3]>0 && c[3]<=99 && c[4]==1 && c[5]==131 && c[6]==0 && c[7]==0 {return dvd_vm_pack(8,c[3].to_u64(),0)}
+    if c[0]==48 && c[1]==8 && c[2]==0 && c[3]==0 && c[5]==66 && c[6]==0 && c[7]==0 {return dvd_vm_pack(9,0,c[4].to_u64())}
+    if c[0]==48 && c[1]==8 && c[2]==0 && c[3]==0 && c[5]==131 && c[6]==0 && c[7]==0 {return dvd_vm_pack(10,0,c[4].to_u64())}
+    return 0
+}
+// Returns the encoded PGC start and bound, via a two-word output buffer.
+// number=0 means VMGI first-play PGC, otherwise 1-based VTS title PGC.
+priv fn dvd_vm_pgc(b:[u8],number:u32,mut out:[u64])->bool {
+    if b.len()<212 || out.len()!=2 || b[0]!=68 || b[1]!=86 || b[2]!=68 || b[3]!=86 || b[4]!=73 || b[5]!=68 || b[6]!=69 || b[7]!=79 || b[8]!=45 || b[9]!=86 {return false}
+    if number==0 {
+        if b[10]!=77 || b[11]!=71 {return false}
+        let end=dvd_vm_u32(b,128)+1
+        let pos=dvd_vm_u32(b,132)
+        if end>b.len() || end>2048 || pos<212 || pos>end || end-pos<236 {return false}
+        out[0]=pos;out[1]=end;return true
+    }
+    if b[10]!=84 || b[11]!=83 {return false}
+    let sector=dvd_vm_u32(b,204)
+    if sector==0 || sector>b.len()/2048 {return false}
+    let table=sector*2048
+    if table>b.len() || b.len()-table<8 {return false}
+    let last=dvd_vm_u32(b,table+4)
+    if last<7 || last>=b.len()-table {return false}
+    let count=dvd_vm_u16(b,table)
+    if count==0 || count>999 || count>(last-7)/8 || number.to_u64()>count {return false}
+    let rel=dvd_vm_u32(b,table+12+(number.to_u64()-1)*8)
+    if rel<8+count*8 || rel>last || last+1-rel<236 {return false}
+    let end=last+1
+    for i in 0..count {
+        let other=dvd_vm_u32(b,table+12+i*8)
+        if other<8+count*8 || other>last || last+1-other<236 {return false}
+        if other>rel && other<end {end=other}
+        if other==rel && i+1!=number.to_u64() {return false}
+    }
+    if end-rel<236 {return false}
+    out[0]=table+rel;out[1]=table+end;return true
+}
+
+// phase=0 pre, phase=1 post. Cell commands and mixed terminal actions reject.
+// The command table must fit entirely within this PGC's validated bounds.
+@export("redux_dvd_vm_sequence")
+pub fn dvd_vm_sequence(b:[u8],pgc:u32,phase:u32)->u64 {
+    if phase>1 {return 0}
+    let bounds=Vec.filled<u64>(2,0)
+    if !dvd_vm_pgc(b,pgc,mut bounds.items.slice_mut(0,2)) {return 0}
+    let pos=bounds[0];let end=bounds[1]
+    let rel=dvd_vm_u16(b,pos+228)
+    if rel==0 {return 1}
+    if rel<236 || rel>end-pos || end-pos-rel<8 {return 0}
+    let at=pos+rel
+    let pre=dvd_vm_u16(b,at);let post=dvd_vm_u16(b,at+2);let cells=dvd_vm_u16(b,at+4);let last=dvd_vm_u16(b,at+6)
+    let total=pre+post+cells
+    if cells!=0 || total>128 || last!=7+total*8 || last>=end-at {return 0}
+    // Other PGC sections must not alias the command table.
+    for section in 0..3 {
+        let other=dvd_vm_u16(b,pos+230+section*2)
+        let n=if section==0 {b[pos+2].to_u64()} else if section==1 {b[pos+3].to_u64()*24} else {b[pos+3].to_u64()*4}
+        if other==0 {if n!=0 {return 0};continue}
+        if other<236 || other>end-pos || n>end-pos-other {return 0}
+        if n>0 && other<rel+last+1 && rel<other+n {return 0}
+    }
+    let count=if phase==0 {pre} else {post}
+    let skip=if phase==0 {0} else {pre}
+    let action:u64=1
+    for i in 0..count {
+        let off=at+8+(skip+i)*8
+        let next=dvd_vm_command(b[off..off+8])
+        if next==0 {return 0}
+        if next!=1 {if action!=1 {return 0};action=next}
+    }
+    return action
+}
+
+test "DVD VM strict control transfers and bounds" {
+    let call:Vec<u8>=[48,8,0,0,1,66,0,0]
+    assert(dvd_vm_command(call.view_of())==dvd_vm_pack(9,0,1))
+    let jump:Vec<u8>=[48,6,0,0,0,66,0,0]
+    assert(dvd_vm_command(jump.view_of())==dvd_vm_pack(7,0,0))
+    let numbered:Vec<u8>=[48,6,0,1,0,192,0,0]
+    assert(dvd_vm_command(numbered.view_of())==dvd_vm_pack(13,1,0))
+    numbered[4]=1
+    assert(dvd_vm_command(numbered.view_of())==0)
+    numbered[1]=8
+    assert(dvd_vm_command(numbered.view_of())==dvd_vm_pack(14,1,1))
+    numbered[3]=0
+    assert(dvd_vm_command(numbered.view_of())==0)
+    let link:Vec<u8>=[32,4,0,0,0,0,0,1]
+    assert(dvd_vm_command(link.view_of())==dvd_vm_pack(5,1,0))
+    call[2]=1
+    assert(dvd_vm_command(call.view_of())==0)
+    assert(dvd_vm_sequence(call.view_of(),1,0)==0)
+}
+
+// Only these terminal transitions have a title-domain player dispatcher.
+@export("redux_dvd_vm_title_allowed")
+pub fn dvd_vm_title_allowed(pre:u64,post:u64)->u32 {
+    if pre==0 || post==0 {return 0}
+    let a=if pre==1 {1} else {pre/4294967296}
+    let b=if post==1 {1} else {post/4294967296}
+    if (a!=1 && a!=2 && a!=7 && a!=8 && a!=9 && a!=10 && a!=11 && a!=12 && a!=13 && a!=14) || (b!=1 && b!=2 && b!=7 && b!=8 && b!=9 && b!=10 && b!=11 && b!=12 && b!=13 && b!=14) {return 0}
+    return 1
+}
+
+// Validate all variable PGC cell/program sections and select a 1-based cell.
+// Fields: program count, cell count, containing program, first cell of that
+// program, raw playback flags, DVD BCD time, first/last sector, VOB id, cell id.
+@export("redux_dvd_vm_cell_field")
+pub fn dvd_vm_cell_field(b:[u8],pgc:u32,cell:u32,field:u32)->u64 {
+    if pgc==0 || cell==0 || field>9 {return std.u64.MAX}
+    let bounds=Vec.filled<u64>(2,0)
+    if !dvd_vm_pgc(b,pgc,mut bounds.items.slice_mut(0,2)) {return std.u64.MAX}
+    let p=bounds[0];let end=bounds[1];let programs=b[p+2].to_u64();let cells=b[p+3].to_u64()
+    if programs==0 || cells==0 || programs>cells || cell.to_u64()>cells {return std.u64.MAX}
+    let offsets=Vec.filled<u64>(3,0)
+    let sizes:Vec<u64>=[programs,cells*24,cells*4]
+    for i in 0..3 {
+        let off=dvd_vm_u16(b,p+230+i*2)
+        if off<236 || off>end-p || sizes[i]>end-p-off {return std.u64.MAX}
+        offsets[i]=off
+    }
+    for i in 0..3 {for j in 0..3 {if i<j && offsets[i]<offsets[j]+sizes[j] && offsets[j]<offsets[i]+sizes[i] {return std.u64.MAX}}}
+    // A branch must not use tables overlapping the command sequence.
+    let cmd=dvd_vm_u16(b,p+228)
+    if cmd!=0 {
+        if cmd<236 || cmd>end-p || end-p-cmd<8 {return std.u64.MAX}
+        let at=p+cmd;let last=dvd_vm_u16(b,at+6)
+        let total=dvd_vm_u16(b,at)+dvd_vm_u16(b,at+2)+dvd_vm_u16(b,at+4)
+        if total>128 || last!=7+total*8 || last>=end-at {return std.u64.MAX}
+        for i in 0..3 {if offsets[i]<cmd+last+1 && cmd<offsets[i]+sizes[i] {return std.u64.MAX}}
+    }
+    let program:u64=0;let first:u64=0;let prev:u64=0
+    for i in 0..programs {
+        let n=b[p+offsets[0]+i].to_u64()
+        if n==0 || n>cells || (i==0 && n!=1) || n<=prev {return std.u64.MAX}
+        if n<=cell.to_u64() {program=i+1;first=n}
+        prev=n
+    }
+    if program==0 {return std.u64.MAX}
+    let at=p+offsets[1]+(cell.to_u64()-1)*24
+    let start=dvd_vm_u32(b,at+8);let vobu=dvd_vm_u32(b,at+16);let finish=dvd_vm_u32(b,at+20)
+    if finish<start || vobu<start || vobu>finish {return std.u64.MAX}
+    let id=p+offsets[2]+(cell.to_u64()-1)*4
+    if b[id+2]!=0 || dvd_vm_u16(b,id)==0 || b[id+3]==0 {return std.u64.MAX}
+    if field==0 {return programs}
+    if field==1 {return cells}
+    if field==2 {return program}
+    if field==3 {return first}
+    if field==4 {return dvd_vm_u32(b,at)}
+    if field==5 {return dvd_vm_u32(b,at+4)}
+    if field==6 {return start}
+    if field==7 {return finish}
+    if field==8 {return dvd_vm_u16(b,id)}
+    return b[id+3].to_u64()
+}
+// kind 11 = LinkCell, 12 = LinkProgram. Returns a validated 1-based cell.
+@export("redux_dvd_vm_branch_cell")
+pub fn dvd_vm_branch_cell(b:[u8],pgc:u32,kind:u32,target:u32)->u32 {
+    if target==0 || target>255 || (kind!=11 && kind!=12) {return 0}
+    let count=dvd_vm_cell_field(b,pgc,1,1)
+    if count==std.u64.MAX {return 0}
+    if kind==11 {
+        return if dvd_vm_cell_field(b,pgc,target,0)!=std.u64.MAX {target} else {0}
+    }
+    for cell in 1..count+1 {
+        let program=dvd_vm_cell_field(b,pgc,cell.to_u32(),2)
+        let first=dvd_vm_cell_field(b,pgc,cell.to_u32(),3)
+        if program==target.to_u64() && first==cell {return cell.to_u32()}
+    }
+    return 0
+}
+
+test "DVD branch opcodes have strictly bounded operands" {
+    let cell:Vec<u8>=[32,7,0,0,0,0,0,2]
+    let program:Vec<u8>=[32,6,0,0,0,0,0,1]
+    assert(dvd_vm_command(cell.view_of())==dvd_vm_pack(11,2,0))
+    assert(dvd_vm_command(program.view_of())==dvd_vm_pack(12,1,0))
+    cell[2]=1
+    assert(dvd_vm_command(cell.view_of())==0)
+    assert(dvd_vm_branch_cell(cell.view_of(),1,11,2)==0)
+}

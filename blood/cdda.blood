@@ -1,0 +1,303 @@
+// CDDA path, TOC, WAVE header, bounded sector and seek policy.
+@export("redux_cdda_path")
+pub fn cdda_path(b: [u8], mut out: [u64]) -> u64 {
+    if out.len() < 2 || (b.len() != 13 && b.len() != 14) { return 0 }
+    let drive = b[0]
+    if !((drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122)) || b[1] != 58 || b[2] != 92 { return 0 }
+    let expected: Vec<u8> = [116,114,97,99,107]
+    let i: u64 = 0
+    while i < 5 {
+        let c = b[i + 3]
+        if c != expected[i] && c.to_u64() + 32 != expected[i].to_u64() { return 0 }
+        i += 1
+    }
+    let digits = b.len() - 12
+    let n: u64 = 0
+    i = 0
+    while i < digits {
+        let c = b[8 + i]
+        if c < 48 || c > 57 { return 0 }
+        n = n * 10 + (c - 48).to_u64()
+        i += 1
+    }
+    let q = 8 + digits
+    if b[q] != 46 || (b[q + 1] != 99 && b[q + 1] != 67) || (b[q + 2] != 100 && b[q + 2] != 68) || (b[q + 3] != 97 && b[q + 3] != 65) || n == 0 || n > 99 { return 0 }
+    out[0] = drive.to_u64()
+    out[1] = n
+    1
+}
+// TOC track inspection: start/end LBA, audio, pre-emphasis, four-channel,
+// copy permission, next kind (0=audio, 1=data, 2=lead-out).
+@export("redux_cdda_toc_info")
+pub fn cdda_toc_info(b: [u8], track: u64, mut out: [u64]) -> u64 {
+    if b.len() < 20 || out.len() < 7 { return 0 }
+    let first = b[2].to_u64()
+    let last = b[3].to_u64()
+    if first == 0 || last < first || last > 99 || track < first || track > last { return 0 }
+    let count = last - first + 1
+    let needed = 4 + (count + 1) * 8
+    if needed > b.len() || b[0].to_u64() * 256 + b[1].to_u64() + 2 != needed { return 0 }
+    let prev: u64 = 0
+    let start: u64 = 0
+    let stop: u64 = 0
+    let control: u64 = 0
+    let next_kind: u64 = 2
+    let i: u64 = 0
+    while i <= count {
+        let p = 4 + i * 8
+        if b[p + 1] / 16 != 1 || b[p + 2].to_u64() != (if i == count { 170 } else { first + i }) || b[p + 4] != 0 || b[p + 6] >= 60 || b[p + 7] >= 75 { return 0 }
+        let msf = b[p + 5].to_u64() * 4500 + b[p + 6].to_u64() * 75 + b[p + 7].to_u64()
+        if msf < 150 || (i > 0 && msf <= prev) { return 0 }
+        if i == track - first {
+            control = b[p + 1].to_u64() % 16
+            start = msf - 150
+        }
+        if i == track - first + 1 {
+            stop = msf - 150
+            if i < count { next_kind = if b[p + 1] & 4 != 0 { 1 } else { 0 } }
+        }
+        prev = msf
+        i += 1
+    }
+    if stop <= start || (stop - start) * 2352 > 4294967259 { return 0 }
+    let audio = control & 4 == 0
+    out[0] = start
+    out[1] = stop
+    out[2] = if audio { 1 } else { 0 }
+    out[3] = if audio && control & 1 != 0 { 1 } else { 0 }
+    out[4] = if audio && control & 8 != 0 { 1 } else { 0 }
+    out[5] = if control & 2 != 0 { 1 } else { 0 }
+    out[6] = next_kind
+    1
+}
+@export("redux_cdda_toc")
+pub fn cdda_toc(b: [u8], track: u64, mut out: [u64]) -> u64 {
+    if out.len() < 2 { return 0 }
+    let info: Vec<u64> = Vec.filled<u64>(7, 0)
+    if cdda_toc_info(b, track, mut info) != 1 || info[2] == 0 || info[3] != 0 || info[4] != 0 { return 0 }
+    out[0] = info[0]
+    out[1] = info[1]
+    1
+}
+priv fn cdda_put32(mut b: [u8], p: u64, n: u64) {
+    b[p] = (n % 256).to_u8()
+    b[p + 1] = ((n / 256) % 256).to_u8()
+    b[p + 2] = ((n / 65536) % 256).to_u8()
+    b[p + 3] = ((n / 16777216) % 256).to_u8()
+}
+@export("redux_cdda_header")
+pub fn cdda_header(start: u64, end: u64, mut out: [u8]) -> u64 {
+    if out.len() < 44 || end <= start || end > 1151849 || (end - start) * 2352 > 4294967259 { return 0 }
+    let bytes = (end - start) * 2352
+    let prefix: Vec<u8> = [82,73,70,70,0,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,2,0,68,172,0,0,16,177,2,0,4,0,16,0,100,97,116,97,0,0,0,0]
+    let i: u64 = 0
+    while i < 44 {
+        out[i] = prefix[i]
+        i += 1
+    }
+    cdda_put32(mut out, 4, bytes + 36)
+    cdda_put32(mut out, 40, bytes)
+    bytes + 44
+}
+// Output kind 1=header, 2=sector data; data fields: sector, sector count,
+// offset into sector buffer, bytes to copy. Zero means EOF or invalid.
+@export("redux_cdda_plan")
+pub fn cdda_plan(start: u64, end: u64, pos: u64, want: u64, mut out: [u64]) -> u64 {
+    if out.len() < 4 || end <= start || end > 1151849 || (end - start) * 2352 > 4294967259 || want == 0 { return 0 }
+    let len = (end - start) * 2352 + 44
+    if pos >= len { return 0 }
+    if pos < 44 {
+        out[0] = pos
+        out[1] = std.num.min(want, 44 - pos)
+        return 1
+    }
+    let offset = pos - 44
+    let sector = start + offset / 2352
+    let inside = offset % 2352
+    let count = std.num.min(20, end - sector)
+    out[0] = sector
+    out[1] = count
+    out[2] = inside
+    out[3] = std.num.min(want, count * 2352 - inside)
+    2
+}
+@export("redux_cdda_seek")
+pub fn cdda_seek(len: u64, pos: u64, offset: i64, whence: u64) -> i64 {
+    if len > 4294967303 || pos > len || whence > 2 { return -1 }
+    let base = if whence == 0 { 0 } else if whence == 1 { pos } else { len }
+    let b = base.to_i64()
+    if offset < -b || offset > (len - base).to_i64() { return -1 }
+    b + offset
+}
+
+
+// CD-TEXT CRC-16/CCITT, stored complemented, over the first 16 pack bytes.
+priv fn cdda_text_crc(b: [u8], p: u64) -> u64 {
+    let crc: u64 = 0
+    for i in p..p + 16 {
+        crc = crc ^ (b[i].to_u64() * 256)
+        for j in 0..8 { crc = if crc & 32768 != 0 { ((crc * 2) ^ 4129) & 65535 } else { (crc * 2) & 65535 } }
+    }
+    crc ^ 65535
+}
+// Decode a single CD-TEXT language block. A declared ISO-8859-1 block is
+// converted to UTF-8; absent/ASCII declarations accept printable ASCII only.
+priv fn cdda_text_block(b: [u8], track: u64, block: u64, mut out: [u8], mut lens: [u64]) -> u64 {
+    let charset: u64 = 256
+    let declared = false
+    let found = false
+    let p: u64 = 4
+    let last_seq: u64 = 0
+    let have_seq = false
+    while p < b.len() {
+        if (b[p + 3].to_u64() / 16) % 8 == block {
+            found = true
+            if cdda_text_crc(b,p) != b[p + 16].to_u64() * 256 + b[p + 17].to_u64() || b[p + 1] >= 128 || b[p + 3] & 128 != 0 { return 0 }
+            let seq = b[p + 2].to_u64()
+            if have_seq && seq <= last_seq { return 0 }
+            have_seq = true
+            last_seq = seq
+            if b[p] == 143 && b[p + 1] == 0 {
+                if declared { return 0 }
+                declared = true
+                charset = b[p + 4].to_u64()
+            }
+        }
+        p += 18
+    }
+    if !found || (declared && charset != 0 && charset != 1) { return 0 }
+    // Keep preceding track values so a CD-TEXT tab can repeat the previous
+    // track's value. Each title/performer slot owns at most 255 UTF-8 bytes.
+    let values: Vec<u8> = Vec.filled<u8>(51200, 0)
+    let lengths: Vec<u64> = Vec.filled<u64>(200, 0)
+    let chars: Vec<u64> = Vec.filled<u64>(200, 0)
+    let seen: Vec<u64> = Vec.filled<u64>(200, 0)
+    let done: Vec<u64> = Vec.filled<u64>(200, 0)
+    let repeat: Vec<u64> = Vec.filled<u64>(200, 0)
+    let bad: Vec<u64> = Vec.filled<u64>(200, 0)
+    p = 4
+    while p < b.len() {
+        if (b[p + 3].to_u64() / 16) % 8 == block && (b[p] == 128 || b[p] == 129) {
+            let typ = b[p]
+            let current = b[p + 1].to_u64()
+            if current > 99 { return 0 }
+            let initial = current
+            let charpos = (b[p + 3] & 15).to_u64()
+            let j: u64 = 0
+            while j < 12 {
+                if current <= track {
+                    let slot = current + (if typ == 128 { 0 } else { 100 })
+                    let c = b[p + 4 + j].to_u64()
+                    if j == 0 && current == initial && charpos != std.num.min(chars[slot], 15) { return 0 }
+                    if done[slot] != 0 { if c != 0 { return 0 } } else {
+                        seen[slot] = 1
+                        if c == 0 {
+                            if repeat[slot] != 0 {
+                                if current == 0 { return 0 }
+                                if seen[slot - 1] == 0 || done[slot - 1] == 0 || bad[slot - 1] != 0 {
+                                    bad[slot] = 1
+                                } else {
+                                    let n = lengths[slot - 1]
+                                    let k: u64 = 0
+                                    while k < n {
+                                        values[slot * 256 + k] = values[(slot - 1) * 256 + k]
+                                        k += 1
+                                    }
+                                    lengths[slot] = n
+                                    chars[slot] = chars[slot - 1]
+                                }
+                            }
+                            done[slot] = 1
+                        } else if c == 9 {
+                            if current == 0 || lengths[slot] != 0 || repeat[slot] != 0 { return 0 }
+                            repeat[slot] = 1
+                        } else {
+                            if repeat[slot] != 0 { return 0 }
+                            if c >= 32 && c <= 126 {
+                                if lengths[slot] >= 255 { return 0 }
+                                values[slot * 256 + lengths[slot]] = c.to_u8()
+                                lengths[slot] += 1
+                            } else if declared && charset == 0 && c >= 160 {
+                                if lengths[slot] >= 254 { return 0 }
+                                values[slot * 256 + lengths[slot]] = if c < 192 { 194 } else { 195 }
+                                values[slot * 256 + lengths[slot] + 1] = (128 + c % 64).to_u8()
+                                lengths[slot] += 2
+                            } else {
+                                // Unselected earlier tracks may have text in an
+                                // unknown encoding; only a repeat depends on it.
+                                if current == 0 || current == track { return 0 }
+                                bad[slot] = 1
+                            }
+                            chars[slot] += 1
+                        }
+                    }
+                }
+                if b[p + 4 + j] == 0 { current += 1 }
+                j += 1
+            }
+        }
+        p += 18
+    }
+    let wanted: Vec<u64> = [0,track,100,100 + track]
+    let nonempty = false
+    for i in 0..4 {
+        let slot = wanted[i]
+        if (seen[slot] != 0 && done[slot] == 0) || bad[slot] != 0 { return 0 }
+        lens[i] = lengths[slot]
+        if lengths[slot] != 0 { nonempty = true }
+        let k: u64 = 0
+        while k < lengths[slot] {
+            out[i * 256 + k] = values[slot * 256 + k]
+            k += 1
+        }
+    }
+    if nonempty { 2 } else { 1 }
+}
+// One supported language block only, lowest number first: no mixing languages.
+@export("redux_cdda_text")
+pub fn cdda_text(b: [u8], track: u64, mut out: [u8], mut lens: [u64]) -> u64 {
+    if track == 0 || track > 99 || b.len() < 4 || b.len() > 65536 || out.len() < 1024 || lens.len() < 4 { return 0 }
+    let size = b[0].to_u64() * 256 + b[1].to_u64() + 2
+    if size != b.len() || (size - 4) % 18 != 0 || b[2] != 0 || b[3] != 0 { return 0 }
+    let empty = size == 4
+    let block: u64 = 0
+    while block < 8 {
+        let r = cdda_text_block(b, track, block, mut out, mut lens)
+        if r == 2 { return 1 }
+        if r == 1 { empty = true }
+        block += 1
+    }
+    if empty {
+        for i in 0..4 { lens[i] = 0 }
+        return 1
+    }
+    0
+}
+// Return ordered source slots for artist, title, album and album artist.
+@export("redux_cdda_tags")
+pub fn cdda_tags(lens: [u64], mut out: [u64]) -> u64 {
+    if lens.len() < 4 || out.len() < 4 { return 0 }
+    for i in 0..4 { if lens[i] > 255 { return 0 } }
+    out[0] = if lens[3] > 0 { 4 } else if lens[2] > 0 { 3 } else { 0 }
+    out[1] = if lens[1] > 0 { 2 } else { 0 }
+    out[2] = if lens[0] > 0 { 1 } else { 0 }
+    out[3] = if lens[2] > 0 { 3 } else { 0 }
+    1
+}
+// Validate a raw sector request and produce the Win32 logical disk offset
+// and exact byte count. The upper bound follows the maximum MSF TOC position.
+@export("redux_cdda_raw_request")
+pub fn cdda_raw_request(first: u64, count: u64, mut out: [u64]) -> u64 {
+    if out.len() < 2 || count == 0 || count > 20 || first >= 1151849 || count > 1151849 - first { return 0 }
+    out[0] = first * 2048
+    out[1] = count * 2352
+    1
+}
+// Minimum CD-TEXT query response is its two-byte big-endian length.
+@export("redux_cdda_text_size")
+pub fn cdda_text_size(b: [u8]) -> u64 {
+    if b.len() < 2 { return 0 }
+    let size = b[0].to_u64() * 256 + b[1].to_u64() + 2
+    if size < 4 || size > 65536 || (size - 4) % 18 != 0 { return 0 }
+    size
+}

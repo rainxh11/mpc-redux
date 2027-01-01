@@ -1,0 +1,32 @@
+test "file URIs decode Windows drive, localhost, UNC and Unicode" {
+    let out = Vec.filled(512, 0u8)
+    let n = opening_file_uri(std.bytes.of_str("file:///C:/My%20Films/%E5%AD%97%E5%B9%95.mkv"), mut out.items.slice_mut(0, 512))
+    let s = std.text.from_utf8_slice(out.items.view_of()[0..n]) ?? ""
+    assert(s == "C:\\My Films\\字幕.mkv")
+    let m = opening_file_uri(std.bytes.of_str("FILE://LOCALHOST/D:/folder/a%23b.m3u"), mut out.items.slice_mut(0, 512))
+    let t = std.text.from_utf8_slice(out.items.view_of()[0..m]) ?? ""
+    assert(t == "D:\\folder\\a#b.m3u")
+    let k = opening_file_uri(std.bytes.of_str("file://nas/share/a.mp4"), mut out.items.slice_mut(0, 512))
+    let u = std.text.from_utf8_slice(out.items.view_of()[0..k]) ?? ""
+    assert(u == "\\\\nas\\share\\a.mp4")
+    let a = opening_file_uri(std.bytes.of_str("file:/C:/one.mkv"), mut out.items.slice_mut(0, 512))
+    assert((std.text.from_utf8_slice(out.items.view_of()[0..a]) ?? "") == "C:\\one.mkv")
+    let root = opening_file_uri(std.bytes.of_str("file://C:/"), mut out.items.slice_mut(0, 512))
+    assert((std.text.from_utf8_slice(out.items.view_of()[0..root]) ?? "") == "C:\\")
+    let b = opening_file_uri(std.bytes.of_str("file://C:/one.mkv"), mut out.items.slice_mut(0, 512))
+    assert((std.text.from_utf8_slice(out.items.view_of()[0..b]) ?? "") == "C:\\one.mkv")
+}
+test "file URI malformed encodings and unsafe namespaces fail closed" {
+    let out = Vec.filled(512, 0u8)
+    assert(opening_file_uri(std.bytes.of_str("file:///C:/bad%0"), mut out.items.slice_mut(0, 512)) == 0)
+    assert(opening_file_uri(std.bytes.of_str("file:///C:/bad%00.mkv"), mut out.items.slice_mut(0, 512)) == 0)
+    assert(opening_file_uri(std.bytes.of_str("file:///C:/bad%FF.mkv"), mut out.items.slice_mut(0, 512)) == 0)
+    assert(opening_file_uri(std.bytes.of_str("file:///C:/name?query"), mut out.items.slice_mut(0, 512)) == 0)
+    assert(opening_file_uri(std.bytes.of_str("file://./pipe/name"), mut out.items.slice_mut(0, 512)) == 0)
+    assert(opening_file_uri(std.bytes.of_str("file://nas/%2e%2e/file"), mut out.items.slice_mut(0, 512)) == 0)
+    assert(opening_file_uri(std.bytes.of_str("file://user@host/share/file"), mut out.items.slice_mut(0, 512)) == 0)
+    assert(opening_file_uri(std.bytes.of_str("file:///C:/name:stream"), mut out.items.slice_mut(0, 512)) == 0)
+    assert(opening_file_uri(std.bytes.of_str("file:///relative/path"), mut out.items.slice_mut(0, 512)) == 0)
+}
+
+

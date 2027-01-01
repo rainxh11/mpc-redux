@@ -1,0 +1,25 @@
+test "monitor arguments honor switch operands and last monitor wins" {
+    let state = OpeningState { flags: 0, mode: 0, close: 0, new_instance: 0, pending: 0, valid: 0, start: 0 }
+    opening_initial(mut state)
+    let monitor: i64 = 0
+    let args = ["/monitor", "1", "/sub", "/monitor", "/monitor", "2"]
+    for arg in args {
+        let bytes = std.bytes.of_str(arg)
+        monitor = opening_monitor(monitor, state.pending, bytes)
+        opening_step(mut state, bytes)
+    }
+    assert(monitor == 2)
+    assert(state.valid == 1)
+    assert(opening_monitor(2, 6, std.bytes.of_str("0")) == 0)
+    assert(opening_monitor(2, 6, std.bytes.of_str("-9")) == -9)
+    assert(opening_monitor(2, 6, std.bytes.of_str("garbage")) == 0)
+}
+test "path classification avoids probing local and URL inputs" {
+    assert(opening_path_kind(std.bytes.of_str("relative file.mkv")) == 1)
+    assert(opening_path_kind(std.bytes.of_str("C:\\data\\missing.m3u")) == 1)
+    assert(opening_path_kind(std.bytes.of_str("\\\\server\\share\\movie.mkv")) == 1)
+    assert(opening_path_kind(std.bytes.of_str("HTTP://example.invalid/v")) == 2)
+    assert(opening_path_kind(std.bytes.of_str("magnet:?xt=urn:btih:test")) == 2)
+    assert(opening_path_kind(std.bytes.of_str("ftp://example.invalid/v")) == 0)
+    assert(opening_path_kind(std.bytes.of_str("\\\\.\\PhysicalDrive0")) == 0)
+}

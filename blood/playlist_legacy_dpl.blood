@@ -1,0 +1,86 @@
+// DPL keeps file/title pairs in consecutive index groups, as MPC-BE does.
+// The plan consists of file offset/length and title offset/length/presence.
+priv fn dpl_ws(c:u8)->bool { return c==32 || c==9 || c==11 || c==12 || c==13 }
+priv fn dpl_eq(data:[u8],start:u64,end:u64,s:str)->bool {
+    if end-start!=s.len(){return false}
+    for i in 0..s.len(){if data[start+i]!=s.byte(i){return false}}
+    return true
+}
+@export("redux_playlist_dpl_plan")
+pub fn playlist_dpl_plan(data:[u8],mut out:[u64])->u64 {
+    if data.len()==0 || data.len()>10485760{return 0}
+    let pos:u64=0
+    while pos<data.len() && data[pos]!=10 {pos+=1}
+    let header_end=pos
+    if header_end>0 && data[header_end-1]==13 {header_end-=1}
+    if !dpl_eq(data,0,header_end,"DAUMPLAYLIST"){return 0}
+    if pos<data.len(){pos+=1}
+    let current:u64=0
+    let file:u64=0
+    let file_len:u64=0
+    let title:u64=0
+    let title_len:u64=0
+    let present:u64=0
+    let count:u64=0
+    while pos<data.len() {
+        let start=pos
+        while pos<data.len() && data[pos]!=10 {pos+=1}
+        let end=pos
+        if pos<data.len(){pos+=1}
+        while start<end && dpl_ws(data[start]) {start+=1}
+        while end>start && dpl_ws(data[end-1]) {end-=1}
+        if start==end {continue}
+        let i=start
+        let idx:u64=0
+        let valid=true
+        while i<end && data[i]>=48 && data[i]<=57 {
+            let digit=(data[i]-48).to_u64()
+            if idx>(4294967295-digit)/10{valid=false} else {idx=idx*10+digit}
+            i+=1
+        }
+        if !valid || i==start || i>=end || data[i]!=42{continue}
+        i+=1
+        let key=i
+        while i<end && data[i]>=97 && data[i]<=122 {i+=1}
+        if i==key || i>=end || data[i]!=42 || i+1>=end{continue}
+        let key_end=i
+        i+=1
+        if idx!=current {
+            if file_len!=0 {
+                if count>=100000{return 0}
+                if out.len()!=0 {
+                    let at=count*5
+                    if at>out.len() || out.len()-at<5{return 0}
+                    out[at]=file;out[at+1]=file_len;out[at+2]=title;out[at+3]=title_len;out[at+4]=present
+                }
+                count+=1
+            }
+            file_len=0;title_len=0;present=0;current=idx
+        }
+        if dpl_eq(data,key,key_end,"file"){file=i;file_len=end-i}
+        else if dpl_eq(data,key,key_end,"title"){title=i;title_len=end-i;present=1}
+    }
+    if file_len!=0 {
+        if count>=100000{return 0}
+        if out.len()!=0 {
+            let at=count*5
+            if at>out.len() || out.len()-at<5{return 0}
+            out[at]=file;out[at+1]=file_len;out[at+2]=title;out[at+3]=title_len;out[at+4]=present
+        }
+        count+=1
+    }
+    return count
+}
+test "dpl groups adjacent records" {
+    let data=std.bytes.of_str("DAUMPLAYLIST\n1*title*雪\n1*file*one.mkv\n2*file*two.mkv\n1*file*again.mkv\n")
+    let out=Vec.filled<u64>(15,0)
+    assert(playlist_dpl_plan(data.view_of(),mut out.items.slice_mut(0,15))==3)
+    assert(out[4]==1 && out[9]==0 && out[14]==0)
+}
+
+test "dpl ignores malformed and overflowing records without splitting groups" {
+    let data=std.bytes.of_str("DAUMPLAYLIST\n1*file*first.mkv\n4294967296*file*bad.mkv\ninvalid\n2*FILE*ignored\n1*title*kept\n2*file*second.mkv\n")
+    let out=Vec.filled<u64>(10,0)
+    assert(playlist_dpl_plan(data.view_of(),mut out.items.slice_mut(0,10))==2)
+    assert(out[4]==1 && out[3]==4 && out[9]==0)
+}

@@ -1,0 +1,72 @@
+test "dvd lpcm basic 16 and malformed" {
+    let b: Vec<u8> = [12,1,128,128,0,127,255,0,0,64,0]
+    let out = Vec.filled<f32>(4,0.0)
+    assert(pcm_decode_dvd_probe(0,2,48000,b) == 16)
+    assert(pcm_decode_dvd_count(0,2,48000,b) == 2)
+    assert(pcm_decode_dvd_decode(0,2,48000,b,mut out) == 2)
+    assert(out[0] == -1.0 && out[1] == 32767.0/32768.0 && out[2] == 0.0 && out[3] == 0.5)
+    let short = b.slice(0,b.len()-1)
+    assert(pcm_decode_dvd_count(0,2,48000,short) == -1)
+    assert(pcm_decode_dvd_probe(24,2,48000,b) == 0)
+}
+test "dvd lpcm 20 24 nibble and byte packing" {
+    let a: Vec<u8> = [12,65,128,128,0,127,255,0,0,64,0,15,128]
+    let out = Vec.filled<f32>(4,0.0)
+    assert(pcm_decode_dvd_decode(20,2,48000,a,mut out) == 2)
+    assert(out[0] == -1.0 && out[1] == 524287.0/524288.0 && out[2] == 8.0/524288.0 && out[3] == 0.5)
+    let b: Vec<u8> = [12,129,128,128,0,127,255,0,0,64,0,0,255,1,0]
+    assert(pcm_decode_dvd_decode(24,2,48000,b,mut out) == 2)
+    assert(out[0] == -1.0 && out[1] == 8388607.0/8388608.0 && out[2] == 1.0/8388608.0 && out[3] == 0.5)
+}
+test "dvd mono high-bit partial packed group is refused" {
+    let one: Vec<u8> = [12,64,128,0,0,0,0,0]
+    let two: Vec<u8> = [12,64,128,0,0,0,0,0,0,0,0,0,0]
+    assert(pcm_decode_dvd_count(0,1,48000,one) == -1)
+    assert(pcm_decode_dvd_count(0,1,48000,two) == 4)
+    let name: Vec<u8> = [112,99,109,95,100,118,100]
+    let extra: Vec<u8> = []
+    assert(unpack_route(name,0,1,48000,0,extra) == 5)
+    assert(unpack_count(name,0,1,48000,0,extra,one,0) == -1)
+    assert(unpack_count(name,0,1,48000,0,extra,two,0) == 4)
+}
+
+test "dvd lpcm odd 16 bit frames are independent" {
+    let p: [u8; 7] = [12,1,128,128,0,127,255]
+    let out: [f32; 2] = [0.0,0.0]
+    assert(pcm_decode_dvd_count(16,2,48000,p) == 1)
+    assert(pcm_decode_dvd_decode(16,2,48000,p,mut out) == 1)
+    assert(out[0] == -1.0 && out[1] == 32767.0/32768.0)
+}
+test "dvd packed continuation matches complete groups and seek prime" {
+    let full: [u8; 27] = [12,129,128,128,0,127,255,0,0,64,0,0,255,1,0,1,2,3,4,5,6,7,8,9,10,11,12]
+    let first: [u8; 21] = [12,129,128,128,0,127,255,0,0,64,0,0,255,1,0,1,2,3,4,5,6]
+    let second: [u8; 9] = [12,129,128,7,8,9,10,11,12]
+    let expected: [f32; 8] = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    let actual: [f32; 8] = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    let state: [i32; 4] = [0,0,0,0]
+    assert(pcm_decode_dvd_decode(24,2,48000,full,mut expected) == 4)
+    assert(pcm_decode_dvd_stream(24,2,48000,first,mut state,mut actual[0..4]) == 2)
+    assert(state[0] == 6)
+    assert(pcm_decode_dvd_stream(24,2,48000,second,mut state,mut actual[4..8]) == 2)
+    assert(state[0] == 0)
+    for i in 0..8 { assert(actual[i] == expected[i]) }
+    assert(pcm_decode_dvd_prime(24,2,48000,first,mut state) == 1)
+    assert(pcm_decode_dvd_stream(24,2,48000,second,mut state,mut actual[4..8]) == 2)
+    for i in 4..8 { assert(actual[i] == expected[i]) }
+    assert(pcm_decode_dvd_stream_count(24,2,48000,second[0..8],state) == -1)
+}
+
+test "dvd 20 bit packed continuation restores exact samples" {
+    let full: [u8; 23] = [12,65,128,128,0,127,255,0,0,64,0,15,128,1,2,3,4,5,6,7,8,9,10]
+    let first: [u8; 18] = [12,65,128,128,0,127,255,0,0,64,0,15,128,1,2,3,4,5]
+    let second: [u8; 8] = [12,65,128,6,7,8,9,10]
+    let expected: [f32; 8] = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    let actual: [f32; 8] = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    let state: [i32; 4] = [0,0,0,0]
+    assert(pcm_decode_dvd_decode(20,2,48000,full,mut expected) == 4)
+    assert(pcm_decode_dvd_stream(20,2,48000,first,mut state,mut actual[0..4]) == 2)
+    assert(state[0] == 5)
+    assert(pcm_decode_dvd_stream(20,2,48000,second,mut state,mut actual[4..8]) == 2)
+    assert(state[0] == 0)
+    for i in 0..8 { assert(actual[i] == expected[i]) }
+}

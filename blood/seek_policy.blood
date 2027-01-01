@@ -1,0 +1,56 @@
+// Decisions for the decoder seek adapter. The adapter retains ownership of
+// FFmpeg objects and applies a successful plan only after the seek succeeds.
+@export("redux_seek_valid")
+pub fn seek_valid(ms: i64, start: i64) -> i32 {
+    if ms < 0 || ms > 9223372036854775 { return 0 }
+    if start > 0 && ms * 1000 > 9223372036854775807 - start { return 0 }
+    1
+}
+
+@export("redux_seek_mode")
+pub fn seek_mode(mpeg: i32, lossless: i32, ape: i32, tta: i32, indexed: i32, demux: i32, video: i32) -> i32 {
+    let mode: i32 = 0
+    if mpeg != 0 { mode += 1 }
+    if lossless != 0 { mode += 2 }
+    if (ape != 0 || tta != 0) && indexed != 0 && demux == 0 && video == 0 { mode += 4 }
+    mode
+}
+
+// 0 selected packet, 1 index, 2 TS scan, 3 bounded video, 4 audio.
+@export("redux_seek_route")
+pub fn seek_route(packet: i64, indexed: i32, scan: i32, video: i32) -> i32 {
+    if packet >= 0 { return 0 }
+    if indexed != 0 { return 1 }
+    if scan != 0 { return 2 }
+    if video != 0 { return 3 }
+    4
+}
+
+// 1 restart indexed audio on rewind; 2 restart AAC on a nonzero seek.
+@export("redux_seek_restart")
+pub fn seek_restart(ms: i64, indexed: i32, audio: i32, aac_start: i64) -> i32 {
+    if ms == 0 && indexed != 0 && audio != 0 { return 1 }
+    if aac_start >= 0 && ms > 0 { return 2 }
+    0
+}
+
+@export("redux_seek_ima4")
+pub fn seek_ima4(unpack: i32, indexed: i32, streams: i32, demux: i32, audio: i32, start: i64, rate: i32) -> i32 {
+    if unpack == 6 && indexed != 0 && streams == 1 && demux == 0 && audio == 0 && start == 0 && rate == 48000 { return 1 }
+    0
+}
+@export("redux_seek_trim_flac")
+pub fn seek_trim_flac(packet: i64, sample: i64) -> i32 {
+    if packet >= 0 && sample > 0 { return 1 }
+    0
+}
+
+// Bits: video flush, FLIC preroll, audio replacement, audio flush.
+@export("redux_seek_reset")
+pub fn seek_reset(restart: i32, video: i32, audio: i32, flic: i32) -> i32 {
+    let flags: i32 = 0
+    if video != 0 { flags += 1 }
+    if flic != 0 { flags += 2 }
+    if restart != 0 { flags += 4 } else if audio != 0 { flags += 8 }
+    flags
+}

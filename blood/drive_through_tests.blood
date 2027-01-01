@@ -1,0 +1,29 @@
+test "drive through applies limits and partial writes" {
+    let s: Vec<u64> = Vec.filled(8,0)
+    let plan: Vec<u64> = [0]
+    assert(drive_through_init(mut s,7,100) == 1)
+    assert(drive_through_step(mut s,0,0,4,mut plan) == 1 && plan[0] == 4)
+    assert(drive_through_read(mut s,4,1,0) == 1)
+    assert(drive_through_step(mut s,2,0,4,mut plan) == 2 && plan[0] == 4)
+    assert(drive_through_written(mut s,2,2,0) == 1)
+    assert(drive_through_step(mut s,3,0,4,mut plan) == 2 && plan[0] == 2)
+    assert(drive_through_written(mut s,2,3,0) == 1 && s[0] == 4)
+    assert(drive_through_step(mut s,4,0,4,mut plan) == 1 && plan[0] == 3)
+    assert(drive_through_read(mut s,3,4,0) == 1 && drive_through_written(mut s,3,4,0) == 1)
+    assert(drive_through_step(mut s,5,0,4,mut plan) == 0 && s[6] == 2)
+}
+test "drive through cancellation deadline and byte copy" {
+    let s: Vec<u64> = Vec.filled(8,0)
+    let p: Vec<u64> = [0]
+    assert(drive_through_init(mut s,10,8) == 1)
+    assert(drive_through_step(mut s,8,0,4,mut p) == 0 && s[6] == 3)
+    assert(drive_through_init(mut s,10,8) == 1)
+    assert(drive_through_step(mut s,0,1,4,mut p) == 0 && s[6] == 4)
+    assert(drive_through_init(mut s,10,8) == 1)
+    assert(drive_through_step(mut s,3,0,4,mut p) == 1)
+    assert(drive_through_step(mut s,2,0,4,mut p) == 0 && s[6] == 5 && s[7] == 1)
+    let src: Vec<u8> = [1,7,9]
+    let dst: Vec<u8> = [0,0,0]
+    assert(drive_through_copy(src,mut dst,3) == 1 && dst[2] == 9)
+    assert(drive_through_copy(src,mut dst,4) == 0)
+}

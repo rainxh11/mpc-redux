@@ -1,0 +1,423 @@
+// Keep RoQ codebook and VQ chunks together as libavformat
+// does. Other layouts are rejected so the caller can use FFmpeg instead.
+priv fn demux_legacy_le(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v += b[p + i].to_u64() * (if i == 0 { 1 } else if i == 1 { 256 } else if i == 2 { 65536 } else { 16777216 }) }
+    v
+}
+
+priv fn demux_legacy_bink(b: [u8], mut out: [i64]) -> u64 {
+    if b.len() < 52 { return 0 }
+    let bink1 = b[0] == 66 && b[1] == 73 && b[2] == 75
+    let bink2 = b[0] == 75 && b[1] == 66 && b[2] == 50
+    if bink1 {
+        if b[3] != 98 && b[3] != 102 && b[3] != 103 && b[3] != 104 && b[3] != 105 && b[3] != 107 { return 0 }
+    } else if bink2 {
+        if b[3] != 97 && b[3] != 100 && b[3] != 102 && b[3] != 103 && b[3] != 104 && b[3] != 105 && b[3] != 106 && b[3] != 107 { return 0 }
+    } else { return 0 }
+    let file_size = demux_legacy_le(b, 4, 4) + 8
+    let frames = demux_legacy_le(b, 8, 4)
+    let num = demux_legacy_le(b, 28, 4)
+    let den = demux_legacy_le(b, 32, 4)
+    let tracks = demux_legacy_le(b, 40, 4)
+    if file_size != b.len() || file_size % 2 != 0 || frames == 0 || frames > 524288 || frames > out.len() / 7 || tracks > 256 { return 0 }
+    if num == 0 || den == 0 || num > 1000000 || den > 1000000 { return 0 }
+    let extra = b[3] == 107 || (bink2 && (b[3] == 105 || b[3] == 106))
+    let start: u64 = if extra { 48 } else { 44 }
+    if demux_legacy_le(b, 20, 4) == 0 || demux_legacy_le(b, 24, 4) == 0 || tracks > (b.len() - start) / 12 { return 0 }
+    let table = start + tracks * 12
+    if frames > (b.len() - table) / 4 { return 0 }
+    let table_end = table + frames * 4
+    let samples: Vec<u64> = Vec.filled(tracks, 0)
+    let count: u64 = 0
+    for j in 0..tracks {
+        if demux_legacy_le(b, start + tracks * 4 + j * 4, 2) == 0 { return 0 }
+    }
+    for i in 0..frames {
+        let raw = demux_legacy_le(b, table + i * 4, 4)
+        let pos = raw - raw % 2
+        let end = if i + 1 == frames { file_size } else {
+            let next = demux_legacy_le(b, table + 4 + i * 4, 4)
+            next - next % 2
+        }
+        if pos < table_end || end <= pos || end > file_size { return 0 }
+        let p = pos
+        for j in 0..tracks {
+            if end - p < 4 { return 0 }
+            let size = demux_legacy_le(b, p, 4)
+            p += 4
+            if size > end - p { return 0 }
+            if size >= 4 {
+                if count >= 524288 || count >= out.len() / 7 { return 0 }
+                let rate = demux_legacy_le(b, start + tracks * 4 + j * 4, 2)
+                let flags = demux_legacy_le(b, start + 2 + tracks * 4 + j * 4, 2)
+                let channels: u64 = if flags & 8192 != 0 { 2 } else { 1 }
+                let t = ((samples[j] * 1000000 + rate / 2) / rate).to_i64()
+                out[count * 7] = (j + 1).to_i64()
+                out[count * 7 + 1] = p.to_i64()
+                out[count * 7 + 2] = size.to_i64()
+                out[count * 7 + 3] = t
+                out[count * 7 + 4] = t
+                let fixed_samples: u64 = if rate < 22050 { 480 } else if rate < 44100 { 960 } else { 1920 }
+                out[count * 7 + 5] = if flags & 4096 != 0 { ((fixed_samples * 1000000 + rate / 2) / rate).to_i64() } else { 0 }
+                out[count * 7 + 6] = 1
+                samples[j] += demux_legacy_le(b, p, 4) / (2 * channels)
+                if samples[j] > 9000000000000 { return 0 }
+                count += 1
+            }
+            p += size
+        }
+        if p == end || count >= 524288 || count >= out.len() / 7 { return 0 }
+        let t = ((i * den * 1000000 + num / 2) / num).to_i64()
+        out[count * 7] = 0
+        out[count * 7 + 1] = p.to_i64()
+        out[count * 7 + 2] = (end - p).to_i64()
+        out[count * 7 + 3] = t
+        out[count * 7 + 4] = t
+        out[count * 7 + 5] = ((den * 1000000 + num / 2) / num).to_i64()
+        out[count * 7 + 6] = if i == 0 || raw % 2 == 1 { 1 } else { 0 }
+        count += 1
+    }
+    count
+}
+
+// FLC ordinary frame chunks and the TFTD PCM audio variant.
+priv fn demux_legacy_flic(b: [u8], mut out: [i64]) -> u64 {
+    if b.len() < 144 || demux_legacy_le(b, 0, 4) != b.len() { return 0 }
+    let magic = demux_legacy_le(b, 4, 2)
+    if magic != 44817 && magic != 44818 && magic != 44868 { return 0 }
+    let frames = demux_legacy_le(b, 6, 2)
+    let speed_raw = demux_legacy_le(b, 16, 4)
+    if speed_raw % 65536 == 61946 { return 0 }
+    let speed: u64 = if speed_raw == 0 { 5 } else { speed_raw }
+    if frames == 0 || frames > out.len() / 7 || speed > 1000000 { return 0 }
+    if demux_legacy_le(b, 8, 2) == 0 || demux_legacy_le(b, 10, 2) == 0 { return 0 }
+    let depth = demux_legacy_le(b, 12, 2)
+    if depth != 8 && depth != 15 && depth != 16 && depth != 24 && depth != 32 { return 0 }
+    let width = demux_legacy_le(b,8,2)
+    let height = demux_legacy_le(b,10,2)
+    let mixed = demux_legacy_le(b, 132, 2) == 43690
+    // A 15-bit index is admitted only if every complete frame is native
+    // RGB555-decodable. Bound the synchronous validation before allocating.
+    if depth == 15 && (mixed || magic == 44868 || width > 8192 || height > 8192 || width*height > 4194304 || width*height*(frames+1) > 67108864) { return 0 }
+    let pixels = if depth == 15 { width*height } else { 0 }
+    let raster = Vec.filled<u8>(pixels*2,0)
+    let bgra = Vec.filled<u8>(pixels*4,0)
+    let p: u64 = 128
+    let audio_block = if mixed { demux_legacy_le(b, 128, 4) } else { 0 }
+    if mixed && (audio_block == 0 || audio_block > 1000000) { return 0 }
+    let count: u64 = 0
+    let vpts: u64 = 0
+    let apts: u64 = 0
+    while p < b.len() {
+        if b.len() - p < 6 || count >= 524288 || count >= out.len() / 7 { return 0 }
+        let typ = demux_legacy_le(b, p + 4, 2)
+        let size = demux_legacy_le(b, p, 4)
+        // FLI_PREFIX chunks carry container metadata and are skipped by the
+        // demuxer. The decoder receives the subsequent complete frame.
+        if typ == 61696 {
+            if size < 16 || size > b.len() - p { return 0 }
+            p += size
+            continue
+        }
+        if typ == 43690 && mixed {
+            if b.len() - p < 16 || size == 0 || size > b.len() - p - 16 { return 0 }
+            let t = ((apts * 1000000 + 11025) / 22050).to_i64()
+            out[count * 7] = 1
+            out[count * 7 + 1] = (p + 16).to_i64()
+            out[count * 7 + 2] = size.to_i64()
+            out[count * 7 + 3] = t
+            out[count * 7 + 4] = t
+            out[count * 7 + 5] = ((size * 1000000 + 11025) / 22050).to_i64()
+            out[count * 7 + 6] = 1
+            apts += size
+            p += size + 16
+        } else if typ == 61946 || typ == 62970 {
+            // A conventional ring frame can follow the declared frame count.
+            if b.len() - p < 16 || size < 16 || size > b.len() - p || vpts > frames { return 0 }
+            let end = p + size
+            let q = p + 16
+            let chunks = demux_legacy_le(b, p + 6, 2)
+            let first_complete = false
+            for j in 0..chunks {
+                if end - q < 6 { return 0 }
+                let n = demux_legacy_le(b, q, 4)
+                if n < 6 || n > end - q { return 0 }
+                if depth == 15 && vpts == 0 {
+                    let kind = demux_legacy_le(b, q + 4, 2)
+                    if kind == 13 || kind == 15 || kind == 16 || kind == 25 || kind == 26 { first_complete = true }
+                }
+                q += n
+            }
+            if q != end { return 0 }
+            if depth == 15 {
+                if (vpts == 0 && !first_complete) || size > 16777216 || flic_truecolor_frame(b[p..end],width.to_u32(),height.to_u32(),15,mut raster,mut bgra) != 1 { return 0 }
+            }
+            let scale: u64 = if mixed { 22050 } else if magic == 44817 { 70 } else { 1000 }
+            let tick = if mixed { audio_block } else { speed }
+            let t = ((vpts * tick * 1000000 + scale / 2) / scale).to_i64()
+            let dur = ((tick * 1000000 + scale / 2) / scale).to_i64()
+            out[count * 7] = 0
+            out[count * 7 + 1] = p.to_i64()
+            out[count * 7 + 2] = size.to_i64()
+            out[count * 7 + 3] = t
+            out[count * 7 + 4] = t
+            out[count * 7 + 5] = dur
+            out[count * 7 + 6] = if vpts == 0 { 1 } else { 0 }
+            vpts += 1
+            p = end
+        } else {
+            return 0
+        }
+        count += 1
+    }
+    if p != b.len() || (vpts != frames && vpts != frames + 1) { return 0 }
+    count
+}
+
+@export("redux_demux_legacy_parse")
+pub fn demux_legacy_parse(b: [u8], mut out: [i64]) -> u64 {
+    if b.len() < 24 || b.len() > 268435456 { return 0 }
+    if (b[0] == 66 && b[1] == 73 && b[2] == 75) || (b[0] == 75 && b[1] == 66 && b[2] == 50) { return demux_legacy_bink(b, mut out) }
+    let magic = demux_legacy_le(b, 4, 2)
+    if magic == 44817 || magic == 44818 || magic == 44868 { return demux_legacy_flic(b, mut out) }
+    if demux_legacy_le(b, 0, 4) != 4294905988 || demux_legacy_le(b, 4, 2) != 65535 { return 0 }
+    let fps = demux_legacy_le(b, 6, 2)
+    if fps == 0 { return 0 }
+    let p: u64 = 8
+    let count: u64 = 0
+    let video: u64 = 1024
+    let audio: u64 = 1024
+    let streams: u64 = 0
+    let channels: u64 = 0
+    let vpts: u64 = 0
+    let apts: u64 = 0
+    while p < b.len() {
+        let start = p
+        if b.len() - p < 8 { return 0 }
+        let typ = demux_legacy_le(b, p, 2)
+        let size = demux_legacy_le(b, p + 2, 4)
+        if size > b.len() - p - 8 { return 0 }
+        p += 8 + size
+        if typ == 4097 {
+            if video == 1024 {
+                if size < 8 || demux_legacy_le(b, start + 8, 2) == 0 || demux_legacy_le(b, start + 10, 2) == 0 { return 0 }
+                video = streams
+                streams += 1
+            }
+            continue
+        }
+        if typ == 4098 {
+            if video == 1024 || b.len() - p < 8 || demux_legacy_le(b, p, 2) != 4113 { return 0 }
+            let n = demux_legacy_le(b, p + 2, 4)
+            if n > b.len() - p - 8 { return 0 }
+            p += 8 + n
+        }
+        if count >= 524288 || count >= out.len() / 7 { return 0 }
+        let t: i64 = 0
+        let duration: i64 = 0
+        let stream: u64 = 0
+        let key: i64 = 0
+        if typ == 4098 || typ == 4113 {
+            if video == 1024 { return 0 }
+            stream = video
+            t = ((vpts * 1000000 + fps / 2) / fps).to_i64()
+            duration = ((1000000 + fps / 2) / fps).to_i64()
+            vpts += 1
+        } else if typ == 4128 || typ == 4129 {
+            let ch: u64 = if typ == 4129 { 2 } else { 1 }
+            if audio == 1024 {
+                audio = streams
+                streams += 1
+                channels = ch
+            }
+            if ch != channels || size == 0 || size % channels != 0 { return 0 }
+            stream = audio
+            t = ((apts * 1000000 + 11025) / 22050).to_i64()
+            duration = (((size / channels) * 1000000 + 11025) / 22050).to_i64()
+            apts += size / channels
+            key = 1
+        } else { return 0 }
+        out[count * 7] = stream.to_i64()
+        out[count * 7 + 1] = start.to_i64()
+        out[count * 7 + 2] = (p - start).to_i64()
+        out[count * 7 + 3] = t
+        out[count * 7 + 4] = t
+        out[count * 7 + 5] = duration
+        out[count * 7 + 6] = key
+        count += 1
+    }
+    if video == 1024 || vpts == 0 { return 0 }
+    count
+}
+
+// Bink declares each audio packet's decoded byte count in its first word.
+// Use that count for direct playback duration; libavformat exposes no RDFT
+// packet duration and can report a fixed DCT duration instead.
+@export("redux_demux_legacy_bink_refine")
+pub fn demux_legacy_bink_refine(b: [u8], mut records: [i64], mut result: [i64]) -> u32 {
+    if b.len() < 52 || result.len() < 1 || records.len() % 7 != 0 || b[0] != 66 || b[1] != 73 || b[2] != 75 { return 0 }
+    let tracks = demux_legacy_le(b,40,4)
+    let base: u64 = if b[3] == 107 { 48 } else { 44 }
+    if tracks > 256 || tracks > (b.len() - base) / 12 { return 0 }
+    let num = demux_legacy_le(b,28,4)
+    let den = demux_legacy_le(b,32,4)
+    let frames = demux_legacy_le(b,8,4)
+    if num == 0 || num > 1000000 || den == 0 || den > 1000000 || frames > 524288 { return 0 }
+    let end = ((frames * den * 1000000 + num / 2) / num).to_i64()
+    let cumulative: Vec<u64> = Vec.filled(tracks,0)
+    for i in 0..records.len() / 7 {
+        let row = i * 7
+        let stream = records[row]
+        if stream < 0 || stream > tracks.to_i64() || records[row + 1] < 0 || records[row + 2] < 1 || records[row + 3] < 0 || records[row + 5] < 0 { return 0 }
+        if stream > 0 {
+            let track = stream.to_u64() - 1
+            let p = records[row + 1].to_u64()
+            let size = records[row + 2].to_u64()
+            if p > b.len() || size < 4 || size > b.len() - p { return 0 }
+            let rate = demux_legacy_le(b,base + tracks * 4 + track * 4,2)
+            let flags = demux_legacy_le(b,base + tracks * 4 + track * 4 + 2,2)
+            let channels: u64 = if flags & 8192 != 0 { 2 } else { 1 }
+            let bytes = demux_legacy_le(b,p,4)
+            if rate == 0 || bytes % (channels * 2) != 0 { return 0 }
+            let samples = bytes / (channels * 2)
+            records[row + 5] = ((samples * 1000000 + rate / 2) / rate).to_i64()
+            cumulative[track] += samples
+            if cumulative[track] > 9000000000000 { return 0 }
+            let actual_end = ((cumulative[track] * 1000000 + rate / 2) / rate).to_i64()
+            if actual_end > end { end = actual_end }
+        }
+        if records[row + 3] > 9223372036854775807 - records[row + 5] { return 0 }
+        let last = records[row + 3] + records[row + 5]
+        if stream == 0 && last > end { end = last }
+    }
+    result[0] = end
+    1
+}
+
+// Direct descriptor rows: codec, kind, dimensions, frame-rate numerator and
+// denominator, rate, channels, channel mask, coded bits, block alignment,
+// bit rate, tag, extradata offset and size, stream id, and time base.
+// The caller has already required a successful complete packet index.
+@export("redux_demux_legacy_direct")
+pub fn demux_legacy_direct(b: [u8], mut out: [i64]) -> u64 {
+    if b.len() < 24 || b.len() > 268435456 || out.len() < 20 { return 0 }
+    out[1] = -1
+    if b[0] == 66 && b[1] == 73 && b[2] == 75 {
+        if b.len() < 52 { return 0 }
+        let tracks = demux_legacy_le(b, 40, 4)
+        let extra = b[3] == 107
+        let base: u64 = if extra { 48 } else { 44 }
+        if tracks > 256 || tracks > (b.len() - base) / 12 || (tracks + 1) > (out.len() - 2) / 18 { return 0 }
+        let num = demux_legacy_le(b, 28, 4)
+        let den = demux_legacy_le(b, 32, 4)
+        let frames = demux_legacy_le(b, 8, 4)
+        if num == 0 || den == 0 || num > 1000000 || den > 1000000 || frames == 0 || frames > 524288 { return 0 }
+        out[1] = ((frames * den * 1000000 + num / 2) / num).to_i64()
+        out[2] = 1
+        out[3] = 1
+        out[4] = demux_legacy_le(b, 20, 4).to_i64()
+        out[5] = demux_legacy_le(b, 24, 4).to_i64()
+        out[6] = num.to_i64()
+        out[7] = den.to_i64()
+        out[14] = demux_legacy_le(b, 0, 4).to_i64()
+        out[15] = 36
+        out[16] = 4
+        for i in 0..tracks {
+            let p = 2 + (i + 1) * 18
+            let rate = demux_legacy_le(b, base + tracks * 4 + i * 4, 2)
+            let flags = demux_legacy_le(b, base + tracks * 4 + i * 4 + 2, 2)
+            let id = demux_legacy_le(b, base + tracks * 8 + i * 4, 4)
+            if rate == 0 || id > 2147483647 { return 0 }
+            let ch: u64 = if flags & 8192 != 0 { 2 } else { 1 }
+            out[p] = if flags & 4096 != 0 { 3 } else { 2 }
+            out[p + 1] = 2
+            out[p + 6] = rate.to_i64()
+            out[p + 7] = ch.to_i64()
+            out[p + 8] = if ch == 1 { 4 } else { 3 }
+            out[p + 13] = 0
+            out[p + 14] = 4
+            out[p + 15] = id.to_i64()
+            out[p + 16] = 1
+            out[p + 17] = rate.to_i64()
+        }
+        return tracks + 1
+    }
+    let magic = demux_legacy_le(b, 4, 2)
+    if magic == 44817 || magic == 44818 || magic == 44868 {
+        if b.len() < 144 || demux_legacy_le(b, 16, 2) == 61946 { return 0 }
+        let mixed = demux_legacy_le(b, 132, 2) == 43690
+        if mixed && out.len() < 38 { return 0 }
+        let speed0 = demux_legacy_le(b, 16, 4)
+        let speed: u64 = if speed0 == 0 { 5 } else { speed0 }
+        let rate: u64 = if mixed { 22050 } else if magic == 44817 { 70 } else { 1000 }
+        let tick = if mixed { demux_legacy_le(b, 128, 4) } else { speed }
+        if tick == 0 || tick > 1000000 { return 0 }
+        out[2] = 4
+        out[3] = 1
+        out[4] = demux_legacy_le(b, 8, 2).to_i64()
+        out[5] = demux_legacy_le(b, 10, 2).to_i64()
+        out[6] = rate.to_i64()
+        out[7] = tick.to_i64()
+        out[15] = 0
+        out[16] = 128
+        if mixed {
+            out[20] = 5
+            out[21] = 2
+            out[26] = 22050
+            out[27] = 1
+            out[28] = 4
+            out[29] = 8
+            out[30] = tick.to_i64()
+            out[31] = 176400
+            out[36] = 1
+            out[37] = 22050
+            return 2
+        }
+        return 1
+    }
+    if demux_legacy_le(b, 0, 4) != 4294905988 || demux_legacy_le(b, 4, 2) != 65535 { return 0 }
+    let fps = demux_legacy_le(b, 6, 2)
+    if fps == 0 { return 0 }
+    let pos: u64 = 8
+    let count: u64 = 0
+    let video = false
+    let audio = false
+    while pos < b.len() {
+        if b.len() - pos < 8 { return 0 }
+        let typ = demux_legacy_le(b, pos, 2)
+        let size = demux_legacy_le(b, pos + 2, 4)
+        if size > b.len() - pos - 8 { return 0 }
+        if typ == 4097 && !video {
+            if size < 8 || count >= (out.len() - 2) / 18 { return 0 }
+            let p = 2 + count * 18
+            out[p] = 6
+            out[p + 1] = 1
+            out[p + 2] = demux_legacy_le(b, pos + 8, 2).to_i64()
+            out[p + 3] = demux_legacy_le(b, pos + 10, 2).to_i64()
+            out[p + 4] = fps.to_i64()
+            out[p + 5] = 1
+            video = true
+            count += 1
+        } else if (typ == 4128 || typ == 4129) && !audio {
+            if count >= (out.len() - 2) / 18 { return 0 }
+            let ch: u64 = if typ == 4129 { 2 } else { 1 }
+            let p = 2 + count * 18
+            out[p] = 7
+            out[p + 1] = 2
+            out[p + 6] = 22050
+            out[p + 7] = ch.to_i64()
+            out[p + 8] = if ch == 1 { 4 } else { 3 }
+            out[p + 9] = 16
+            out[p + 10] = (ch * 16).to_i64()
+            out[p + 11] = (ch * 352800).to_i64()
+            out[p + 16] = 1
+            out[p + 17] = 22050
+            audio = true
+            count += 1
+        }
+        pos += 8 + size
+    }
+    if !video { return 0 }
+    count
+}

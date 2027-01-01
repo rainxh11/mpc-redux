@@ -1,0 +1,210 @@
+// Stateful 8-bit Autodesk FLI/FLC frame decoding. The caller owns palette and
+// index buffers. Invalid or unsupported chunks leave all buffers untouched.
+priv fn flic_decode_le(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v += b[p+i].to_u64() << (8*i).to_u32() }
+    v
+}
+priv fn flic_decode_signed(b: u8) -> i32 {
+    if b < 128 { b.to_i32() } else { b.to_i32() - 256 }
+}
+priv fn flic_decode_palette(b: [u8], start: u64, end: u64, scale: u32, mut pal: [u8]) -> bool {
+    if end - start < 2 { return false }
+    let count = flic_decode_le(b,start,2)
+    let p = start + 2
+    let color: u64 = 0
+    for i in 0..count {
+        if end - p < 2 { return false }
+        color += b[p].to_u64()
+        let n: u64 = if b[p+1] == 0 { 256 } else { b[p+1].to_u64() }
+        p += 2
+        if color + n > 256 || n * 3 > end - p { return false }
+        for j in 0..n*3 {
+            if scale == 4 && b[p+j] > 63 { return false }
+            let v = b[p+j].to_u32()
+            pal[color*3+j] = (if scale == 4 { v*4 + v/16 } else { v }).to_u8()
+        }
+        p += n*3
+        color += n
+    }
+    true
+}
+priv fn flic_decode_brun(b: [u8], start: u64, end: u64, w: u64, h: u64, mut pixels: [u8]) -> bool {
+    let p = start
+    for y in 0..h {
+        if p >= end { return false }
+        p += 1
+        let x: u64 = 0
+        while x < w {
+            if p >= end { return false }
+            let n = flic_decode_signed(b[p]); p += 1
+            if n == 0 { return false }
+            let size = if n < 0 { (0-n).to_u64() } else { n.to_u64() }
+            if size > w-x { return false }
+            if n > 0 {
+                if p >= end { return false }
+                for i in 0..size { pixels[y*w+x+i] = b[p] }
+                p += 1
+            } else {
+                if size > end-p { return false }
+                for i in 0..size { pixels[y*w+x+i] = b[p+i] }
+                p += size
+            }
+            x += size
+        }
+    }
+    true
+}
+priv fn flic_decode_lc(b: [u8], start: u64, end: u64, w: u64, h: u64, mut pixels: [u8]) -> bool {
+    if end-start < 4 { return false }
+    let y = flic_decode_le(b,start,2)
+    let lines = flic_decode_le(b,start+2,2)
+    if y > h || lines > h-y { return false }
+    let p = start+4
+    for row in 0..lines {
+        if p >= end { return false }
+        let packets = b[p].to_u64(); p += 1
+        let x: u64 = 0
+        for j in 0..packets {
+            if end-p < 2 { return false }
+            x += b[p].to_u64()
+            let n = flic_decode_signed(b[p+1]); p += 2
+            let size = if n < 0 { (0-n).to_u64() } else { n.to_u64() }
+            if x > w || size > w-x { return false }
+            if n < 0 {
+                if p >= end { return false }
+                for i in 0..size { pixels[(y+row)*w+x+i] = b[p] }
+                p += 1
+            } else {
+                if size > end-p { return false }
+                for i in 0..size { pixels[(y+row)*w+x+i] = b[p+i] }
+                p += size
+            }
+            x += size
+        }
+    }
+    true
+}
+priv fn flic_decode_ss2(b: [u8], start: u64, end: u64, w: u64, h: u64, mut pixels: [u8]) -> bool {
+    if end-start < 2 { return false }
+    let lines = flic_decode_le(b,start,2)
+    let p = start+2
+    let y: u64 = 0
+    let decoded: u64 = 0
+    while decoded < lines {
+        if end-p < 2 { return false }
+        let op = flic_decode_le(b,p,2); p += 2
+        if op >= 49152 {
+            let skip = 65536-op
+            if skip > h-y { return false }
+            y += skip
+        } else if op >= 32768 {
+            // The reference PAL8 decoder writes at the end of a 64-byte
+            // aligned scanline. Admit only rows with no hidden padding.
+            if y >= h || w % 64 != 0 { return false }
+            pixels[y*w+w-1] = (op % 256).to_u8()
+        } else {
+            if op >= 16384 || y >= h { return false }
+            let x: u64 = 0
+            for j in 0..op {
+                if end-p < 2 { return false }
+                x += b[p].to_u64()
+                let n = flic_decode_signed(b[p+1]); p += 2
+                let size = (if n < 0 { (0-n).to_u64() } else { n.to_u64() })*2
+                if x > w || size > w-x { return false }
+                if n < 0 {
+                    if end-p < 2 { return false }
+                    for i in 0..size { pixels[y*w+x+i] = b[p+i%2] }
+                    p += 2
+                } else {
+                    if size > end-p { return false }
+                    for i in 0..size { pixels[y*w+x+i] = b[p+i] }
+                    p += size
+                }
+                x += size
+            }
+            y += 1
+            decoded += 1
+        }
+    }
+    true
+}
+// packet is the complete demux_legacy frame, including its 16-byte header.
+// palette is 768 RGB bytes, raster w*h indices, output w*h*4 packed BGRA.
+@export("redux_flic_decode_frame")
+pub fn flic_decode_frame(packet: [u8], width: u32, height: u32, depth: u32, mut palette: [u8], mut raster: [u8], mut output: [u8]) -> u32 {
+    if (depth == 15 || depth == 16) {
+        if palette.len() != 768 { return 0 }
+        return flic_truecolor_frame(packet,width,height,depth,mut raster,mut output)
+    }
+    let w = width.to_u64(); let h = height.to_u64()
+    if depth != 8 || w == 0 || h == 0 || w > 8192 || h > 8192 || w*h > 33554432 || palette.len() != 768 || raster.len() != w*h || output.len() != w*h*4 || packet.len() < 16 || packet.len() > 134217728 { return 0 }
+    if flic_decode_le(packet,0,4) != packet.len() { return 0 }
+    let magic = flic_decode_le(packet,4,2)
+    if magic != 61946 && magic != 62970 { return 0 }
+    let count = flic_decode_le(packet,6,2)
+    let colors = Vec.filled<u8>(768,0)
+    let image = Vec.filled<u8>(w*h,0)
+    for i in 0..768 { colors[i] = palette[i] }
+    for i in 0..w*h { image[i] = raster[i] }
+    let pos: u64 = 16
+    for i in 0..count {
+        if packet.len()-pos < 6 { return 0 }
+        let size = flic_decode_le(packet,pos,4)
+        let kind = flic_decode_le(packet,pos+4,2)
+        if size < 6 || size > packet.len()-pos { return 0 }
+        let start = pos+6; let end = pos+size
+        let ok = if kind == 4 { flic_decode_palette(packet,start,end,1,mut colors) }
+            else if kind == 11 { flic_decode_palette(packet,start,end,4,mut colors) }
+            else if kind == 12 { flic_decode_lc(packet,start,end,w,h,mut image) }
+            else if kind == 7 { flic_decode_ss2(packet,start,end,w,h,mut image) }
+            else if kind == 15 { flic_decode_brun(packet,start,end,w,h,mut image) }
+            else if kind == 13 { for j in 0..w*h { image[j]=0 }; true }
+            else if kind == 18 { true }
+            else if kind == 16 {
+                let stride = ((w + 3) / 4) * 4
+                if end-start != stride*h { false } else {
+                    for y in 0..h { for x in 0..w { image[y*w+x]=packet[start+y*stride+x] } }
+                    true
+                }
+            } else { false }
+        if !ok { return 0 }
+        pos = end
+    }
+    if pos != packet.len() { return 0 }
+    for i in 0..768 { palette[i] = colors[i] }
+    for i in 0..w*h {
+        raster[i] = image[i]
+        let c = image[i].to_u64()*3
+        output[i*4] = colors[c+2]; output[i*4+1] = colors[c+1]; output[i*4+2] = colors[c]; output[i*4+3] = 255
+    }
+    1
+}
+
+test "flic copy palette and failure leave state unchanged" {
+    let frame: Vec<u8> = [42,0,0,0,250,241,2,0,0,0,0,0,0,0,0,0, 16,0,0,0,4,0,1,0,0,2,0,0,0,255,0,0, 10,0,0,0,16,0,1,0,0,0]
+    let palette = Vec.filled<u8>(768,0)
+    let raster = Vec.filled<u8>(2,0)
+    let output = Vec.filled<u8>(8,9)
+    assert(flic_decode_frame(frame,2,1,8,mut palette,mut raster,mut output) == 1)
+    assert(output[2] == 255 && output[3] == 255 && output[7] == 255)
+    let invalid: Vec<u8> = [22,0,0,0,250,241,1,0,0,0,0,0,0,0,0,0,6,0,0,0,99,0]
+    assert(flic_decode_frame(invalid,2,1,8,mut palette,mut raster,mut output) == 0)
+    assert(output[2] == 255 && raster[0] == 1 && palette[3] == 255)
+}
+
+
+
+
+test "flic mini keeps state and aligned SS2 last pixel is applied" {
+    let mini: Vec<u8> = [25,0,0,0,250,241,1,0,0,0,0,0,0,0,0,0,9,0,0,0,18,0,3,1,4]
+    let pal=Vec.filled<u8>(768,0); pal[3]=255
+    let raster=Vec.filled<u8>(128,0); let bgra=Vec.filled<u8>(512,0)
+    assert(flic_decode_frame(mini,64,2,8,mut pal,mut raster,mut bgra)==1)
+    let last: Vec<u8> = [28,0,0,0,250,241,1,0,0,0,0,0,0,0,0,0,12,0,0,0,7,0,1,0,1,128,0,0]
+    assert(flic_decode_frame(last,64,2,8,mut pal,mut raster,mut bgra)==1)
+    assert(raster[63]==1 && raster[62]==0 && bgra[63*4+2]==255)
+    let short=Vec.filled<u8>(130,0); let out=Vec.filled<u8>(520,7)
+    assert(flic_decode_frame(last,65,2,8,mut pal,mut short,mut out)==0)
+    assert(out[0]==7 && short[64]==0)
+}

@@ -95,9 +95,11 @@ static COLORS: Mutex<Option<AlertColors>> = Mutex::new(None);
 pub fn set_theme(theme: &Theme) {
     let colors = AlertColors::from(theme);
     *COLORS.lock().unwrap_or_else(|e| e.into_inner()) = Some(colors);
+    #[cfg(not(feature = "blood-backend"))]
     unsafe extern "C" {
         fn canopy_crash_colors(colors: *const AlertColors);
     }
+    #[cfg(not(feature = "blood-backend"))]
     unsafe { canopy_crash_colors(&colors) };
 }
 

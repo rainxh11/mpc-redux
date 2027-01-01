@@ -1,0 +1,11 @@
+# 450 subtitle-cues
+
+Source: current checkout copied privately at assignment start. Reference: MPC-BE-1.9.3/src/Subtitles/STS.cpp, OpenMicroDVD, MicroDVD2SSA, OpenSami and SMI2SSA. Integrated after root-open, comparing both shared originals to base01 and copied files to the verified private files.
+
+Files: blood/subtitles.blood and crates/blood-ui/src/subtitles.rs. Blood now classifies recognized SAMI and MicroDVD before generic fallback, produces distinct SAMI class cue sets used as selectable external tracks, preserves SAMI emphasis and MicroDVD y emphasis, supports missing MicroDVD end frames capped by the next cue, last SAMI cues and explicit SAMI end overlaps. Rust handles decoding, ABI packing and track registration. Invalid recognized SAMI does not fall through to generic parsing.
+
+Checks in private source: blood test subtitles.blood --engine native: 35 passed; blood check subtitles.blood: passed; blood lint subtitles.blood: zero findings. cargo test --locked -j 1 -p mpc-blood-ui --features backend --lib -- blood_cue_boundaries_and_utf16_dispatch --include-ignored --test-threads=1: one passed, repeated after refreshing REDUX_BLOOD_INPUTS. Covers UTF-16 decoding, multibyte text, class selection, missing ends, malformed SAMI classification; Blood tests cover explicit overlap and mixed case. No live GUI or reference-binary differential test was run.
+
+Limits: MicroDVD color, font, size, charset, position, style declarations and strikeout rendering are not fully ported; SAMI font/color and full HTML/entity handling remain incomplete. Emphasis reset uses explicit zero because the existing renderer ignores bare reset tags, so nondefault base-style reset differs from MPC-BE. Class parsing supports ASCII identifiers and common class attributes, not all malformed HTML. Generic caption conversion remains for other formats. No claim of full parser parity.
+
+Repairs: restored subtitles_sami_start wrapper required by caption_text.blood after its rename; corrected a shadowed stop variable type in the SAMI parser. Final checks pass. Private source/target removed after path and reparse verification; D:\.blood\mpc-redux-jan01\action-450 retained because it contains reparse points and cleanup failed closed.

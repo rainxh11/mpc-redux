@@ -1,0 +1,125 @@
+// Policy for bounded, interleaved 48 kHz stereo output.
+@export("redux_endpoints_admit")
+pub fn endpoints_admit(queued: u64, incoming: u64, capacity: u64) -> u32 {
+    if queued > capacity || incoming > capacity - queued { return 0 }
+    1
+}
+
+// A selected endpoint remains sticky; an empty selection follows the system default.
+@export("redux_endpoints_reopen")
+pub fn endpoints_reopen(selection_changed: u32, default_changed: u32, following_default: u32, invalidated: u32) -> u32 {
+    if selection_changed != 0 || invalidated != 0 || (following_default != 0 && default_changed != 0) { return 1 }
+    0
+}
+
+test "endpoint queue bounds do not overflow" {
+    assert endpoints_admit(0, 12000, 12000) == 1
+    assert endpoints_admit(12000, 1, 12000) == 0
+    assert endpoints_admit(12001, 0, 12000) == 0
+    assert endpoints_admit(1, std.u64.MAX, 12000) == 0
+}
+test "default migration and explicit selection" {
+    assert endpoints_reopen(0, 1, 1, 0) == 1
+    assert endpoints_reopen(0, 1, 0, 0) == 0
+    assert endpoints_reopen(1, 0, 0, 0) == 1
+    assert endpoints_reopen(0, 0, 0, 1) == 1
+    assert endpoints_reopen(0, 0, 1, 0) == 0
+}
+// Clock accounting: [accepted, played, dropped, queued, epoch]. Units are
+// 48 kHz frames. Observe actual pending frames before accepting more data.
+@export("redux_endpoints_accept")
+pub fn endpoints_accept(mut state: [u64], frames: u64) -> u32 {
+    if state.len() < 5 || frames > std.u64.MAX - state[0] || frames > std.u64.MAX - state[3] { return 0 }
+    state[0] += frames
+    state[3] += frames
+    1
+}
+@export("redux_endpoints_observe")
+pub fn endpoints_observe(mut state: [u64], queued: u64) -> u32 {
+    if state.len() < 5 || queued > state[3] { return 0 }
+    let played = state[3] - queued
+    if played > std.u64.MAX - state[1] { return 0 }
+    state[1] += played
+    state[3] = queued
+    1
+}
+// On sink replacement or reset, only software-retained frames survive.
+@export("redux_endpoints_discontinuity")
+pub fn endpoints_discontinuity(mut state: [u64], retained: u64) -> u32 {
+    if state.len() < 5 || retained > state[3] || state[4] == std.u64.MAX { return 0 }
+    let dropped = state[3] - retained
+    if dropped > std.u64.MAX - state[2] { return 0 }
+    state[2] += dropped
+    state[3] = retained
+    state[4] += 1
+    1
+}
+@export("redux_endpoints_pump_frames")
+pub fn endpoints_pump_frames(buffer: u64, padding: u64, pending: u64) -> u64 {
+    if padding >= buffer { return 0 }
+    std.num.min(buffer - padding, pending)
+}
+test "clock tracks frames and discontinuities without treating drops as played" {
+    let s = Vec.filled<u64>(5, 0)
+    assert endpoints_accept(mut s.items.slice_mut(0, 5), 1000) == 1
+    assert endpoints_observe(mut s.items.slice_mut(0, 5), 700) == 1
+    assert s[0] == 1000 && s[1] == 300 && s[3] == 700
+    assert endpoints_discontinuity(mut s.items.slice_mut(0, 5), 200) == 1
+    assert s[2] == 500 && s[3] == 200 && s[4] == 1
+    assert endpoints_observe(mut s.items.slice_mut(0, 5), 100) == 1
+    assert s[0] == s[1] + s[2] + s[3]
+    assert endpoints_observe(mut s.items.slice_mut(0, 5), 101) == 0
+    assert endpoints_discontinuity(mut s.items.slice_mut(0, 5), 101) == 0
+    assert endpoints_pump_frames(1024, 1000, 100) == 24
+    assert endpoints_pump_frames(1024, 1025, 100) == 0
+}
+@export("redux_endpoints_format_valid")
+pub fn endpoints_format_valid(rate: u32, channels: u32, bits: u32) -> u32 {
+    if rate == 48000 && channels == 2 && bits == 16 { 1 } else { 0 }
+}
+test "output contract only permits stereo pcm16 at 48khz" {
+    assert endpoints_format_valid(48000, 2, 16) == 1
+    assert endpoints_format_valid(44100, 2, 16) == 0
+    assert endpoints_format_valid(48000, 1, 16) == 0
+}
+// After a WASAPI open failure: explicit selections fail; default follows
+// waveOut fallback, unless a working waveOut sink is already active.
+@export("redux_endpoints_fallback")
+pub fn endpoints_fallback(follows_default: u32, existing_wave: u32, selection_changed: u32) -> u32 {
+    if follows_default == 0 { return 0 }
+    if existing_wave != 0 && selection_changed == 0 { return 2 }
+    1
+}
+test "fallback is constrained to the requested default" {
+    assert endpoints_fallback(0, 0, 1) == 0
+    assert endpoints_fallback(1, 0, 1) == 1
+    assert endpoints_fallback(1, 1, 0) == 2
+    assert endpoints_fallback(1, 1, 1) == 1
+}
+@export("redux_endpoints_route")
+pub fn endpoints_route(selection_changed: u32, default_state: u32, following_default: u32, invalidated: u32) -> u32 {
+    if following_default != 0 && default_state == 0 { return 2 }
+    if endpoints_reopen(selection_changed, if default_state == 2 { 1 } else { 0 }, following_default, invalidated) != 0 { return 1 }
+    0
+}
+test "default loss fails closed and retries when available" {
+    assert endpoints_route(0, 0, 1, 0) == 2
+    assert endpoints_route(0, 2, 1, 0) == 1
+    assert endpoints_route(0, 0, 0, 0) == 0
+    assert endpoints_route(1, 0, 0, 0) == 1
+}
+// Polling fallback and disconnected clients retry on a bounded timer. Event
+// streams wake on the actual audio event; the timer also rechecks defaults.
+@export("redux_endpoints_worker_wait_ms")
+pub fn endpoints_worker_wait_ms(mode: u32) -> u32 { if mode == 0 { 20 } else { 200 } }
+// A sink I/O error invalidates the current stream. One immediate retry is
+// allowed; later retries wait for a worker wake, preventing busy loops.
+@export("redux_endpoints_retry_io")
+pub fn endpoints_retry_io(attempt: u32) -> u32 { if attempt == 0 { 1 } else { 0 } }
+test "sink retry is bounded and worker wait is finite" {
+    assert endpoints_retry_io(0) == 1
+    assert endpoints_retry_io(1) == 0
+    assert endpoints_worker_wait_ms(0) == 20
+    assert endpoints_worker_wait_ms(1) == 200
+    assert endpoints_worker_wait_ms(2) == 200
+}

@@ -1,0 +1,44 @@
+test "MPEG sequence and picture metadata" {
+    let seq: Vec<u8> = [6,0,64,19,255,255,224,24]
+    let ext: Vec<u8> = [20,138,0,1,0,0]
+    let pic: Vec<u8> = [0,15,255,248]
+    let m: Vec<u64> = [0,0,0,0,0,0]
+    assert(demux_rawvideo_mpeg_sequence(seq,mut m))
+    assert(m[0] == 96 && m[1] == 64 && m[2] == 1 && m[3] == 25 && m[4] == 1)
+    assert(demux_rawvideo_mpeg_sequence_ext(ext,mut m) && m[3] == 25 && m[4] == 1)
+    let p: Vec<u64> = [0,0]
+    assert(demux_rawvideo_mpeg_picture(pic,mut p) && p[0] == 0 && p[1] == 1)
+    for i in 0..seq.len() { assert(!demux_rawvideo_mpeg_sequence(seq.slice(0,i),mut m)) }
+    for i in 0..pic.len() { assert(!demux_rawvideo_mpeg_picture(pic.slice(0,i),mut p)) }
+}
+test "MPEG frame rate extension, GOP and picture fields" {
+    let m: Vec<u64> = [96,64,1,25,1,0]
+    let ext: Vec<u8> = [20,138,0,1,0,96]
+    assert(demux_rawvideo_mpeg_sequence_ext(ext,mut m) && m[3] == 100 && m[4] == 1)
+    let gop: Vec<u8> = [0,8,0,64]
+    let g: Vec<u64> = [0]
+    assert(demux_rawvideo_mpeg_gop(gop,mut g) && g[0] == 1)
+    gop[3] = 96
+    assert(!demux_rawvideo_mpeg_gop(gop,mut g))
+    let picture: Vec<u8> = [143,255,243,65,128]
+    assert(demux_rawvideo_mpeg_picture_ext(picture))
+    picture[2] = 241
+    assert(!demux_rawvideo_mpeg_picture_ext(picture))
+}
+test "MPEG complete header packet and missing slice" {
+    let b: Vec<u8> = [0,0,1,179,6,0,64,19,255,255,224,24,0,0,1,184,0,8,0,64,0,0,1,0,0,15,255,248,0,0,1,1,8,170]
+    let info: Vec<u64> = [0,0,0,0,0,0,0,0,0]
+    assert(demux_rawvideo_mpeg_metadata(b,mut info) == 1)
+    assert(info[0] == 1 && info[1] == 96 && info[2] == 64 && info[3] == 25 && info[4] == 1 && info[7] == 12 && info[8] == 1)
+    assert(demux_rawvideo_mpeg_metadata(b.slice(0,28),mut info) == 0)
+}
+
+test "MPEG custom quantization matrices and truncation" {
+    let seq: Vec<u8> = [6,0,64,19,255,255,224,26,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,17,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8]
+    let m: Vec<u64> = [0,0,0,0,0,0]
+    assert(demux_rawvideo_mpeg_sequence(seq,mut m))
+    assert(m[0] == 96 && m[1] == 64 && m[3] == 25 && m[4] == 1)
+    for i in 0..seq.len() { assert(!demux_rawvideo_mpeg_sequence(seq.slice(0,i),mut m)) }
+    seq[8] = 0
+    assert(!demux_rawvideo_mpeg_sequence(seq,mut m))
+}

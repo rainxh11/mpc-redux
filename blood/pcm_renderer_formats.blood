@@ -1,0 +1,78 @@
+// Shared endpoint PCM format: 48 kHz only; stereo input maps to front-left
+// and front-right in Windows channel-mask order, other speakers receive zero.
+// kind: 1 signed integer PCM, 3 IEEE float. valid bits are left aligned.
+@export("redux_pcm_mix_format_valid")
+pub fn pcm_mix_format_valid(rate: u32, channels: u32, bits: u32, valid: u32, kind: u32, mask: u32, align: u32, avg: u32) -> u32 {
+    if rate != 48000 || channels < 2 || channels > 8 { return 0 }
+    if kind == 1 {
+        if (bits != 16 && bits != 24 && bits != 32) || valid < 16 || valid > bits { return 0 }
+    } else if kind == 3 {
+        if bits != 32 || valid != 32 { return 0 }
+    } else { return 0 }
+    if align != channels * (bits / 8) || avg != rate * align { return 0 }
+    if mask == 0 { if channels != 2 { return 0 } }
+    else {
+        if mask & 3 != 3 || mask & 0xfffc0000 != 0 { return 0 }
+        let count: u32 = 0
+        for i in 0..18 { if (mask >> i.to_u32()) & 1 != 0 { count += 1 } }
+        if count != channels { return 0 }
+    }
+    1
+}
+
+// Decode little-endian signed 16-bit input and write interleaved PCM/float.
+// Input and output must not overlap; invalid descriptors leave dst untouched.
+@export("redux_pcm_mix_convert")
+pub fn pcm_mix_convert(src: [u8], mut dst: [u8], channels: u32, bits: u32, valid: u32, kind: u32, mask: u32) -> u32 {
+    if channels < 2 || channels > 8 || (bits != 16 && bits != 24 && bits != 32) { return 0 }
+    let align = channels * (bits / 8)
+    if pcm_mix_format_valid(48000,channels,bits,valid,kind,mask,align,48000*align) == 0 || src.len() % 4 != 0 { return 0 }
+    let frames = src.len() / 4
+    if frames > std.u64.MAX / align.to_u64() || dst.len() != frames * align.to_u64() { return 0 }
+    if channels == 2 && bits == 16 && kind == 1 { return pcm_renderer_copy(src, mut dst) }
+    let bytes = (bits / 8).to_u64()
+    for frame in 0..frames {
+        for channel in 0..channels.to_u64() {
+            let word: u32 = if channel < 2 {
+                let at = frame * 4 + channel * 2
+                src[at].to_u32() | (src[at + 1].to_u32() << 8)
+            } else { 0 }
+            let encoded: u32 = if kind == 3 {
+                let sample: i32 = if word >= 32768 { word.to_i32() - 65536 } else { word.to_i32() }
+                std.f32.to_bits(sample.to_f32() / 32768.0)
+            } else { word << (bits - 16) }
+            let offset = frame * align.to_u64() + channel * bytes
+            for i in 0..bytes { dst[offset + i] = ((encoded >> (i * 8).to_u32()) & 255).to_u8() }
+        }
+    }
+    1
+}
+
+test "endpoint format validates alignment layout and sample rate" {
+    assert pcm_mix_format_valid(48000,2,16,16,1,3,4,192000) == 1
+    assert pcm_mix_format_valid(48000,6,32,32,3,63,24,1152000) == 1
+    assert pcm_mix_format_valid(44100,2,16,16,1,3,4,176400) == 0
+    assert pcm_mix_format_valid(48000,6,32,32,3,0,24,1152000) == 0
+    assert pcm_mix_format_valid(48000,2,24,24,1,5,6,288000) == 0
+    assert pcm_mix_format_valid(48000,2,24,24,1,3,8,384000) == 0
+    assert pcm_mix_format_valid(48000,2,32,24,3,3,8,384000) == 0
+}
+test "pcm conversion matches exact signed integer and float vectors" {
+    let input: [u8; 8] = [0,128,255,127,255,255,0,0]
+    let pcm24: [u8; 12] = [0,0,0,0,0,0,0,0,0,0,0,0]
+    assert pcm_mix_convert(input,mut pcm24,2,24,24,1,3) == 1
+    let expect24: [u8; 12] = [0,0,128,0,255,127,0,255,255,0,0,0]
+    for i in 0..12 { assert pcm24[i] == expect24[i] }
+    let floats: [u8; 16] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    assert pcm_mix_convert(input,mut floats,2,32,32,3,3) == 1
+    let expect: [u8; 16] = [0,0,128,191,0,254,127,63,0,0,0,184,0,0,0,0]
+    for i in 0..16 { assert floats[i] == expect[i] }
+    let surround = Vec.filled<u8>(24, 170)
+    assert pcm_mix_convert(input[0..4],mut surround,6,32,24,1,63) == 1
+    assert surround[0] == 0 && surround[1] == 0 && surround[2] == 0 && surround[3] == 128
+    assert surround[4] == 0 && surround[5] == 0 && surround[6] == 255 && surround[7] == 127
+    for i in 8..24 { assert surround[i] == 0 }
+    let bad: [u8; 3] = [8,8,8]
+    assert pcm_mix_convert(input,mut bad,2,16,16,1,3) == 0
+    assert bad[0] == 8 && bad[1] == 8 && bad[2] == 8
+}

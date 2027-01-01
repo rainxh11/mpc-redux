@@ -1,0 +1,1066 @@
+// Indexed, unencrypted Matroska writer. All offsets and packet payloads are
+// validated before encoding; the ABI accepts caller-owned packed arrays.
+priv fn mux_mkv_id(mut o: std.bytes.Bytes, id: u64) {
+    if id > 16777215 { o.push_byte(((id >> 24) & 255).to_u8()) }
+    if id > 65535 { o.push_byte(((id >> 16) & 255).to_u8()) }
+    if id > 255 { o.push_byte(((id >> 8) & 255).to_u8()) }
+    o.push_byte((id & 255).to_u8())
+}
+// A fixed-width EBML VINT lets the writer calculate every offset in advance.
+priv fn mux_mkv_size(mut o: std.bytes.Bytes, len: u64) { o.push_u64_be(72057594037927936 | len) }
+priv fn mux_mkv_el(mut o: std.bytes.Bytes, id: u64, data: [u8]) {
+    mux_mkv_id(mut o, id)
+    mux_mkv_size(mut o, data.len())
+    o.push_bytes(data)
+}
+priv fn mux_mkv_num(mut o: std.bytes.Bytes, id: u64, n: u64) {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_be(n)
+    mux_mkv_el(mut o, id, b.view_of())
+}
+priv fn mux_mkv_text(mut o: std.bytes.Bytes, id: u64, s: str) {
+    let b = std.bytes.of_str(s)
+    mux_mkv_el(mut o, id, b)
+}
+priv fn mux_mkv_range(blob: [u8], off: i64, len: i64) -> bool {
+    if off < 0 || len < 0 { return false }
+    let start = off.to_u64()
+    let size = len.to_u64()
+    return start <= blob.len() && size <= blob.len() - start
+}
+priv fn mux_mkv_slice(mut o: std.bytes.Bytes, id: u64, blob: [u8], off: i64, len: i64) {
+    let start = off.to_u64()
+    mux_mkv_el(mut o, id, blob[start..start + len.to_u64()])
+}
+priv fn mux_mkv_seekhead(cues_position: u64) -> std.bytes.Bytes {
+    let target = std.bytes.Bytes.new()
+    target.push_u32_be(0x1c53bb6b)
+    let entry = std.bytes.Bytes.new()
+    mux_mkv_el(mut entry, 0x53ab, target.view_of())
+    mux_mkv_num(mut entry, 0x53ac, cues_position)
+    let contents = std.bytes.Bytes.new()
+    mux_mkv_el(mut contents, 0x4dbb, entry.view_of())
+    let result = std.bytes.Bytes.new()
+    mux_mkv_el(mut result, 0x114d9b74, contents.view_of())
+    return result
+}
+// Metadata-only header. Track records have 19 i64s and chapter records 3.
+@export("redux_mux_mkv_header")
+pub fn mux_mkv_header(tracks: [i64], chapters: [i64], blob: [u8], duration_bits: i64, cues_position: i64, mut out: [u8], mut state: [i64]) -> i64 {
+    mux_mkv_header_inner(tracks, chapters, blob, [], [], [], duration_bits, cues_position, mut out, mut state)
+}
+@export("redux_mux_mkv_header_metadata")
+pub fn mux_mkv_header_metadata(tracks: [i64], chapters: [i64], blob: [u8], uids: [u64], title: [u8], duration_bits: i64, cues_position: i64, mut out: [u8], mut state: [i64]) -> i64 {
+    if uids.len() != tracks.len() / 19 || title.len() > 65536 { return -1 }
+    mux_mkv_header_inner(tracks, chapters, blob, uids, title, [], duration_bits, cues_position, mut out, mut state)
+}
+@export("redux_mux_mkv_header_languages")
+pub fn mux_mkv_header_languages(tracks: [i64], chapters: [i64], blob: [u8], uids: [u64], title: [u8], langs: [i64], duration_bits: i64, cues_position: i64, mut out: [u8], mut state: [i64]) -> i64 {
+    if uids.len() != tracks.len() / 19 || title.len() > 65536 || langs.len() != uids.len() * 3 { return -1 }
+    mux_mkv_header_inner(tracks, chapters, blob, uids, title, langs, duration_bits, cues_position, mut out, mut state)
+}
+priv fn mux_mkv_header_inner(tracks: [i64], chapters: [i64], blob: [u8], uids: [u64], title: [u8], langs: [i64], duration_bits: i64, cues_position: i64, mut out: [u8], mut state: [i64]) -> i64 {
+    if tracks.len() == 0 || tracks.len() % 19 != 0 || chapters.len() % 3 != 0 || blob.len() > 16777216 || duration_bits < 0 || cues_position < 0 || state.len() < 1 { return -1 }
+    let nt = tracks.len() / 19
+    if nt > 126 || chapters.len() / 3 > 512 || (uids.len() != 0 && uids.len() != nt) || (langs.len() != 0 && langs.len() != nt * 3) { return -1 }
+    for i in 0..langs.len() / 3 {
+        if langs[i * 3] < 0 || langs[i * 3] > 1 || !mux_mkv_range(blob, langs[i * 3 + 1], langs[i * 3 + 2]) { return -1 }
+    }
+    for i in 0..uids.len() {
+        if uids[i] == 0 { return -1 }
+        for j in 0..i { if uids[i] == uids[j] { return -1 } }
+    }
+    let t: u64 = 0
+    while t < nt {
+        let b = t * 19
+        let codec = tracks[b]
+        let kind = tracks[b + 1]
+        if codec < 1 || codec > 6 || kind < 1 || kind > 3 { return -1 }
+        if (codec == 2 || codec == 3) && kind != 1 { return -1 }
+        if (codec == 1 || codec == 4) && kind != 2 { return -1 }
+        if (codec == 5 || codec == 6) && kind != 3 { return -1 }
+        if kind == 1 {
+            if tracks[b + 2] <= 0 || tracks[b + 3] <= 0 || tracks[b + 16] <= 0 || tracks[b + 17] <= 0 { return -1 }
+        } else if kind == 2 && (tracks[b + 4] <= 0 || tracks[b + 5] < 1 || tracks[b + 5] > 2 || tracks[b + 6] < 0) { return -1 }
+        if tracks[b + 7] < 0 || tracks[b + 7] > 1 || tracks[b + 8] < 0 || tracks[b + 8] > 1 || tracks[b + 15] < 0 || tracks[b + 18] < 0 { return -1 }
+        if !mux_mkv_range(blob, tracks[b + 9], tracks[b + 10]) || !mux_mkv_range(blob, tracks[b + 11], tracks[b + 12]) || !mux_mkv_range(blob, tracks[b + 13], tracks[b + 14]) { return -1 }
+        if (codec == 2 || codec == 3 || codec == 4 || codec == 6) && tracks[b + 10] == 0 { return -1 }
+        t += 1
+    }
+    let c: u64 = 0
+    let previous_chapter: i64 = -1
+    while c < chapters.len() / 3 {
+        let b = c * 3
+        if chapters[b] < previous_chapter || chapters[b] < 0 || !mux_mkv_range(blob, chapters[b + 1], chapters[b + 2]) { return -1 }
+        previous_chapter = chapters[b]
+        c += 1
+    }
+    let ebml = std.bytes.Bytes.new()
+    mux_mkv_num(mut ebml, 0x4286, 1)
+    mux_mkv_num(mut ebml, 0x42f7, 1)
+    mux_mkv_num(mut ebml, 0x42f2, 4)
+    mux_mkv_num(mut ebml, 0x42f3, 8)
+    mux_mkv_text(mut ebml, 0x4282, "matroska")
+    mux_mkv_num(mut ebml, 0x4287, 4)
+    mux_mkv_num(mut ebml, 0x4285, 2)
+    let info_data = std.bytes.Bytes.new()
+    mux_mkv_num(mut info_data, 0x2ad7b1, 1000000)
+    mux_mkv_num(mut info_data, 0x4489, duration_bits.to_u64())
+    if title.len() > 0 { mux_mkv_el(mut info_data, 0x7ba9, title) }
+    mux_mkv_text(mut info_data, 0x4d80, "MPC-REDUX Blood")
+    mux_mkv_text(mut info_data, 0x5741, "MPC-REDUX Blood")
+    let info = std.bytes.Bytes.new()
+    mux_mkv_el(mut info, 0x1549a966, info_data.view_of())
+    let track_data = std.bytes.Bytes.new()
+    t = 0
+    while t < nt {
+        let b = t * 19
+        let entry = std.bytes.Bytes.new()
+        mux_mkv_num(mut entry, 0xd7, t + 1)
+        mux_mkv_num(mut entry, 0x73c5, if uids.len() == 0 { t + 1 } else { uids[t] })
+        mux_mkv_num(mut entry, 0x83, if tracks[b + 1] == 3 { 17 } else { tracks[b + 1].to_u64() })
+        mux_mkv_num(mut entry, 0x88, tracks[b + 7].to_u64())
+        mux_mkv_num(mut entry, 0x55aa, tracks[b + 8].to_u64())
+        if tracks[b] == 1 { mux_mkv_text(mut entry, 0x86, "A_PCM/INT/LIT") }
+        else if tracks[b] == 2 { mux_mkv_text(mut entry, 0x86, "V_FFV1") }
+        else if tracks[b] == 3 { mux_mkv_text(mut entry, 0x86, "V_MPEG4/ISO/AVC") }
+        else if tracks[b] == 4 { mux_mkv_text(mut entry, 0x86, "A_AAC") }
+        else if tracks[b] == 5 { mux_mkv_text(mut entry, 0x86, "S_TEXT/UTF8") }
+        else { mux_mkv_text(mut entry, 0x86, "S_TEXT/ASS") }
+        if tracks[b + 10] > 0 { mux_mkv_slice(mut entry, 0x63a2, blob, tracks[b + 9], tracks[b + 10]) }
+        if langs.len() == 0 || langs[t * 3] == 1 {
+            if tracks[b + 12] > 0 { mux_mkv_slice(mut entry, 0x22b59c, blob, tracks[b + 11], tracks[b + 12]) } else { mux_mkv_text(mut entry, 0x22b59c, "und") }
+        }
+        if langs.len() > 0 && langs[t * 3 + 2] > 0 { mux_mkv_slice(mut entry, 0x22b59d, blob, langs[t * 3 + 1], langs[t * 3 + 2]) }
+        if tracks[b + 14] > 0 { mux_mkv_slice(mut entry, 0x536e, blob, tracks[b + 13], tracks[b + 14]) }
+        if tracks[b + 15] > 0 { mux_mkv_num(mut entry, 0x23e383, tracks[b + 15].to_u64()) }
+        if tracks[b + 18] > 0 { mux_mkv_num(mut entry, 0x56aa, tracks[b + 18].to_u64()) }
+        if tracks[b + 1] == 1 {
+            let video = std.bytes.Bytes.new()
+            mux_mkv_num(mut video, 0xb0, tracks[b + 2].to_u64())
+            mux_mkv_num(mut video, 0xba, tracks[b + 3].to_u64())
+            mux_mkv_num(mut video, 0x54b0, tracks[b + 16].to_u64())
+            mux_mkv_num(mut video, 0x54ba, tracks[b + 17].to_u64())
+            mux_mkv_el(mut entry, 0xe0, video.view_of())
+        } else if tracks[b + 1] == 2 {
+            let audio = std.bytes.Bytes.new()
+            mux_mkv_num(mut audio, 0xb5, tracks[b + 4].to_u64())
+            mux_mkv_num(mut audio, 0x9f, tracks[b + 5].to_u64())
+            if tracks[b + 6] > 0 { mux_mkv_num(mut audio, 0x6264, tracks[b + 6].to_u64()) }
+            mux_mkv_el(mut entry, 0xe1, audio.view_of())
+        }
+        mux_mkv_el(mut track_data, 0xae, entry.view_of())
+        t += 1
+    }
+    let track_header = std.bytes.Bytes.new()
+    mux_mkv_el(mut track_header, 0x1654ae6b, track_data.view_of())
+    let chapter_header = std.bytes.Bytes.new()
+    if chapters.len() > 0 {
+        let edition = std.bytes.Bytes.new()
+        c = 0
+        while c < chapters.len() / 3 {
+            let b = c * 3
+            let atom = std.bytes.Bytes.new()
+            mux_mkv_num(mut atom, 0x73c4, c + 1)
+            mux_mkv_num(mut atom, 0x91, chapters[b].to_u64())
+            let display = std.bytes.Bytes.new()
+            mux_mkv_slice(mut display, 0x85, blob, chapters[b + 1], chapters[b + 2])
+            mux_mkv_el(mut atom, 0x80, display.view_of())
+            mux_mkv_el(mut edition, 0xb6, atom.view_of())
+            c += 1
+        }
+        let all = std.bytes.Bytes.new()
+        mux_mkv_el(mut all, 0x45b9, edition.view_of())
+        mux_mkv_el(mut chapter_header, 0x1043a770, all.view_of())
+    }
+    let seek = mux_mkv_seekhead(cues_position.to_u64())
+    let file = std.bytes.Bytes.new()
+    mux_mkv_el(mut file, 0x1a45dfa3, ebml.view_of())
+    mux_mkv_id(mut file, 0x18538067)
+    file.push_u64_be(144115188075855871)
+    state[0] = file.len().to_i64()
+    file.push_bytes(seek.view_of())
+    file.push_bytes(info.view_of())
+    file.push_bytes(track_header.view_of())
+    file.push_bytes(chapter_header.view_of())
+    if file.len() > out.len() { return -1 }
+    let contents = file.view_of()
+    for i in 0..contents.len() { out[i] = contents[i] }
+    return contents.len().to_i64()
+}
+
+// One bounded cluster per packet. Cluster timestamps never move backwards;
+// the signed relative block time retains B-frame presentation order.
+@export("redux_mux_mkv_block")
+pub fn mux_mkv_block(track: i32, kind: i32, key: i32, pts: i64, dts: i64, previous: i64, size: i64, duration: i64, discard_ns: i64, mut out: [u8], mut state: [i64]) -> i64 {
+    if track < 0 || track >= 126 || kind < 1 || kind > 3 || key < 0 || key > 1 || pts < 0 || pts > 9000000000000 || previous < 0 || previous > 9000000000000 || size <= 0 || size > 67108864 || duration < 0 || duration > 1000000000 || discard_ns < 0 || state.len() < 1 { return -1 }
+    if kind == 3 && duration == 0 { return -1 }
+    let candidate = if dts >= 0 { dts } else if pts > 30000 { pts - 30000 } else { 0 }
+    let base = std.num.max(previous, candidate)
+    let relative = pts - base
+    if relative < -32768 || relative > 32767 { return -1 }
+    let rel = if relative < 0 { (relative + 65536).to_u64() } else { relative.to_u64() }
+    let has_duration = kind == 3 || (kind == 2 && duration > 0)
+    let group = has_duration || discard_ns > 0
+    let extra: u64 = (if has_duration { 17 } else { 0 }) + (if discard_ns > 0 { 18 } else { 0 })
+    let block_len = 4 + size.to_u64()
+    let content_len = if group { 17 + 9 + extra + 9 + block_len } else { 17 + 9 + block_len }
+    let prefix = std.bytes.Bytes.new()
+    mux_mkv_id(mut prefix, 0x1f43b675)
+    mux_mkv_size(mut prefix, content_len)
+    mux_mkv_num(mut prefix, 0xe7, base.to_u64())
+    if group {
+        mux_mkv_id(mut prefix, 0xa0)
+        mux_mkv_size(mut prefix, extra + 9 + block_len)
+        if has_duration { mux_mkv_num(mut prefix, 0x9b, duration.to_u64()) }
+        if discard_ns > 0 { mux_mkv_num(mut prefix, 0x75a2, discard_ns.to_u64()) }
+        mux_mkv_id(mut prefix, 0xa1)
+    } else { mux_mkv_id(mut prefix, 0xa3) }
+    mux_mkv_size(mut prefix, block_len)
+    prefix.push_byte((128 + track.to_u64() + 1).to_u8())
+    prefix.push_byte(((rel >> 8) & 255).to_u8())
+    prefix.push_byte((rel & 255).to_u8())
+    prefix.push_byte(if !group && (key == 1 || kind == 2) { 128 } else { 0 })
+    if prefix.len() > out.len() { return -1 }
+    let bytes = prefix.view_of()
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    state[0] = base
+    return bytes.len().to_i64()
+}
+@export("redux_mux_mkv_cue_header")
+pub fn mux_mkv_cue_header(count: i64, mut out: [u8]) -> i64 {
+    if count <= 0 || count > 524288 || out.len() < 12 { return -1 }
+    let bytes = std.bytes.Bytes.new()
+    mux_mkv_id(mut bytes, 0x1c53bb6b)
+    mux_mkv_size(mut bytes, count.to_u64() * 69)
+    let view = bytes.view_of()
+    for i in 0..view.len() { out[i] = view[i] }
+    return view.len().to_i64()
+}
+@export("redux_mux_mkv_cue")
+pub fn mux_mkv_cue(track: i32, pts: i64, position: i64, mut out: [u8]) -> i64 {
+    if track < 0 || track >= 126 || pts < 0 || position < 0 { return -1 }
+    let positions = std.bytes.Bytes.new()
+    mux_mkv_num(mut positions, 0xf7, track.to_u64() + 1)
+    mux_mkv_num(mut positions, 0xf1, position.to_u64())
+    let point = std.bytes.Bytes.new()
+    mux_mkv_num(mut point, 0xb3, pts.to_u64())
+    mux_mkv_el(mut point, 0xb7, positions.view_of())
+    let cue = std.bytes.Bytes.new()
+    mux_mkv_el(mut cue, 0xbb, point.view_of())
+    if cue.len() != 69 || cue.len() > out.len() { return -1 }
+    let view = cue.view_of()
+    for i in 0..view.len() { out[i] = view[i] }
+    return view.len().to_i64()
+}
+@export("redux_mux_mkv_should_cue")
+pub fn mux_mkv_should_cue(anchor: i32, stream: i32, video: i32, key: i32, pts: i64, last: i64) -> i32 {
+    if anchor < 0 || stream != anchor || pts < 0 { return 0 }
+    if video != 0 { return if key != 0 { 1 } else { 0 } }
+    if last < 0 || pts >= last + 5000 { return 1 }
+    return 0
+}
+
+test "block prefix preserves negative relative presentation time" {
+    let out: Vec<u8> = Vec.filled(256, 0)
+    let state: Vec<i64> = [0]
+    let n = mux_mkv_block(0, 1, 0, 100, 300, 0, 12, 0, 0, mut out, mut state)
+    assert(n == 42 && state[0] == 300)
+    assert(out[39] == 255 && out[40] == 56)
+    assert(mux_mkv_block(0, 1, 1, 0, 40000, 0, 12, 0, 0, mut out, mut state) == -1)
+}
+test "subtitle block group and cue remain bounded" {
+    let out: Vec<u8> = Vec.filled(256, 0)
+    let state: Vec<i64> = [0]
+    assert(mux_mkv_block(2, 3, 1, 500, 500, 0, 4, 1500, 0, mut out, mut state) == 68)
+    assert(mux_mkv_cue(0, 500, 100, mut out) == 69)
+    assert(mux_mkv_cue_header(2, mut out) == 12)
+    assert(mux_mkv_should_cue(0, 0, 1, 1, 500, 0) == 1)
+    assert(mux_mkv_should_cue(0, 1, 1, 1, 500, 0) == 0)
+}
+
+test "subtitle metadata uses Matroska subtitle track type" {
+    let tracks: Vec<i64> = [5,3,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0]
+    let out: Vec<u8> = Vec.filled(8192, 0)
+    let state: Vec<i64> = [0]
+    let n = mux_mkv_header(tracks, [], [], 0, 0, mut out, mut state)
+    assert(n > 100 && state[0] > 0)
+    let found = false
+    for i in 0..n.to_u64() - 17 { if out[i] == 0x83 && out[i + 16] == 17 { found = true } }
+    assert(found)
+}
+
+// Reinterleave only badly separated tracks, preserving each track's decode order.
+// Each input row is [track, normalized decode time]. The output is packet indices.
+@export("redux_mux_mkv_order")
+pub fn mux_mkv_order(rows: [i64], tracks: i32, mut order: [i64]) -> i64 {
+    if tracks <= 0 || tracks > 126 || rows.len() % 2 != 0 || rows.len() / 2 > 524288 || order.len() != rows.len() / 2 { return -1 }
+    let count = order.len()
+    let heads: Vec<i64> = Vec.filled(tracks.to_u64(), -1)
+    let tails: Vec<i64> = Vec.filled(tracks.to_u64(), -1)
+    let next: Vec<i64> = Vec.filled(count, -1)
+    let highest: i64 = -9223372036854775807
+    let needs_order = false
+    for i in 0..count {
+        let track = rows[i * 2]
+        let time = rows[i * 2 + 1]
+        if track < 0 || track >= tracks.to_i64() || time < -9000000000000 || time > 9000000000000 { return -1 }
+        if highest > time && highest - time > 30000 { needs_order = true }
+        if time > highest { highest = time }
+        let t = track.to_u64()
+        if heads[t] < 0 { heads[t] = i.to_i64() } else { next[tails[t].to_u64()] = i.to_i64() }
+        tails[t] = i.to_i64()
+        order[i] = i.to_i64()
+    }
+    if !needs_order { return 0 }
+    for i in 0..count {
+        let best: i64 = -1
+        for t in 0..tracks.to_u64() {
+            let candidate = heads[t]
+            if candidate >= 0 && (best < 0 || rows[candidate.to_u64() * 2 + 1] < rows[best.to_u64() * 2 + 1] || (rows[candidate.to_u64() * 2 + 1] == rows[best.to_u64() * 2 + 1] && candidate < best)) { best = candidate }
+        }
+        if best < 0 { return -1 }
+        order[i] = best
+        let track = rows[best.to_u64() * 2].to_u64()
+        heads[track] = next[best.to_u64()]
+    }
+    return 1
+}
+
+test "interleave distant subtitle without changing per-track decode order" {
+    let rows: Vec<i64> = [2, 60000, 0, 0, 0, 200, 1, 100, 2, 61000]
+    let order: Vec<i64> = Vec.filled(5, 0)
+    assert(mux_mkv_order(rows, 3, mut order) == 1)
+    assert(order[0] == 1 && order[1] == 3 && order[2] == 2 && order[3] == 0 && order[4] == 4)
+}
+test "interleave validates stream and timing bounds" {
+    let out: Vec<i64> = Vec.filled(1, 0)
+    assert(mux_mkv_order([3, 1], 3, mut out) == -1)
+    assert(mux_mkv_order([0, 9000000000001], 1, mut out) == -1)
+    assert(mux_mkv_order([0, 1], 1, mut out) == 0 && out[0] == 0)
+}
+// Sort [time, track, cluster offset, duration] stably for backwards seek.
+@export("redux_mux_mkv_sort_cues")
+pub fn mux_mkv_sort_cues(rows: [i64], mut order: [i64]) -> i64 {
+    if rows.len() % 4 != 0 || rows.len() / 4 != order.len() || order.len() == 0 || order.len() > 524288 { return -1 }
+    let count = order.len()
+    let tmp: Vec<i64> = Vec.filled(count, 0)
+    for i in 0..count {
+        if rows[i * 4] < 0 || rows[i * 4 + 1] < 0 || rows[i * 4 + 1] >= 126 || rows[i * 4 + 2] < 0 || rows[i * 4 + 3] < 0 { return -1 }
+        order[i] = i.to_i64()
+    }
+    let width: u64 = 1
+    while width < count {
+        let left: u64 = 0
+        while left < count {
+            let mid = std.num.min(left + width, count)
+            let end = std.num.min(mid + width, count)
+            let a = left
+            let b = mid
+            let dest = left
+            while dest < end {
+                if a < mid && (b >= end || rows[order[a].to_u64() * 4] <= rows[order[b].to_u64() * 4]) {
+                    tmp[dest] = order[a]
+                    a += 1
+                } else {
+                    tmp[dest] = order[b]
+                    b += 1
+                }
+                dest += 1
+            }
+            left = end
+        }
+        for i in 0..count { order[i] = tmp[i] }
+        width *= 2
+    }
+    return 0
+}
+@export("redux_mux_mkv_cue_decision")
+pub fn mux_mkv_cue_decision(anchor: i32, stream: i32, video: i32, key: i32, kind: i32, pts: i64, last: i64) -> i32 {
+    if kind == 3 { return 2 }
+    return mux_mkv_should_cue(anchor, stream, video, key, pts, last)
+}
+@export("redux_mux_mkv_cues_header_bytes")
+pub fn mux_mkv_cues_header_bytes(size: i64, mut out: [u8]) -> i64 {
+    if size <= 0 || size > 54001664 || out.len() < 12 { return -1 }
+    let bytes = std.bytes.Bytes.new()
+    mux_mkv_id(mut bytes, 0x1c53bb6b)
+    mux_mkv_size(mut bytes, size.to_u64())
+    let view = bytes.view_of()
+    for i in 0..view.len() { out[i] = view[i] }
+    return view.len().to_i64()
+}
+// Timestamp is 17 bytes before the BlockGroup in each cluster payload.
+@export("redux_mux_mkv_subtitle_cue")
+pub fn mux_mkv_subtitle_cue(track: i32, pts: i64, position: i64, duration: i64, mut out: [u8]) -> i64 {
+    if track < 0 || track >= 126 || pts < 0 || position < 0 || duration <= 0 { return -1 }
+    let positions = std.bytes.Bytes.new()
+    mux_mkv_num(mut positions, 0xf7, track.to_u64() + 1)
+    mux_mkv_num(mut positions, 0xf1, position.to_u64())
+    mux_mkv_num(mut positions, 0xf0, 17)
+    mux_mkv_num(mut positions, 0xb2, duration.to_u64())
+    let point = std.bytes.Bytes.new()
+    mux_mkv_num(mut point, 0xb3, pts.to_u64())
+    mux_mkv_el(mut point, 0xb7, positions.view_of())
+    let cue = std.bytes.Bytes.new()
+    mux_mkv_el(mut cue, 0xbb, point.view_of())
+    if cue.len() != 103 || cue.len() > out.len() { return -1 }
+    let view = cue.view_of()
+    for i in 0..view.len() { out[i] = view[i] }
+    return view.len().to_i64()
+}
+
+test "subtitle cue is bounded and cue rows sort stably" {
+    let rows: Vec<i64> = [200, 0, 10, 0, 100, 1, 20, 400, 100, 2, 30, 600]
+    let order: Vec<i64> = Vec.filled(3, 0)
+    assert(mux_mkv_sort_cues(rows, mut order) == 0)
+    assert(order[0] == 1 && order[1] == 2 && order[2] == 0)
+    let out: Vec<u8> = Vec.filled(128, 0)
+    assert(mux_mkv_subtitle_cue(1, 100, 20, 400, mut out) == 103)
+    assert(mux_mkv_subtitle_cue(1, 100, 20, 0, mut out) == -1)
+    assert(mux_mkv_cues_header_bytes(103, mut out) == 12)
+}
+// Chapter rows: start/end ns (-1 absent), title range, language range,
+// edition ordinal, nesting depth, default edition flag.
+priv fn mux_mkv_chapter_level(rows: [i64], blob: [u8], depth: i64, edition: i64, mut cursor: [u64]) -> std.bytes.Bytes {
+    let result = std.bytes.Bytes.new()
+    let count = rows.len() / 11
+    while cursor[0] < count && rows[cursor[0] * 11 + 6] == edition && rows[cursor[0] * 11 + 7] == depth {
+        let at = cursor[0] * 11
+        let atom = std.bytes.Bytes.new()
+        mux_mkv_num(mut atom, 0x73c4, (rows[at + 9].to_u64() << 32) | rows[at + 10].to_u64())
+        mux_mkv_num(mut atom, 0x91, rows[at].to_u64())
+        if rows[at + 1] >= 0 { mux_mkv_num(mut atom, 0x92, rows[at + 1].to_u64()) }
+        let display = std.bytes.Bytes.new()
+        mux_mkv_slice(mut display, 0x85, blob, rows[at + 2], rows[at + 3])
+        if rows[at + 5] > 0 { mux_mkv_slice(mut display, 0x437c, blob, rows[at + 4], rows[at + 5]) }
+        mux_mkv_el(mut atom, 0x80, display.view_of())
+        cursor[0] += 1
+        if cursor[0] < count && rows[cursor[0] * 11 + 6] == edition && rows[cursor[0] * 11 + 7] == depth + 1 {
+            let children = mux_mkv_chapter_level(rows, blob, depth + 1, edition, mut cursor)
+            atom.push_bytes(children.view_of())
+        }
+        mux_mkv_el(mut result, 0xb6, atom.view_of())
+    }
+    result
+}
+@export("redux_mux_mkv_chapters_extended")
+pub fn mux_mkv_chapters_extended(rows: [i64], blob: [u8], mut out: [u8]) -> i64 {
+    if rows.len() == 0 || rows.len() % 11 != 0 || rows.len() / 11 > 512 || blob.len() > 16777216 { return -1 }
+    let previous_edition: i64 = -1
+    let previous_depth: i64 = -1
+    let default_flag: i64 = -1
+    for i in 0..rows.len() / 11 {
+        let at = i * 11
+        let start = rows[at]; let end = rows[at + 1]; let edition = rows[at + 6]; let depth = rows[at + 7]; let flag = rows[at + 8]
+        if rows[at + 9] < 0 || rows[at + 9] > 4294967295 || rows[at + 10] < 0 || rows[at + 10] > 4294967295 || (rows[at + 9] == 0 && rows[at + 10] == 0) || start < 0 || end < -1 || (end >= 0 && end < start) || edition < 0 || edition > 255 || depth < 0 || depth > 16 || flag < 0 || flag > 1 { return -1 }
+        if !mux_mkv_range(blob, rows[at + 2], rows[at + 3]) || !mux_mkv_range(blob, rows[at + 4], rows[at + 5]) { return -1 }
+        if edition != previous_edition {
+            if edition != previous_edition + 1 || depth != 0 { return -1 }
+            previous_edition = edition; default_flag = flag; previous_depth = 0
+        } else if flag != default_flag || depth > previous_depth + 1 { return -1 }
+        previous_depth = depth
+    }
+    let cursor: Vec<u64> = [0]
+    let editions = std.bytes.Bytes.new()
+    while cursor[0] < rows.len() / 11 {
+        let at = cursor[0] * 11
+        let edition = rows[at + 6]
+        let flag = rows[at + 8]
+        let content = std.bytes.Bytes.new()
+        mux_mkv_num(mut content, 0x45db, flag.to_u64())
+        let atoms = mux_mkv_chapter_level(rows, blob, 0, edition, mut cursor)
+        content.push_bytes(atoms.view_of())
+        mux_mkv_el(mut editions, 0x45b9, content.view_of())
+    }
+    let chapter = std.bytes.Bytes.new()
+    mux_mkv_el(mut chapter, 0x1043a770, editions.view_of())
+    if chapter.len() > out.len() { return -1 }
+    let v = chapter.view_of()
+    for i in 0..v.len() { out[i] = v[i] }
+    return v.len().to_i64()
+}
+// Attachment headers are buffered separately from caller-owned payload bytes.
+@export("redux_mux_mkv_attachments_header")
+pub fn mux_mkv_attachments_header(size: i64, mut out: [u8]) -> i64 {
+    if size <= 0 || size > 73400320 || out.len() < 12 { return -1 }
+    let b = std.bytes.Bytes.new()
+    mux_mkv_id(mut b, 0x1941a469)
+    mux_mkv_size(mut b, size.to_u64())
+    let v = b.view_of()
+    for i in 0..v.len() { out[i] = v[i] }
+    return v.len().to_i64()
+}
+@export("redux_mux_mkv_attachment_prefix")
+pub fn mux_mkv_attachment_prefix(name: [u8], mime: [u8], size: i64, uid: i64, mut out: [u8]) -> i64 {
+    if name.len() == 0 || name.len() > 4096 || mime.len() == 0 || mime.len() > 128 || size < 4 || size > 16777216 || uid <= 0 { return -1 }
+    let body = std.bytes.Bytes.new()
+    mux_mkv_el(mut body, 0x466e, name)
+    mux_mkv_el(mut body, 0x4660, mime)
+    mux_mkv_num(mut body, 0x46ae, uid.to_u64())
+    mux_mkv_id(mut body, 0x465c)
+    mux_mkv_size(mut body, size.to_u64())
+    let result = std.bytes.Bytes.new()
+    mux_mkv_id(mut result, 0x61a7)
+    mux_mkv_size(mut result, body.len() + size.to_u64())
+    result.push_bytes(body.view_of())
+    if result.len() > out.len() { return -1 }
+    let v = result.view_of()
+    for i in 0..v.len() { out[i] = v[i] }
+    return v.len().to_i64()
+}
+
+test "extended chapter and font attachment prefixes are bounded" {
+    let out: Vec<u8> = Vec.filled(2048, 0)
+    assert(mux_mkv_attachment_prefix([102], [116], 4, 1, mut out) > 0)
+    assert(mux_mkv_attachment_prefix([], [116], 4, 1, mut out) == -1)
+    assert(mux_mkv_attachments_header(100, mut out) == 12)
+    let rows: Vec<i64> = [1000,2000,0,1,1,3,0,0,1,0,1, 1100,1500,4,1,1,3,0,1,1,0,2]
+    assert(mux_mkv_chapters_extended(rows, [65,101,110,103,66], mut out) > 0)
+}
+test "chapter uid reader can use Matroska primitives" {
+    let h: Vec<u64> = [0,0,0]
+    assert(!demux_mkv_element([], 0, 0, mut h))
+}
+// Retain original chapter UIDs so chapter-targeted tags still resolve.
+priv fn mux_mkv_uid_atom(b: [u8], start: u64, end: u64, depth: u64, mut out: [u64], mut count: [u64]) -> bool {
+    if depth > 16 || count[0] >= out.len() { return false }
+    let p = start; let uid: u64 = 0; let found = false
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut h) { return false }
+        if h[0] == 29636 {
+            let len = h[2] - h[1]
+            if found || len == 0 || len > 8 { return false }
+            uid = demux_mkv_uint(b, h[1], len); found = true
+        }
+        p = h[2]
+    }
+    if !found || uid == 0 { return false }
+    for i in 0..count[0] { if out[i] == uid { return false } }
+    out[count[0]] = uid; count[0] += 1
+    p = start
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut h) { return false }
+        if h[0] == 182 && !mux_mkv_uid_atom(b, h[1], h[2], depth + 1, mut out, mut count) { return false }
+        p = h[2]
+    }
+    true
+}
+@export("redux_mux_mkv_chapter_uids")
+pub fn mux_mkv_chapter_uids(b: [u8], mut out: [u64]) -> i64 {
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b, 0, b.len(), mut h) || h[0] != 440786851 { return -1 }
+    if !demux_mkv_element(b, h[2], b.len(), mut h) || h[0] != 408125543 { return -1 }
+    let end = h[2]; let p = h[1]; let count: Vec<u64> = [0]; let found = false
+    while p < end {
+        if !demux_mkv_element(b, p, end, mut h) { return -1 }
+        if h[0] == 272869232 {
+            if found { return -1 }; found = true
+            let e = h[1]
+            while e < h[2] {
+                let eh: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, e, h[2], mut eh) { return -1 }
+                if eh[0] == 17849 {
+                    let q = eh[1]
+                    while q < eh[2] {
+                        let ch: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b, q, eh[2], mut ch) { return -1 }
+                        if ch[0] == 182 && !mux_mkv_uid_atom(b, ch[1], ch[2], 0, mut out, mut count) { return -1 }
+                        q = ch[2]
+                    }
+                }
+                e = eh[2]
+            }
+        }
+        p = h[2]
+    }
+    count[0].to_i64()
+}
+// Copy chapter-targeted Tag elements verbatim. Track and global tags refer to
+// identifiers outside this writer's chapter contract and are left untouched.
+@export("redux_mux_mkv_chapter_tags")
+pub fn mux_mkv_chapter_tags(b: [u8], uids: [u64], mut out: [u8]) -> i64 {
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b, 0, b.len(), mut h) || h[0] != 440786851 { return -1 }
+    if !demux_mkv_element(b, h[2], b.len(), mut h) || h[0] != 408125543 { return -1 }
+    let end = h[2]; let p = h[1]; let content = std.bytes.Bytes.new()
+    while p < end {
+        if !demux_mkv_element(b, p, end, mut h) { return -1 }
+        if h[0] == 307544935 {
+            let q = h[1]
+            while q < h[2] {
+                let tag: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut tag) { return -1 }
+                if tag[0] == 29555 {
+                    let matched = false; let unsupported = false; let x = tag[1]
+                    while x < tag[2] {
+                        let t: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b, x, tag[2], mut t) { return -1 }
+                        if t[0] == 25536 {
+                            let z = t[1]
+                            while z < t[2] {
+                                let a: Vec<u64> = [0,0,0]
+                                if !demux_mkv_element(b, z, t[2], mut a) { return -1 }
+                                if a[0] == 25540 {
+                                    let len = a[2] - a[1]
+                                    if len == 0 || len > 8 { return -1 }
+                                    let uid = demux_mkv_uint(b, a[1], len)
+                                    for j in 0..uids.len() { if uid == uids[j] { matched = true } }
+                                }
+                                if a[0] == 25541 || a[0] == 25545 || a[0] == 25542 { unsupported = true }
+                                z = a[2]
+                            }
+                        }
+                        x = t[2]
+                    }
+                    if matched && unsupported { return -1 }
+                    if matched {
+                        if tag[2] - q > 16777216 - content.len() { return -1 }
+                        content.push_bytes(b[q..tag[2]])
+                    }
+                }
+                q = tag[2]
+            }
+        }
+        p = h[2]
+    }
+    if content.len() == 0 { return 0 }
+    let tags = std.bytes.Bytes.new()
+    mux_mkv_el(mut tags, 0x1254c367, content.view_of())
+    if tags.len() > out.len() { return -1 }
+    let v = tags.view_of()
+    for i in 0..v.len() { out[i] = v[i] }
+    v.len().to_i64()
+}
+// TrackUIDs follow TrackEntry order, as does the Blood direct reader.
+@export("redux_mux_mkv_track_uids")
+pub fn mux_mkv_track_uids(b: [u8], mut out: [u64]) -> i64 {
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b, 0, b.len(), mut h) || h[0] != 440786851 { return -1 }
+    if !demux_mkv_element(b, h[2], b.len(), mut h) || h[0] != 408125543 { return -1 }
+    let end = h[2]; let p = h[1]; let count: u64 = 0; let seen = false
+    while p < end {
+        if !demux_mkv_element(b, p, end, mut h) { return -1 }
+        if h[0] == 374648427 {
+            if seen { return -1 }; seen = true
+            let q = h[1]
+            while q < h[2] {
+                let entry: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut entry) { return -1 }
+                if entry[0] == 174 {
+                    if count >= out.len() { return -1 }
+                    let x = entry[1]; let uid: u64 = 0; let found = false
+                    while x < entry[2] {
+                        let el: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b, x, entry[2], mut el) { return -1 }
+                        if el[0] == 29637 {
+                            let len = el[2] - el[1]
+                            if found || len == 0 || len > 8 { return -1 }
+                            uid = demux_mkv_uint(b, el[1], len); found = true
+                        }
+                        x = el[2]
+                    }
+                    if !found || uid == 0 { return -1 }
+                    for i in 0..count { if out[i] == uid { return -1 } }
+                    out[count] = uid; count += 1
+                }
+                q = entry[2]
+            }
+        }
+        p = h[2]
+    }
+    if !seen { return -1 }
+    count.to_i64()
+}
+// Keep global, track and chapter tags only if every referenced UID survives.
+// Edition/attachment targets cannot be mapped with the existing direct API.
+@export("redux_mux_mkv_supported_tags")
+pub fn mux_mkv_supported_tags(b: [u8], chapters: [u64], tracks: [u64], mut out: [u8]) -> i64 {
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b, 0, b.len(), mut h) || h[0] != 440786851 { return -1 }
+    if !demux_mkv_element(b, h[2], b.len(), mut h) || h[0] != 408125543 { return -1 }
+    let end = h[2]; let p = h[1]; let content = std.bytes.Bytes.new()
+    while p < end {
+        if !demux_mkv_element(b, p, end, mut h) { return -1 }
+        if h[0] == 307544935 {
+            let q = h[1]
+            while q < h[2] {
+                let tag: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut tag) { return -1 }
+                if tag[0] == 29555 {
+                    let supported = true; let x = tag[1]
+                    while x < tag[2] {
+                        let t: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b, x, tag[2], mut t) { return -1 }
+                        if t[0] == 25536 {
+                            let z = t[1]
+                            while z < t[2] {
+                                let a: Vec<u64> = [0,0,0]
+                                if !demux_mkv_element(b, z, t[2], mut a) { return -1 }
+                                if a[0] == 25540 || a[0] == 25541 {
+                                    let len = a[2] - a[1]
+                                    if len == 0 || len > 8 { return -1 }
+                                    let uid = demux_mkv_uint(b, a[1], len)
+                                    let found = uid == 0
+                                    if a[0] == 25540 { for j in 0..chapters.len() { if uid == chapters[j] { found = true } } }
+                                    else { for j in 0..tracks.len() { if uid == tracks[j] { found = true } } }
+                                    if !found { supported = false }
+                                }
+                                if a[0] == 25545 || a[0] == 25542 { supported = false }
+                                z = a[2]
+                            }
+                        }
+                        x = t[2]
+                    }
+                    if supported {
+                        if tag[2] - q > 16777216 - content.len() { return -1 }
+                        content.push_bytes(b[q..tag[2]])
+                    }
+                }
+                q = tag[2]
+            }
+        }
+        p = h[2]
+    }
+    if content.len() == 0 { return 0 }
+    let tags = std.bytes.Bytes.new()
+    mux_mkv_el(mut tags, 0x1254c367, content.view_of())
+    if tags.len() > out.len() { return -1 }
+    let v = tags.view_of()
+    for i in 0..v.len() { out[i] = v[i] }
+    v.len().to_i64()
+}
+
+// Preserve the optional segment title, not a guessed global tag.
+@export("redux_mux_mkv_segment_title")
+pub fn mux_mkv_segment_title(b: [u8], mut out: [u8]) -> i64 {
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b, 0, b.len(), mut h) || h[0] != 440786851 { return -1 }
+    if !demux_mkv_element(b, h[2], b.len(), mut h) || h[0] != 408125543 { return -1 }
+    let p = h[1]; let end = h[2]; let seen = false; let title_seen = false; let result: u64 = 0
+    while p < end {
+        if !demux_mkv_element(b, p, end, mut h) { return -1 }
+        if h[0] == 357149030 {
+            if seen { return -1 }; seen = true
+            let q = h[1]
+            while q < h[2] {
+                let a: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut a) { return -1 }
+                if a[0] == 31657 {
+                    if title_seen || a[2] - a[1] > out.len() || a[2] - a[1] > 65536 { return -1 }
+                    title_seen = true; result = a[2] - a[1]
+                    for i in 0..result { out[i] = b[a[1] + i] }
+                }
+                q = a[2]
+            }
+        }
+        p = h[2]
+    }
+    result.to_i64()
+}
+// Every active video has keypoint cues; each audio track gets its own bounded
+// five-second cadence. Text subtitle cues retain their durations.
+@export("redux_mux_mkv_track_cue")
+pub fn mux_mkv_track_cue(kind: i32, key: i32, pts: i64, last: i64) -> i32 {
+    if kind < 1 || kind > 3 || key < 0 || key > 1 || pts < 0 || pts > 9000000000000 || last < -1 || last > 9000000000000 { return -1 }
+    if kind == 3 { return 2 }
+    if kind == 1 { return if key == 1 { 1 } else { 0 } }
+    if last < 0 || pts >= last + 5000 { return 1 }
+    return 0
+}
+
+test "each track has independent cue decisions" {
+    assert(mux_mkv_track_cue(1, 1, 6000, -1) == 1)
+    assert(mux_mkv_track_cue(1, 0, 6000, -1) == 0)
+    assert(mux_mkv_track_cue(2, 1, 6000, 1000) == 1)
+    assert(mux_mkv_track_cue(2, 1, 5999, 1000) == 0)
+    assert(mux_mkv_track_cue(3, 0, 6000, -1) == 2)
+    assert(mux_mkv_track_cue(0, 1, 6000, -1) == -1)
+}
+test "known audio duration is emitted when expanding lacing" {
+    let out: Vec<u8> = Vec.filled(256, 0)
+    let state: Vec<i64> = [0]
+    assert(mux_mkv_block(0, 2, 1, 0, 0, 0, 4, 21, 0, mut out, mut state) == 68)
+    assert(out[29] == 0xa0 && out[38] == 0x9b && out[54] == 21)
+    assert(mux_mkv_block(0, 2, 1, 0, 0, 0, 4, 0, 0, mut out, mut state) == 42)
+    assert(mux_mkv_block(0, 2, 1, 0, 0, 0, 4, 1000000001, 0, mut out, mut state) == -1)
+}
+
+// Preserve omitted legacy Language and optional BCP-47 LanguageIETF exactly.
+@export("redux_mux_mkv_track_languages")
+pub fn mux_mkv_track_languages(b: [u8], mut out: [i64]) -> i64 {
+    if out.len() % 3 != 0 { return -1 }
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b, 0, b.len(), mut h) || h[0] != 440786851 { return -1 }
+    if !demux_mkv_element(b, h[2], b.len(), mut h) || h[0] != 408125543 { return -1 }
+    let p = h[1]; let end = h[2]; let seen = false; let count: u64 = 0
+    while p < end {
+        if !demux_mkv_element(b, p, end, mut h) { return -1 }
+        if h[0] == 374648427 {
+            if seen { return -1 }; seen = true
+            let q = h[1]
+            while q < h[2] {
+                let e: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut e) { return -1 }
+                if e[0] == 174 {
+                    if count >= out.len() / 3 { return -1 }
+                    let x = e[1]; let legacy = false; let ietf = false
+                    out[count * 3] = 0; out[count * 3 + 1] = 0; out[count * 3 + 2] = 0
+                    while x < e[2] {
+                        let a: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b, x, e[2], mut a) { return -1 }
+                        if a[0] == 2274716 { if legacy { return -1 }; legacy = true; out[count * 3] = 1 }
+                        if a[0] == 2274717 {
+                            if ietf || a[2] == a[1] || a[2] - a[1] > 128 { return -1 }
+                            ietf = true; out[count * 3 + 1] = a[1].to_i64(); out[count * 3 + 2] = (a[2] - a[1]).to_i64()
+                        }
+                        x = a[2]
+                    }
+                    count += 1
+                }
+                q = e[2]
+            }
+        }
+        p = h[2]
+    }
+    if !seen { return -1 }
+    count.to_i64()
+}
+
+// DSM has no representation for arbitrary Matroska tags. Reject them
+// instead of silently dropping them on cross-format remux.
+@export("redux_mux_mkv_dsm_tags_safe")
+pub fn mux_mkv_dsm_tags_safe(b: [u8]) -> u32 {
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b,0,b.len(),mut h) || h[0] != 440786851 { return 0 }
+    if !demux_mkv_segment(b,h[2],mut h) { return 0 }
+    let p = h[1]; let end = h[2]; let budget: u64 = 524288
+    while p < end {
+        if budget == 0 { return 0 }; budget -= 1
+        if !demux_mkv_top(b,p,end,mut h) { return 0 }
+        if h[0] == 307544935 && h[1] != h[2] { return 0 }
+        p = h[2]
+    }
+    1
+}
+
+// Existing attachment ABI carries name, MIME and bytes but no description or
+// referral; only accept attachments that can be represented without loss.
+@export("redux_mux_mkv_font_metadata_safe")
+pub fn mux_mkv_font_metadata_safe(b: [u8]) -> u32 {
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b,0,b.len(),mut h) || h[0] != 440786851 { return 0 }
+    if !demux_mkv_segment(b,h[2],mut h) { return 0 }
+    let start = h[1]; let p = start; let end = h[2]; let budget: u64 = 524288
+    let attachments = false
+    while p < end {
+        if budget == 0 { return 0 }; budget -= 1
+        if !demux_mkv_top(b,p,end,mut h) { return 0 }
+        if h[0] == 423732329 && h[1] != h[2] { attachments = true }
+        p = h[2]
+    }
+    p = start
+    while p < end {
+        if budget == 0 { return 0 }; budget -= 1
+        if !demux_mkv_top(b,p,end,mut h) { return 0 }
+        if h[0] == 423732329 {
+            let q = h[1]
+            while q < h[2] {
+                if budget == 0 { return 0 }; budget -= 1
+                let e: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b,q,h[2],mut e) { return 0 }
+                if e[0] == 24999 {
+                    let x = e[1]
+                    while x < e[2] {
+                        if budget == 0 { return 0 }; budget -= 1
+                        let a: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b,x,e[2],mut a) { return 0 }
+                        if (a[0] == 18046 || a[0] == 18037) && a[1] != a[2] { return 0 }
+                        x = a[2]
+                    }
+                }
+                q = e[2]
+            }
+        }
+        if h[0] == 307544935 && attachments {
+            let q = h[1]
+            while q < h[2] {
+                if budget == 0 { return 0 }; budget -= 1
+                let tag: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b,q,h[2],mut tag) { return 0 }
+                if tag[0] == 29555 {
+                    let x = tag[1]
+                    while x < tag[2] {
+                        if budget == 0 { return 0 }; budget -= 1
+                        let targets: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b,x,tag[2],mut targets) { return 0 }
+                        if targets[0] == 25536 {
+                            let z = targets[1]
+                            while z < targets[2] {
+                                if budget == 0 { return 0 }; budget -= 1
+                                let a: Vec<u64> = [0,0,0]
+                                if !demux_mkv_element(b,z,targets[2],mut a) { return 0 }
+                                if a[0] == 25542 { return 0 }
+                                z = a[2]
+                            }
+                        }
+                        x = targets[2]
+                    }
+                }
+                q = tag[2]
+            }
+        }
+        p = h[2]
+    }
+    1
+}
+
+@export("redux_mux_mkv_dsm_chapters_safe")
+pub fn mux_mkv_dsm_chapters_safe(b: [u8], origin: i64) -> u32 {
+    let rows: Vec<i64> = Vec.filled(4608,0)
+    let count = demux_mkv_chapter_tree_extended(b,origin,mut rows)
+    if count == std.u64.MAX || count > 512 { return 0 }
+    for i in 0..count {
+        let at = i * 9
+        if rows[at + 3] != 0 || rows[at + 4] != 0 || rows[at + 6] != std.i64.MIN || rows[at + 8] != 0 { return 0 }
+    }
+    1
+}
+
+@export("redux_mux_mkv_dsm_languages_safe")
+pub fn mux_mkv_dsm_languages_safe(b: [u8]) -> u32 {
+    let rows: Vec<i64> = Vec.filled(3072,0)
+    let count = mux_mkv_track_languages(b,mut rows)
+    if count < 0 || count > 1024 { return 0 }
+    for i in 0..count.to_u64() { if rows[i * 3 + 2] != 0 { return 0 } }
+    1
+}
+// Restricted Matroska ENCODER/DURATION extraction for lossless DSM metadata.
+// Rows: [stream ordinal or 256 for global, kind (1 encoder, 2 duration),
+//        original byte offset, byte length]. Unsupported metadata fails closed.
+@export("redux_mux_mkv_dsm_tag_rows")
+pub fn mux_mkv_dsm_tag_rows(b: [u8], tracks: [u64], mut out: [u64]) -> i64 {
+    if tracks.len() > 256 || out.len() % 4 != 0 { return -1 }
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b,0,b.len(),mut h) || h[0] != 440786851 || !demux_mkv_segment(b,h[2],mut h) { return -1 }
+    let p = h[1]; let end = h[2]; let count: u64 = 0; let budget: u64 = 524288
+    while p < end {
+        if budget == 0 { return -1 }; budget -= 1
+        if !demux_mkv_top(b,p,end,mut h) { return -1 }
+        if h[0] == 307544935 {
+            let before = count
+            let q = h[1]
+            while q < h[2] {
+                if budget == 0 { return -1 }; budget -= 1
+                let tag: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b,q,h[2],mut tag) { return -1 }
+                if tag[0] == 29555 {
+                    let scope: u64 = 256; let targets = false; let x = tag[1]
+                    // Scan targets first because SimpleTag may appear before Targets.
+                    while x < tag[2] {
+                        let part: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b,x,tag[2],mut part) { return -1 }
+                        if part[0] == 25536 {
+                            if targets { return -1 }; targets = true
+                            let y = part[1]; let found = false
+                            while y < part[2] {
+                                let item: Vec<u64> = [0,0,0]
+                                if !demux_mkv_element(b,y,part[2],mut item) { return -1 }
+                                if item[0] == 25541 {
+                                    let n = item[2] - item[1]
+                                    if found || n == 0 || n > 8 { return -1 }
+                                    let uid = demux_mkv_uint(b,item[1],n)
+                                    let index = tracks.len()
+                                    for i in 0..tracks.len() { if tracks[i] == uid && uid != 0 { index = i } }
+                                    if index == tracks.len() { return -1 }
+                                    scope = index; found = true
+                                } else if item[0] != 236 && item[0] != 191 { return -1 }
+                                y = item[2]
+                            }
+                        } else if part[0] != 26568 && part[0] != 236 && part[0] != 191 { return -1 }
+                        x = part[2]
+                    }
+                    x = tag[1]; let simples: u64 = 0
+                    while x < tag[2] {
+                        let part: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b,x,tag[2],mut part) { return -1 }
+                        if part[0] == 26568 {
+                            simples += 1
+                            let y = part[1]; let name: u64 = 0; let name_len: u64 = 0
+                            let value: u64 = 0; let value_len: u64 = 0
+                            while y < part[2] {
+                                let item: Vec<u64> = [0,0,0]
+                                if !demux_mkv_element(b,y,part[2],mut item) { return -1 }
+                                if item[0] == 17827 { if name != 0 { return -1 }; name = item[1]; name_len = item[2] - item[1] }
+                                else if item[0] == 17543 { if value != 0 { return -1 }; value = item[1]; value_len = item[2] - item[1] }
+                                else if item[0] != 236 && item[0] != 191 { return -1 }
+                                y = item[2]
+                            }
+                            if name == 0 || value == 0 || value_len == 0 || value_len > 65536 { return -1 }
+                            let kind: u64 = 0
+                            if demux_mkv_equal(b,name,name + name_len,"ENCODER") { kind = 1 }
+                            if demux_mkv_equal(b,name,name + name_len,"DURATION") { kind = 2 }
+                            if kind == 0 || count >= out.len() / 4 { return -1 }
+                            for i in 0..count { if out[i * 4] == scope && out[i * 4 + 1] == kind { return -1 } }
+                            out[count * 4] = scope; out[count * 4 + 1] = kind
+                            out[count * 4 + 2] = value; out[count * 4 + 3] = value_len
+                            count += 1
+                        }
+                        x = part[2]
+                    }
+                    if simples == 0 { return -1 }
+                } else if tag[0] != 236 && tag[0] != 191 { return -1 }
+                q = tag[2]
+            }
+            if h[1] != h[2] && count == before { return -1 }
+        }
+        p = h[2]
+    }
+    count.to_i64()
+}
+
+// Reconstruct scoped Matroska Tags from validated DSM metadata rows.
+// Rows: [stream ordinal or -1 for global, kind, blob offset, blob length].
+@export("redux_mux_mkv_dsm_tags_build")
+pub fn mux_mkv_dsm_tags_build(rows: [i64], blob: [u8], tracks: [u64], mut out: [u8]) -> i64 {
+    if rows.len() % 4 != 0 || rows.len() / 4 > 1024 || tracks.len() > 256 { return -1 }
+    let content = std.bytes.Bytes.new()
+    for i in 0..rows.len() / 4 {
+        let at = i * 4; let scope = rows[at]; let kind = rows[at + 1]
+        if scope < -1 || scope >= tracks.len().to_i64() || (kind != 1 && kind != 2) || !mux_mkv_range(blob,rows[at + 2],rows[at + 3]) || rows[at + 3] <= 0 || rows[at + 3] > 65536 { return -1 }
+        for j in 0..i { if rows[j * 4] == scope && rows[j * 4 + 1] == kind { return -1 } }
+        let target = std.bytes.Bytes.new()
+        if scope >= 0 {
+            let uid = tracks[scope.to_u64()]
+            if uid == 0 { return -1 }
+            mux_mkv_num(mut target,0x63c5,uid)
+        }
+        let simple = std.bytes.Bytes.new()
+        mux_mkv_text(mut simple,0x45a3,if kind == 1 { "ENCODER" } else { "DURATION" })
+        mux_mkv_slice(mut simple,0x4487,blob,rows[at + 2],rows[at + 3])
+        let tag = std.bytes.Bytes.new()
+        mux_mkv_el(mut tag,0x63c0,target.view_of())
+        mux_mkv_el(mut tag,0x67c8,simple.view_of())
+        mux_mkv_el(mut content,0x7373,tag.view_of())
+        if content.len() > 16777216 { return -1 }
+    }
+    if content.len() == 0 { return 0 }
+    let result = std.bytes.Bytes.new()
+    mux_mkv_el(mut result,0x1254c367,content.view_of())
+    if result.len() > out.len() { return -1 }
+    let bytes = result.view_of()
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_i64()
+}
+
+
+test "DSM tag mapping rejects nonempty void-only Tags" {
+    let void_tags: Vec<u8> = [26,69,223,163,128,24,83,128,103,135,18,84,195,103,130,236,128]
+    let empty_tags: Vec<u8> = [26,69,223,163,128,24,83,128,103,133,18,84,195,103,128]
+    let tracks: Vec<u64> = [1]
+    let rows: Vec<u64> = Vec.filled(16,0)
+    assert(mux_mkv_dsm_tag_rows(void_tags,tracks,mut rows) == -1)
+    assert(mux_mkv_dsm_tag_rows(empty_tags,tracks,mut rows) == 0)
+}

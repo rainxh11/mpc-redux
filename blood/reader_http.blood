@@ -1,0 +1,362 @@
+// Strict response validation for a single bounded byte range. The transport
+// supplies normalized HTTP header lines (without the status line).
+priv fn reader_http_lower(c:u8)->u8 { if c >= 65 && c <= 90 { c+32 } else { c } }
+priv fn reader_http_equal(b:[u8],start:u64,end:u64,name:str)->bool {
+    if end < start || end-start != name.len() { return false }
+    for i in 0..name.len() { if reader_http_lower(b[start+i]) != reader_http_lower(name.byte(i)) { return false } }
+    true
+}
+priv fn reader_http_digits(b:[u8],start:u64,end:u64,mut out:[u64])->bool {
+    if start >= end || end > b.len() || out.len()<1 { return false }
+    let value:u64 = 0
+    for i in start..end {
+        if b[i] < 48 || b[i] > 57 { return false }
+        let digit=(b[i]-48).to_u64()
+        if value > (std.u64.MAX-digit)/10 { return false }
+        value=value*10+digit
+    }
+    out[0]=value
+    true
+}
+priv fn reader_http_tchar(c:u8)->bool {
+    (c>=48 && c<=57) || (c>=65 && c<=90) || (c>=97 && c<=122) || c==33 || c==35 || c==36 || c==37 || c==38 || c==39 || c==42 || c==43 || c==45 || c==46 || c==94 || c==95 || c==96 || c==124 || c==126
+}
+// out: content-range offset+1,length; content-length present,value;
+// strong ETag offset+1,length. Duplicate framing/validator fields fail.
+priv fn reader_http_headers(b:[u8],mut out:[u64])->bool {
+    if b.len()>16384 || out.len()<6 { return false }
+    for i in 0..6 {out[i]=0}
+    let p:u64=0
+    let lines:u64=0
+    let encoding=false
+    let content_type=false
+    while p<b.len() {
+        lines+=1
+        if lines>128 {return false}
+        let start=p
+        while p<b.len() && b[p]!=13 && b[p]!=10 {p+=1}
+        let end=p
+        if p<b.len() {
+            if b[p]!=13 || p+1>=b.len() || b[p+1]!=10 {return false}
+            p+=2
+        }
+        if end==start {return p==b.len()}
+        let colon=start
+        while colon<end && b[colon]!=58 {if !reader_http_tchar(b[colon]) {return false}; colon+=1}
+        if colon==start || colon==end {return false}
+        let a=colon+1
+        while a<end && (b[a]==32 || b[a]==9) {a+=1}
+        let z=end
+        while z>a && (b[z-1]==32 || b[z-1]==9) {z-=1}
+        for i in a..z {if (b[i]<32 && b[i]!=9) || b[i]==127 {return false}}
+        if reader_http_equal(b,start,colon,"content-range") {
+            if out[0]!=0 || a==z {return false}
+            out[0]=a+1; out[1]=z-a
+        } else if reader_http_equal(b,start,colon,"content-length") {
+            if out[2]!=0 {return false}
+            let v:Vec<u64>=[0]
+            if !reader_http_digits(b,a,z,mut v) {return false}
+            out[2]=1; out[3]=v[0]
+        } else if reader_http_equal(b,start,colon,"etag") {
+            if out[4]!=0 || z-a<2 || z-a>1024 || b[a]!=34 || b[z-1]!=34 {return false}
+            for i in a+1..z-1 {if b[i]==34 || b[i]<33 || b[i]==127 {return false}}
+            out[4]=a+1; out[5]=z-a
+        } else if reader_http_equal(b,start,colon,"content-encoding") {
+            if encoding || !reader_http_equal(b,a,z,"identity") {return false}
+            encoding=true
+        } else if reader_http_equal(b,start,colon,"transfer-encoding") {return false}
+        else if reader_http_equal(b,start,colon,"content-type") {
+            if content_type {return false}
+            content_type=true
+            if z-a>=20 && reader_http_equal(b,a,a+20,"multipart/byteranges") {return false}
+        }
+    }
+    true
+}
+
+// Output: host offset/length, port, authority offset/length, target offset.
+// The target offset points to the slash in the original URL.
+@export("redux_reader_http_url")
+pub fn reader_http_url(url:[u8], proxy:u32, mut out:[u64])->u32 {
+    if proxy!=0 || out.len()<6 || url.len()<9 {return 0}
+    if url[0]!=104 || url[1]!=116 || url[2]!=116 || url[3]!=112 || url[4]!=58 || url[5]!=47 || url[6]!=47 {return 0}
+    let slash:u64=7
+    while slash<url.len() && url[slash]!=47 {slash+=1}
+    if slash==7 || slash==url.len() || url.len()-slash-1>4096 {return 0}
+    let colon:u64=slash
+    for i in 7..slash {
+        if url[i]==64 || url[i]==91 || url[i]==93 {return 0}
+        if url[i]==58 {colon=i}
+    }
+    let host_end=colon
+    if host_end==7 || host_end-7>253 {return 0}
+    for i in 7..host_end {
+        let c=url[i]
+        if !((c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) || c==46 || c==45) {return 0}
+    }
+    let port:u64=80
+    if colon<slash {
+        let begin=colon+1
+        if begin<slash && url[begin]==43 {begin+=1}
+        let value:Vec<u64>=[0]
+        if !reader_http_digits(url,begin,slash,mut value) || value[0]==0 || value[0]>65535 {return 0}
+        port=value[0]
+    }
+    let query=url.len()
+    let dot=url.len()
+    for i in slash+1..url.len() {
+        let c=url[i]
+        if c<33 || c>126 || c==92 || c==35 {return 0}
+        if c==63 && query==url.len() {query=i}
+        if c==46 && query==url.len() {dot=i}
+    }
+    if dot>=query {return 0}
+    if !(reader_http_equal(url,dot+1,query,"mp4") || reader_http_equal(url,dot+1,query,"m4v") || reader_http_equal(url,dot+1,query,"mkv") || reader_http_equal(url,dot+1,query,"mov") || reader_http_equal(url,dot+1,query,"flac")) {return 0}
+    out[0]=7; out[1]=host_end-7; out[2]=port
+    out[3]=7; out[4]=slash-7; out[5]=slash
+    1
+}
+
+// 0 needs more data, 1 is complete, 2 exceeds the permitted header bound.
+@export("redux_reader_http_header_progress")
+pub fn reader_http_header_progress(raw:[u8])->u32 {
+    let n=raw.len()
+    if n>16384 {return 2}
+    if n>=4 && raw[n-4]==13 && raw[n-3]==10 && raw[n-2]==13 && raw[n-1]==10 {return 1}
+    if n==16384 {2} else {0}
+}
+
+// A complete, bounded HTTP/1 header block. Output: status, header offset,
+// framed body length. 2 selects pre-admission ICY fallback; 0 is invalid.
+@export("redux_reader_http_framing")
+pub fn reader_http_framing(raw:[u8], admitted:u32, mut out:[u64])->u32 {
+    if out.len()<3 || raw.len()<4 || raw.len()>16384 {return 0}
+    let end=raw.len()
+    if raw[end-4]!=13 || raw[end-3]!=10 || raw[end-2]!=13 || raw[end-1]!=10 {return 0}
+    let line:u64=0
+    while line+1<end && !(raw[line]==13 && raw[line+1]==10) {line+=1}
+    if line<12 || !(raw[0]==72 && raw[1]==84 && raw[2]==84 && raw[3]==80 && raw[4]==47 && raw[5]==49 && raw[6]==46 && (raw[7]==48 || raw[7]==49) && raw[8]==32) {return 0}
+    let text=try std.text.from_utf8_slice(raw[0..line])
+    if text.is_err() {return 0}
+    if line>12 && raw[12]!=32 {return 0}
+    let status:Vec<u64>=[0]
+    if !reader_http_digits(raw,9,12,mut status) {return 0}
+    let offset=line+2
+    let p=offset
+    while p+1<end {
+        let start=p
+        while p+1<end && !(raw[p]==13 && raw[p+1]==10) {p+=1}
+        if p==start {break}
+        let colon=start
+        while colon<p && raw[colon]!=58 {colon+=1}
+        if colon<p && colon-start>=4 && reader_http_equal(raw,start,start+4,"icy-") {return if admitted==0 {2} else {0}}
+        p+=2
+    }
+    let h:Vec<u64>=[0,0,0,0,0,0]
+    if !reader_http_headers(raw[offset..end],mut h) {return 0}
+    if status[0]!=416 && h[2]==0 {return 0}
+    out[0]=status[0]; out[1]=offset; out[2]=if status[0]==416 {0} else {h[3]}
+    1
+}
+
+// Any post-commit read failure makes the representation permanently unusable.
+@export("redux_reader_http_fault")
+pub fn reader_http_fault(mut state:[u64], failed:u32)->u32 {
+    if state.len()<15 {return 1}
+    if failed!=0 && state[14]!=0 {state[7]=1}
+    if state[7]!=0 {1} else {0}
+}
+
+test "range URL admission retains conservative finite media rules" {
+    let out=Vec.filled<u64>(6,0)
+    let good=std.bytes.of_str("http://example.test:8080/a.MkV?token=x")
+    assert reader_http_url(good.view_of(),0,mut out.items.slice_mut(0,6))==1
+    assert out[0]==7 && out[1]==12 && out[2]==8080 && out[5]==24
+    assert reader_http_url(good.view_of(),1,mut out.items.slice_mut(0,6))==0
+    for url in ["https://host/a.mp4","HTTP://host/a.mp4","http://host/live","http://host/radio.mp3","http://host/a.wav","http://host/a.m3u8","http://user@host/a.mp4","http://[::1]/a.mp4","http://host/a.mp4#frag","http://host:0/a.mp4","http://host:65536/a.mp4"] {
+        let bytes=std.bytes.of_str(url)
+        assert reader_http_url(bytes.view_of(),0,mut out.items.slice_mut(0,6))==0
+    }
+    let plus=std.bytes.of_str("http://host:+80/a.flac")
+    assert reader_http_url(plus.view_of(),0,mut out.items.slice_mut(0,6))==1 && out[2]==80
+}
+
+test "range framing rejects ambiguous duplicate and incomplete headers" {
+    let out=Vec.filled<u64>(3,0)
+    let good=std.bytes.of_str("HTTP/1.1 206 Partial\r\nContent-Range: bytes 0-0/9\r\nContent-Length: 1\r\nETag: \"v1\"\r\n\r\n")
+    assert reader_http_header_progress(good.view_of())==1
+    assert reader_http_framing(good.view_of(),0,mut out.items.slice_mut(0,3))==1
+    assert out[0]==206 && out[2]==1
+    let partial=std.bytes.of_str("HTTP/1.1 206 Partial\r\nContent-Length: 1\r\n")
+    assert reader_http_header_progress(partial.view_of())==0
+    let bounded=Vec.filled<u8>(16384,65)
+    assert reader_http_header_progress(bounded.view_of())==2
+    bounded[16380]=13; bounded[16381]=10; bounded[16382]=13; bounded[16383]=10
+    assert reader_http_header_progress(bounded.view_of())==1
+    let duplicate=std.bytes.of_str("HTTP/1.1 206 Partial\r\nContent-Length: 1\r\ncontent-length: 1\r\n\r\n")
+    let weak=std.bytes.of_str("HTTP/1.1 206 Partial\r\nContent-Length: 1\r\nETag: W/\"x\"\r\n\r\n")
+    let transfer=std.bytes.of_str("HTTP/1.1 206 Partial\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n")
+    let status=std.bytes.of_str("HTTP/1.1 206X\r\nContent-Length: 1\r\n\r\n")
+    assert reader_http_framing(partial.view_of(),0,mut out.items.slice_mut(0,3))==0
+    assert reader_http_framing(duplicate.view_of(),0,mut out.items.slice_mut(0,3))==0
+    assert reader_http_framing(weak.view_of(),0,mut out.items.slice_mut(0,3))==0
+    assert reader_http_framing(transfer.view_of(),0,mut out.items.slice_mut(0,3))==0
+    assert reader_http_framing(status.view_of(),0,mut out.items.slice_mut(0,3))==0
+    let icy=std.bytes.of_str("HTTP/1.1 200 OK\r\nIcY-Name: Radio\r\nContent-Length: 1\r\n\r\n")
+    assert reader_http_framing(icy.view_of(),0,mut out.items.slice_mut(0,3))==2
+    assert reader_http_framing(icy.view_of(),1,mut out.items.slice_mut(0,3))==0
+    let eof=std.bytes.of_str("HTTP/1.1 416 Nope\r\nContent-Range: bytes */9\r\n\r\n")
+    assert reader_http_framing(eof.view_of(),0,mut out.items.slice_mut(0,3))==1 && out[0]==416 && out[2]==0
+}
+
+test "range faults poison only established representation" {
+    let state=Vec.filled<u64>(15,0)
+    assert reader_http_fault(mut state.items.slice_mut(0,15),1)==0
+    state[14]=1
+    assert reader_http_fault(mut state.items.slice_mut(0,15),0)==0
+    assert reader_http_fault(mut state.items.slice_mut(0,15),1)==1 && state[7]==1
+    assert reader_http_fault(mut state.items.slice_mut(0,15),0)==1
+}
+// out: first,last,total,has-total,unsatisfied. Strict bytes */total or
+// bytes first-last/total (total may be * for a satisfied range).
+priv fn reader_http_range(b:[u8],a:u64,z:u64,mut out:[u64])->bool {
+    if z<a || z>b.len() || z-a<8 || out.len()<5 || !reader_http_equal(b,a,a+5,"bytes") || b[a+5]!=32 {return false}
+    let p=a+6
+    while p<z && b[p]==32 {p+=1}
+    if p>=z {return false}
+    if b[p]==42 {
+        if p+2>=z || b[p+1]!=47 {return false}
+        let total:Vec<u64>=[0]
+        if !reader_http_digits(b,p+2,z,mut total) {return false}
+        out[2]=total[0]; out[3]=1; out[4]=1
+        return true
+    }
+    let first=p
+    while p<z && b[p]>=48 && b[p]<=57 {p+=1}
+    if p>=z || b[p]!=45 {return false}
+    let v:Vec<u64>=[0]
+    if !reader_http_digits(b,first,p,mut v) {return false}
+    out[0]=v[0]; p+=1
+    let last=p
+    while p<z && b[p]>=48 && b[p]<=57 {p+=1}
+    if p>=z || b[p]!=47 || !reader_http_digits(b,last,p,mut v) {return false}
+    out[1]=v[0]; p+=1
+    if p>=z {return false}
+    if b[p]==42 {if p+1!=z {return false}; out[3]=0}
+    else {if !reader_http_digits(b,p,z,mut v) {return false}; out[2]=v[0]; out[3]=1}
+    out[4]=0
+    true
+}
+
+// State: pos,total,known,sequence,active-id,start,end,poisoned,pending-kind,
+// pending-size,pending-total,pending-known,pending-etag-offset+1,
+// pending-etag-length,etag-established.
+@export("redux_reader_http_init")
+pub fn reader_http_init(mut s:[u64])->u32 {
+    if s.len()<15 {return 0}
+    for i in 0..15 {s[i]=0}
+    1
+}
+// 0 EOF/no demand, 1 request, 2 cancelled, 3 poisoned/overflow.
+// out: request id, first byte, last byte (inclusive).
+@export("redux_reader_http_plan")
+pub fn reader_http_plan(mut s:[u64],demand:u64,cancelled:u32,mut out:[u64])->u32 {
+    if s.len()<15 || out.len()<3 {return 3}
+    if cancelled!=0 {return 2}
+    if s[7]!=0 {return 3}
+    if demand==0 || (s[2]!=0 && s[0]>=s[1]) {return 0}
+    if s[0]==std.u64.MAX {return 3}
+    let n=if demand<65536 {demand} else {65536}
+    if s[2]!=0 && n>s[1]-s[0] {n=s[1]-s[0]}
+    if n>std.u64.MAX-s[0] {n=std.u64.MAX-s[0]}
+    if s[3]>=std.u64.MAX-1 {s[7]=1;return 3}
+    s[3]+=1; s[4]=s[3]; s[5]=s[0]; s[6]=s[0]+(n-1); s[8]=0
+    out[0]=s[4]; out[1]=s[5]; out[2]=s[6]
+    1
+}
+
+// Returns 1 data, 2 unsatisfied/empty EOF, 3 cancelled, 4 stale request,
+// 5 malformed/unsupported, 6 representation changed. out: bytes, etag
+// offset+1, etag length. Commit only after the complete bounded body arrives.
+@export("redux_reader_http_validate")
+pub fn reader_http_validate(mut s:[u64],id:u64,status:u32,headers:[u8],previous:[u8],cancelled:u32,mut out:[u64])->u32 {
+    if s.len()<15 || out.len()<3 || s[7]!=0 {return 5}
+    if cancelled!=0 {return 3}
+    if id==0 || id!=s[4] || s[0]!=s[5] {return 4}
+    if previous.len()>1024 || ((s[14]!=0) != (previous.len()!=0)) {return 5}
+    let h:Vec<u64>=[0,0,0,0,0,0]
+    if !reader_http_headers(headers,mut h) {return 5}
+    let r:Vec<u64>=[0,0,0,0,0]
+    if h[0]!=0 && !reader_http_range(headers,h[0]-1,h[0]-1+h[1],mut r) {return 5}
+    let count:u64=0
+    let total:u64=0
+    let known:u64=0
+    let kind:u64=0
+    if status==206 {
+        if h[0]==0 || r[4]!=0 || r[0]!=s[5] || r[1]<r[0] || r[1]>s[6] {return 5}
+        if r[1]-r[0]==std.u64.MAX {return 5}
+        count=r[1]-r[0]+1
+        if h[2]==0 || h[3]!=count {return 5}
+        if r[3]!=0 {if r[1]>=r[2] {return 5};total=r[2];known=1}
+        else if s[2]!=0 {if r[1]>=s[1] {return 5};total=s[1];known=1}
+        kind=1
+    } else if status==200 {
+        if s[5]!=0 || h[0]!=0 || h[2]==0 || h[3]>s[6]-s[5]+1 {return 5}
+        count=h[3]; total=count; known=1
+        kind=if count==0 {2} else {1}
+    } else if status==416 {
+        if h[0]==0 || r[4]==0 || r[3]==0 || s[5]<r[2] {return 5}
+        total=r[2]; known=1; kind=2
+    } else {return 5}
+    if s[2]!=0 && known!=0 && total!=s[1] {s[7]=1;return 6}
+    if previous.len()!=0 {
+        if h[4]==0 {
+            if kind==1 {s[7]=1;return 6}
+        } else {
+            if previous.len()!=h[5] {s[7]=1;return 6}
+            for i in 0..h[5] {if previous[i]!=headers[h[4]-1+i] {s[7]=1;return 6}}
+        }
+    } else if kind==1 && h[4]==0 {return 5}
+    s[8]=kind; s[9]=count; s[10]=total; s[11]=known; s[12]=h[4]; s[13]=h[5]
+    out[0]=count; out[1]=h[4]; out[2]=h[5]
+    if kind==1 {1} else {2}
+}
+
+@export("redux_reader_http_commit")
+pub fn reader_http_commit(mut s:[u64],id:u64,actual:u64,cancelled:u32)->u32 {
+    if s.len()<15 || cancelled!=0 || s[7]!=0 || id==0 || id!=s[4] || s[8]==0 || actual!=s[9] || s[0]!=s[5] {return 0}
+    if actual>std.u64.MAX-s[0] {return 0}
+    s[0]+=actual
+    if s[11]!=0 {s[1]=s[10]; s[2]=1}
+    if s[12]!=0 {s[14]=1}
+    s[4]=0; s[8]=0
+    1
+}
+
+// EOF before a previously cached later byte signals a changed or inconsistent
+// source. The generic adapter must invalidate rather than serve stale data.
+@export("redux_reader_http_cache_eof")
+pub fn reader_http_cache_eof(rows:[u64],pos:u64)->u32 {
+    if rows.len()%3!=0 {return 1}
+    for i in 0..rows.len()/3 {
+        let start=rows[i*3]
+        let len=rows[i*3+1]
+        if len>std.u64.MAX-start {return 1}
+        if start+len>pos {return 1}
+    }
+    0
+}
+// mode: absolute, relative, end-relative. negative is used for relative.
+@export("redux_reader_http_seek")
+pub fn reader_http_seek(mut s:[u64],mode:u32,amount:u64,negative:u32,cancelled:u32,mut out:[u64])->u32 {
+    if s.len()<15 || out.len()<1 || mode>2 || s[7]!=0 {return 0}
+    if cancelled!=0 {return 2}
+    let base:u64=if mode==0 {0} else if mode==1 {s[0]} else {if s[2]==0 {return 0}; s[1]}
+    let pos=amount
+    if mode!=0 {
+        if negative!=0 {if amount>base {return 0};pos=base-amount}
+        else {if amount>std.u64.MAX-base {return 0};pos=base+amount}
+    }
+    s[0]=pos; s[4]=0; s[8]=0; out[0]=pos
+    1
+}

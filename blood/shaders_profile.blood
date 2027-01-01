@@ -1,0 +1,194 @@
+// SHD1 chain codec; ordering is preserved independently for all three stages.
+// Descriptors contain (name offset, name length, source offset, source length).
+priv fn shaders_profile_u32(data: [u8], at: u64) -> u64 {
+    data[at].to_u64() | (data[at + 1].to_u64() << 8) | (data[at + 2].to_u64() << 16) | (data[at + 3].to_u64() << 24)
+}
+priv fn shaders_profile_put(mut out: [u8], at: u64, value: u64) {
+    out[at] = (value & 255).to_u8()
+    out[at + 1] = ((value >> 8) & 255).to_u8()
+    out[at + 2] = ((value >> 16) & 255).to_u8()
+    out[at + 3] = ((value >> 24) & 255).to_u8()
+}
+priv fn shaders_profile_valid_text(bytes: [u8], name: bool) -> bool {
+    if (bytes.len() > 4194304 || (name && shaders_name_valid(bytes) != 1)) { return false }
+    let utf = try std.bytes.validate_utf8(bytes)
+    if (utf.is_err()) { return false }
+    for c in bytes { if (c == 0) { return false } }
+    true
+}
+// out = [flags, count0, count1, count2, followed by four u64 per item].
+@export("redux_shaders_profile_decode")
+pub fn shaders_profile_decode(data: [u8], mut out: [u64]) -> u32 {
+    if (data.len() < 20 || data.len() > 16777216 || out.len() < 4 || shaders_profile_magic(data) != 1) { return 0 }
+    let flags = shaders_profile_u32(data, 4)
+    if (flags > 3) { return 0 }
+    let cursor: u64 = 8
+    let count: u64 = 0
+    out[0] = flags
+    for stage in 0..3 {
+        if (cursor > data.len() || data.len() - cursor < 4) { return 0 }
+        let n = shaders_profile_u32(data, cursor)
+        cursor += 4
+        if (n > 1024 || count + n > 1024 || out.len() < 4 + (count + n) * 4) { return 0 }
+        out[stage + 1] = n
+        for _ in 0..n {
+            for field in 0..2 {
+                if (cursor > data.len() || data.len() - cursor < 4) { return 0 }
+                let size = shaders_profile_u32(data, cursor)
+                cursor += 4
+                if (size > data.len() - cursor) { return 0 }
+                if (!shaders_profile_valid_text(data[cursor..cursor + size], field == 0)) { return 0 }
+                out[4 + count * 4 + field * 2] = cursor
+                out[4 + count * 4 + field * 2 + 1] = size
+                cursor += size
+            }
+            count += 1
+        }
+    }
+    if (cursor != data.len() || shaders_profile_allowed(flags.to_u32(), count, data.len()) != 1) { return 0 }
+    1
+}
+// counts contains three stage lengths; fields is the concatenated UTF-8 text.
+// Output is exactly-sized; an invalid descriptor or profile is rejected.
+@export("redux_shaders_profile_encode")
+pub fn shaders_profile_encode(flags: u32, counts: [u64], fields: [u8], descriptors: [u64], mut out: [u8]) -> u32 {
+    if (counts.len() != 3 || flags > 3 || fields.len() > 16777216) { return 0 }
+    if (counts[0] > 1024 || counts[1] > 1024 || counts[2] > 1024) { return 0 }
+    let total = counts[0] + counts[1] + counts[2]
+    if (total > 1024 || descriptors.len() != total * 4) { return 0 }
+    let required: u64 = 20 + total * 8
+    for item in 0..total {
+        for field in 0..2 {
+            let off = descriptors[item * 4 + field * 2]
+            let len = descriptors[item * 4 + field * 2 + 1]
+            if (off > fields.len() || len > fields.len() - off || len > 16777216 - required) { return 0 }
+            if (!shaders_profile_valid_text(fields[off..off + len], field == 0)) { return 0 }
+            required += len
+        }
+    }
+    if (required != out.len() || shaders_profile_allowed(flags, total, required) != 1) { return 0 }
+    out[0] = 83
+    out[1] = 72
+    out[2] = 68
+    out[3] = 49
+    shaders_profile_put(mut out, 4, flags.to_u64())
+    let cursor: u64 = 8
+    let index: u64 = 0
+    for stage in 0..3 {
+        shaders_profile_put(mut out, cursor, counts[stage])
+        cursor += 4
+        for _ in 0..counts[stage] {
+            for field in 0..2 {
+                let off = descriptors[index * 4 + field * 2]
+                let len = descriptors[index * 4 + field * 2 + 1]
+                shaders_profile_put(mut out, cursor, len)
+                cursor += 4
+                for j in 0..len { out[cursor + j] = fields[off + j] }
+                cursor += len
+            }
+            index += 1
+        }
+    }
+    1
+}
+
+test "shader profile roundtrips stages and validates boundaries" {
+    let fields = std.bytes.of_str("AfirstBsecond")
+    let counts: Vec<u64> = [1, 0, 1]
+    let desc: Vec<u64> = [0, 1, 1, 5, 6, 1, 7, 6]
+    let wire = Vec.filled<u8>(49, 0)
+    assert shaders_profile_encode(3, counts, fields, desc, mut wire.items.slice_mut(0, 49)) == 1
+    let decoded = Vec.filled<u64>(12, 0)
+    assert shaders_profile_decode(wire, mut decoded.items.slice_mut(0, 12)) == 1
+    assert decoded[0] == 3 && decoded[1] == 1 && decoded[2] == 0 && decoded[3] == 1
+    assert wire[decoded[4]] == 65 && wire[decoded[8]] == 66
+    let bad = Vec.filled<u64>(12, 0)
+    assert shaders_profile_decode(wire[0..48], mut bad.items.slice_mut(0, 12)) == 0
+    wire[8] = 255
+    assert shaders_profile_decode(wire, mut bad.items.slice_mut(0, 12)) == 0
+}
+
+test "shader profile rejects malformed descriptors and UTF8" {
+    let fields: Vec<u8> = [65, 255]
+    let counts: Vec<u64> = [1, 0, 0]
+    let desc: Vec<u64> = [0, 1, 1, 1]
+    let wire = Vec.filled<u8>(30, 0)
+    assert shaders_profile_encode(0, counts, fields, desc, mut wire.items.slice_mut(0, 30)) == 0
+    let bad: Vec<u64> = [0, 1, 18446744073709551615, 1]
+    assert shaders_profile_encode(0, counts, fields, bad, mut wire.items.slice_mut(0, 30)) == 0
+}
+
+// The selector ABI reserves operation 0 for snapshot, 1 for preview and 2
+// for commit. Extra flag bits are ignored, matching the native bridge.
+// Return low byte 1/2/3 for snapshot/preview/commit, flags in bits 8..9;
+// zero means invalid. Snapshot intentionally ignores count and flags.
+@export("redux_shaders_selector_plan")
+pub fn shaders_selector_plan(op: i32, flags: i32, count: u64) -> u32 {
+    if (op == 0) { return 1 }
+    if ((op != 1 && op != 2) || count > 1024) { return 0 }
+    let enabled = (flags & 3).to_u32()
+    (enabled << 8) | (if (op == 1) { 2 } else { 3 })
+}
+
+// Map the editor's selected HLSL profile to its preview stage and switch.
+// 0xffffffff represents an invalid profile or flags.
+@export("redux_shaders_preview_plan")
+pub fn shaders_preview_plan(dx: i32, flags: u32) -> u32 {
+    if (flags > 3) { return 4294967295 }
+    if (dx == 9) { return ((flags | 1) << 8) | 0 }
+    if (dx == 11) { return ((flags | 2) << 8) | 2 }
+    4294967295
+}
+
+// Frame selection including the GPUI default path, without allocating.
+// output=[width, height, byte count]; 64 MiB maximum for every frame.
+@export("redux_shaders_view_dimensions")
+pub fn shaders_view_dimensions(width: u32, height: u32, vw: u32, vh: u32, scaler: u32, mut output: [u64]) -> u32 {
+    if (output.len() < 3 || scaler > 3 || width == 0 || height == 0 || width > 16384 || height > 16384 || width.to_u64() * height.to_u64() * 4 > 67108864) { return 0 }
+    let ow = if (scaler == 0) { width } else { vw }
+    let oh = if (scaler == 0) { height } else { vh }
+    if (ow == 0 || oh == 0 || ow > 16384 || oh > 16384) { return 0 }
+    let bytes = ow.to_u64() * oh.to_u64() * 4
+    if (bytes > 67108864) { return 0 }
+    output[0] = ow.to_u64()
+    output[1] = oh.to_u64()
+    output[2] = bytes
+    1
+}
+
+test "shader editing and view policy" {
+    assert shaders_selector_plan(0, -1, 2000) == 1
+    assert shaders_selector_plan(1, 7, 2) == 770 && shaders_selector_plan(2, 2, 1) == 515
+    assert shaders_selector_plan(1, 1, 1025) == 0 && shaders_selector_plan(3, 0, 0) == 0
+    assert shaders_preview_plan(9, 2) == 768 && shaders_preview_plan(11, 1) == 770
+    assert shaders_preview_plan(12, 0) == 4294967295 && shaders_preview_plan(9, 4) == 4294967295
+    let out = Vec.filled<u64>(3, 0)
+    assert shaders_view_dimensions(640, 360, 0, 0, 0, mut out.items.slice_mut(0, 3)) == 1
+    assert out[0] == 640 && out[1] == 360 && out[2] == 921600
+    assert shaders_view_dimensions(640, 360, 1280, 720, 2, mut out.items.slice_mut(0, 3)) == 1
+    assert out[0] == 1280 && out[1] == 720 && out[2] == 3686400
+    assert shaders_view_dimensions(640, 360, 16384, 16384, 1, mut out.items.slice_mut(0, 3)) == 0
+}
+
+test "shader profile detects malicious lengths invalid source and trailing bytes" {
+    let fields: Vec<u8> = [65, 66]
+    let counts: Vec<u64> = [1, 0, 0]
+    let desc: Vec<u64> = [0, 1, 1, 1]
+    let wire = Vec.filled<u8>(30, 0)
+    let decoded = Vec.filled<u64>(8, 0)
+    assert shaders_profile_encode(2, counts, fields, desc, mut wire.items.slice_mut(0, 30)) == 1
+    assert shaders_profile_decode(wire, mut decoded.items.slice_mut(0, 8)) == 1
+    let offset = decoded[6]
+    wire[offset] = 0
+    assert shaders_profile_decode(wire, mut decoded.items.slice_mut(0, 8)) == 0
+    wire[offset] = 255
+    assert shaders_profile_decode(wire, mut decoded.items.slice_mut(0, 8)) == 0
+    wire[offset] = 66
+    wire[12] = 255
+    wire[13] = 255
+    wire[14] = 255
+    wire[15] = 255
+    assert shaders_profile_decode(wire, mut decoded.items.slice_mut(0, 8)) == 0
+    let empty: Vec<u8> = [83, 72, 68, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 42]
+    assert shaders_profile_decode(empty, mut decoded.items.slice_mut(0, 8)) == 0
+}

@@ -179,6 +179,23 @@ Rust 1.100.0 is pinned. The first build prepares pinned upstream submodules, MSY
 
 The [Rust OSD crate](../crates/osd/src/lib.rs) renders playback messages and fullscreen controls. The [native adapter](../native/osd.inc) connects it to the video window and mixer. Run `cargo test --locked -p mpc-osd` on Windows to check font selection, sizing, message priority, and drawing. After a native build, run `python scripts/check-osd.py` to check the overlays in a running player with isolated profiles and a generated silent clip. Add `--output .cache/osd` to save the two message captures.
 
+### Experimental Blood backend
+
+The Windows x64 build offers two backends. Omitting `-Backend` selects the original MPC-BE player. Both builds can coexist.
+
+| PowerShell command | Staged executable |
+| --- | --- |
+| `./scripts/build.ps1 -Backend Native` | `target/player/MPC-REDUX.exe` |
+| `./scripts/build.ps1 -Backend Blood` | `target/player-blood/MPC-REDUX-Blood.exe` |
+
+For the experimental build, also put [Blood](https://github.com/anomalyco/blood) and LLVM on `PATH`. This port has been tested with Blood 0.0.25, Clang, `llvm-lib`, `llvm-nm` and `llvm-readobj`. The build script downloads and checks a pinned FFmpeg 8.1.2 shared development bundle. For an existing copy, set `REDUX_FFMPEG` to the directory containing its `bin`, `include` and `lib` folders.
+
+The Rust UI links the Blood code statically. The build checks the executable's imports before staging it. FFmpeg still supplies codec and device services through the C adapter. Keep the adjacent runtime DLLs with the executable. The experimental player uses `%LOCALAPPDATA%\MPC-REDUX-Blood` by default. Set `MPC_REDUX_CONFIG_DIR` to a fresh directory for an isolated profile.
+
+The port is still in progress. Format support, device controls, disc navigation and subtitle export vary by input. Keep the native build available for files and devices that require the original filters. The experimental build has no automatic installer updates.
+
+To check the static library, run `./scripts/blood-static.ps1 -Verify`. Run a focused check in its own PowerShell process with `pwsh -NoProfile -File scripts/test-blood.ps1 -Area decode`. The `player` area additionally requires Python, a second display and a working playback device. It opens the experimental player on that secondary display and checks video motion, pause, resume and DVD menu selection with generated fixtures.
+
 ## Windows packages
 
 Run the following in PowerShell 7 after building the player. The packaging script needs Python 3.11 or later.

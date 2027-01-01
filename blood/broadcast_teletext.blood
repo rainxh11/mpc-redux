@@ -1,0 +1,140 @@
+// EN 300 472 data units with EN 300 706 Hamming 8/4 and odd parity.
+priv fn broadcast_reverse(input: u8) -> u8 {
+    let value = input.to_u64()
+    let out: u64 = 0
+    for _ in 0..8 { out = out * 2 + value % 2; value /= 2 }
+    return out.to_u8()
+}
+priv fn broadcast_ones(input: u8) -> u64 {
+    let value = input.to_u64()
+    let ones: u64 = 0
+    for _ in 0..8 { ones += value % 2; value /= 2 }
+    return ones
+}
+priv fn broadcast_hamming(input: u8) -> u64 {
+    let words: Vec<u8> = [0x15,0x02,0x49,0x5e,0x64,0x73,0x38,0x2f,0xd0,0xc7,0x8c,0x9b,0xa1,0xb6,0xfd,0xea]
+    for i in 0..16 { if broadcast_ones(input ^ words[i]) <= 1 { return i } }
+    return 256
+}
+priv fn broadcast_utf8(mut out: std.bytes.Bytes, code: u64) {
+    if code < 128 { out.push_byte(code.to_u8()) }
+    else if code < 2048 { out.push_byte((192 + code / 64).to_u8()); out.push_byte((128 + code % 64).to_u8()) }
+    else { out.push_byte((224 + code / 4096).to_u8()); out.push_byte((128 + code / 64 % 64).to_u8()); out.push_byte((128 + code % 64).to_u8()) }
+}
+priv fn broadcast_character(code: u8, subset: u64) -> u64 {
+    let positions: Vec<u8> = [35,36,64,91,92,93,94,95,96,123,124,125,126]
+    let variants: Vec<u64> = [
+        0xa3,0x24,0x40,0xab,0xbd,0xbb,0x5e,0x23,0x2d,0xbc,0xa6,0xbe,0xf7,
+        0xe9,0xef,0xe0,0xeb,0xea,0xf9,0xee,0x23,0xe8,0xe2,0xf4,0xfb,0xe7,
+        0x23,0xa4,0xc9,0xc4,0xd6,0xc5,0xdc,0x5f,0xe9,0xe4,0xf6,0xe5,0xfc,
+        0x23,0x16f,0x10d,0x165,0x17e,0xfd,0xed,0x159,0xe9,0xe1,0x11b,0xfa,0x161,
+        0x23,0x24,0xa7,0xc4,0xd6,0xdc,0x5e,0x5f,0xb0,0xe4,0xf6,0xfc,0xdf,
+        0xe7,0x24,0xa1,0xe1,0xe9,0xed,0xf3,0xfa,0xbf,0xfc,0xf1,0xe8,0xe0,
+        0xa3,0x24,0xe9,0xb0,0xe7,0xbb,0x5e,0x23,0xf9,0xe0,0xf2,0xe8,0xec,
+        0x23,0xa4,0x162,0xc2,0x15e,0x102,0xce,0x131,0x163,0xe2,0x15f,0x103,0xee]
+    for i in 0..13 { if positions[i] == code { return variants[subset * 13 + i] } }
+    return code.to_u64()
+}
+
+// Input is a data_identifier followed by complete data units; the caller
+// concatenates subsequent units without repeating their data_identifier.
+// Return UTF-8 length, or u64.MAX for a malformed unit. Empty pages return 0.
+@export("redux_broadcast_teletext")
+pub fn broadcast_teletext(data: [u8], mut output: [u8]) -> u64 {
+    if data.len() == 0 || data.len() > 16777216 || data[0] < 16 || data[0] > 31 { return std.u64.MAX }
+    let rows = Vec.filled<u8>(24 * 40, 32)
+    let page: u64 = 0
+    let magazine: u64 = 0
+    let receiving = false
+    let subset: u64 = 0
+    let at: u64 = 1
+    while at < data.len() {
+        if data.len() - at < 2 { return std.u64.MAX }
+        let kind = data[at]
+        let len = data[at + 1].to_u64()
+        at += 2
+        if len > data.len() - at { return std.u64.MAX }
+        if kind == 2 || kind == 3 {
+            if len != 44 || broadcast_reverse(data[at + 1]) != 0xe4 { return std.u64.MAX }
+            let low = broadcast_hamming(broadcast_reverse(data[at + 2]))
+            let high = broadcast_hamming(broadcast_reverse(data[at + 3]))
+            if low == 256 || high == 256 { return std.u64.MAX }
+            let address = low + high * 16
+            let mag = if address % 8 == 0 { 8 } else { address % 8 }
+            let line = address / 8
+            if line == 0 {
+                let a = broadcast_hamming(broadcast_reverse(data[at + 4]))
+                let b = broadcast_hamming(broadcast_reverse(data[at + 5]))
+                let flags = broadcast_hamming(broadcast_reverse(data[at + 9]))
+                let mode = broadcast_hamming(broadcast_reverse(data[at + 11]))
+                if a == 256 || b == 256 || flags == 256 || mode == 256 { return std.u64.MAX }
+                let number = mag * 256 + a + b * 16
+                if page == 0 && flags >= 8 && a + b * 16 != 255 { page = number; magazine = mag }
+                if page != 0 && number == page {
+                    receiving = true
+                    subset = mode / 2
+                    if broadcast_reverse(data[at + 7]) >= 128 { for i in 0..960 { rows[i] = 32 } }
+                } else if receiving && (mode % 2 == 1 || mag == magazine) { receiving = false }
+            } else if line <= 24 && receiving && mag == magazine {
+                for i in 0..40 {
+                    let c = broadcast_reverse(data[at + 4 + i])
+                    rows[(line - 1) * 40 + i] = if broadcast_ones(c) % 2 == 1 { c % 128 } else { 32 }
+                }
+            } else if receiving && mag == magazine && (line == 26 || line == 28) {
+                // Enhancement/designation packets can alter text or its alphabet.
+                return std.u64.MAX
+            }
+        }
+        at += len
+    }
+    let result = std.bytes.Bytes.new()
+    for row in 0..24 {
+        let line = std.bytes.Bytes.new()
+        let open = false
+        let last: u64 = 0
+        for col in 0..40 {
+            let c = rows[row * 40 + col]
+            if c == 11 { open = true; continue }
+            if c == 10 { open = false; continue }
+            if open {
+                let character = if c < 32 || c == 127 { 32 } else { c }
+                broadcast_utf8(mut line, broadcast_character(character, subset))
+                if character != 32 { last = line.len() }
+            }
+        }
+        if last > 0 {
+            if result.len() > 0 { result.push_byte(10) }
+            result.push_bytes(line.view_of()[0..last])
+        }
+    }
+    let bytes = result.view_of()
+    for i in 0..std.num.min(bytes.len(), output.len()) { output[i] = bytes[i] }
+    return bytes.len()
+}
+
+test "teletext decodes boxed subtitle and detects invalid hamming" {
+    let words: Vec<u8> = [0x15,0x02,0x49,0x5e,0x64,0x73,0x38,0x2f,0xd0,0xc7,0x8c,0x9b,0xa1,0xb6,0xfd,0xea]
+    let data: Vec<u8> = [16,3,44]
+    let header = Vec.filled<u8>(44, 0)
+    header[1] = broadcast_reverse(0xe4)
+    header[2] = broadcast_reverse(words[1])
+    header[3] = broadcast_reverse(words[0])
+    for i in 4..44 { header[i] = broadcast_reverse(words[0]) }
+    header[9] = broadcast_reverse(words[8])
+    for b in header { data.push(b) }
+    data.push(3); data.push(44)
+    let row = Vec.filled<u8>(44, broadcast_reverse(32))
+    row[1] = broadcast_reverse(0xe4)
+    row[2] = broadcast_reverse(words[9])
+    row[3] = broadcast_reverse(words[0])
+    row[4] = broadcast_reverse(0x0b)
+    row[5] = broadcast_reverse(0xc8)
+    row[6] = broadcast_reverse(0x49)
+    row[7] = broadcast_reverse(0x8a)
+    for b in row { data.push(b) }
+    let out = Vec.filled<u8>(16, 0)
+    assert(broadcast_teletext(data.view_of(), mut out.items.slice_mut(0, 16)) == 2)
+    assert(out[0] == 72 && out[1] == 73)
+    data[5] = broadcast_reverse(1)
+    assert(broadcast_teletext(data.view_of(), mut out.items.slice_mut(0, 16)) == std.u64.MAX)
+}

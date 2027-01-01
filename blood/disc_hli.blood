@@ -1,0 +1,95 @@
+// Stateful DVD PCI highlight normalization. A continuation can only reuse a
+// previously validated full HLI, from the same or immediately adjacent VOBU.
+priv fn disc_hli_be16(b:[u8],p:u64)->u64 {return b[p].to_u64()*256+b[p+1].to_u64()}
+priv fn disc_hli_be32(b:[u8],p:u64)->u64 {return disc_hli_be16(b,p)*65536+disc_hli_be16(b,p+2)}
+priv fn disc_hli_delta(a:u64,b:u64)->u64 {return (b+4294967296-a)%4294967296}
+@export("redux_disc_hli_forward")
+pub fn disc_hli_forward(previous:u32,next:u32)->u32 {
+    return if disc_hli_delta(previous.to_u64(),next.to_u64())<2147483648 {1} else {0}
+}
+// Returns 1 for new HLI, 2 for a repeat, 3 for a command delta; zero rejects.
+// Output is a canonical full 979-byte PCI (status 1) on success only.
+@export("redux_disc_hli_merge")
+pub fn disc_hli_merge(previous:[u8],next:[u8],previous_pts:u32,next_pts:u32,mut out:[u8])->u32 {
+    if next.len()<979 || out.len()!=979 || disc_hli_be32(next,8)!=0 {return 0}
+    let status=disc_hli_be16(next,96)
+    if status==1 {
+        if disc_menu_pci_count(next)==0 {return 0}
+        for i in 0..979 {out[i]=next[i]}
+        return 1
+    }
+    if status!=2 && status!=3 {return 0}
+    if previous.len()!=979 || disc_menu_pci_count(previous)==0 || disc_hli_forward(previous_pts,next_pts)==0 {return 0}
+    // A continuation belongs to the same authored highlight interval.
+    for i in 98..110 {if previous[i]!=next[i] {return 0}}
+    let old_lbn=disc_hli_be32(previous,0);let new_lbn=disc_hli_be32(next,0)
+    let old_start=disc_hli_be32(previous,12);let old_end=disc_hli_be32(previous,16)
+    let new_start=disc_hli_be32(next,12);let new_end=disc_hli_be32(next,16)
+    let old_duration=disc_hli_delta(old_start,old_end);let new_duration=disc_hli_delta(new_start,new_end)
+    if old_duration==0 || new_duration==0 || old_duration>=2147483648 || new_duration>=2147483648 {return 0}
+    let same=new_lbn==old_lbn && new_start==old_start && new_end==old_end
+    let adjacent=new_lbn>old_lbn && new_start==old_end
+    if !same && !adjacent {return 0}
+    let buffer=Vec.filled<u8>(979,0)
+    for i in 0..979 {buffer[i]=next[i]}
+    for i in 96..790 {buffer[i]=previous[i]}
+    if status==3 {
+        let count=disc_menu_pci_count(previous).to_u64()
+        for i in 0..count {for j in 0..8 {buffer[142+i*18+10+j]=next[142+i*18+10+j]}}
+    }
+    if disc_menu_pci_count(buffer.view_of())==0 {return 0}
+    for i in 0..979 {out[i]=buffer[i]}
+    return status.to_u32()
+}
+
+test "HLI continuity rejects stale and malformed data without writes" {
+    let p=Vec.filled<u8>(979,0);let n=Vec.filled<u8>(979,0);let out=Vec.filled<u8>(979,123)
+    n[97]=2
+    assert(disc_hli_merge(p.view_of(),n.view_of(),0,0,mut out.items.slice_mut(0,979))==0)
+    assert(out[0]==123 && out[978]==123)
+    assert(disc_hli_forward(100,99)==0)
+    assert(disc_hli_forward(4294967290,3)==1)
+}
+
+// Adjacent PGC cells are eligible only in authored and physical order, and
+// all loaded cells together must fit the 8192-sector (16 MiB) budget.
+// Returns the prior index, -1 for the title edge/gap/budget, -2 for bad input.
+@export("redux_disc_hli_previous_cell")
+pub fn disc_hli_previous_cell(cells:[u64],index:u64,used:u64)->i64 {
+    if cells.len()==0 || cells.len()%2!=0 || cells.len()/2>255 || index>=cells.len()/2 || used==0 || used>8192 {return -2}
+    let at=index*2
+    if cells[at+1]<cells[at] {return -2}
+    if index==0 {return -1}
+    let p=at-2
+    if cells[p+1]<cells[p] || cells[p+1]==std.u64.MAX {return -2}
+    if cells[p+1]+1!=cells[at] {return -1}
+    let n=cells[p+1]-cells[p]+1
+    if n>8192-used {return -1}
+    (index-1).to_i64()
+}
+
+test "HLI predecessor policy enforces ordered cells and aggregate budget" {
+    let cells:Vec<u64>=[10,16,17,23,24,30]
+    assert disc_hli_previous_cell(cells,2,7)==1
+    assert disc_hli_previous_cell(cells,1,14)==0
+    assert disc_hli_previous_cell(cells,0,21)== -1
+    assert disc_hli_previous_cell(cells,2,8186)== -1
+    cells[3]=22
+    assert disc_hli_previous_cell(cells,2,7)== -1
+    cells[2]=30
+    assert disc_hli_previous_cell(cells,1,7)== -2
+}
+
+test "malformed NAV framing cannot be skipped as an ordinary sector" {
+    let s=Vec.filled<u8>(2048,0)
+    assert disc_menu_nav_kind(s)==0
+    s[2]=1;s[3]=186
+    s[40]=1;s[41]=191;s[42]=3;s[43]=212;s[44]=0
+    s[1026]=1;s[1027]=191;s[1028]=3;s[1029]=250;s[1030]=1
+    assert disc_menu_nav_kind(s)==1
+    s[1029]=0
+    assert disc_menu_nav_kind(s)== -1
+    s[1029]=250;s[38]=1
+    assert disc_menu_nav_kind(s)== -1
+}
+

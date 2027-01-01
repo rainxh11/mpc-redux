@@ -1,0 +1,30 @@
+test "ima4 silence and malformed block" {
+    let packet = Vec.filled<u8>(34,0)
+    let state = Vec.filled<i32>(4,123)
+    let output = Vec.filled<f32>(64,0.0)
+    assert(adpcm_ima4_reset(mut state) == 1)
+    assert(adpcm_ima4_count(1,packet) == 64)
+    assert(adpcm_ima4_decode(1,packet,mut state,mut output) == 64)
+    assert(output[0] == 0.0 && output[63] == 0.0)
+    packet[1] = 89
+    assert(adpcm_ima4_count(1,packet) == -1)
+    assert(adpcm_ima4_decode(1,packet,mut state,mut output) == -1)
+}
+test "ima4 validates state and output before writing" {
+    let packet = Vec.filled<u8>(68,0)
+    let state: Vec<i32> = [0,0,0,89]
+    let out = Vec.filled<f32>(128,5.0)
+    assert(adpcm_ima4_decode(2,packet,mut state,mut out) == -1)
+    assert(out[0] == 5.0 && state[0] == 0)
+    let short = packet.slice(0,67)
+    assert(adpcm_ima4_count(2,short) == -1)
+}
+test "ima4 predictor carries between compatible headers and reset" {
+    let packet = Vec.filled<u8>(34,0)
+    let state: Vec<i32> = [50,0,0,0]
+    let output = Vec.filled<f32>(64,0.0)
+    assert(adpcm_ima4_decode(1,packet,mut state,mut output) == 64)
+    assert(output[0] == 50.0 / 32768.0 && state[0] == 50)
+    assert(adpcm_ima4_reset(mut state) == 1)
+    assert(adpcm_ima4_decode(1,packet,mut state,mut output) == 64 && output[0] == 0.0)
+}

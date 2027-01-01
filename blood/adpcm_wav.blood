@@ -1,0 +1,158 @@
+// Bounded RIFF WAVE reader for the supported native four-bit ADPCM codecs.
+priv fn adpcm_wav_le(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = v * 256 + b[p+n-1-i].to_u64() }
+    v
+}
+priv fn adpcm_wav_tag(b: [u8], p: u64, a: u8, c: u8, d: u8, e: u8) -> bool {
+    p <= b.len() && b.len()-p >= 4 && b[p] == a && b[p+1] == c && b[p+2] == d && b[p+3] == e
+}
+// Metadata: codec, rate, channels, bits, alignment, bit_rate, extra offset/size,
+// payload offset/size, fact frames, samples per block, packet count, duration us.
+@export("redux_adpcm_wav_inspect")
+pub fn adpcm_wav_inspect(b: [u8], mut out: [u64]) -> u32 {
+    if b.len() < 12 || b.len() > 268435456 || out.len() < 14 || !adpcm_wav_tag(b,0,82,73,70,70) || !adpcm_wav_tag(b,8,87,65,86,69) { return 0 }
+    let end = adpcm_wav_le(b,4,4) + 8
+    if end < 12 || end > b.len() { return 0 }
+    let p: u64 = 12
+    let codec: u64 = 0
+    let rate: u64 = 0
+    let channels: u64 = 0
+    let align: u64 = 0
+    let coded_bits: u64 = 0
+    let bit_rate: u64 = 0
+    let extra: u64 = 0
+    let extra_len: u64 = 0
+    let start: u64 = 0
+    let size: u64 = 0
+    let fact: u64 = 0
+    let fmt_seen = false
+    let data_seen = false
+    let fact_seen = false
+    while p < end {
+        if end - p < 8 { return 0 }
+        let n = adpcm_wav_le(b,p+4,4)
+        let body = p + 8
+        if n > end - body || n % 2 > end - body - n { return 0 }
+        if adpcm_wav_tag(b,p,102,109,116,32) {
+            if fmt_seen || n < 18 { return 0 }
+            fmt_seen = true
+            let tag = adpcm_wav_le(b,body,2)
+            codec = if tag == 17 { 1 } else if tag == 2 { 2 } else { 0 }
+            channels = adpcm_wav_le(b,body+2,2)
+            rate = adpcm_wav_le(b,body+4,4)
+            bit_rate = adpcm_wav_le(b,body+8,4) * 8
+            align = adpcm_wav_le(b,body+12,2)
+            coded_bits = adpcm_wav_le(b,body+14,2)
+            extra_len = adpcm_wav_le(b,body+16,2)
+            extra = body + 18
+            if codec == 0 || channels == 0 || channels > 2 || rate == 0 || rate > 768000 || align == 0 || (codec == 1 && (coded_bits < 2 || coded_bits > 5)) || (codec == 2 && coded_bits != 4) || extra_len > n-18 { return 0 }
+        } else if adpcm_wav_tag(b,p,102,97,99,116) {
+            if fact_seen || n < 4 { return 0 }
+            fact_seen = true
+            fact = adpcm_wav_le(b,body,4)
+        } else if adpcm_wav_tag(b,p,100,97,116,97) {
+            if data_seen { return 0 }
+            data_seen = true
+            start = body
+            size = n
+        } else if adpcm_wav_tag(b,p,73,68,51,32) || adpcm_wav_tag(b,p,105,100,51,32) { return 0 }
+        p = body+n+(n%2)
+    }
+    if !fmt_seen || !data_seen || !fact_seen || fact == 0 || size == 0 { return 0 }
+    let name: Vec<u8> = if codec == 1 { [97,100,112,99,109,95,105,109,97,95,119,97,118] } else { [97,100,112,99,109,95,109,115] }
+    let full = size / align * align
+    let tail = size - full
+    let full_samples = adpcm_sample_count(name,channels.to_i32(),align.to_i32(),b[extra..extra+extra_len],b[start..start+full])
+    if full_samples < 0 { return 0 }
+    let samples = adpcm_wav_le(b,extra,2)
+    if codec == 1 && adpcm_ima_wav_width_value(channels.to_i32(),align.to_i32(),b[extra..extra+extra_len]).to_u64() != coded_bits { return 0 }
+    let tail_samples: u64 = 0
+    if tail > 0 {
+        if codec == 1 {
+            let header = 4*channels
+            let group: u64 = if coded_bits == 2 || coded_bits == 4 { 4 } else if coded_bits == 3 { 12 } else { 20 }
+            let group_frames: u64 = if coded_bits == 2 { 16 } else if coded_bits == 4 { 8 } else { 32 }
+            if tail < header || (tail-header) % (group*channels) != 0 { return 0 }
+            tail_samples = 1+(tail-header)/(group*channels)*group_frames
+        } else {
+            if tail < 7*channels { return 0 }
+            tail_samples = 2+(tail-7*channels)*2/channels
+        }
+        let padded = Vec.filled<u8>(align,0)
+        for j in 0..tail { padded[j] = b[start+full+j] }
+        if adpcm_sample_count(name,channels.to_i32(),align.to_i32(),b[extra..extra+extra_len],padded) != samples.to_i32() { return 0 }
+    }
+    if fact > full_samples.to_u64()+tail_samples { return 0 }
+    if samples == 0 { return 0 }
+    let count = 1 + (fact - 1) / samples
+    if count > 524288 { return 0 }
+    out[0] = codec
+    out[1] = rate
+    out[2] = channels
+    out[3] = coded_bits
+    out[4] = align
+    out[5] = bit_rate
+    out[6] = extra
+    out[7] = extra_len
+    out[8] = start
+    out[9] = size
+    out[10] = fact
+    out[11] = samples
+    out[12] = count
+    out[13] = (fact * 1000000 + rate / 2) / rate
+    1
+}
+// Packet: source offset, size, pts us, duration us, discard frames per channel.
+@export("redux_adpcm_wav_packet")
+pub fn adpcm_wav_packet(meta: [u64], packet: u64, mut out: [u64]) -> u32 {
+    if meta.len() < 14 || out.len() < 5 || meta[1] == 0 || meta[4] == 0 || meta[11] == 0 || packet >= meta[12] { return 0 }
+    if meta[1] > 768000 || meta[4] > 65535 || meta[8] > 268435456 || meta[9] > 268435456 - meta[8] || meta[10] > 4294967295 || meta[11] > 65535 || meta[12] > 524288 || meta[12] > (meta[9] + meta[4] - 1) / meta[4] { return 0 }
+    let first = packet * meta[11]
+    if first >= meta[10] { return 0 }
+    let kept = std.num.min(meta[11],meta[10] - first)
+    out[0] = meta[8] + packet * meta[4]
+    out[1] = std.num.min(meta[4],meta[9] - packet * meta[4])
+    out[2] = (first * 1000000 + meta[1] / 2) / meta[1]
+    out[3] = (kept * 1000000 + meta[1] / 2) / meta[1]
+    out[4] = meta[11] - kept
+    1
+}
+
+// Validate a complete direct 48 kHz ADPCM-WAVE index and select its packet.
+// out = [first source frame of selected packet, total FACT frames].
+// Return packet count at/past EOF. No output writes occur on validation error.
+@export("redux_adpcm_wav_seek_index")
+pub fn adpcm_wav_seek_index(rows: [i64], samples_per_block: i32, block_align: i32, ms: i64, mut out: [i64]) -> i64 {
+    if rows.len() == 0 || rows.len()%10 != 0 || rows.len()/10 > 524288 || samples_per_block < 1 || samples_per_block > 65535 || block_align < 1 || block_align > 65535 || ms < 0 || ms > std.i64.MAX/48 || out.len() < 2 { return -1 }
+    let spb = samples_per_block.to_i64()
+    let count = rows.len()/10
+    let target = ms*48
+    let total: i64 = 0
+    let selected: i64 = -1
+    let selected_first: i64 = 0
+    for i in 0..count {
+        let p = i*10
+        let discard = rows[p+8]
+        if rows[p] != 0 || rows[p+1] == 0 || rows[p+2] != block_align.to_i64() || rows[p+6] != 1 || rows[p+7] != 0 || discard < 0 || discard >= spb || (i+1 < count && discard != 0) { return -1 }
+        let kept = spb-discard
+        if rows[p+3] != (total*1000000+24000)/48000 || rows[p+4] != rows[p+3] || rows[p+5] != (kept*1000000+24000)/48000 { return -1 }
+        if target >= total && target < total+kept { selected = i.to_i64(); selected_first = total }
+        total += kept
+    }
+    if target >= total { out[0] = total; out[1] = total; return count.to_i64() }
+    if selected < 0 { return -1 }
+    out[0] = selected_first
+    out[1] = total
+    selected
+}
+
+test "wav seek validates 48k block timing and fact trim" {
+    let rows: Vec<i64> = [0,1,8,0,0,188,1,0,0,0,0,2,8,188,188,63,1,0,6,8]
+    let result: Vec<i64> = [99,99]
+    assert(adpcm_wav_seek_index(rows,9,8,0,mut result) == 0 && result[0] == 0 && result[1] == 12)
+    assert(adpcm_wav_seek_index(rows,9,8,1,mut result) == 2 && result[0] == 12 && result[1] == 12)
+    rows[13] = 189
+    result[0] = 99
+    assert(adpcm_wav_seek_index(rows,9,8,0,mut result) == -1 && result[0] == 99)
+}

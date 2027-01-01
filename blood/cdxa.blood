@@ -1,0 +1,225 @@
+// Portable CD-XA form-2 and CD-DA WAVE layouts, adapted from MPC-BE's
+// CDXAReader and CDDAReader. All offsets are checked against the local file.
+priv fn cdxa_le16(b: [u8], p: u64) -> u64 { b[p].to_u64() + b[p + 1].to_u64() * 256 }
+priv fn cdxa_le32(b: [u8], p: u64) -> u64 { cdxa_le16(b,p) + cdxa_le16(b,p + 2) * 65536 }
+priv fn cdxa_id(b: [u8], p: u64, s: str) -> bool {
+    if p > b.len() || b.len() - p < 4 { return false }
+    for i in 0..4 { if b[p + i] != s.byte(i) { return false } }
+    true
+}
+
+// Returns 1 for RIFF CDXA, 2 for CD-quality PCM WAVE. The buffer need only
+// contain headers through the data chunk; file_size bounds the chunk body.
+// out: data offset, data length, RIFF end.
+@export("redux_cdxa_riff")
+pub fn cdxa_riff(b: [u8], file_size: u64, mut out: [u64]) -> u32 {
+    if b.len() < 12 || out.len() < 3 || !cdxa_id(b,0,"RIFF") { return 0 }
+    let total = cdxa_le32(b,4) + 8
+    if total < 12 || total > file_size { return 0 }
+    let kind: u32 = if cdxa_id(b,8,"CDXA") { 1 } else if cdxa_id(b,8,"WAVE") { 2 } else { 0 }
+    if kind == 0 { return 0 }
+    let pcm = false
+    let p: u64 = 12
+    while p <= total && total - p >= 8 {
+        if p > b.len() || b.len() - p < 8 { return 0 }
+        let n = cdxa_le32(b,p + 4)
+        let start = p + 8
+        if n > total - start { return 0 }
+        if kind == 2 && cdxa_id(b,p,"fmt ") {
+            if n < 16 || start > b.len() || b.len() - start < 16 { return 0 }
+            pcm = cdxa_le16(b,start) == 1 && cdxa_le16(b,start + 2) == 2 && cdxa_le32(b,start + 4) == 44100 && cdxa_le32(b,start + 8) == 176400 && cdxa_le16(b,start + 12) == 4 && cdxa_le16(b,start + 14) == 16
+        }
+        if cdxa_id(b,p,"data") {
+            if n == 0 || (kind == 1 && n % 2352 != 0) || (kind == 2 && (!pcm || n % 2352 != 0)) { return 0 }
+            out[0] = start
+            out[1] = n
+            out[2] = total
+            return kind
+        }
+        let padded = n + (n % 2)
+        if padded > total - start { return 0 }
+        p = start + padded
+    }
+    0
+}
+
+// Build the CD-ROM EDC table once per inspection.
+@export("redux_cdxa_edc_table")
+pub fn cdxa_edc_table(mut table: [u64]) -> u32 {
+    if table.len() < 256 { return 0 }
+    for i in 0..256 {
+        let c = i
+        for _ in 0..8 { c = if c & 1 != 0 { (c / 2) ^ 3623976961 } else { c / 2 } }
+        table[i] = c
+    }
+    1
+}
+priv fn cdxa_bcd(v: u8, max: u64) -> bool {
+    let x = v.to_u64()
+    x / 16 <= 9 && x % 16 <= 9 && x / 16 * 10 + x % 16 <= max
+}
+
+// Validate raw sector framing, mode 2 form 2 and optional EDC. A zero EDC is
+// accepted like MPC-BE. A nonzero EDC must produce zero over bytes 16..2352.
+@export("redux_cdxa_sector")
+pub fn cdxa_sector(b: [u8], table: [u64]) -> u32 {
+    if b.len() != 2352 || table.len() < 256 || b[0] != 0 || b[11] != 0 || b[15] != 2 { return 0 }
+    for i in 1..11 { if b[i] != 255 { return 0 } }
+    if !cdxa_bcd(b[12],99) || !cdxa_bcd(b[13],59) || !cdxa_bcd(b[14],74) || b[18] & 32 == 0 { return 0 }
+    for i in 0..4 { if b[16 + i] != b[20 + i] { return 0 } }
+    if cdxa_le32(b,2348) != 0 {
+        let edc: u64 = 0
+        for i in 16..2352 { edc = table[(edc ^ b[i].to_u64()) & 255] ^ (edc / 256) }
+        if edc != 0 { return 0 }
+    }
+    1
+}
+
+// MPC-BE recognizes MPEG-1 and MPEG-2 program pack headers at payload start.
+@export("redux_cdxa_mpeg")
+pub fn cdxa_mpeg(b: [u8]) -> u32 {
+    if b.len() < 5 || b[0] != 0 || b[1] != 0 || b[2] != 1 || b[3] != 186 { return 0 }
+    if b[4] & 196 == 68 { return 2 }
+    if b[4] & 241 == 33 { return 1 }
+    0
+}
+
+// Build one physical range for the virtual 2324-byte payload stream. State:
+// found MPEG first sector, emitted count. Returns 0 reject, 1 skip, 2 emit.
+@export("redux_cdxa_index")
+pub fn cdxa_index(b: [u8], table: [u64], base: u64, file_size: u64, sectors: u64, index: u64, mut state: [u64], mut out: [u64]) -> u32 {
+    if state.len() < 2 || out.len() < 2 || index >= sectors || cdxa_sector(b,table) == 0 { return 0 }
+    if state[0] == 0 {
+        if index >= 1000 { return 0 }
+        if cdxa_mpeg(b[24..2348]) == 0 { return 1 }
+        state[0] = 1
+    }
+    if state[1] >= 4096 || base > file_size || index > (file_size - base) / 2352 { return 0 }
+    let offset = base + index * 2352
+    if offset > file_size || file_size - offset < 2352 { return 0 }
+    out[0] = offset + 24
+    out[1] = 2324
+    state[1] += 1
+    2
+}
+
+// Sequential, bounded scan for a strided logical stream. State stores the
+// number of validated sectors and the first MPEG sector plus one. A scan must
+// validate every sector, including any lead-in before the first pack.
+@export("redux_cdxa_layout_valid")
+pub fn cdxa_layout_valid(base: u64, file_size: u64, sectors: u64) -> u32 {
+    if sectors == 0 || sectors > 1000000 || base > file_size || sectors > (file_size - base) / 2352 { return 0 }
+    1
+}
+@export("redux_cdxa_layout_step")
+pub fn cdxa_layout_step(b: [u8], table: [u64], index: u64, sectors: u64, mut state: [u64]) -> u32 {
+    if state.len() < 2 || sectors == 0 || sectors > 1000000 || index >= sectors || index != state[0] || cdxa_sector(b,table) == 0 { return 0 }
+    if state[1] == 0 {
+        if index >= 1000 { return 0 }
+        if cdxa_mpeg(b[24..2348]) != 0 { state[1] = index + 1 }
+    }
+    state[0] += 1
+    1
+}
+
+// Output: physical first-sector base, sector count, stride, payload offset,
+// payload length. Bounds cover the complete final sector and logical stream.
+@export("redux_cdxa_layout_finish")
+pub fn cdxa_layout_finish(base: u64, file_size: u64, sectors: u64, state: [u64], mut out: [u64]) -> u32 {
+    if state.len() < 2 || out.len() < 5 || sectors == 0 || sectors > 1000000 || state[0] != sectors || state[1] == 0 || state[1] > sectors { return 0 }
+    if cdxa_layout_valid(base,file_size,sectors) == 0 { return 0 }
+    let first = state[1] - 1
+    let remaining = sectors - first
+    if remaining > 9223372036854775807 / 2324 { return 0 }
+    out[0] = base + first * 2352
+    out[1] = remaining
+    out[2] = 2352
+    out[3] = 24
+    out[4] = 2324
+    1
+}
+
+// CD-DA logical sector range for a known local audio track. This primitive
+// does not infer raw CD audio from a headerless BIN or open hardware.
+@export("redux_cdxa_cdda_range")
+pub fn cdxa_cdda_range(start_sector: u64, count: u64, file_size: u64, mut out: [u64]) -> u32 {
+    if out.len() < 2 || count == 0 || start_sector > file_size / 2352 { return 0 }
+    let start = start_sector * 2352
+    if count > (file_size - start) / 2352 { return 0 }
+    out[0] = start
+    out[1] = count * 2352
+    1
+}
+
+test "CDXA RIFF header and CDDA range boundaries" {
+    let b: Vec<u8> = Vec.filled(44,0)
+    let a = "RIFF"
+    let c = "CDXA"
+    let f = "fmt "
+    let d = "data"
+    for i in 0..4 { b[i] = a.byte(i); b[8+i] = c.byte(i); b[12+i] = f.byte(i); b[36+i] = d.byte(i) }
+    b[4] = 84
+    b[5] = 9
+    b[16] = 16
+    b[40] = 48
+    b[41] = 9
+    let out: Vec<u64> = [0,0,0]
+    assert(cdxa_riff(b,2396,mut out) == 1)
+    assert(out[0] == 44 && out[1] == 2352 && out[2] == 2396)
+    assert(cdxa_riff(b,2395,mut out) == 0)
+    assert(cdxa_cdda_range(1,2,7056,mut out) == 1 && out[0] == 2352 && out[1] == 4704)
+    assert(cdxa_cdda_range(2,2,7056,mut out) == 0)
+}
+
+test "sector sync EDC MPEG and index validation" {
+    let b: Vec<u8> = Vec.filled(2352,0)
+    for i in 1..11 { b[i] = 255 }
+    b[15] = 2
+    b[18] = 32
+    b[22] = 32
+    b[26] = 1
+    b[27] = 186
+    b[28] = 68
+    let table: Vec<u64> = Vec.filled(256,0)
+    assert(cdxa_edc_table(mut table) == 1)
+    assert(cdxa_sector(b,table) == 1 && cdxa_mpeg(b[24..2348]) == 2)
+    let crc: u64 = 0
+    for i in 16..2348 { crc = table[(crc ^ b[i].to_u64()) & 255] ^ (crc / 256) }
+    for i in 0..4 { b[2348+i] = (crc % 256).to_u8(); crc = crc / 256 }
+    assert(cdxa_sector(b,table) == 1)
+    let state: Vec<u64> = [0,0]
+    let out: Vec<u64> = [0,0]
+    assert(cdxa_index(b,table,44,2396,1,0,mut state,mut out) == 2)
+    assert(out[0] == 68 && out[1] == 2324)
+    b[100] = 1
+    assert(cdxa_sector(b,table) == 0)
+    b[100] = 0
+    b[22] = 0
+    assert(cdxa_sector(b,table) == 0)
+}
+
+test "strided layout requires all sectors and bounds" {
+    let b: Vec<u8> = Vec.filled(2352,0)
+    for i in 1..11 { b[i] = 255 }
+    b[15] = 2
+    b[18] = 32
+    b[22] = 32
+    let table: Vec<u64> = Vec.filled(256,0)
+    assert(cdxa_edc_table(mut table) == 1)
+    let state: Vec<u64> = [0,0]
+    let out: Vec<u64> = [0,0,0,0,0]
+    assert(cdxa_layout_step(b,table,0,3,mut state) == 1)
+    b[26] = 1
+    b[27] = 186
+    b[28] = 68
+    assert(cdxa_layout_step(b,table,1,3,mut state) == 1)
+    assert(cdxa_layout_finish(44,7100,3,state,mut out) == 0)
+    b[18] = 0
+    assert(cdxa_layout_step(b,table,2,3,mut state) == 0)
+    b[18] = 32
+    assert(cdxa_layout_step(b,table,2,3,mut state) == 1)
+    assert(cdxa_layout_finish(44,7099,3,state,mut out) == 0)
+    assert(cdxa_layout_finish(44,7100,3,state,mut out) == 1)
+    assert(out[0] == 2396 && out[1] == 2 && out[2] == 2352 && out[3] == 24 && out[4] == 2324)
+    assert(cdxa_layout_finish(44,7100,1000001,state,mut out) == 0)
+}

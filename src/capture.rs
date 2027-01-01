@@ -153,6 +153,8 @@ pub(super) fn toggle(store: Entity<Store>, engine: Rc<Backend>, player: &Window,
                 editor: None,
                 message: String::new(),
                 opening: false,
+                #[cfg(feature = "blood-backend")]
+                blood: BloodCapture::current(),
             }
         })
     })
@@ -169,15 +171,25 @@ struct Capture {
     editor: Option<Field>,
     message: String,
     opening: bool,
+    #[cfg(feature = "blood-backend")]
+    blood: BloodCapture,
 }
 impl Capture {
     fn sync(&mut self, cx: &mut Context<Self>) {
         let next = state();
+        #[cfg(feature = "blood-backend")]
+        let was_recording = self.status.0 == RECORDING;
         if self.status != next {
             self.status = next;
             self.editor = None;
             self.message.clear();
             cx.notify();
+        }
+        #[cfg(feature = "blood-backend")]
+        if was_recording && next.0 != RECORDING {
+            if let Some(error) = mpc_blood_ui::capture_ui::status_error() {
+                if self.message != error { self.message = error; cx.notify(); }
+            }
         }
         if self.opening && next.0 != BUSY {
             self.opening = false;
@@ -639,7 +651,12 @@ impl Render for Capture {
                             .on_click(|_, w, _| w.remove_window()),
                     ),
             )
-            .child(if let Some(f) = &self.editor {
+            .child(if cfg!(feature = "blood-backend") {
+                #[cfg(feature = "blood-backend")]
+                { self.blood_controls(t, cx) }
+                #[cfg(not(feature = "blood-backend"))]
+                { self.idle(t, cx) }
+            } else if let Some(f) = &self.editor {
                 self.editor(f, t, cx)
             } else if matches!(self.status.0, READY | RECORDING) {
                 self.controls(t, cx)
@@ -657,5 +674,186 @@ impl Render for Capture {
                         .child(self.message.clone()),
                 )
             })
+    }
+}
+
+#[cfg(feature = "blood-backend")]
+#[derive(Default)]
+struct BloodCapture {
+    selection: mpc_blood_ui::capture_ui::Selection,
+    devices: Vec<(String, String, bool)>,
+    picking: bool,
+}
+
+#[cfg(feature = "blood-backend")]
+impl BloodCapture {
+    fn current() -> Self {
+        use mpc_blood_ui::capture_ui::Source;
+        let mut this = Self::default();
+        if let (Some(input), Some(output)) = (read(0, -1), read(1, -1)) {
+            let source = if input.label == "Device input" && input.value.starts_with("video=") {
+                let id = &input.value[6..];
+                Source::Device { id: id.into(), video: true }
+            } else if input.label == "Device input" && input.value.starts_with("audio=") {
+                let id = &input.value[6..];
+                Source::Device { id: id.into(), video: false }
+            } else {
+                Source::File(input.value.into())
+            };
+            this.selection.source = Some(source);
+            this.selection.destination = Some(output.value.into());
+        }
+        this
+    }
+}
+
+#[cfg(feature = "blood-backend")]
+#[repr(C)]
+struct BloodFileType { label: *const u16, pattern: *const u16 }
+#[cfg(feature = "blood-backend")]
+unsafe extern "C" {
+    fn mpc_pick_paths(owner: isize, title: *const u16, initial: *const u16, history: i32, multiple: i32, types: *const BloodFileType, count: u32, context: *mut std::ffi::c_void, visit: extern "C" fn(*mut std::ffi::c_void, *const u16, usize)) -> i32;
+    fn mpc_copy_pick(owner: isize, name: *const u16, tracks: i32, context: *mut std::ffi::c_void, visit: unsafe extern "C" fn(*mut std::ffi::c_void, *const u16)) -> i32;
+}
+
+#[cfg(feature = "blood-backend")]
+fn blood_pick(owner: isize, save: bool) -> Result<Option<std::path::PathBuf>, String> {
+    use std::{ffi::c_void, os::windows::ffi::OsStringExt, path::PathBuf};
+    extern "C" fn receive(ctx: *mut c_void, path: *const u16, len: usize) {
+        unsafe { *ctx.cast::<Vec<u16>>() = std::slice::from_raw_parts(path, len).to_vec(); }
+    }
+    unsafe extern "C" fn receive_save(ctx: *mut c_void, path: *const u16) {
+        let mut len = 0;
+        unsafe { while *path.add(len) != 0 { len += 1; } }
+        receive(ctx, path, len);
+    }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let mut path = Vec::<u16>::new();
+    let result = unsafe {
+        if save {
+            mpc_copy_pick(owner, wide("capture.mkv").as_ptr(), 1, (&raw mut path).cast(), receive_save)
+        } else {
+            let label = wide("All files"); let pattern = wide("*.*");
+            let filter = BloodFileType { label: label.as_ptr(), pattern: pattern.as_ptr() };
+            mpc_pick_paths(owner, wide("Choose input file").as_ptr(), std::ptr::null(), 0, 0, &filter, 1, (&raw mut path).cast(), receive)
+        }
+    };
+    match result {
+        0 => Ok(None),
+        1 if !path.is_empty() => Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(&path)))),
+        _ => Err("The file picker could not open.".into()),
+    }
+}
+
+#[cfg(feature = "blood-backend")]
+impl Capture {
+    fn blood_apply(&mut self, cx: &mut Context<Self>) {
+        let result = self.blood.selection.apply(state().0 == RECORDING);
+        self.sync(cx);
+        match result {
+            Ok(_) => self.message.clear(),
+            Err(error) => self.message = error,
+        }
+        cx.notify();
+    }
+    fn blood_pick(&mut self, w: &Window, cx: &mut Context<Self>, save: bool) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if self.blood.picking || state().0 == RECORDING { return; }
+        let Ok(RawWindowHandle::Win32(hwnd)) = HasWindowHandle::window_handle(w).map(|h| h.as_raw()) else {
+            self.message = "The player window is unavailable.".into(); cx.notify(); return;
+        };
+        let owner = hwnd.hwnd.get();
+        let Ok(dialog) = std::thread::Builder::new().spawn(move || blood_pick(owner, save)) else {
+            self.message = "Could not start the file picker.".into(); cx.notify(); return;
+        };
+        self.blood.picking = true; cx.notify();
+        cx.spawn(async move |weak, cx| {
+            while !dialog.is_finished() { cx.background_executor().timer(Duration::from_millis(50)).await; }
+            let result = dialog.join().unwrap_or_else(|_| Err("The file picker closed unexpectedly.".into()));
+            let _ = weak.update(cx, |this, cx| {
+                this.blood.picking = false;
+                match result {
+                    Ok(Some(path)) => {
+                        if state().0 == RECORDING {this.message="Recording is in progress.".into();cx.notify();return;}
+                        if state().0 == READY {
+                            use std::os::windows::ffi::OsStrExt;
+                            let wide:Vec<u16>=path.as_os_str().encode_wide().chain([0]).collect();
+                            if unsafe {mpc_capture_change(if save {1}else{0},-1,wide.as_ptr())} != 0 {
+                                this.blood.selection=BloodCapture::current().selection;
+                                this.message.clear();this.sync(cx);
+                            } else {let error=this.engine.status();this.message=if error.is_empty(){"Could not change capture file.".into()}else{error};}
+                        } else {
+                            if save { this.blood.selection.destination = Some(path); }
+                            else { this.blood.selection.source = Some(mpc_blood_ui::capture_ui::Source::File(path)); }
+                            this.blood_apply(cx);
+                        }
+                    }
+                    Ok(None) => (),
+                    Err(error) => this.message = error,
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+    fn blood_controls(&self, t: &Theme, cx: &Context<Self>) -> Div {
+        use mpc_blood_ui::capture_ui::Source;
+        let recording = self.status.0 == RECORDING;
+        let enabled = !recording && !self.blood.picking;
+        let source = match &self.blood.selection.source {
+            Some(Source::File(path)) => path.display().to_string(),
+            Some(Source::Device { id, video }) => format!("{}: {id}", if *video { "Video" } else { "Audio" }),
+            None => "Choose a device or input file".into(),
+        };
+        let destination = self.blood.selection.destination.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Choose a new output file".into());
+        let status = if recording { "Recording" } else if self.status.0 == READY && self.status.1 { "Ready" } else if self.status.0 == READY { "Choose a new destination or available source" } else { "Choose a source and destination" };
+        let tabs=div().flex().gap(px(4.)).children(["Input","Video","Audio","File"].into_iter().enumerate().map(|(i,label)| {
+            let selected=self.tab==i as i32;
+            button(("blood-tab",i),label,t,true).flex_1().when(selected,|s|s.bg(rgb(t.accent).opacity(0.15)).text_color(rgb(t.accent)))
+                .child(label).on_click(cx.listener(move |this,_,_,cx|{this.tab=i as i32;cx.notify();}))
+        }));
+        let content=match self.tab {
+            0=>div().flex().flex_col().gap(px(8.))
+                .child(div().text_color(rgb(t.muted)).child(format!("Source: {source}")))
+                .child(div().flex().gap(px(8.))
+                    .child(button("input-file", "Choose input file", t, enabled).child("Choose input file").when(enabled, |s| s.on_click(cx.listener(|this, _, w, cx| this.blood_pick(w, cx, false)))))
+                    .child(button("devices", "Find devices", t, enabled).child("Find devices").when(enabled, |s| s.on_click(cx.listener(|this, _, _, cx| {
+                        match mpc_blood_ui::capture_ui::Selection::devices() { Ok(devices) => { this.blood.devices = devices; this.message = if this.blood.devices.is_empty() { "No capture devices found.".into() } else { String::new() }; }, Err(e) => this.message = e }
+                        cx.notify();
+                    })))))
+                .child(div().id("blood-capture-devices").children(self.blood.devices.iter().enumerate().map(|(i,(id,name,video))| {
+                    let (id,video)=(id.clone(),*video);
+                    button(("blood-device",i),format!("Select {name}"),t,enabled).w_full().mt(px(4.)).child(format!("{}: {name}",if video {"Video"}else{"Audio"})).when(enabled,|s|s.on_click(cx.listener(move |this,_,_,cx| {
+                        this.blood.selection.source=Some(Source::Device{id:id.clone(),video});this.blood_apply(cx);
+                    })))
+                }))),
+            3=>{
+                let container=read(2,-1);
+                div().flex().flex_col().gap(px(8.))
+                    .child(div().text_color(rgb(t.muted)).child(format!("Destination: {destination}")))
+                    .child(button("output-file", "Choose destination", t, enabled).child("Choose destination").when(enabled, |s| s.on_click(cx.listener(|this, _, w, cx| this.blood_pick(w, cx, true)))))
+                    .children(container.into_iter().flat_map(|field| (0..field.info.count).filter_map(move |i|read(2,i)).map(move |choice| {
+                        let index=choice.info.selected;let n=choice.value.clone();
+                        (index,n)
+                    }).enumerate()).map(|(i,(selected,name))| {
+                        let active=selected==i as i32;
+                        button(("blood-container",i),format!("Container: {name}"),t,enabled).when(active,|s|s.bg(rgb(t.accent).opacity(0.15)).text_color(rgb(t.accent)))
+                            .child(name).when(enabled,|s|s.on_click(cx.listener(move |this,_,_,cx| {
+                                if unsafe{mpc_capture_change(2,i as i32,std::ptr::null())}!=0 {this.blood.selection=BloodCapture::current().selection;this.message.clear();this.sync(cx);}
+                                else {let error=this.engine.status();this.message=if error.is_empty(){"Could not change container.".into()}else{error};}cx.notify();
+                            })))
+                    }))
+            },
+            _=>div().child("Streams are copied from the selected source; encoding and preview settings are not available."),
+        };
+        div().flex().flex_col().flex_1().min_h_0().p(px(14.)).gap(px(8.))
+            .child(div().child(format!("Status: {status}")))
+            .child(tabs)
+            .child(div().id("blood-capture-content").flex_1().min_h_0().overflow_y_scroll().child(content))
+            .child(button("record-blood", if recording { "Stop recording" } else { "Record" }, t, self.status.1 && !self.blood.picking)
+                .child(if recording { "Stop recording" } else { "Record" })
+                .when(self.status.1 && !self.blood.picking, |s| s.on_click(cx.listener(move |this, _, _, cx| {
+                    if unsafe { mpc_capture_record(i32::from(!recording)) } == 0 { this.message = "Could not change recording state. Check the source and output file.".into(); }
+                    this.sync(cx); cx.notify();
+                }))))
     }
 }

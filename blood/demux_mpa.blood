@@ -1,0 +1,350 @@
+// Bounded MPEG audio, ADTS and LOAS framing. Fields: kind, size, rate, samples, configuration, pts, duration.
+priv fn demux_mpa_tag(b: [u8], p: u64, s: str) -> bool {
+    if p > b.len() || s.len() > b.len() - p { return false }
+    for i in 0..s.len() { if b[p + i] != s.byte(i) { return false } }
+    true
+}
+priv fn demux_mpa_itunes(b: [u8], p: u64, end: u64) -> bool {
+    if p <= end && end - p >= 8 && demux_mpa_tag(b, p, "iTunSMPB") { return true }
+    if p > end || end - p < 16 { return false }
+    let text = "iTunSMPB"
+    let le = true
+    let be = true
+    for i in 0..8 {
+        if b[p + i * 2] != text.byte(i) || b[p + i * 2 + 1] != 0 { le = false }
+        if b[p + i * 2] != 0 || b[p + i * 2 + 1] != text.byte(i) { be = false }
+    }
+    le || be
+}
+// Skip complete in-band ID3 tags between ADTS frames. Refuse iTunes gapless
+// metadata because its per-segment trimming cannot be represented here.
+@export("redux_demux_mpa_adts_tag_end")
+pub fn demux_mpa_adts_tag_end(b: [u8], start: u64, end: u64) -> u64 {
+    if start > end || end > b.len() || !demux_mpa_tag(b, start, "ID3") { return 0 }
+    let p = start
+    while p < end && demux_mpa_tag(b, p, "ID3") {
+        if end - p < 10 || b[p + 3] < 2 || b[p + 3] > 4 || b[p + 6] >= 128 || b[p + 7] >= 128 || b[p + 8] >= 128 || b[p + 9] >= 128 { return 0 }
+        let size = 10 + b[p + 6].to_u64() * 2097152 + b[p + 7].to_u64() * 16384 + b[p + 8].to_u64() * 128 + b[p + 9].to_u64() + (if b[p + 3] == 4 && b[p + 5] & 16 != 0 { 10 } else { 0 })
+        if size > end - p { return 0 }
+        let scan = p + 10
+        while scan < p + size {
+            if demux_mpa_itunes(b, scan, p + size) { return 0 }
+            scan += 1
+        }
+        p += size
+    }
+    if p == end { return 0 }
+    p
+}
+@export("redux_demux_mpa_bounds")
+pub fn demux_mpa_bounds(b: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 2 { return 0 }
+    let p: u64 = 0
+    let end = b.len()
+    while demux_mpa_tag(b, p, "ID3") {
+        if end - p < 10 || b[p + 3] < 2 || b[p + 3] > 4 || b[p + 6] >= 128 || b[p + 7] >= 128 || b[p + 8] >= 128 || b[p + 9] >= 128 { return 0 }
+        let size = 10 + b[p + 6].to_u64() * 2097152 + b[p + 7].to_u64() * 16384 + b[p + 8].to_u64() * 128 + b[p + 9].to_u64() + (if b[p + 3] == 4 && b[p + 5] & 16 != 0 { 10 } else { 0 })
+        if size > end - p { return 0 }
+        // iTunes gapless metadata needs ID3 text decoding; leave it to FFmpeg.
+        let scan = p + 10
+        while scan < p + size {
+            if demux_mpa_itunes(b, scan, p + size) { return 0 }
+            scan += 1
+        }
+        p += size
+    }
+    if end >= 128 && demux_mpa_tag(b, end - 128, "TAG") { end -= 128 }
+    if p >= end { return 0 }
+    out[0] = p
+    out[1] = end
+    1
+}
+@export("redux_demux_mpa_frame")
+pub fn demux_mpa_frame(b: [u8], p: u64, end: u64, samples: u64, mut out: [u64]) -> u32 {
+    if out.len() < 7 || end > b.len() || p > end || end - p < 3 { return 0 }
+    let kind: u64 = 0
+    let size: u64 = 0
+    let rate: u64 = 0
+    let count: u64 = 0
+    let config: u64 = 0
+    if b[p] == 86 && b[p + 1] & 224 == 224 {
+        kind = 3
+        size = 3 + (b[p + 1].to_u64() % 32) * 256 + b[p + 2].to_u64()
+        if size <= 3 { return 0 }
+    } else if end - p >= 7 && b[p] == 255 && b[p + 1] & 246 == 240 {
+        kind = 2
+        let f = (b[p + 2] / 4) % 16
+        let rates: Vec<u64> = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350]
+        if f >= 13 || b[p + 6] & 3 != 0 { return 0 }
+        rate = rates[f.to_u64()]
+        count = 1024
+        size = (b[p + 3].to_u64() % 4) * 2048 + b[p + 4].to_u64() * 8 + b[p + 5].to_u64() / 32
+        let hdr = if b[p + 1] & 1 == 0 { 9 } else { 7 }
+        if size < hdr { return 0 }
+        config = (b[p + 2].to_u64() / 64) * 16 + (b[p + 2].to_u64() % 2) * 4 + b[p + 3].to_u64() / 64
+        if config % 16 == 0 { return 0 }
+    } else if end - p >= 4 && b[p] == 255 && b[p + 1] & 224 == 224 {
+        kind = 1
+        let v = (b[p + 1] / 8) % 4
+        let l = (b[p + 1] / 2) % 4
+        let bi = b[p + 2] / 16
+        let f = (b[p + 2] / 4) % 4
+        if v == 1 || l == 0 || bi == 0 || bi == 15 || f == 3 { return 0 }
+        let rates: Vec<u64> = [44100,48000,32000]
+        rate = rates[f.to_u64()] / (if v == 3 { 1 } else if v == 2 { 2 } else { 4 })
+        let t1: Vec<u64> = [0,32,64,96,128,160,192,224,256,288,320,352,384,416,448]
+        let t2: Vec<u64> = [0,32,48,56,64,80,96,112,128,160,192,224,256,320,384]
+        let t3: Vec<u64> = [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320]
+        let t4: Vec<u64> = [0,32,48,56,64,80,96,112,128,144,160,176,192,224,256]
+        let t5: Vec<u64> = [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160]
+        let br = if v == 3 { if l == 3 { t1[bi.to_u64()] } else if l == 2 { t2[bi.to_u64()] } else { t3[bi.to_u64()] } } else if l == 3 { t4[bi.to_u64()] } else { t5[bi.to_u64()] }
+        let pad = (b[p + 2].to_u64() / 2) % 2
+        count = if l == 3 { 384 } else if l == 1 && v != 3 { 576 } else { 1152 }
+        size = if l == 3 { (12000 * br / rate + pad) * 4 } else { (if l == 1 && v != 3 { 72000 } else { 144000 }) * br / rate + pad }
+        config = v.to_u64() * 16 + l.to_u64() * 4 + (if b[p + 3] / 64 == 3 { 1 } else { 2 })
+        if size < 4 { return 0 }
+    } else { return 0 }
+    if size > end - p { return 0 }
+    out[0] = kind
+    out[1] = size
+    out[2] = rate
+    out[3] = count
+    out[4] = config
+    if rate != 0 {
+        out[5] = (samples * 1000000 + rate / 2) / rate
+        out[6] = (count * 1000000 + rate / 2) / rate
+    } else { out[5] = 0
+        out[6] = 0 }
+    1
+}
+
+priv fn demux_mpa_be32(b: [u8], p: u64) -> u64 {
+    b[p].to_u64() * 16777216 + b[p + 1].to_u64() * 65536 + b[p + 2].to_u64() * 256 + b[p + 3].to_u64()
+}
+// out: tag present, declared audio frame count, initial skip, end padding.
+// The caller confirms the declared count against the complete packet index.
+@export("redux_demux_mpa_vbr")
+pub fn demux_mpa_vbr(b: [u8], p: u64, frame_size: u64, mut out: [u64]) -> u32 {
+    if out.len() < 4 || p > b.len() || frame_size > b.len() - p || frame_size < 4 { return 0 }
+    for i in 0..4 { out[i] = 0 }
+    if b[p] != 255 || b[p + 1] & 224 != 224 || (b[p + 1] / 2) % 4 != 1 { return 1 }
+    let end = p + frame_size
+    let v = (b[p + 1] / 8) % 4
+    let side = if v == 3 { if b[p + 3] / 64 == 3 { 17 } else { 32 } } else if b[p + 3] / 64 == 3 { 9 } else { 17 }
+    let x = p + 4 + side
+    if x <= end && end - x >= 8 && (demux_mpa_tag(b, x, "Xing") || demux_mpa_tag(b, x, "Info")) {
+        let flags = demux_mpa_be32(b, x + 4)
+        if flags & 4294967280 != 0 { return 0 }
+        let q = x + 8
+        let frames: u64 = 0
+        let bytes: u64 = 0
+        if flags & 1 != 0 { if end - q < 4 { return 0 }
+            frames = demux_mpa_be32(b, q)
+            q += 4 }
+        if flags & 2 != 0 { if end - q < 4 { return 0 }
+            bytes = demux_mpa_be32(b, q)
+            q += 4 }
+        if flags & 4 != 0 { if end - q < 100 { return 0 }
+            q += 100 }
+        if flags & 8 != 0 { if end - q < 4 { return 0 }
+            q += 4 }
+        if frames == 0 && bytes == 0 { return 0 }
+        out[0] = 1
+        out[1] = frames
+        if end - q >= 24 && (demux_mpa_tag(b, q, "LAME") || demux_mpa_tag(b, q, "Lavf") || demux_mpa_tag(b, q, "Lavc")) {
+            if frames == 0 { return 0 }
+            let delay = b[q + 21].to_u64() * 16 + b[q + 22].to_u64() / 16
+            let padding = (b[q + 22].to_u64() % 16) * 256 + b[q + 23].to_u64()
+            out[2] = delay + 529
+            out[3] = padding
+        }
+        return 1
+    }
+    let z = p + 36
+    if z <= end && end - z >= 4 && demux_mpa_tag(b, z, "VBRI") {
+        if end - z < 18 || b[z + 4] != 0 || b[z + 5] != 1 { return 0 }
+        let bytes = demux_mpa_be32(b, z + 10)
+        let frames = demux_mpa_be32(b, z + 14)
+        if bytes == 0 && frames == 0 { return 0 }
+        out[0] = 1
+        out[1] = frames
+    }
+    1
+}
+// Return per-packet trims using decoded sample positions.
+@export("redux_demux_mpa_trim")
+pub fn demux_mpa_trim(at: u64, count: u64, total: u64, initial: u64, padding: u64, mut out: [u64]) -> u32 {
+    if out.len() < 2 || at > total || count > total - at || initial > 4624 || padding > 4095 { return 0 }
+    out[0] = if at == 0 { initial } else { 0 }
+    out[1] = 0
+    if padding > 529 {
+        let discard = padding - 529
+        if discard > total { return 0 }
+        let start = total - discard
+        if at + count > start { out[1] = std.num.min(count, at + count - start) }
+    }
+    1
+}
+// Inspect an already packet-validated elementary stream. `packets` is the
+// number of audio packets, excluding any Xing/VBRI metadata frame. `frames`
+// means decoded sample frames per channel, after declared encoder padding.
+// out: codec (1 mp1, 2 mp2, 3 mp3, 4 aac), rate, channels, frames,
+// initial skip, AudioSpecificConfig length, and two ASC bytes.
+@export("redux_demux_mpa_format")
+pub fn demux_mpa_format(b: [u8], packets: u64, mut out: [u64]) -> u32 {
+    if out.len() < 8 || packets < 2 || packets > 524288 { return 0 }
+    for i in 0..8 { out[i] = 0 }
+    let bounds: Vec<u64> = [0,0]
+    if demux_mpa_bounds(b, mut bounds) == 0 { return 0 }
+    let p = bounds[0]
+    let frame: Vec<u64> = [0,0,0,0,0,0,0]
+    if demux_mpa_frame(b, p, bounds[1], 0, mut frame) == 0 { return 0 }
+    let total = packets * frame[3]
+    if frame[0] == 1 {
+        let layer = (b[p + 1] / 2) % 4
+        let meta: Vec<u64> = [0,0,0,0]
+        if demux_mpa_vbr(b, p, frame[1], mut meta) == 0 { return 0 }
+        if meta[1] != 0 && meta[1] != packets { return 0 }
+        out[0] = 4 - layer.to_u64()
+        out[1] = frame[2]
+        out[2] = if b[p + 3] / 64 == 3 { 1 } else { 2 }
+        if meta[2] != 0 {
+            let delay = meta[2] - 529
+            if delay + meta[3] >= total { return 0 }
+            out[3] = total - delay - meta[3]
+            out[4] = meta[2]
+        } else { out[3] = total }
+        return 1
+    }
+    if frame[0] == 3 {
+        let state: Vec<u64> = [0,0,0]
+        if demux_mpa_latm(b, p, frame[1], mut state) == 0 { return 0 }
+        out[0] = 5
+        out[1] = state[1]
+        out[2] = state[2]
+        out[3] = packets * 1024
+        // Initialize the LATM decoder when a seek starts on a reused config.
+        let asc = state[0] - 1
+        out[5] = 2
+        out[6] = asc / 256
+        out[7] = asc % 256
+        return 1
+    }
+    if frame[0] == 2 {
+        let index = (b[p + 2].to_u64() / 4) % 16
+        let object = b[p + 2].to_u64() / 64 + 1
+        let channel_config = (b[p + 2].to_u64() % 2) * 4 + b[p + 3].to_u64() / 64
+        if channel_config == 0 || channel_config > 7 { return 0 }
+        let asc = object * 2048 + index * 128 + channel_config * 8
+        out[0] = 4
+        out[1] = frame[2]
+        out[2] = if channel_config == 7 { 8 } else { channel_config }
+        out[3] = total
+        out[5] = 2
+        out[6] = asc / 256
+        out[7] = asc % 256
+        return 1
+    }
+    0
+}
+// Read at most 24 bits in MSB-first order, returning a sentinel on truncation.
+priv fn demux_mpa_bits(b: [u8], pos: u64, count: u64, end: u64) -> u64 {
+    if count > 24 || end > b.len() * 8 || pos > end || count > end - pos { return 4294967295 }
+    let value: u64 = 0
+    for i in 0..count {
+        let bit = pos + i
+        let divisor = 1 << (7 - bit % 8)
+        value = value * 2 + (b[bit / 8].to_u64() / divisor) % 2
+    }
+    value
+}
+// State: packed ASC + 1, sample rate, channels. Supports one AAC-LC layer,
+// one subframe and frameLengthType 0. Reject changes and unsupported syntax.
+@export("redux_demux_mpa_latm")
+pub fn demux_mpa_latm(b: [u8], p: u64, size: u64, mut state: [u64]) -> u32 {
+    if state.len() < 3 || p > b.len() || size > b.len() - p || size < 4 { return 0 }
+    if b[p] != 86 || b[p + 1] & 224 != 224 || (b[p + 1].to_u64() % 32) * 256 + b[p + 2].to_u64() + 3 != size { return 0 }
+    let end = (p + size) * 8
+    let bit = (p + 3) * 8
+    let same = demux_mpa_bits(b, bit, 1, end)
+    bit += 1
+    if same == 0 {
+        // audioMuxVersion 0, allStreamsSameTimeFraming, no subframes,
+        // one program, one layer.
+        if demux_mpa_bits(b, bit, 1, end) != 0 || demux_mpa_bits(b, bit + 1, 1, end) != 1 || demux_mpa_bits(b, bit + 2, 6, end) != 0 || demux_mpa_bits(b, bit + 8, 4, end) != 0 || demux_mpa_bits(b, bit + 12, 3, end) != 0 { return 0 }
+        bit += 15
+        let object = demux_mpa_bits(b, bit, 5, end)
+        let freq = demux_mpa_bits(b, bit + 5, 4, end)
+        let channels = demux_mpa_bits(b, bit + 9, 4, end)
+        if object != 2 || freq >= 13 || channels == 0 || channels > 7 || demux_mpa_bits(b, bit + 13, 3, end) != 0 { return 0 }
+        bit += 16
+        if demux_mpa_bits(b, bit, 3, end) != 0 { return 0 }
+        bit += 11
+        if demux_mpa_bits(b, bit, 1, end) != 0 { return 0 }
+        bit += 1
+        let crc = demux_mpa_bits(b, bit, 1, end)
+        bit += 1
+        if crc > 1 { return 0 }
+        if crc == 1 { if demux_mpa_bits(b, bit, 8, end) > 255 { return 0 }
+            bit += 8 }
+        let rates: Vec<u64> = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350]
+        let config = object * 2048 + freq * 128 + channels * 8 + 1
+        if state[0] != 0 && state[0] != config { return 0 }
+        state[0] = config
+        state[1] = rates[freq]
+        state[2] = if channels == 7 { 8 } else { channels }
+    } else if same != 1 || state[0] == 0 { return 0 }
+    let length: u64 = 0
+    let part: u64 = 255
+    while part == 255 {
+        part = demux_mpa_bits(b, bit, 8, end)
+        if part > 255 { return 0 }
+        bit += 8
+        length += part
+        if length > size { return 0 }
+    }
+    if length == 0 || bit > end || length * 8 > end - bit { return 0 }
+    bit += length * 8
+    if end - bit > 7 { return 0 }
+    1
+}
+// FFmpeg's raw LOAS demuxer reads 1024-byte chunks. With only one chunk,
+// packet timestamps remain unknown; a second chunk permits parser timing.
+@export("redux_demux_mpa_latm_time")
+pub fn demux_mpa_latm_time(samples: u64, rate: u64, audio_bytes: u64, mut out: [u64]) -> u32 {
+    if out.len() < 2 || rate == 0 || samples > 536870912 { return 0 }
+    if audio_bytes <= 1024 { out[0] = 0
+        out[1] = 0
+        return 2 }
+    out[0] = (samples * 1000000 + rate / 2) / rate
+    out[1] = (1024 * 1000000 + rate / 2) / rate
+    1
+}
+
+// Decide how many initial indexed MPEG-audio packets are needed to consume
+// encoder delay in a temporary decoder before a nonzero indexed seek.
+// Zero means no action, -1 restarts at the first packet, and a positive
+// result is the number of packets to prime in a disposable decoder.
+@export("redux_demux_mpa_prime_plan")
+pub fn demux_mpa_prime_plan(rows: [i64], stream: i32, start: u64, rate: u64, padding: u64) -> i32 {
+    if rows.len() == 0 || rows.len() % 10 != 0 || rows.len() > 5242880 || stream != 0 || rate < 8000 || rate > 192000 || padding == 0 || padding > 4624 { return 0 }
+    let n = rows.len() / 10
+    if start == 0 || start >= n || rows[0] != 0 || rows[7] < 0 || rows[7].to_u64() != padding || rows[8] != 0 { return 0 }
+    let selected = start * 10
+    if rows[selected] != 0 || rows[selected + 3] < 0 { return 0 }
+    let origin = (padding * 1000000 + rate / 2) / rate
+    if rows[selected + 3].to_u64() < origin { return -1 }
+    let samples: u64 = 0
+    let count: u64 = 0
+    while count < n && count < 16 && samples <= padding {
+        let p = count * 10
+        if rows[p] != 0 || rows[p + 2] < 4 || rows[p + 2] > 65536 || rows[p + 5] <= 0 || rows[p + 5] > 144000 || rows[p + 8] != 0 || (count != 0 && rows[p + 7] != 0) { return 0 }
+        let duration = rows[p + 5].to_u64()
+        let amount = (duration * rate + 500000) / 1000000
+        if amount != 576 && amount != 1152 { return 0 }
+        samples += amount
+        count += 1
+    }
+    if samples <= padding { return 0 }
+    count.to_i32()
+}

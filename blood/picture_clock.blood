@@ -1,0 +1,25 @@
+// MPEG-PS can end with a delayed reference picture whose PTS and DTS are
+// both absent. Propagate a validated display interval once, never a chain of
+// guesses. Keep inferred time separate from genuine random-access points.
+@export("redux_picture_mpeg_clock")
+pub fn picture_mpeg_clock(mut state: [i64], pts: i64, duration: i64) -> i64 {
+    if state.len() < 3 { return std.i64.MIN }
+    let last = state[0]
+    let interval = state[1]
+    let continuous = state[2]
+    state[1] = 0
+    state[2] = 0
+    if pts == std.i64.MIN {
+        if continuous == 1 && last >= -1000000000000 && last <= 1000000000000 &&
+            interval > 0 && interval <= 1000 { return last + interval }
+        return std.i64.MIN
+    }
+    if pts < -1000000000000 || pts > 1000000000000 || duration < 1 || duration > 1000 { return pts }
+    if interval > 0 && interval <= 1000 && last >= -1000000000000 && last <= 1000000000000 &&
+        pts > last && pts - last >= interval - 1 && pts - last <= interval + 1 {
+        state[2] = 1
+    }
+    state[0] = pts
+    state[1] = duration
+    pts
+}

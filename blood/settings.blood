@@ -1,0 +1,381 @@
+// Validation rules shared with the Rust ABI adapter.
+@export("redux_settings_valid_integer")
+pub fn settings_valid_integer(value: i32, low: i32, high: i32) -> i32 {
+    if value < low || value > high { return 0 }
+    return 1
+}
+
+@export("redux_settings_valid_binding")
+pub fn settings_valid_binding(packed: i32) -> i32 {
+    let key = packed & 65535
+    let mods = (packed >> 16) & 28
+    if key == 13 && (mods & 12) == 0 { return 0 }
+    return 1
+}
+
+@export("redux_settings_binding_matches")
+pub fn settings_binding_matches(packed: i32, key: i32, mods: i32, character: i32) -> i32 {
+    if key == 0 || (packed & 65535) != key { return 0 }
+    let is_character = (packed & 536870912) != 0
+    if is_character != (character != 0) { return 0 }
+    let mask = if is_character { 16 } else { 28 }
+    if ((packed >> 16) & mask) != (mods & mask) { return 0 }
+    return 1
+}
+
+test "validation rejects reserved return and out of range values" {
+    assert(settings_valid_integer(11, 1, 10) == 0)
+    assert(settings_valid_integer(10, 1, 10) == 1)
+    assert(settings_valid_binding(13) == 0)
+    assert(settings_valid_binding(13 + (8 << 16)) == 1)
+}
+
+test "character and virtual bindings remain distinct" {
+    assert(settings_binding_matches(65, 65, 0, 0) == 1)
+    assert(settings_binding_matches(65, 65, 0, 1) == 0)
+    assert(settings_binding_matches(536870912 + 97, 97, 4, 1) == 1)
+}
+
+// Accelerator operations use caller-owned arrays so the ABI adapter can
+// persist the table without placing player state in a process-global singleton.
+@export("redux_settings_resolve")
+pub fn settings_resolve(ids: [i32], keys: [i32], key: i32, mods: i32, character: i32) -> i32 {
+    if character == 0 && key == 13 && mods == 0 { return 831 }
+    if character == 0 && key == 13 && mods == 16 { return 0 }
+    if ids.len() != keys.len() { return 0 }
+    for i in 0..ids.len() {
+        if settings_binding_matches(keys[i], key, mods, character) != 0 { return ids[i] }
+    }
+    if key == 229 {
+        for i in 0..ids.len() {
+            if settings_binding_matches(keys[i], 32, mods, character) != 0 { return ids[i] }
+        }
+    }
+    return 0
+}
+
+@export("redux_settings_bind")
+pub fn settings_bind(ids: [i32], mut keys: [i32], id: i32, packed: i32, clear: [i32]) -> i32 {
+    if ids.len() != keys.len() || clear.len() > ids.len() || id == 831 || settings_valid_binding(packed) == 0 { return 0 }
+    let found = false
+    for x in ids { if x == id { found = true } }
+    if !found { return 0 }
+    for c in clear {
+        if c == id || c == 831 { return 0 }
+        let present = false
+        for x in ids { if x == c { present = true } }
+        if !present { return 0 }
+    }
+    let cleaned = if (packed & 65535) == 0 { 0 } else { (packed & 65535) | (packed & 1835008) }
+    for i in 0..ids.len() {
+        if ids[i] == id { keys[i] = cleaned }
+        else { for c in clear { if ids[i] == c { keys[i] = 0 } } }
+    }
+    return 1
+}
+
+@export("redux_settings_reset")
+pub fn settings_reset(ids: [i32], mut keys: [i32], factory: [i32], selected: [i32]) -> i32 {
+    if ids.len() != keys.len() || ids.len() != factory.len() || selected.len() == 0 || selected.len() > ids.len() { return 0 }
+    for i in 0..ids.len() {
+        for id in selected {
+            if ids[i] == id {
+                keys[i] = if id == 831 { 13 } else if settings_valid_binding(factory[i]) == 0 { 0 } else { factory[i] }
+            }
+        }
+    }
+    return 1
+}
+
+test "binding changes are atomic and preserve reserved Enter" {
+    let ids: Vec<i32> = [831, 889, 800]
+    let keys: Vec<i32> = [13, 32, 65]
+    assert(settings_bind(ids, mut keys, 889, 66, [831]) == 0)
+    assert(keys[1] == 32)
+    assert(settings_bind(ids, mut keys, 889, 65, [800]) == 1)
+    assert(keys[1] == 65 && keys[2] == 0)
+    assert(settings_resolve(ids, keys, 65, 0, 0) == 889)
+    assert(settings_reset(ids, mut keys, [1048589, 32, 65], [889]) == 1)
+    assert(settings_resolve(ids, keys, 229, 0, 0) == 889)
+}
+
+@export("redux_settings_remote_matches")
+pub fn settings_remote_matches(command: [u8], alias: [u8], repeat: i32, every: i32) -> i32 {
+    if repeat < 0 || every < 0 { return 0 }
+    if every == 0 && repeat != 0 { return 0 }
+    if every > 0 && repeat % every != 0 { return 0 }
+    if command.len() == 0 || command.len() != alias.len() { return 0 }
+    for i in 0..command.len() {
+        let a = command[i]
+        let b = alias[i]
+        if a >= 65 && a <= 90 { a += 32 }
+        if b >= 65 && b <= 90 { b += 32 }
+        if a == 32 { a = 95 }
+        if b == 32 { b = 95 }
+        if a != b { return 0 }
+    }
+    return 1
+}
+
+test "remote repeat and case insensitive names" {
+    assert(settings_remote_matches([80, 108, 97, 121], [112, 76, 65, 89], 5, 5) == 1)
+    assert(settings_remote_matches([80], [112], 1, 5) == 0)
+    assert(settings_remote_matches([80], [112], 0, 0) == 1)
+}
+
+@export("redux_settings_value_get")
+pub fn settings_value_get(values: [i32], present: [i32], index: u64, fallback: i32) -> i32 {
+    if index >= values.len() || values.len() != present.len() || present[index] == 0 { return fallback }
+    return values[index]
+}
+
+@export("redux_settings_value_set")
+pub fn settings_value_set(mut values: [i32], mut present: [i32], index: u64, value: i32, lo: i32, hi: i32, step: i32) -> i32 {
+    if index >= values.len() || values.len() != present.len() || settings_valid_integer(value,lo,hi) == 0 || step <= 0 { return 0 }
+    if (value - lo) % step != 0 { return 0 }
+    values[index] = value
+    present[index] = 1
+    return 1
+}
+
+test "option state keeps defaults and rejects invalid edits" {
+    let values: Vec<i32> = [0, 0]
+    let present: Vec<i32> = [0, 0]
+    assert(settings_value_get(values, present, 0, 5) == 5)
+    assert(settings_value_set(mut values, mut present, 0, 11, 1, 10, 1) == 0)
+    assert(settings_value_set(mut values, mut present, 0, 7, 1, 10, 1) == 1)
+    assert(settings_value_get(values, present, 0, 5) == 7)
+}
+
+@export("redux_settings_extension_valid")
+pub fn settings_extension_valid(ext: [u8]) -> i32 {
+    if ext.len() == 0 || ext.len() > 16 { return 0 }
+    for c in ext { if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95) { return 0 } }
+    return 1
+}
+@export("redux_settings_extension_equal")
+pub fn settings_extension_equal(a: [u8], b: [u8]) -> i32 {
+    if settings_extension_valid(a) == 0 || settings_extension_valid(b) == 0 || a.len() != b.len() { return 0 }
+    for i in 0..a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x >= 65 && x <= 90 { x += 32 }
+        if y >= 65 && y <= 90 { y += 32 }
+        if x != y { return 0 }
+    }
+    return 1
+}
+@export("redux_settings_global_modifiers")
+pub fn settings_global_modifiers(packed: i32) -> i32 {
+    let key = packed & 65535
+    if key == 0 || key > 255 || (packed & 536870912) != 0 { return -1 }
+    let mods = (packed >> 16) & 28
+    let result: i32 = 0
+    if (mods & 16) != 0 { result |= 1 }
+    if (mods & 8) != 0 { result |= 2 }
+    if (mods & 4) != 0 { result |= 4 }
+    return result
+}
+test "extension filtering and global shortcut modifiers" {
+    assert(settings_extension_valid([109,107,118]) == 1)
+    assert(settings_extension_valid([46,109,107,118]) == 0)
+    assert(settings_extension_equal([77,75,86],[109,107,118]) == 1)
+    assert(settings_global_modifiers(65 + (8 << 16) + (4 << 16)) == 6)
+    assert(settings_global_modifiers(0) == -1)
+}
+
+
+
+@export("redux_settings_mouse_valid")
+pub fn settings_mouse_valid(v: [i32]) -> i32 {
+    if v.len() != 36 { return 0 }
+    for i in 0..3 { if v[i] < 0 || v[i] > 65535 { return 0 } }
+    for i in 3..6 { if v[i] != 0 && v[i] != 1 { return 0 } }
+    if v[6] < 2 || v[6] > 4 || v[7] < 300 || v[7] > 500 { return 0 }
+    for i in 8..36 { if v[i] < 0 || v[i] > 65535 { return 0 } }
+    return 1
+}
+test "mouse bindings reject malformed values" {
+    let v: Vec<i32> = Vec.filled(36,0)
+    v[6] = 2
+    v[7] = 300
+    assert(settings_mouse_valid(v) == 1)
+    v[7] = 299
+    assert(settings_mouse_valid(v) == 0)
+}
+
+// Language preferences use bounded ASCII language tags. Folder components
+// are validated separately so the host can reject absolute and parent paths.
+@export("redux_settings_language_token_valid")
+pub fn settings_language_token_valid(token: [u8]) -> i32 {
+    if token.len() == 0 || token.len() > 35 || token[0] == 45 || token[token.len() - 1] == 45 { return 0 }
+    let previous_hyphen = false
+    for c in token {
+        if c == 45 {
+            if previous_hyphen { return 0 }
+            previous_hyphen = true
+        } else {
+            if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)) { return 0 }
+            previous_hyphen = false
+        }
+    }
+    return 1
+}
+@export("redux_settings_folder_component_valid")
+pub fn settings_folder_component_valid(component: [u8], wildcard: i32) -> i32 {
+    if component.len() == 0 || component.len() > 255 { return 0 }
+    if component.len() == 2 && component[0] == 46 && component[1] == 46 { return 0 }
+    for c in component {
+        if c < 32 || c == 127 || c == 34 || c == 58 || c == 60 || c == 62 || c == 63 || c == 92 || c == 47 || c == 124 { return 0 }
+        if c == 42 && wildcard == 0 { return 0 }
+    }
+    return 1
+}
+test "sidecar preferences reject unsafe components" {
+    assert(settings_language_token_valid([101,110]) == 1)
+    assert(settings_language_token_valid([112,116,45,66,82]) == 1)
+    assert(settings_language_token_valid([45,101,110]) == 0)
+    assert(settings_folder_component_valid([46,46],1) == 0)
+    assert(settings_folder_component_valid([42,115,117,98],1) == 1)
+    assert(settings_folder_component_valid([42,115,117,98],0) == 0)
+    assert(settings_folder_component_valid([67,58],1) == 0)
+}
+
+// Action 057 media controls: policy is independent from renderer side effects.
+@export("redux_settings_media_valid")
+pub fn settings_media_valid(kind: i32, value: i32) -> i32 {
+    match kind {
+        0 | 5 => if value >= 0 && value <= 1 { 1 } else { 0 },
+        1 | 2 => if value >= 0 && value <= 2 { 1 } else { 0 },
+        3 => if value >= -2000 && value <= 2000 { 1 } else { 0 },
+        4 => if value >= 1 && value <= 100 { 1 } else { 0 },
+        6 => if value >= 20 && value <= 250 { 1 } else { 0 },
+        7 => if value >= 1 && value <= 8 { 1 } else { 0 },
+        8 => if value >= 1 { 1 } else { 0 },
+        _ => 0,
+    }
+}
+@export("redux_settings_media_enabled")
+pub fn settings_media_enabled(kind: i32, replaygain: i32, normalize: i32) -> i32 {
+    if kind == 3 && (replaygain < 1 || replaygain > 2) { return 0 }
+    if kind == 4 && normalize != 1 { return 0 }
+    if kind < 0 || kind > 8 { return 0 }
+    return 1
+}
+// -1 means invalid, 0 unchanged, 1 changed and should be persisted.
+@export("redux_settings_media_persist")
+pub fn settings_media_persist(kind: i32, old: i32, value: i32) -> i32 {
+    if settings_media_valid(kind,value) == 0 { return -1 }
+    if old == value { return 0 }
+    return 1
+}
+test "media ranges dependencies and persistence decisions" {
+    assert(settings_media_valid(0,1) == 1)
+    assert(settings_media_valid(0,2) == 0)
+    assert(settings_media_valid(1,2) == 1)
+    assert(settings_media_valid(3,-2001) == 0)
+    assert(settings_media_valid(4,0) == 0)
+    assert(settings_media_valid(6,250) == 1)
+    assert(settings_media_valid(7,9) == 0)
+    assert(settings_media_valid(8,1) == 1)
+    assert(settings_media_valid(8,0) == 0)
+    assert(settings_media_enabled(3,0,1) == 0)
+    assert(settings_media_enabled(3,2,0) == 1)
+    assert(settings_media_enabled(4,1,0) == 0)
+    assert(settings_media_enabled(4,0,1) == 1)
+    assert(settings_media_persist(2,0,0) == 0)
+    assert(settings_media_persist(2,0,1) == 1)
+    assert(settings_media_persist(2,0,3) == -1)
+}
+
+priv fn settings_compat_same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    return true
+}
+// Aliases share a single canonical persisted option.
+@export("redux_settings_compat_alias")
+pub fn settings_compat_alias(key: [u8]) -> i32 {
+    if settings_compat_same(key,[98,75,101,101,112,72,105,115,116,111,114,121]) || settings_compat_same(key,[75,101,101,112,72,105,115,116,111,114,121]) { return 1 }
+    if settings_compat_same(key,[110,83,117,98,68,101,108,97,121,73,110,116,101,114,118,97,108]) || settings_compat_same(key,[83,117,98,68,101,108,97,121,73,110,116,101,114,118,97,108]) { return 2 }
+    return 0
+}
+// kind 0 generic; 1 toolbar; 2 native auto-fit. Legacy auto-fit accepts
+// previously supported 81..100 solely when reading the isolated profile.
+@export("redux_settings_compat_valid")
+pub fn settings_compat_valid(kind: i32, value: i32, low: i32, high: i32, legacy: i32) -> i32 {
+    if kind == 2 {
+        let upper = if legacy != 0 { 100 } else { 80 }
+        if value < 20 || value > upper { return 0 }
+        return 1
+    }
+    if value < low || value > high { return 0 }
+    if kind == 1 && (value - low) % 4 != 0 { return 0 }
+    if kind == 3 && value == 1 { return 0 }
+    if kind < 0 || kind > 3 { return 0 }
+    return 1
+}
+// Preserve explicit default-valued settings: callers can supply dynamic fallbacks.
+@export("redux_settings_compat_persist")
+pub fn settings_compat_persist(present: i32, old: i32, value: i32) -> i32 {
+    if present != 0 && old == value { return 0 }
+    return 1
+}
+// Native export preferences normalize any nonzero checkbox value to true.
+@export("redux_settings_subtitle_export_style")
+pub fn settings_subtitle_export_style(value: i32) -> i32 {
+    return if value == 0 { 0 } else { 1 }
+}
+test "subtitle export style checkbox normalization" {
+    assert(settings_subtitle_export_style(0) == 0)
+    assert(settings_subtitle_export_style(-1) == 1)
+    assert(settings_subtitle_export_style(2) == 1)
+}
+test "compatibility aliases bounds and durable explicit defaults" {
+    assert(settings_compat_alias([98,75,101,101,112,72,105,115,116,111,114,121]) == 1)
+    assert(settings_compat_alias([75,101,101,112,72,105,115,116,111,114,121]) == 1)
+    assert(settings_compat_alias([110,83,117,98,68,101,108,97,121,73,110,116,101,114,118,97,108]) == 2)
+    assert(settings_compat_alias(std.bytes.of_str("unknown")) == 0)
+    assert(settings_compat_valid(2,80,20,80,0) == 1)
+    assert(settings_compat_valid(2,100,20,80,0) == 0)
+    assert(settings_compat_valid(2,100,20,80,1) == 1)
+    assert(settings_compat_valid(1,25,24,48,0) == 0)
+    assert(settings_compat_valid(3,0,0,2,0) == 1)
+    assert(settings_compat_valid(3,1,0,2,0) == 0)
+    assert(settings_compat_valid(3,2,0,2,0) == 1)
+    assert(settings_compat_persist(0,1,1) == 1)
+    assert(settings_compat_persist(1,1,1) == 0)
+}
+// 0 unchanged; 1 write. No secrets or string content crosses into policy output.
+@export("redux_settings_compat_text_persist")
+pub fn settings_compat_text_persist(old: [u8], value: [u8]) -> i32 {
+    return if settings_compat_same(old,value) { 0 } else { 1 }
+}
+test "unchanged preference text does not require persistence" {
+    assert(settings_compat_text_persist(std.bytes.of_str("abc"),std.bytes.of_str("abc")) == 0)
+    assert(settings_compat_text_persist(std.bytes.of_str("abc"),std.bytes.of_str("abd")) == 1)
+}
+@export("redux_settings_compat_array_persist")
+pub fn settings_compat_array_persist(old: [i32], value: [i32]) -> i32 {
+    if old.len() != value.len() { return 1 }
+    for i in 0..old.len() { if old[i] != value[i] { return 1 } }
+    return 0
+}
+test "unchanged shortcut arrays do not require persistence" {
+    assert(settings_compat_array_persist([1,2],[1,2]) == 0)
+    assert(settings_compat_array_persist([1,2],[1,3]) == 1)
+    assert(settings_compat_array_persist([1],[1,2]) == 1)
+}
+
+// Availability is separate from persisted intent: encoded output is not yet
+// connected to the player, so settings remain read-only until integration.
+@export("redux_settings_effects_supported")
+pub fn settings_effects_supported(kind: i32) -> i32 {
+    if kind == 0 || kind == 1 { return 1 }
+    return 0
+}
+test "encoded output preferences are supported and unknown features stay hidden" {
+    assert(settings_effects_supported(0) == 1)
+    assert(settings_effects_supported(1) == 1)
+    assert(settings_effects_supported(2) == 0)
+}

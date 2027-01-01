@@ -1,0 +1,126 @@
+// Annex B NAL records used by the DSM reader. Bounds and NAL headers are
+// checked before constructing length-prefixed Matroska samples.
+priv fn mux_mkv_annexb_nal(data: [u8], pos: u64, mut row: [u64]) -> bool {
+    if pos > data.len() || data.len() - pos < 4 || data[pos] != 0 || data[pos + 1] != 0 { return false }
+    let n: u64 = 0
+    if data[pos + 2] == 1 { n = 3 }
+    else if data[pos + 2] == 0 && data[pos + 3] == 1 { n = 4 }
+    else { return false }
+    let start = pos + n
+    if start >= data.len() || data[start] & 128 != 0 || data[start] & 31 == 0 { return false }
+    let q = start + 1
+    while q < data.len() {
+        if data.len() - q >= 3 && data[q] == 0 && data[q + 1] == 0 && data[q + 2] == 1 { break }
+        if data.len() - q >= 4 && data[q] == 0 && data[q + 1] == 0 && data[q + 2] == 0 && data[q + 3] == 1 { break }
+        q += 1
+    }
+    row[0] = start; row[1] = q; row[2] = q
+    true
+}
+@export("redux_mux_mkv_transform_mode")
+pub fn mux_mkv_transform_mode(format: [u8], codec: [u8]) -> u32 {
+    if mux_mkv_policy_eq(format,"dsm") && mux_mkv_policy_eq(codec,"h264") { 1 } else { 0 }
+}
+// Returns bytes written + 1; zero is invalid or insufficient output.
+@export("redux_mux_mkv_annexb_config")
+pub fn mux_mkv_annexb_config(data: [u8], mut out: [u8]) -> u64 {
+    if data.len() < 8 || data.len() > 1048576 { return 0 }
+    if data[0] == 1 {
+        if !mux_mkv_policy_avcc(data) || out.len() < data.len() { return 0 }
+        for i in 0..data.len() { out[i] = data[i] }
+        return data.len() + 1
+    }
+    let ranges: Vec<u64> = []; let pos: u64 = 0; let sps: u64 = 0; let pps: u64 = 0; let extensions: u64 = 0; let pps_seen = false; let extension_seen = false
+    while pos < data.len() {
+        let row: Vec<u64> = [0,0,0]
+        if !mux_mkv_annexb_nal(data,pos,mut row) { return 0 }
+        let typ = data[row[0]] & 31; let len = row[1] - row[0]
+        if len > 65535 { return 0 }
+        if typ == 7 { if pps_seen || len < 4 || sps >= 31 { return 0 }; sps += 1 }
+        else if typ == 8 { if sps == 0 || extension_seen || pps >= 255 { return 0 }; pps_seen = true; pps += 1 }
+        else if typ == 13 { if pps == 0 || extensions >= 255 { return 0 }; extension_seen = true; extensions += 1 }
+        else { return 0 }
+        ranges.push(row[0]); ranges.push(row[1]); pos = row[2]
+    }
+    if sps == 0 || pps == 0 { return 0 }
+    let size = 11 + data.len()
+    if out.len() < size { return 0 }
+    let first = ranges[0]
+    let chroma: u64 = 0; let depth_luma: u64 = 0; let depth_chroma: u64 = 0
+    if extensions != 0 {
+        let profile = data[first + 1]
+        if profile != 100 && profile != 110 && profile != 122 && profile != 144 { return 0 }
+        let rbsp: Vec<u8> = []; let zeros: u64 = 0
+        for i in first + 1..ranges[1] {
+            let value = data[i]
+            if zeros >= 2 && value == 3 { zeros = 0 }
+            else { rbsp.push(value); if value == 0 { zeros += 1 } else { zeros = 0 } }
+        }
+        let bits: Vec<u64> = [0,0]
+        demux_mkv_bits(rbsp,24,mut bits)
+        demux_mkv_ue(rbsp,mut bits)
+        chroma = demux_mkv_ue(rbsp,mut bits)
+        if chroma > 3 { return 0 }
+        if chroma == 3 { demux_mkv_bits(rbsp,1,mut bits) }
+        depth_luma = demux_mkv_ue(rbsp,mut bits)
+        depth_chroma = demux_mkv_ue(rbsp,mut bits)
+        if bits[1] != 0 || depth_luma > 7 || depth_chroma > 7 { return 0 }
+    }
+    out[0] = 1; out[1] = data[first + 1]; out[2] = data[first + 2]; out[3] = data[first + 3]; out[4] = 255; out[5] = (224 + sps).to_u8()
+    let q: u64 = 6
+    for i in 0..ranges.len() / 2 {
+        if i == sps { out[q] = pps.to_u8(); q += 1 }
+        if i == sps + pps {
+            out[q] = (252 + chroma).to_u8(); out[q + 1] = (248 + depth_luma).to_u8()
+            out[q + 2] = (248 + depth_chroma).to_u8(); out[q + 3] = extensions.to_u8(); q += 4
+        }
+        let from = ranges[i * 2]; let len = ranges[i * 2 + 1] - from
+        out[q] = (len / 256).to_u8(); out[q + 1] = (len % 256).to_u8(); q += 2
+        for j in 0..len { out[q + j] = data[from + j] }
+        q += len
+    }
+    q + 1
+}
+@export("redux_mux_mkv_annexb_packet")
+pub fn mux_mkv_annexb_packet(data: [u8], mut out: [u8]) -> u64 {
+    if data.len() == 0 || data.len() > 67108864 { return 0 }
+    let pos: u64 = 0; let size: u64 = 0; let budget: u64 = 524288
+    while pos < data.len() {
+        if budget == 0 { return 0 }; budget -= 1
+        let row: Vec<u64> = [0,0,0]
+        if !mux_mkv_annexb_nal(data,pos,mut row) { return 0 }
+        let len = row[1] - row[0]
+        if len == 0 || size > 67108864 - 4 || len > 67108864 - size - 4 { return 0 }
+        if out.len() != 0 {
+            if size + 4 + len > out.len() { return 0 }
+            out[size] = (len / 16777216).to_u8(); out[size + 1] = ((len / 65536) % 256).to_u8()
+            out[size + 2] = ((len / 256) % 256).to_u8(); out[size + 3] = (len % 256).to_u8()
+            for i in 0..len { out[size + 4 + i] = data[row[0] + i] }
+        }
+        size += 4 + len; pos = row[2]
+    }
+    size + 1
+}
+
+// DSM may omit CodecPrivate when its first AVC access unit supplies parameter
+// sets in-band. Preserve the packet and derive only its configuration here.
+@export("redux_mux_mkv_annexb_packet_config")
+pub fn mux_mkv_annexb_packet_config(data: [u8], mut out: [u8]) -> u64 {
+    if data.len() == 0 || data.len() > 67108864 { return 0 }
+    let config = std.bytes.Bytes.new()
+    let pos: u64 = 0; let budget: u64 = 524288
+    while pos < data.len() {
+        if budget == 0 { return 0 }; budget -= 1
+        let row: Vec<u64> = [0,0,0]
+        if !mux_mkv_annexb_nal(data,pos,mut row) { return 0 }
+        let typ = data[row[0]] & 31
+        if typ == 7 || typ == 8 || typ == 13 {
+            let len = row[1] - row[0]
+            if len > 1048576 || config.len() > 1048576 - len || config.len() + len > 1048572 { return 0 }
+            config.push_byte(0); config.push_byte(0); config.push_byte(0); config.push_byte(1)
+            config.push_bytes(data[row[0]..row[1]])
+        }
+        pos = row[2]
+    }
+    mux_mkv_annexb_config(config.view_of(),mut out)
+}

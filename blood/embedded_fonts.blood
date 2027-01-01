@@ -1,0 +1,475 @@
+// Narrow SFNT validator for process-private font registration. All offsets,
+// table checksums, strings, metrics and supported outlines are bounded before
+// the caller can hand the copied bytes to the OS.
+priv fn embedded_font_be(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = v * 256 + b[p + i].to_u64() }
+    v
+}
+priv fn embedded_font_tag(b: [u8], at: u64, t: str) -> bool {
+    if at > b.len() || t.len() > b.len() - at { return false }
+    for i in 0..t.len() { if b[at + i] != t.byte(i) { return false } }
+    true
+}
+priv fn embedded_font_table(rows: [u64], count: u64, tag: u64, mut out: [u64]) -> bool {
+    for i in 0..count { if rows[i * 3] == tag { out[0] = rows[i * 3 + 1]; out[1] = rows[i * 3 + 2]; return true } }
+    false
+}
+priv fn embedded_font_name(b: [u8], at: u64, len: u64) -> bool {
+    if len < 6 || embedded_font_be(b, at, 2) != 0 { return false }
+    let count = embedded_font_be(b, at + 2, 2)
+    let store = embedded_font_be(b, at + 4, 2)
+    if count == 0 || count > 128 || count * 12 > len - 6 || store < 6 + count * 12 || store > len { return false }
+    let family = false
+    for i in 0..count {
+        let p = at + 6 + i * 12
+        let platform = embedded_font_be(b, p, 2)
+        let encoding = embedded_font_be(b, p + 2, 2)
+        let id = embedded_font_be(b, p + 6, 2)
+        let size = embedded_font_be(b, p + 8, 2)
+        let off = embedded_font_be(b, p + 10, 2)
+        if size == 0 || size > 1024 || off > len - store || size > len - store - off { return false }
+        if platform == 3 {
+            if (encoding != 1 && encoding != 10) || size % 2 != 0 { return false }
+            for j in 0..size / 2 {
+                let u = embedded_font_be(b, at + store + off + j * 2, 2)
+                if u < 32 || (u >= 55296 && u <= 57343) || u == 65535 { return false }
+            }
+            if id == 1 { family = true }
+        } else if platform == 1 {
+            if encoding != 0 { return false }
+            for j in 0..size { let v = b[at + store + off + j]; if v < 32 || v > 126 { return false } }
+        } else { return false }
+    }
+    family
+}
+priv fn embedded_font_cmap4(b: [u8], at: u64, available: u64, glyphs: u64) -> bool {
+    if available < 16 { return false }
+    let len = embedded_font_be(b, at + 2, 2)
+    let twice = embedded_font_be(b, at + 6, 2)
+    if len < 16 || len > available || twice == 0 || twice % 2 != 0 { return false }
+    let seg = twice / 2
+    if seg > 256 || 16 + seg * 8 > len { return false }
+    let ends = at + 14
+    let starts = ends + seg * 2 + 2
+    let deltas = starts + seg * 2
+    let ranges = deltas + seg * 2
+    if embedded_font_be(b, ends + seg * 2, 2) != 0 { return false }
+    let previous: u64 = 0
+    for i in 0..seg {
+        let end = embedded_font_be(b, ends + 2 * i, 2)
+        let start = embedded_font_be(b, starts + 2 * i, 2)
+        let delta = embedded_font_be(b, deltas + 2 * i, 2)
+        let range = embedded_font_be(b, ranges + 2 * i, 2)
+        if start > end || (i > 0 && start <= previous) || range % 2 != 0 { return false }
+        if i + 1 == seg && (start != 65535 || end != 65535) { return false }
+        for code in start..end + 1 {
+            let glyph: u64 = 0
+            if range == 0 { glyph = (code + delta) % 65536 }
+            else {
+                let slot = ranges + 2 * i + range + 2 * (code - start)
+                if slot < at || slot > at + len || at + len - slot < 2 { return false }
+                glyph = embedded_font_be(b, slot, 2)
+                if glyph != 0 { glyph = (glyph + delta) % 65536 }
+            }
+            if glyph >= glyphs { return false }
+        }
+        previous = end
+    }
+    true
+}
+priv fn embedded_font_cmap(b: [u8], at: u64, len: u64, glyphs: u64) -> bool {
+    if len < 4 || embedded_font_be(b, at, 2) != 0 { return false }
+    let n = embedded_font_be(b, at + 2, 2)
+    if n == 0 || n > 16 || n * 8 > len - 4 { return false }
+    let found = false
+    for i in 0..n {
+        let p = at + 4 + i * 8
+        let platform = embedded_font_be(b, p, 2)
+        let encoding = embedded_font_be(b, p + 2, 2)
+        let off = embedded_font_be(b, p + 4, 4)
+        if off > len || len - off < 2 || off < 4 + n * 8 { return false }
+        if platform != 0 && platform != 3 { return false }
+        if platform == 3 && encoding != 1 && encoding != 10 { return false }
+        let typ = embedded_font_be(b, at + off, 2)
+        if typ == 4 {
+            if !embedded_font_cmap4(b, at + off, len - off, glyphs) { return false }
+            found = true
+        } else if typ == 12 {
+            if len - off < 16 || embedded_font_be(b, at + off + 2, 2) != 0 { return false }
+            let size = embedded_font_be(b, at + off + 4, 4)
+            let groups = embedded_font_be(b, at + off + 12, 4)
+            if size < 16 || size > len - off || groups > 4096 || groups * 12 > size - 16 { return false }
+            let last: u64 = 0
+            for j in 0..groups {
+                let x = at + off + 16 + j * 12
+                let a = embedded_font_be(b, x, 4); let z = embedded_font_be(b, x + 4, 4); let g = embedded_font_be(b, x + 8, 4)
+                if a > z || z > 1114111 || (j > 0 && a <= last) || g >= glyphs || z - a >= glyphs - g { return false }
+                last = z
+            }
+            found = true
+        } else { return false }
+    }
+    found
+}
+priv fn embedded_font_glyf(b: [u8], pos: u64, len: u64) -> bool {
+    if len == 0 { return true }
+    if len < 10 { return false }
+    let contours = embedded_font_be(b, pos, 2)
+    // Composite glyphs and TrueType hinting are intentionally unsupported.
+    if contours > 64 { return false }
+    let p = pos + 10
+    if contours * 2 > len - 10 { return false }
+    let points: u64 = 0
+    for i in 0..contours {
+        let end = embedded_font_be(b, p + i * 2, 2)
+        if i > 0 && end + 1 <= points { return false }
+        points = end + 1
+    }
+    if points > 4096 { return false }
+    p += contours * 2
+    if p > pos + len || pos + len - p < 2 || embedded_font_be(b, p, 2) != 0 { return false }
+    p += 2
+    let flags: Vec<u8> = Vec.filled(points, 0)
+    let n: u64 = 0
+    while n < points {
+        if p >= pos + len { return false }
+        let f = b[p]; p += 1
+        if f & 192 != 0 { return false }
+        let reps: u64 = 1
+        if f & 8 != 0 { if p >= pos + len { return false }; reps += b[p].to_u64(); p += 1 }
+        if reps > points - n { return false }
+        for j in 0..reps { flags[n + j] = f }
+        n += reps
+    }
+    let coord: i64 = 0
+    for axis in 0..2 {
+        coord = 0
+        for i in 0..points {
+            let f = flags[i]
+            let short: u8 = if axis == 0 { 2 } else { 4 }
+            let same: u8 = if axis == 0 { 16 } else { 32 }
+            let delta: i64 = 0
+            if f & short != 0 {
+                if p >= pos + len { return false }
+                let v = b[p].to_i64(); p += 1
+                delta = if f & same != 0 { v } else { -v }
+            } else if f & same == 0 {
+                if p > pos + len || pos + len - p < 2 { return false }
+                let v = embedded_font_be(b, p, 2); p += 2
+                delta = if v >= 32768 { v.to_i64() - 65536 } else { v.to_i64() }
+            }
+            coord += delta
+            if coord < -32768 || coord > 32767 { return false }
+        }
+    }
+    p <= pos + len
+}
+// `name` is an attachment name, never a path. Validate before any GDI call.
+@export("redux_embedded_font_validate")
+pub fn embedded_font_validate(b: [u8], name: [u8], mime: [u8]) -> u32 {
+    if b.len() < 12 || b.len() > 4194304 || b.len() % 4 != 0 || name.len() < 5 || name.len() > 255 || mime.len() == 0 || mime.len() > 128 { return 0 }
+    for i in 0..name.len() {
+        let c = name[i]
+        if c < 32 || c > 126 || c == 47 || c == 92 || c == 58 { return 0 }
+    }
+    let dot = name.len() - 4
+    if name[dot] != 46 { return 0 }
+    let ttf = (name[dot + 1] == 116 || name[dot + 1] == 84) && (name[dot + 2] == 116 || name[dot + 2] == 84) && (name[dot + 3] == 102 || name[dot + 3] == 70)
+    let otf = (name[dot + 1] == 111 || name[dot + 1] == 79) && (name[dot + 2] == 116 || name[dot + 2] == 84) && (name[dot + 3] == 102 || name[dot + 3] == 70)
+    if !ttf && !otf { return 0 }
+    let known = embedded_font_tag(mime, 0, "font/ttf") && mime.len() == 8 ||
+        embedded_font_tag(mime, 0, "font/otf") && mime.len() == 8 ||
+        embedded_font_tag(mime, 0, "application/x-truetype-font") && mime.len() == 27 ||
+        embedded_font_tag(mime, 0, "application/x-font-ttf") && mime.len() == 22 ||
+        embedded_font_tag(mime, 0, "application/vnd.ms-opentype") && mime.len() == 27 ||
+        embedded_font_tag(mime, 0, "application/x-font-opentype") && mime.len() == 27 ||
+        embedded_font_tag(mime, 0, "application/x-font-otf") && mime.len() == 22 ||
+        embedded_font_tag(mime, 0, "application/font-sfnt") && mime.len() == 21 ||
+        embedded_font_tag(mime, 0, "application/octet-stream") && mime.len() == 24
+    if !known { return 0 }
+    let flavor = embedded_font_be(b, 0, 4)
+    if flavor != 65536 && flavor != 1330926671 { return 0 }
+    if flavor == 1330926671 && !otf { return 0 }
+    let count = embedded_font_be(b, 4, 2)
+    if count == 0 || count > 32 || count * 16 > b.len() - 12 { return 0 }
+    let pow: u64 = 1
+    let selector: u64 = 0
+    while pow * 2 <= count { pow = pow * 2; selector += 1 }
+    if embedded_font_be(b, 6, 2) != pow * 16 || embedded_font_be(b, 8, 2) != selector || embedded_font_be(b, 10, 2) != count * 16 - pow * 16 { return 0 }
+    let rows: Vec<u64> = Vec.filled(96, 0)
+    let last_tag: u64 = 0
+    for i in 0..count {
+        let p = 12 + i * 16
+        let tag = embedded_font_be(b, p, 4)
+        let checksum = embedded_font_be(b, p + 4, 4)
+        let at = embedded_font_be(b, p + 8, 4)
+        let len = embedded_font_be(b, p + 12, 4)
+        if i > 0 && tag <= last_tag { return 0 }
+        last_tag = tag
+        if tag != 1751474532 && tag != 1751672161 && tag != 1835104368 && tag != 1752003704 && tag != 1668112752 && tag != 1851878757 && tag != 1330851634 && tag != 1886352244 && tag != 1819239265 && tag != 1735162214 && tag != 1128678944 { return 0 }
+        if at % 4 != 0 || at < 12 + count * 16 || at > b.len() || len > b.len() - at || len == 0 { return 0 }
+        let padded = (len + 3) / 4 * 4
+        if padded > b.len() - at { return 0 }
+        for j in 0..i {
+            let other = rows[j * 3 + 1]; let other_len = (rows[j * 3 + 2] + 3) / 4 * 4
+            if at < other + other_len && other < at + padded { return 0 }
+        }
+        let sum: u64 = 0
+        for word in 0..padded / 4 {
+            let v: u64 = 0
+            for x in 0..4 {
+                let off = word * 4 + x
+                let c: u64 = 0
+                if off < len && !(tag == 1751474532 && off >= 8 && off < 12) { c = b[at + off].to_u64() }
+                else if off >= len && b[at + off] != 0 { return 0 }
+                v = v * 256 + c
+            }
+            sum = (sum + v) % 4294967296
+        }
+        if sum != checksum { return 0 }
+        rows[i * 3] = tag; rows[i * 3 + 1] = at; rows[i * 3 + 2] = len
+    }
+    let whole: u64 = 0
+    for i in 0..b.len() / 4 { whole = (whole + embedded_font_be(b, i * 4, 4)) % 4294967296 }
+    if whole != 2981146554 { return 0 }
+    let head: Vec<u64> = [0,0]; let hhea: Vec<u64> = [0,0]; let maxp: Vec<u64> = [0,0]; let hmtx: Vec<u64> = [0,0]
+    let cmap: Vec<u64> = [0,0]; let names: Vec<u64> = [0,0]; let os2: Vec<u64> = [0,0]; let post: Vec<u64> = [0,0]
+    if !embedded_font_table(rows,count,1751474532,mut head) || !embedded_font_table(rows,count,1751672161,mut hhea) || !embedded_font_table(rows,count,1835104368,mut maxp) || !embedded_font_table(rows,count,1752003704,mut hmtx) || !embedded_font_table(rows,count,1668112752,mut cmap) || !embedded_font_table(rows,count,1851878757,mut names) || !embedded_font_table(rows,count,1330851634,mut os2) || !embedded_font_table(rows,count,1886352244,mut post) { return 0 }
+    if head[1] < 54 || hhea[1] < 36 || maxp[1] < 6 || post[1] < 32 || os2[1] < 78 { return 0 }
+    if embedded_font_be(b, head[0], 4) != 65536 || embedded_font_be(b, head[0] + 12, 4) != 1594834165 { return 0 }
+    let upem = embedded_font_be(b, head[0] + 18, 2)
+    if upem < 16 || upem > 16384 || embedded_font_be(b, head[0] + 52, 2) != 0 { return 0 }
+    let glyphs = embedded_font_be(b, maxp[0] + 4, 2)
+    if glyphs == 0 || glyphs > 512 || embedded_font_be(b, hhea[0], 4) != 65536 { return 0 }
+    let metrics = embedded_font_be(b, hhea[0] + 34, 2)
+    if metrics == 0 || metrics > glyphs || hmtx[1] < metrics * 4 + (glyphs - metrics) * 2 { return 0 }
+    if !embedded_font_name(b, names[0], names[1]) || !embedded_font_cmap(b, cmap[0], cmap[1], glyphs) { return 0 }
+    let osv = embedded_font_be(b, os2[0], 2)
+    if osv > 5 || (osv == 1 && os2[1] < 86) || (osv >= 2 && os2[1] < 96) || (osv == 5 && os2[1] < 100) { return 0 }
+    if embedded_font_be(b, post[0], 4) != 196608 { return 0 }
+    if flavor == 65536 {
+        let loca: Vec<u64> = [0,0]; let glyf: Vec<u64> = [0,0]
+        if !embedded_font_table(rows,count,1819239265,mut loca) || !embedded_font_table(rows,count,1735162214,mut glyf) || embedded_font_table(rows,count,1128678944,mut head) { return 0 }
+        if maxp[1] < 32 || embedded_font_be(b, maxp[0], 4) != 65536 || embedded_font_be(b, maxp[0] + 26, 2) != 0 { return 0 }
+        let format = embedded_font_be(b, head[0] + 50, 2)
+        if format > 1 { return 0 }
+        let unit: u64 = if format == 0 { 2 } else { 4 }
+        if loca[1] < (glyphs + 1) * unit { return 0 }
+        let prev: u64 = 0
+        for i in 0..glyphs + 1 {
+            let off = embedded_font_be(b, loca[0] + i * unit, unit) * (if format == 0 { 2 } else { 1 })
+            if off < prev || off > glyf[1] { return 0 }
+            if i > 0 && !embedded_font_glyf(b, glyf[0] + prev, off - prev) { return 0 }
+            prev = off
+        }
+        return 1
+    }
+    let cff: Vec<u64> = [0,0]; let absent: Vec<u64> = [0,0]
+    if maxp[1] != 6 || embedded_font_be(b,maxp[0],4) != 20480 || embedded_font_be(b,head[0] + 50,2) != 0 || !embedded_font_table(rows,count,1128678944,mut cff) || embedded_font_table(rows,count,1819239265,mut absent) || embedded_font_table(rows,count,1735162214,mut absent) { return 0 }
+    if !embedded_font_cff(b,cff[0],cff[1],glyphs) { return 0 }
+    2
+}
+
+// A bounded CFF INDEX. Output: count, offset-array start, payload start,
+// offset size, byte immediately after the INDEX.
+priv fn embedded_font_cff_index(b: [u8], pos: u64, end: u64, mut out: [u64]) -> bool {
+    if pos > end || end - pos < 2 || out.len() < 5 { return false }
+    let count = embedded_font_be(b, pos, 2)
+    if count > 512 { return false }
+    out[0] = count
+    if count == 0 { out[1] = 0; out[2] = 0; out[3] = 0; out[4] = pos + 2; return true }
+    if end - pos < 3 { return false }
+    let width = b[pos + 2].to_u64()
+    if width == 0 || width > 4 || (count + 1) * width > end - pos - 3 { return false }
+    let offsets = pos + 3
+    let data = offsets + (count + 1) * width
+    let prev: u64 = 0
+    for i in 0..count + 1 {
+        let value = embedded_font_be(b, offsets + i * width, width)
+        if value == 0 || (i == 0 && value != 1) || value < prev || value - 1 > end - data { return false }
+        prev = value
+    }
+    out[1] = offsets; out[2] = data; out[3] = width; out[4] = data + prev - 1
+    true
+}
+priv fn embedded_font_cff_range(b: [u8], index: [u64], n: u64, mut range: [u64]) -> bool {
+    if n >= index[0] || index[0] == 0 { return false }
+    let a = embedded_font_be(b, index[1] + n * index[3], index[3])
+    let z = embedded_font_be(b, index[1] + (n + 1) * index[3], index[3])
+    range[0] = index[2] + a - 1; range[1] = index[2] + z - 1
+    true
+}
+// Signed integer operand plus encoded byte length. CFF reals and Type2
+// fixed-point numbers are rejected in this deliberately narrow subset.
+priv fn embedded_font_cff_number(b: [u8], p: u64, end: u64, mut out: [i64]) -> bool {
+    if p >= end || out.len() < 2 { return false }
+    let v = b[p].to_u64()
+    if v >= 32 && v <= 246 { out[0] = v.to_i64() - 139; out[1] = 1; return true }
+    if v >= 247 && v <= 254 {
+        if end - p < 2 { return false }
+        let x = ((v - (if v <= 250 { 247 } else { 251 })) * 256 + b[p + 1].to_u64() + 108).to_i64()
+        out[0] = if v <= 250 { x } else { -x }; out[1] = 2; return true
+    }
+    if v == 28 || v == 29 {
+        let n: u64 = if v == 28 { 2 } else { 4 }
+        if n + 1 > end - p { return false }
+        let x = embedded_font_be(b, p + 1, n)
+        let sign: u64 = if n == 2 { 32768 } else { 2147483648 }
+        out[0] = if x >= sign { x.to_i64() - (sign * 2).to_i64() } else { x.to_i64() }
+        out[1] = (n + 1).to_i64(); return true
+    }
+    false
+}
+priv fn embedded_font_type2(b: [u8], start: u64, end: u64) -> bool {
+    if end <= start || end - start > 16384 { return false }
+    let p = start
+    let stack: u64 = 0
+    let total: u64 = 0
+    let first = true
+    let ops: u64 = 0
+    while p < end {
+        let token = b[p]
+        if token >= 32 || token == 28 {
+            let v: Vec<i64> = [0,0]
+            if !embedded_font_cff_number(b, p, end, mut v) || v[0] < -32767 || v[0] > 32767 { return false }
+            let mag = if v[0] < 0 { (-v[0]).to_u64() } else { v[0].to_u64() }
+            if total > 32767 - mag { return false }
+            total += mag; stack += 1
+            if stack > 48 { return false }
+            p += v[1].to_u64()
+        } else {
+            p += 1; ops += 1
+            if ops > 4096 { return false }
+            if token == 14 { return p == end && (stack == 0 || (first && stack == 1)) }
+            if token == 21 { if stack != 2 && !(first && stack == 3) { return false } }
+            else if token == 22 || token == 4 { if stack != 1 && !(first && stack == 2) { return false } }
+            else if token == 5 { if first || stack < 2 || stack % 2 != 0 { return false } }
+            else if token == 6 || token == 7 { if first || stack < 1 { return false } }
+            else if token == 8 { if first || stack < 6 || stack % 6 != 0 { return false } }
+            else if token == 24 { if first || stack < 8 || (stack - 2) % 6 != 0 { return false } }
+            else if token == 25 { if first || stack < 8 || (stack - 6) % 2 != 0 { return false } }
+            else { return false }
+            first = false; stack = 0
+        }
+    }
+    false
+}
+priv fn embedded_font_cff(b: [u8], start: u64, len: u64, glyphs: u64) -> bool {
+    if len < 12 || b[start] != 1 || b[start + 1] != 0 || b[start + 2] != 4 || b[start + 3] == 0 || b[start + 3] > 4 { return false }
+    let end = start + len
+    let names: Vec<u64> = [0,0,0,0,0]
+    let top: Vec<u64> = [0,0,0,0,0]
+    let strings: Vec<u64> = [0,0,0,0,0]
+    let subrs: Vec<u64> = [0,0,0,0,0]
+    if !embedded_font_cff_index(b,start + 4,end,mut names) || names[0] != 1 || !embedded_font_cff_index(b,names[4],end,mut top) || top[0] != 1 || !embedded_font_cff_index(b,top[4],end,mut strings) || !embedded_font_cff_index(b,strings[4],end,mut subrs) || subrs[0] != 0 { return false }
+    let r: Vec<u64> = [0,0]
+    if !embedded_font_cff_range(b,names,0,mut r) || r[1] - r[0] == 0 || r[1] - r[0] > 127 { return false }
+    for i in r[0]..r[1] { if b[i] < 33 || b[i] > 126 || b[i] == 47 { return false } }
+    for i in 0..strings[0] {
+        if !embedded_font_cff_range(b,strings,i,mut r) || r[1] - r[0] > 1024 { return false }
+        for j in r[0]..r[1] { if b[j] < 32 || b[j] > 126 { return false } }
+    }
+    if !embedded_font_cff_range(b,top,0,mut r) || r[1] <= r[0] || r[1] - r[0] > 4096 { return false }
+    let p = r[0]; let finish = r[1]
+    let vals: Vec<i64> = Vec.filled(48,0)
+    let stack: u64 = 0
+    let max_sid: u64 = 0
+    let charset: u64 = 0
+    let charstrings: u64 = 0
+    let private_offset: u64 = 0
+    let private_seen = false
+    while p < finish {
+        let token = b[p]
+        if token >= 28 {
+            if stack >= 48 { return false }
+            let v: Vec<i64> = [0,0]
+            if !embedded_font_cff_number(b,p,finish,mut v) { return false }
+            vals[stack] = v[0]; stack += 1; p += v[1].to_u64()
+        } else {
+            p += 1
+            if token <= 4 {
+                if stack != 1 || vals[0] < 0 || vals[0] > 902 { return false }
+                if vals[0].to_u64() > max_sid { max_sid = vals[0].to_u64() }
+            } else if token == 5 {
+                if stack != 4 || vals[0] < -32768 || vals[1] < -32768 || vals[2] > 32767 || vals[3] > 32767 || vals[0] > vals[2] || vals[1] > vals[3] { return false }
+            } else if token == 15 {
+                if stack != 1 || vals[0] <= 2 || charset != 0 { return false }; charset = vals[0].to_u64()
+            } else if token == 17 {
+                if stack != 1 || vals[0] <= 0 || charstrings != 0 { return false }; charstrings = vals[0].to_u64()
+            } else if token == 18 {
+                if stack != 2 || vals[0] != 0 || vals[1] < 0 || private_seen { return false }
+                private_seen = true; private_offset = vals[1].to_u64()
+            } else { return false }
+            stack = 0
+        }
+    }
+    if stack != 0 || max_sid >= 391 + strings[0] || charset < subrs[4] - start || charset >= len || charstrings <= charset || charstrings >= len { return false }
+    let cp = start + charset
+    if end - cp < 1 || b[cp] != 0 || (glyphs - 1) * 2 > end - cp - 1 || charstrings < charset + 1 + (glyphs - 1) * 2 { return false }
+    for i in 0..glyphs - 1 {
+        let sid = embedded_font_be(b,cp + 1 + i * 2,2)
+        if sid == 0 || sid >= 391 + strings[0] { return false }
+        for j in 0..i { if embedded_font_be(b,cp + 1 + j * 2,2) == sid { return false } }
+    }
+    let cs: Vec<u64> = [0,0,0,0,0]
+    if !embedded_font_cff_index(b,start + charstrings,end,mut cs) || cs[0] != glyphs { return false }
+    if private_seen && (private_offset < cs[4] - start || private_offset > len) { return false }
+    for i in 0..glyphs {
+        if !embedded_font_cff_range(b,cs,i,mut r) || !embedded_font_type2(b,r[0],r[1]) { return false }
+    }
+    true
+}
+
+// Validate a TrueType resource's SFNT envelope for byte-preserving copy only.
+// This is not a render or installation admission decision.
+@export("redux_embedded_font_copy_envelope")
+pub fn embedded_font_copy_envelope(b: [u8], name: [u8], mime: [u8]) -> u32 {
+    if b.len() < 12 || b.len() > 4194304 || b.len() % 4 != 0 || name.len() < 5 || name.len() > 255 || mime.len() == 0 || mime.len() > 128 { return 0 }
+    for i in 0..name.len() {
+        let c = name[i]
+        if c < 32 || c > 126 || c == 47 || c == 92 || c == 58 { return 0 }
+    }
+    let dot = name.len() - 4
+    if name[dot] != 46 || (name[dot + 1] != 116 && name[dot + 1] != 84) || (name[dot + 2] != 116 && name[dot + 2] != 84) || (name[dot + 3] != 102 && name[dot + 3] != 70) { return 0 }
+    let known = embedded_font_tag(mime, 0, "font/ttf") && mime.len() == 8 ||
+        embedded_font_tag(mime, 0, "application/x-truetype-font") && mime.len() == 27 ||
+        embedded_font_tag(mime, 0, "application/x-font-ttf") && mime.len() == 22 ||
+        embedded_font_tag(mime, 0, "application/font-sfnt") && mime.len() == 21 ||
+        embedded_font_tag(mime, 0, "application/octet-stream") && mime.len() == 24
+    if !known || embedded_font_be(b,0,4) != 65536 { return 0 }
+    let count = embedded_font_be(b,4,2)
+    if count == 0 || count > 64 || count * 16 > b.len() - 12 { return 0 }
+    let pow: u64 = 1; let selector: u64 = 0
+    while pow * 2 <= count { pow *= 2; selector += 1 }
+    if embedded_font_be(b,6,2) != pow * 16 || embedded_font_be(b,8,2) != selector || embedded_font_be(b,10,2) != count * 16 - pow * 16 { return 0 }
+    let rows: Vec<u64> = Vec.filled(128,0)
+    let previous: u64 = 0
+    for i in 0..count {
+        let p = 12 + i * 16
+        let tag = embedded_font_be(b,p,4); let checksum = embedded_font_be(b,p + 4,4)
+        let at = embedded_font_be(b,p + 8,4); let len = embedded_font_be(b,p + 12,4)
+        if i > 0 && tag <= previous { return 0 }; previous = tag
+        if at % 4 != 0 || at < 12 + count * 16 || at > b.len() || len == 0 || len > b.len() - at { return 0 }
+        let padded = (len + 3) / 4 * 4
+        if padded > b.len() - at { return 0 }
+        for j in 0..i { if at < rows[j * 2] + rows[j * 2 + 1] && rows[j * 2] < at + padded { return 0 } }
+        let sum: u64 = 0
+        for word in 0..padded / 4 {
+            let v: u64 = 0
+            for x in 0..4 {
+                let off = word * 4 + x; let c: u64 = 0
+                if off < len && !(tag == 1751474532 && off >= 8 && off < 12) { c = b[at + off].to_u64() }
+                else if off >= len && b[at + off] != 0 { return 0 }
+                v = v * 256 + c
+            }
+            sum = (sum + v) % 4294967296
+        }
+        if sum != checksum { return 0 }
+        rows[i * 2] = at; rows[i * 2 + 1] = padded
+    }
+    let whole: u64 = 0
+    for i in 0..b.len() / 4 { whole = (whole + embedded_font_be(b,i * 4,4)) % 4294967296 }
+    if whole != 2981146554 { return 0 }
+    1
+}

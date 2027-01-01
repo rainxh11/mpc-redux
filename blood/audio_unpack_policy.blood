@@ -1,0 +1,197 @@
+// One preflight decision per indexed packet. `row` is the validated 10-word
+// index record; bytes are supplied only for codecs requiring header probes.
+// state[0] retains the DVD depth or Blu-ray layout signature across packets.
+@export("redux_unpack_probe_row")
+pub fn unpack_probe_row(route: i32, bits: i32, ch: i32, rate: i32, block: i32, row: [i64], packet: [u8], native_layout: i32, layout_mask: u64, mut state: [i32]) -> i32 {
+    if row.len() < 10 || state.len() < 1 || route < 1 || route > 7 || ch < 1 || ch > 64 || row[2] < 0 { return 0 }
+    let stride = if route == 1 { ch * (bits / 8) } else { 1 }
+    if stride <= 0 || row[2] % stride.to_i64() != 0 || row[7] != 0 || (row[8] != 0 && route != 2) { return 0 }
+    if route == 4 && (row[2] > 16777216 || row[5] <= 0) { return 0 }
+    if route == 5 || route == 6 || route == 7 {
+        if row[1] == 0 || row[2] <= 0 || row[2] > 16777216 || row[2].to_u64() != packet.len() { return 0 }
+    }
+    if route == 6 {
+        if row[2] != block.to_i64() || adpcm_ima4_count(ch,packet) != 64 { return 0 }
+    }
+    if route == 5 {
+        let depth = dvd_header(bits,ch,rate,packet)
+        let prev = state[0] & 255
+        let carry = state[0] >> 8
+        if depth == 0 || (prev != 0 && prev != depth) { return 0 }
+        let scratch: [i32; 4] = [carry,0,0,0]
+        if pcm_decode_dvd_stream_count(bits,ch,rate,packet,scratch) < 0 { return 0 }
+        let group = if depth == 16 { ch.to_u64()*2 } else { ch.to_u64()*depth.to_u64()/4 }
+        let pending = (carry.to_u64()+packet.len()-3) % group
+        state[0] = depth + (pending << 8).to_i32()
+    }
+    if route == 7 {
+        let signature = lpcm_hdmv_probe(bits,ch,rate,packet)
+        if signature == 0 || (state[0] != 0 && state[0] != signature) || native_layout != 1 { return 0 }
+        let mask = lpcm_hdmv_mask((packet[2] >> 4).to_i32())
+        if mask <= 0 || mask.to_u64() != layout_mask { return 0 }
+        state[0] = signature
+    }
+    1
+}
+@export("redux_unpack_probe_finish")
+pub fn unpack_probe_finish(route: i32, signature: i32) -> i32 {
+    if route < 1 || route > 7 { return 0 }
+    if (route == 5 || route == 7) && signature == 0 { return 0 }
+    if route == 5 && signature >> 8 != 0 { return 0 }
+    route
+}
+// Preserve the IMA4 predictor through each selected seek-preroll packet.
+@export("redux_unpack_ima4_prime")
+pub fn unpack_ima4_prime(ch: i32, flags: i64, packet: [u8], mut state: [i32], mut discard: [f32]) -> i32 {
+    if packet.len() == 0 || packet.len() > 68 || state.len() < 4 || discard.len() < 128 || adpcm_ima4_count(ch,packet) != 64 { return 0 }
+    if flags & 2 != 0 && adpcm_ima4_reset(mut state) == 0 { return 0 }
+    if adpcm_ima4_decode(ch,packet,mut state,mut discard) != 64 { return 0 }
+    1
+}
+@export("redux_unpack_capacity_ok")
+pub fn unpack_capacity_ok(ch: i32, capacity: i32) -> i32 {
+    if ch < 1 || ch > 64 || capacity <= 0 || capacity > 16777216 / ch { return 0 }
+    1
+}
+// Validate FFmpeg skip-samples side data and return the usable frame count.
+@export("redux_unpack_trim")
+pub fn unpack_trim(frames: i32, capacity: i32, has_trim: i32, trim: [u8]) -> i32 {
+    if frames <= 0 || frames > capacity { return -1 }
+    if has_trim == 0 { return frames }
+    if trim.len() < 10 { return -1 }
+    let first = trim[0].to_u64() + trim[1].to_u64()*256 + trim[2].to_u64()*65536 + trim[3].to_u64()*16777216
+    let last = trim[4].to_u64() + trim[5].to_u64()*256 + trim[6].to_u64()*65536 + trim[7].to_u64()*16777216
+    if first != 0 || last >= frames.to_u64() { return -1 }
+    frames - last.to_i32()
+}
+// Decode selection lives with the sample reconstruction rather than the ABI.
+@export("redux_unpack_block")
+pub fn unpack_block(route: i32, name: [u8], bits: i32, ch: i32, rate: i32, block: i32, extra: [u8], packet: [u8], expected: i64, flac_sample: i64, mut ima_state: [i32], mut output: [f32]) -> i32 {
+    if route == 6 { return adpcm_ima4_decode(ch,packet,mut ima_state,mut output) }
+    if route == 5 { return pcm_decode_dvd_stream(bits,ch,rate,packet,mut ima_state,mut output) }
+    if flac_sample != 0 {
+        if flac_sample < 1 { return -1 }
+        return unpack_flac_tail(ch,rate,extra,packet,flac_sample - 1,mut output)
+    }
+    unpack_frame(name,bits,ch,rate,block,extra,packet,expected,mut output)
+}
+
+test "unpack index preflight and channel layout" {
+    let row: [i64; 10] = [0,1,8,0,0,1,0,0,0,0]
+    let state: [i32; 1] = [0]
+    assert(unpack_probe_row(1,16,2,48000,4,row,[],1,3,mut state) == 1)
+    row[2] = 7
+    assert(unpack_probe_row(1,16,2,48000,4,row,[],1,3,mut state) == 0)
+    row[2] = 8
+    row[8] = 1
+    assert(unpack_probe_row(1,16,2,48000,4,row,[],1,3,mut state) == 0)
+    assert(unpack_probe_row(2,4,2,48000,8,row,[],1,3,mut state) == 1)
+    row[8] = 0
+    row[2] = 16
+    let six: [u8; 16] = [0,12,0x91,0x40,0,1,0,2,0,3,0,5,0,6,0,4]
+    assert(unpack_probe_row(7,16,6,48000,0,row,six,1,1551,mut state) == 1)
+    assert(unpack_probe_row(7,16,6,48000,0,row,six,0,1551,mut state) == 0)
+    assert(unpack_probe_row(7,16,6,48000,0,row,six,1,3,mut state) == 0)
+    assert(unpack_probe_finish(7,state[0]) == 7 && unpack_probe_finish(7,0) == 0)
+}
+test "sample bounds and packet trim" {
+    assert(unpack_capacity_ok(2,8388608) == 1 && unpack_capacity_ok(2,8388609) == 0)
+    assert(unpack_capacity_ok(0,1) == 0)
+    assert(unpack_trim(64,64,0,[]) == 64)
+    assert(unpack_trim(64,64,1,[0,0,0,0,3,0,0,0,0,0]) == 61)
+    assert(unpack_trim(64,64,1,[1,0,0,0,0,0,0,0,0,0]) == -1)
+    assert(unpack_trim(64,64,1,[0,0,0,0,64,0,0,0,0,0]) == -1)
+    assert(unpack_trim(64,63,0,[]) == -1 && unpack_trim(64,64,1,[]) == -1)
+}
+test "IMA seek preroll shares real predictor" {
+    let packet = Vec.filled<u8>(34,0)
+    let a: [i32; 4] = [0,0,0,0]
+    let b: [i32; 4] = [0,0,0,0]
+    let out = Vec.filled<f32>(64,0.0)
+    let discard = Vec.filled<f32>(128,0.0)
+    assert(unpack_ima4_prime(1,2,packet,mut a,mut discard) == 1)
+    assert(adpcm_ima4_decode(1,packet,mut b,mut out) == 64)
+    for i in 0..4 { assert(a[i] == b[i]) }
+    packet[1] = 127
+    assert(unpack_ima4_prime(1,0,packet,mut a,mut discard) == 0)
+}
+
+test "unpack block reconstructs signed and multichannel samples" {
+    let state: [i32; 4] = [0,0,0,0]
+    let stereo: [f32; 2] = [0.0,0.0]
+    assert(unpack_block(1,std.bytes.of_str("pcm_s16le"),16,2,48000,4,[],[0,128,255,127],0,0,mut state,mut stereo) == 1)
+    assert(stereo[0] == -1.0 && stereo[1] == 32767.0/32768.0)
+    let six: [u8; 16] = [0,12,0x91,0x40,0,1,0,2,0,3,0,5,0,6,0,4]
+    let decoded: [f32; 6] = [0.0,0.0,0.0,0.0,0.0,0.0]
+    assert(unpack_block(7,std.bytes.of_str("pcm_bluray"),16,6,48000,0,[],six,0,0,mut state,mut decoded) == 1)
+    assert(decoded[0] == 1.0/32768.0 && decoded[3] == 4.0/32768.0 && decoded[5] == 6.0/32768.0)
+    assert(unpack_block(7,std.bytes.of_str("pcm_bluray"),16,6,48000,0,[],six[0..15],0,0,mut state,mut decoded) == -1)
+}
+
+// Seek specialization facts, supplied from FFmpeg-owned structures:
+// rows, demuxer, stream count, audio index, video present, origin, sample
+// rate, timebase numerator/denominator, codec match, unpack route, extra valid,
+// block alignment, requested ms. The decoder performs the actual seek.
+@export("redux_unpack_seek_eligible")
+pub fn unpack_seek_eligible(kind: i32, facts: [i64]) -> i32 {
+    if facts.len() < 14 || facts[0] == 0 || facts[2] != 1 || facts[3] != 0 || facts[5] != 0 { return 0 }
+    if kind == 1 {
+        if facts[1] != 0 || facts[4] != 0 || facts[9] == 0 || facts[6] != 48000 || facts[7] != 1 || facts[8] != 48000 { return 0 }
+        return 1
+    }
+    if kind == 2 {
+        if facts[10] != 2 || facts[1] != 0 || facts[4] != 0 || facts[9] == 0 || facts[11] == 0 || facts[12] < 1 { return 0 }
+        if facts[6] != 48000 || facts[7] != 1 || facts[8] != 48000 { return 0 }
+        return 1
+    }
+    if kind == 3 || kind == 4 {
+        if facts[10] != 3 || facts[7] != 1 || facts[8] != facts[6] { return 0 }
+        if kind == 4 && (facts[13] <= 0 || (facts[6] != 32000 && facts[6] != 44100 && facts[6] != 88200 && facts[6] != 96000)) { return 0 }
+        return 1
+    }
+    0
+}
+test "specialized seek selection preserves source and timebase guards" {
+    let facts: [i64; 14] = [1,0,1,0,0,0,48000,1,48000,1,2,1,64,10]
+    assert(unpack_seek_eligible(1,facts) == 1)
+    assert(unpack_seek_eligible(2,facts) == 1)
+    facts[1] = 1
+    assert(unpack_seek_eligible(1,facts) == 0 && unpack_seek_eligible(2,facts) == 0)
+    facts[1] = 0
+    facts[8] = 1000
+    assert(unpack_seek_eligible(2,facts) == 0)
+    facts[10] = 3
+    facts[6] = 44100
+    facts[8] = 44100
+    assert(unpack_seek_eligible(3,facts) == 1 && unpack_seek_eligible(4,facts) == 1)
+    facts[13] = 0
+    assert(unpack_seek_eligible(3,facts) == 1 && unpack_seek_eligible(4,facts) == 0)
+    facts[3] = 1
+    assert(unpack_seek_eligible(3,facts) == 0)
+}
+// The direct unpacker must not consume FFmpeg-demuxed or unindexed packets.
+@export("redux_unpack_source_allowed")
+pub fn unpack_source_allowed(has_rows: i32, has_demuxer: i32) -> i32 {
+    if has_rows == 1 && has_demuxer == 0 { return 1 }
+    return 0
+}
+test "unpack route requires a direct indexed source" {
+    assert(unpack_source_allowed(1,0) == 1)
+    assert(unpack_source_allowed(0,0) == 0 && unpack_source_allowed(1,1) == 0)
+}
+
+
+
+test "dvd preflight tracks complete packed continuations" {
+    let first: [u8; 21] = [12,129,128,128,0,127,255,0,0,64,0,0,255,1,0,1,2,3,4,5,6]
+    let second: [u8; 9] = [12,129,128,7,8,9,10,11,12]
+    let row: [i64; 10] = [0,1,21,0,0,1,0,0,0,0]
+    let state: [i32; 1] = [0]
+    assert(unpack_probe_row(5,24,2,48000,0,row,first,1,3,mut state) == 1)
+    assert(unpack_probe_finish(5,state[0]) == 0)
+    row[2] = 9
+    assert(unpack_probe_row(5,24,2,48000,0,row,second,1,3,mut state) == 1)
+    assert(unpack_probe_finish(5,state[0]) == 5)
+    row[2] = 8
+    assert(unpack_probe_row(5,24,2,48000,0,row,second[0..8],1,3,mut state) == 0)
+}

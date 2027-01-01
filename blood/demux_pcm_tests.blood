@@ -1,0 +1,30 @@
+test "pcm wave bounds and packet timing" {
+    let b: Vec<u8> = [82,73,70,70,40,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0,100,97,116,97,4,0,0,0,1,2,3,4]
+    let info: Vec<u64> = [0,0,0,0,0,0]
+    assert(demux_pcm_inspect(b, mut info) == 1)
+    assert(info[1] == 44 && info[2] == 4 && info[3] == 8000 && info[4] == 2)
+    let packet: Vec<u64> = [0,0,0,0]
+    assert(demux_pcm_packet(info, 0, mut packet) == 1)
+    assert(packet[0] == 44 && packet[1] == 4 && packet[2] == 0 && packet[3] == 250)
+    for i in 0..b.len() { let part = b.slice(0,i); assert(demux_pcm_inspect(part, mut info) == 0) }
+}
+test "pcm rejects unknown and partial frames" {
+    let bad: Vec<u8> = [46,115,110,100,0,0,0,24,0,0,0,1,0,0,0,3,0,0,31,64,0,0,0,1,0]
+    let info: Vec<u64> = [0,0,0,0,0,0]
+    assert(demux_pcm_inspect(bad, mut info) == 0)
+}
+test "pcm metadata wave and invalid encoding" {
+    let b: Vec<u8> = [82,73,70,70,40,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0,100,97,116,97,4,0,0,0,1,2,3,4]
+    let info: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0]
+    assert(demux_pcm_inspect(b, mut info) == 1)
+    assert(info[3] == 8000 && info[6] == 1 && info[7] == 16 && info[8] == 3 && info[9] == 2 && info[10] == 0)
+    b[20] = 99
+    assert(demux_pcm_inspect(b, mut info) == 0)
+}
+test "pcm metadata au and truncation" {
+    let b: Vec<u8> = [46,115,110,100,0,0,0,24,0,0,0,4,0,0,0,1,0,0,31,64,0,0,0,2,1,2,3,4]
+    let info: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0]
+    assert(demux_pcm_inspect(b, mut info) == 1)
+    assert(info[3] == 8000 && info[6] == 2 && info[7] == 8 && info[8] == 16 && info[9] == 2)
+    for i in 0..b.len() { let part = b.slice(0,i); assert(demux_pcm_inspect(part, mut info) == 0) }
+}

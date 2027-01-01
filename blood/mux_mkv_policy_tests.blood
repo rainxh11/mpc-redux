@@ -1,0 +1,59 @@
+test "Matroska packet policy preserves timestamps and padding" {
+    let packet: Vec<i64> = [0,1500000,1400000,20000,1,0,1024,512,1000000]
+    let stream: Vec<i64> = [2,2,0,48000,1024]
+    let data: Vec<u8> = [17,34,51]
+    let codec = std.bytes.of_str("aac")
+    let state: Vec<i64> = [0,0,0,0]
+    let out: Vec<i64> = [0,0,0,0,0]
+    assert(mux_mkv_packet_policy(packet,stream,codec,[],data,mut state,mut out) == 1)
+    assert(out[0] == 521 && out[1] == 421 && out[2] == 20 && out[3] == 10666666 && out[4] == 520)
+    assert(state[0] == 1 && state[1] == 1 && state[2] == 1400000 && state[3] == 1)
+    assert(mux_mkv_packet_policy(packet,stream,codec,[],data,mut state,mut out) == 0)
+}
+test "Matroska packet policy rejects malformed blocks and bad state" {
+    let p: Vec<i64> = [0,0,0,40000,1,0,0,0,0]
+    let s: Vec<i64> = [1,0,0,0,0]
+    let state: Vec<i64> = [0,0,0,0]
+    let out: Vec<i64> = [0,0,0,0,0]
+    let avc = std.bytes.of_str("h264")
+    let extra: Vec<u8> = [1,0,0,0,255]
+    let valid: Vec<u8> = [0,0,0,2,101,1]
+    assert(mux_mkv_packet_policy(p,s,avc,extra,valid,mut state,mut out) == 1)
+    let bad: Vec<u8> = [0,0,0,3,101,1]
+    assert(mux_mkv_packet_policy(p,s,avc,extra,bad,mut state,mut out) == 0)
+    p[2] = -1
+    assert(mux_mkv_packet_policy(p,s,avc,extra,valid,mut state,mut out) == 0)
+    let overflow: Vec<i64> = [0,std.i64.MAX,0,1,1,0,0,0,-1]
+    assert(mux_mkv_packet_policy(overflow,s,avc,extra,valid,mut state,mut out) == 0)
+    let subtitle: Vec<i64> = [3,0,0,0,0]
+    let invalid_utf: Vec<u8> = [255]
+    let initial: Vec<i64> = [0,0,0,0]
+    assert(mux_mkv_packet_policy(p,subtitle,std.bytes.of_str("subrip"),[],invalid_utf,mut initial,mut out) == 0)
+}
+test "Matroska stream policy preserves codec timing and channel checks" {
+    let p: Vec<u64> = [2,0,0,48000,2,16,4,3,0,0,0,0,0]
+    let out: Vec<i64> = [0,0,0,0]
+    assert(mux_mkv_stream_policy(p,std.bytes.of_str("pcm_s16le"),[],std.bytes.of_str("eng"),mut out) == 1)
+    p[7] = 4
+    assert(mux_mkv_stream_policy(p,std.bytes.of_str("pcm_s16le"),[],[],mut out) == 0)
+    p[7] = 3; p[6] = 8
+    assert(mux_mkv_stream_policy(p,std.bytes.of_str("pcm_s16le"),[],[],mut out) == 0)
+    let video: Vec<u64> = [1,640,480,0,0,0,0,0,0,25,1,4,3]
+    let ffv1: Vec<u8> = [1]
+    assert(mux_mkv_stream_policy(video,std.bytes.of_str("ffv1"),ffv1,[],mut out) == 2)
+    assert(out[0] == 40000000 && out[1] == 2560 && out[2] == 1440)
+    assert(mux_mkv_text_valid(std.bytes.of_str("caption")) == 1)
+    let bad: Vec<u8> = [65,0,66]
+    assert(mux_mkv_text_valid(bad) == 0)
+}
+test "Matroska chapter and aggregate input bounds" {
+    let out: Vec<i64> = [0,0]
+    assert(mux_mkv_inputs_valid(1,1,1,std.i64.MIN) == 1)
+    assert(mux_mkv_inputs_valid(0,1,1,0) == 0)
+    assert(mux_mkv_inputs_valid(1,1,1,-1) == 0)
+    assert(mux_mkv_chapter_time(1001,1000000,mut out) == 1 && out[0] == 1001000)
+    assert(mux_mkv_chapter_time(1,1001,mut out) == 0)
+    assert(mux_mkv_chapter_range(1,0,0,mut out) == 1 && out[0] == 1000 && out[1] == -1)
+    assert(mux_mkv_chapter_range(1,std.i64.MIN,1,mut out) == 0)
+    assert(mux_mkv_chapter_range(3,2,1,mut out) == 0)
+}

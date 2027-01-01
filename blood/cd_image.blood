@@ -1,0 +1,374 @@
+// CUE sheet parser and CD-DA timeline planner. All string offsets refer to
+// UTF-8 bytes supplied by the caller; records are fixed-width u64 rows.
+priv fn cd_image_ws(x: u8) -> bool { x == 32 || x == 9 || x == 13 }
+priv fn cd_image_upper(x: u8) -> u8 { if x >= 97 && x <= 122 { x - 32 } else { x } }
+priv fn cd_image_eq(b: [u8], p: u64, n: u64, text: str) -> bool {
+    if n != text.len() { return false }
+    for i in 0..n { if cd_image_upper(b[p+i]) != text.byte(i) { return false } }
+    true
+}
+// Token is a quoted or unquoted field. Output offset, length, next position.
+priv fn cd_image_token(b: [u8], p0: u64, end: u64, mut o: [u64]) -> bool {
+    let p = p0
+    while p < end && cd_image_ws(b[p]) { p += 1 }
+    if p == end { return false }
+    let quoted = b[p] == 34
+    if quoted { p += 1 }
+    let start = p
+    while p < end && (if quoted { b[p] != 34 } else { !cd_image_ws(b[p]) }) {
+        if b[p] == 0 { return false }
+        p += 1
+    }
+    if p == start || (quoted && p == end) { return false }
+    o[0] = start
+    o[1] = p - start
+    if quoted { p += 1; if p < end && !cd_image_ws(b[p]) { return false } }
+    o[2] = p
+    true
+}
+priv fn cd_image_end(b: [u8], p0: u64, end: u64) -> bool {
+    let p = p0
+    while p < end && cd_image_ws(b[p]) { p += 1 }
+    p == end
+}
+priv fn cd_image_uint(b: [u8], p: u64, n: u64) -> u64 {
+    if n == 0 || n > 2 { return 999 }
+    let v: u64 = 0
+    for i in 0..n { if b[p+i] < 48 || b[p+i] > 57 { return 999 }; v = v * 10 + (b[p+i]-48).to_u64() }
+    v
+}
+priv fn cd_image_time(b: [u8], p: u64, n: u64) -> u64 {
+    if n != 8 || b[p+2] != 58 || b[p+5] != 58 { return std.u64.MAX }
+    let m = cd_image_uint(b,p,2)
+    let s = cd_image_uint(b,p+3,2)
+    let f = cd_image_uint(b,p+6,2)
+    if m > 99 || s > 59 || f > 74 { return std.u64.MAX }
+    m * 4500 + s * 75 + f
+}
+priv fn cd_image_emit(mut out: [u64], mut count: [u64], kind: u64) -> u64 {
+    if count[0] >= out.len() / 12 { return std.u64.MAX }
+    let p = count[0] * 12
+    for i in 0..12 { out[p+i] = 0 }
+    out[p] = kind
+    count[0] += 1
+    p
+}
+
+// FILE: [1,file,offset,len,endian]; TRACK: [2,file,number,index00+1,
+// index01+1,pregap,title_offset,title_len,last_index,last_frame+1];
+// INDEX: [3,track_number,index_number,sector]. Returns row count or zero.
+@export("redux_cd_image_parse")
+pub fn cd_image_parse(b: [u8], mut out: [u64]) -> u64 {
+    if b.len() == 0 || b.len() > 1048576 || out.len() < 12 { return 0 }
+    let count: Vec<u64> = [0]
+    let file: u64 = std.u64.MAX
+    let files: u64 = 0
+    let track: u64 = std.u64.MAX
+    let previous: u64 = 0
+    let p: u64 = 0
+    while p < b.len() {
+        let end = p
+        while end < b.len() && b[end] != 10 { end += 1 }
+        let tok: Vec<u64> = [0,0,0]
+        if cd_image_token(b,p,end,mut tok) {
+            let word = tok[0]
+            let n = tok[1]
+            let next = tok[2]
+            let a: Vec<u64> = [0,0,0]
+            let c: Vec<u64> = [0,0,0]
+            if cd_image_eq(b,word,n,"REM") || cd_image_eq(b,word,n,"PERFORMER") || cd_image_eq(b,word,n,"SONGWRITER") || cd_image_eq(b,word,n,"CATALOG") || cd_image_eq(b,word,n,"ISRC") {
+            } else if cd_image_eq(b,word,n,"TITLE") {
+                if !cd_image_token(b,next,end,mut a) || !cd_image_end(b,a[2],end) { return 0 }
+                if track != std.u64.MAX { out[track+6]=a[0]; out[track+7]=a[1] }
+            } else if cd_image_eq(b,word,n,"FILE") {
+                if track != std.u64.MAX && out[track+4] == 0 { return 0 }
+                if !cd_image_token(b,next,end,mut a) || !cd_image_token(b,a[2],end,mut c) || !cd_image_end(b,c[2],end) { return 0 }
+                let kind: u64 = if cd_image_eq(b,c[0],c[1],"BINARY") { 1 } else if cd_image_eq(b,c[0],c[1],"MOTOROLA") { 2 } else { 0 }
+                if kind == 0 || files >= 99 { return 0 }
+                let row = cd_image_emit(mut out,mut count,1)
+                if row == std.u64.MAX { return 0 }
+                file=files
+                files+=1
+                out[row+1]=file
+                out[row+2]=a[0]
+                out[row+3]=a[1]
+                out[row+4]=kind
+                track=std.u64.MAX
+            } else if cd_image_eq(b,word,n,"TRACK") {
+                if file == std.u64.MAX || (track != std.u64.MAX && out[track+4] == 0) { return 0 }
+                if !cd_image_token(b,next,end,mut a) || !cd_image_token(b,a[2],end,mut c) || !cd_image_end(b,c[2],end) || !cd_image_eq(b,c[0],c[1],"AUDIO") { return 0 }
+                let number = cd_image_uint(b,a[0],a[1])
+                if number == 0 || number > 99 || number <= previous { return 0 }
+                previous=number
+                let row=cd_image_emit(mut out,mut count,2)
+                if row == std.u64.MAX { return 0 }
+                out[row+1]=file
+                out[row+2]=number
+                track=row
+            } else if cd_image_eq(b,word,n,"PREGAP") {
+                if track == std.u64.MAX || out[track+4] != 0 || out[track+3] != 0 || out[track+10] != 0 { return 0 }
+                if !cd_image_token(b,next,end,mut a) || !cd_image_end(b,a[2],end) { return 0 }
+                let v=cd_image_time(b,a[0],a[1])
+                if v == std.u64.MAX { return 0 }
+                out[track+5]=v
+                out[track+10]=1
+            } else if cd_image_eq(b,word,n,"INDEX") {
+                if track == std.u64.MAX || !cd_image_token(b,next,end,mut a) || !cd_image_token(b,a[2],end,mut c) || !cd_image_end(b,c[2],end) { return 0 }
+                let number=cd_image_uint(b,a[0],a[1])
+                let time=cd_image_time(b,c[0],c[1])
+                if number > 99 || time == std.u64.MAX || (out[track+9] != 0 && (number <= out[track+8] || time < out[track+9]-1)) { return 0 }
+                if number == 0 {
+                    if out[track+3] != 0 || out[track+4] != 0 || out[track+10] != 0 { return 0 }
+                    out[track+3]=time+1
+                } else if number == 1 {
+                    if out[track+4] != 0 { return 0 }
+                    out[track+4]=time+1
+                } else if out[track+4] == 0 { return 0 }
+                out[track+8]=number
+                out[track+9]=time+1
+                let row=cd_image_emit(mut out,mut count,3)
+                if row == std.u64.MAX { return 0 }
+                out[row+1]=previous
+                out[row+2]=number
+                out[row+3]=time
+            } else { return 0 }
+        } else if !cd_image_end(b,p,end) { return 0 }
+        p=if end < b.len() { end+1 } else { end }
+    }
+    if track == std.u64.MAX || out[track+4] == 0 || previous == 0 { return 0 }
+    count[0]
+}
+
+// Validate file-relative indexes and emit operations [kind,file,offset,length]
+// and tracks [number,file,index00+1,index01,pregap,logical01,shift,row].
+// kind 1 copies a file span, kind 2 inserts silence. Sectors are 2352 bytes.
+@export("redux_cd_image_plan")
+pub fn cd_image_plan(records: [u64], sizes: [u64], mut ops: [u64], mut tracks: [u64], mut result: [u64]) -> u32 {
+    cd_image_plan_limit(records,sizes,mut ops,mut tracks,mut result,536870912)
+}
+// RIFF's 32-bit chunk length bounds the virtual WAVE data to 4 GiB minus 36.
+@export("redux_cd_image_reader_plan")
+pub fn cd_image_reader_plan(records: [u64], sizes: [u64], mut ops: [u64], mut tracks: [u64], mut result: [u64]) -> u32 {
+    cd_image_plan_limit(records,sizes,mut ops,mut tracks,mut result,4294967259)
+}
+priv fn cd_image_plan_limit(records: [u64], sizes: [u64], mut ops: [u64], mut tracks: [u64], mut result: [u64], limit: u64) -> u32 {
+    if records.len() % 12 != 0 || sizes.len() == 0 || sizes.len() > 99 || result.len() < 3 { return 0 }
+    let opn: u64 = 0
+    let tn: u64 = 0
+    let total: u64 = 0
+    for file in 0..sizes.len() {
+        if sizes[file] == 0 || sizes[file] % 2352 != 0 || sizes[file] > limit { return 0 }
+        let length = sizes[file] / 2352
+        let base = total
+        let cursor: u64 = 0
+        let gaps: u64 = 0
+        let previous_end: u64 = 0
+        let seen = false
+        let r: u64 = 0
+        while r < records.len() {
+            if records[r] == 2 && records[r+1] == file {
+                let index = records[r+4]
+                if index == 0 { return 0 }
+                let start = index - 1
+                let first = if records[r+3] == 0 { start } else { records[r+3] - 1 }
+                let last = records[r+9]
+                if start >= length || first > start || last == 0 || last-1 >= length || (seen && first <= previous_end) { return 0 }
+                if start < cursor || start < first { return 0 }
+                let gap = records[r+5]
+                if gap > 0 {
+                    if start > cursor {
+                        if opn >= ops.len()/4 { return 0 }
+                        ops[opn*4]=1; ops[opn*4+1]=file; ops[opn*4+2]=cursor*2352; ops[opn*4+3]=(start-cursor)*2352; opn+=1
+                    }
+                    if opn >= ops.len()/4 || gap > limit/2352 { return 0 }
+                    ops[opn*4]=2; ops[opn*4+1]=file; ops[opn*4+2]=0; ops[opn*4+3]=gap*2352; opn+=1
+                    cursor=start
+                    gaps+=gap
+                }
+                if tn >= tracks.len()/8 { return 0 }
+                tracks[tn*8]=records[r+2]
+                tracks[tn*8+1]=file
+                tracks[tn*8+2]=records[r+3]
+                tracks[tn*8+3]=start
+                tracks[tn*8+4]=gap
+                tracks[tn*8+5]=base+gaps+start
+                tracks[tn*8+6]=base+gaps
+                tracks[tn*8+7]=r
+                tn+=1
+                previous_end=last-1
+                seen=true
+            }
+            r+=12
+        }
+        if !seen { return 0 }
+        if cursor < length {
+            if opn >= ops.len()/4 { return 0 }
+            ops[opn*4]=1; ops[opn*4+1]=file; ops[opn*4+2]=cursor*2352; ops[opn*4+3]=(length-cursor)*2352; opn+=1
+        }
+        total+=length+gaps
+        if total > limit/2352 { return 0 }
+    }
+    if tn == 0 { return 0 }
+    result[0]=opn
+    result[1]=tn
+    result[2]=total*2352
+    1
+}
+
+// Build the RIFF/WAVE PCM header for an aligned virtual CD audio stream.
+priv fn cd_image_put16(mut b: [u8], p: u64, v: u64) {
+    b[p]=(v % 256).to_u8()
+    b[p+1]=((v/256) % 256).to_u8()
+}
+priv fn cd_image_put32(mut b: [u8], p: u64, v: u64) {
+    cd_image_put16(mut b,p,v % 65536)
+    cd_image_put16(mut b,p+2,v/65536)
+}
+@export("redux_cd_image_wave_header")
+pub fn cd_image_wave_header(data: u64, mut out: [u8]) -> u32 {
+    if out.len() < 44 || data == 0 || data % 2352 != 0 || data > 4294967259 { return 0 }
+    let riff="RIFF"
+    let wave="WAVE"
+    let fmt="fmt "
+    let chunk="data"
+    for i in 0..4 { out[i]=riff.byte(i); out[8+i]=wave.byte(i); out[12+i]=fmt.byte(i); out[36+i]=chunk.byte(i) }
+    cd_image_put32(mut out,4,data+36)
+    cd_image_put32(mut out,16,16)
+    cd_image_put16(mut out,20,1)
+    cd_image_put16(mut out,22,2)
+    cd_image_put32(mut out,24,44100)
+    cd_image_put32(mut out,28,176400)
+    cd_image_put16(mut out,32,4)
+    cd_image_put16(mut out,34,16)
+    cd_image_put32(mut out,40,data)
+    1
+}
+
+// Each span is [kind, file, physical offset, length, virtual start].
+// Output [kind, file, physical offset at position, available bytes].
+@export("redux_cd_image_span")
+pub fn cd_image_span(spans: [u64], pos: u64, mut out: [u64]) -> u32 {
+    if out.len() < 4 || spans.len() == 0 || spans.len() % 5 != 0 { return 0 }
+    let lo: u64 = 0
+    let hi = spans.len()/5
+    while lo < hi {
+        let mid = lo+(hi-lo)/2
+        if spans[mid*5+4] <= pos { lo=mid+1 } else { hi=mid }
+    }
+    if lo == 0 { return 0 }
+    let p=(lo-1)*5
+    let start=spans[p+4]
+    let length=spans[p+3]
+    if pos < start || pos-start >= length || spans[p+2] > std.u64.MAX-(pos-start) { return 0 }
+    out[0]=spans[p]
+    out[1]=spans[p+1]
+    out[2]=spans[p+2]+pos-start
+    out[3]=length-(pos-start)
+    1
+}
+
+@export("redux_cd_image_reader_time")
+pub fn cd_image_reader_clock(sectors: u64) -> i64 {
+    if sectors > 4294967259/2352 { return -1 }
+    (sectors*1000000/75).to_i64()
+}
+
+// Safe packet geometry and microsecond timing in 75 Hz CD sectors.
+@export("redux_cd_image_packet")
+pub fn cd_image_packet(cursor: u64, sectors: u64, mut out: [u64]) -> u32 {
+    if out.len() < 4 || cursor >= sectors || sectors > 536870912/2352 { return 0 }
+    let n = if sectors-cursor < 32 { sectors-cursor } else { 32 }
+    out[0]=cursor*2352
+    out[1]=n*2352
+    out[2]=cursor*1000000/75
+    out[3]=(cursor+n)*1000000/75-out[2]
+    1
+}
+
+@export("redux_cd_image_time")
+pub fn cd_image_clock(sectors: u64) -> i64 {
+    if sectors > 536870912/2352 { return -1 }
+    (sectors*1000000/75).to_i64()
+}
+
+// Copy one owned audio span into the backing buffer, correcting Motorola's
+// big-endian words to the little-endian PCM stream supplied to the decoder.
+@export("redux_cd_image_copy")
+pub fn cd_image_copy(src: [u8], mut dst: [u8], motorola: u32) -> u32 {
+    if src.len() != dst.len() || src.len() % 2 != 0 || motorola > 1 { return 0 }
+    let i: u64 = 0
+    while i < src.len() {
+        dst[i]=if motorola == 1 { src[i+1] } else { src[i] }
+        dst[i+1]=if motorola == 1 { src[i] } else { src[i+1] }
+        i+=2
+    }
+    1
+}
+
+test "parse multiple audio files indexes and virtual pregap" {
+    let b = std.bytes.of_str("FILE \"first.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n INDEX 02 00:00:02\n TRACK 02 AUDIO\n INDEX 00 00:00:04\n INDEX 01 00:00:06\nFILE \"second.bin\" MOTOROLA\n TRACK 03 AUDIO\n PREGAP 00:00:02\n INDEX 01 00:00:00\n")
+    let records: Vec<u64> = Vec.filled(12*64,0)
+    let n=cd_image_parse(b,mut records)
+    assert(n == 10)
+    let ops: Vec<u64> = Vec.filled(4*16,0)
+    let tracks: Vec<u64> = Vec.filled(8*16,0)
+    let result: Vec<u64> = [0,0,0]
+    assert(cd_image_plan(records[0..n*12],[23520,11760],mut ops,mut tracks,mut result) == 1)
+    assert(result[0] == 3 && result[1] == 3 && result[2] == 17*2352)
+    assert(tracks[5] == 0 && tracks[13] == 6 && tracks[21] == 12)
+    assert(ops[0] == 1 && ops[3] == 23520 && ops[4] == 2 && ops[7] == 4704)
+}
+
+test "reject non-image cue and malformed times" {
+    let records: Vec<u64> = Vec.filled(12*16,0)
+    let wav=std.bytes.of_str("FILE \"audio.wav\" WAVE\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n")
+    assert(cd_image_parse(wav,mut records) == 0)
+    let bad=std.bytes.of_str("FILE a.bin BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:75\n")
+    assert(cd_image_parse(bad,mut records) == 0)
+    let missing=std.bytes.of_str("FILE a.bin BINARY\n TRACK 01 AUDIO\n INDEX 00 00:00:00\n")
+    assert(cd_image_parse(missing,mut records) == 0)
+}
+
+test "sector packet timing and Motorola sample conversion" {
+    let output: Vec<u64> = [0,0,0,0]
+    assert(cd_image_packet(32,75,mut output) == 1)
+    assert(output[0] == 32*2352 && output[1] == 32*2352 && output[2] == 426666 && output[3] == 426667)
+    let dst: Vec<u8> = [0,0,0,0]
+    assert(cd_image_copy([18,52,86,120],mut dst,1) == 1)
+    assert(dst[0] == 52 && dst[1] == 18 && dst[2] == 120 && dst[3] == 86)
+}
+
+test "indexes cannot extend beyond next track or conflict with pregap" {
+    let records: Vec<u64> = Vec.filled(12*32,0)
+    let crossing=std.bytes.of_str("FILE a.bin BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n INDEX 02 00:00:05\n TRACK 02 AUDIO\n INDEX 01 00:00:04\n")
+    let n=cd_image_parse(crossing,mut records)
+    assert(n > 0)
+    let ops: Vec<u64> = Vec.filled(4*16,0)
+    let tracks: Vec<u64> = Vec.filled(8*16,0)
+    let result: Vec<u64> = [0,0,0]
+    assert(cd_image_plan(records[0..n*12],[23520],mut ops,mut tracks,mut result) == 0)
+    let conflict=std.bytes.of_str("FILE a.bin BINARY\n TRACK 01 AUDIO\n PREGAP 00:00:01\n INDEX 00 00:00:00\n INDEX 01 00:00:01\n")
+    assert(cd_image_parse(conflict,mut records) == 0)
+}
+
+test "large reader plan WAV header and span mapping" {
+    let records: Vec<u64> = Vec.filled(12*16,0)
+    let cue=std.bytes.of_str("FILE a.bin BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n")
+    let n=cd_image_parse(cue,mut records)
+    let sizes: Vec<u64> = [360000*2352]
+    let ops: Vec<u64> = Vec.filled(4*8,0)
+    let tracks: Vec<u64> = Vec.filled(8*8,0)
+    let result: Vec<u64> = [0,0,0]
+    assert(cd_image_plan(records[0..n*12],sizes,mut ops,mut tracks,mut result) == 0)
+    assert(cd_image_reader_plan(records[0..n*12],sizes,mut ops,mut tracks,mut result) == 1)
+    assert(result[2] == 360000*2352)
+    let header: Vec<u8> = Vec.filled(44,0)
+    assert(cd_image_wave_header(result[2],mut header) == 1)
+    assert(header[0] == 82 && header[1] == 73 && header[8] == 87 && header[22] == 2)
+    let span: Vec<u64> = [1,0,100,8,0,2,0,0,4,8,1,1,20,10,12]
+    let out: Vec<u64> = [0,0,0,0]
+    assert(cd_image_span(span,7,mut out) == 1 && out[0] == 1 && out[2] == 107 && out[3] == 1)
+    assert(cd_image_span(span,8,mut out) == 1 && out[0] == 2 && out[3] == 4)
+    assert(cd_image_span(span,21,mut out) == 1 && out[1] == 1 && out[2] == 29 && out[3] == 1)
+    assert(cd_image_span(span,22,mut out) == 0)
+}

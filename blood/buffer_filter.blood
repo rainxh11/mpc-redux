@@ -1,0 +1,24 @@
+// Admission policy for the bounded producer queue. Serial-bearing events from
+// a superseded seek are discarded, including a producer already waiting on a
+// full queue. Untagged lifecycle events survive a seek.
+// 0 enqueue, 1 wait for capacity, 2 discard stale event, 3 receiver stopped.
+@export("redux_buffer_filter_admit")
+pub fn buffer_filter_admit(receiver_alive: u32, tagged: u32, serial: i64, current: i64, generation: u64, current_generation: u64, count: u64, capacity: u64) -> u32 {
+    if receiver_alive == 0 { return 3 }
+    if capacity == 0 || count > capacity { return 3 }
+    if tagged != 0 && (serial != current || generation != current_generation) { return 2 }
+    if count >= capacity { return 1 }
+    0
+}
+
+// A flush keeps lifecycle events and events already belonging to the new
+// serial; it releases old owned samples without copying their AV payloads.
+@export("redux_buffer_filter_keep")
+pub fn buffer_filter_keep(tagged: u32, serial: i64, current: i64, generation: u64, current_generation: u64) -> u32 {
+    if tagged == 0 || (serial == current && generation == current_generation) { 1 } else { 0 }
+}
+
+@export("redux_buffer_filter_next")
+pub fn buffer_filter_next(generation: u64) -> u64 {
+    if generation >= std.u64.MAX-1 { std.u64.MAX } else { generation+1 }
+}

@@ -1,0 +1,37 @@
+test "container validates sizes and truncated headers" {
+    let h: Vec<u64> = [0,0,0]
+    let mp4: Vec<u8> = [0,0,0,16,109,111,111,118]
+    assert(container_mp4_header(mp4, 16, mut h) == 1 && h[0] == 1836019574 && h[1] == 8 && h[2] == 8)
+    assert(container_mp4_header(mp4, 15, mut h) == 0)
+    let bad: Vec<u8> = [0,0,0,1,109,111,111,118,255]
+    assert(container_mp4_header(bad, 40, mut h) == 0)
+    let ebml: Vec<u8> = [0x61,0xa7,0x84,1,2,3,4]
+    assert(container_ebml_header(ebml, 7, mut h) == 1 && h[0] == 24999 && h[2] == 4)
+    for i in 0..ebml.len() { let part = ebml.slice(0,i); container_ebml_header(part, i, mut h) }
+}
+test "matroska simple tag and chapter" {
+    let tags: Vec<u8> = [0x73,0x73,0x90,0x67,0xc8,0x8d,0x45,0xa3,0x85,84,73,84,76,69,0x44,0x87,0x82,72,105]
+    let out: Vec<u64> = Vec.filled<u64>(120,0)
+    assert(container_matroska(tags, mut out) == 1)
+    assert(out[0] == 2 && out[2] == 5 && out[4] == 2)
+    let chapter: Vec<u8> = [0x45,0xb9,0x8b,0xb6,0x89,0x91,0x83,0x0f,0x42,0x40,0x80,0x82,0x85,0x80]
+    assert(container_matroska(chapter, mut out) == 1)
+    assert(out[0] == 1 && out[1] == 1)
+}
+test "mp4 chapter list" {
+    let b: Vec<u8> = [0,0,0,47,109,111,111,118,0,0,0,39,117,100,116,97,0,0,0,31,99,104,112,108,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,39,16,5,73,110,116,114,111]
+    let out: Vec<u64> = Vec.filled<u64>(120,0)
+    assert(container_mp4(b, mut out) == 1 && out[0] == 1 && out[1] == 1 && out[4] == 5)
+    for i in 0..b.len() { let part = b.slice(0,i); assert(container_mp4(part, mut out) == 0) }
+}
+test "chapter text length and encodings" {
+    let out: Vec<u64> = [0,0]
+    let plain: Vec<u8> = [0,3,111,110,101]
+    assert(container_chapter_text(plain, mut out) == 1 && out[0] == 2 && out[1] == 3)
+    let utf16: Vec<u8> = [0,4,254,255,0,65]
+    assert(container_chapter_text(utf16, mut out) == 2 && out[0] == 4 && out[1] == 2)
+    let bad: Vec<u8> = [0,5,254,255,0,65]
+    assert(container_chapter_text(bad, mut out) == 0)
+    let table: Vec<u64> = Vec.filled<u64>(64,0)
+    assert(container_mp4_chapter_samples(bad, mut table) == 0)
+}

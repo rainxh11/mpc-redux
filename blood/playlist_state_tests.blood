@@ -1,0 +1,85 @@
+test "profile planner emits old framing and filters only main items" {
+    let rows: Vec<u64> = [
+        1,1,0,0,2,2,0,0,0,0,0,0,
+        2,1,0,1,0,0,0,0,4,4,0,0,
+        3,1,1,0,0,0,0,4,1,5,1,0
+    ]
+    let text = std.bytes.of_str("Mainxp")
+    let empty: Vec<u8> = []
+    let len = playlist_state_encode(rows.view_of(),text.view_of(),1,mut empty.items.slice_mut(0,0))
+    let out = Vec.filled<u8>(len,0)
+    assert(playlist_state_encode(rows.view_of(),text.view_of(),1,mut out.items.slice_mut(0,len)) == len)
+    assert(playlist_persist_valid(out.view_of()) == 1)
+    let filtered = playlist_state_encode(rows.view_of(),text.view_of(),0,mut empty.items.slice_mut(0,0))
+    assert(filtered+38 == len)
+    let bad: Vec<u64> = [1,1,0]
+    assert(playlist_state_encode(bad.view_of(),text.view_of(),1,mut empty.items.slice_mut(0,0)) == 0)
+}
+
+test "profile planner orders metadata and attachments" {
+    let rows: Vec<u64> = [
+        1,1,0,0,2,2,0,0,0,0,0,0,
+        2,1,0,1,0,0,0,0,4,4,0,0,
+        3,1,1,0,0,0,0,4,1,5,1,0,
+        5,1,0,0,0,0,0,7,1,8,0,0,
+        4,1,0,0,0,0,0,6,1,7,0,0,
+        8,1,10,0,0,0,0,0,0,0,0,0
+    ]
+    let text = std.bytes.of_str("MainxpAS")
+    let empty: Vec<u8> = []
+    let len = playlist_state_encode(rows,text,1,mut empty.items.slice_mut(0,0))
+    let bytes = Vec.filled<u8>(len,0)
+    assert(playlist_state_encode(rows,text,1,mut bytes.items.slice_mut(0,len)) == len)
+    let meta = Vec.filled<u64>(11,0)
+    let p = playlist_persist_next(bytes,8,mut meta)
+    p = playlist_persist_next(bytes,p,mut meta)
+    p = playlist_persist_next(bytes,p,mut meta)
+    p = playlist_persist_next(bytes,p,mut meta)
+    assert(meta[0] == 8)
+    p = playlist_persist_next(bytes,p,mut meta)
+    assert(meta[0] == 4)
+    p = playlist_persist_next(bytes,p,mut meta)
+    assert(meta[0] == 5)
+}
+
+test "tab plan preserves stale identities, names and movement rules" {
+    let tabs: Vec<u32> = [1,7,9]
+    let out: Vec<u64> = [0]
+    let name = std.bytes.of_str("same")
+    let bad = std.bytes.of_str("bad|name")
+    assert(playlist_state_tab_plan(tabs,1,9,65545,name,10,mut out) == 1 && out[0] == 2)
+    assert(playlist_state_tab_plan(tabs,1,9,65548,name,10,mut out) == -1)
+    assert(playlist_state_tab_plan(tabs,1,7,65548,bad,10,mut out) == 0)
+    assert(playlist_state_tab_plan(tabs,1,7,65548,name,10,mut out) == 1)
+    assert(playlist_state_tab_plan(tabs,1,7,65546,name,4294967295,mut out) == 0)
+    assert(playlist_state_tab_plan(tabs,1,7,65550,name,10,mut out) == 0)
+}
+
+test "open and removal follow stable identities" {
+    let ids: Vec<u32> = [3,7,9]
+    assert(playlist_state_open_selection(ids,7) == 2)
+    assert(playlist_state_open_selection(ids,8) == 1)
+    assert(playlist_state_open_selection([],0) == 0)
+    let mask: Vec<u8> = [0,1,0]
+    let out: Vec<u64> = [0,0]
+    assert(playlist_state_removed(ids,mask,7,9,mut out) == 1)
+    assert(out[0] == 1 && out[1] == 0)
+    mask[0] = 2
+    assert(playlist_state_removed(ids,mask,7,9,mut out) == 0)
+}
+
+test "append selection and attachment validation" {
+    let flags: Vec<u8> = [0,1,0]
+    assert(playlist_state_append_selection(flags,1) == 2)
+    assert(playlist_state_append_selection(flags,0) == 0)
+    flags[0] = 1
+    assert(playlist_state_append_selection(flags,0) == -1)
+    let text: Vec<u8> = [97,98,99]
+    let offsets: Vec<u64> = [0,1,3]
+    assert(playlist_state_attachments(text,offsets) == 1)
+    offsets[1] = 0
+    assert(playlist_state_attachments(text,offsets) == 0)
+    offsets[1] = 1
+    text[2] = 0
+    assert(playlist_state_attachments(text,offsets) == 0)
+}

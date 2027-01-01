@@ -1,0 +1,120 @@
+// MPC-BE default format categories, from CMediaFormats::UpdateData.
+@export("redux_opening_filter")
+pub fn opening_filter(field: i32, mut out: [u8]) -> u64 {
+    let text = if field == 0 { "All media files|*.avi;*.divx;*.mpg;*.mpeg;*.mpe;*.m1v;*.m2v;*.mpv2;*.mp2v;*.pva;*.evo;*.m2p;*.sfd;*.ts;*.tp;*.trp;*.m2t;*.m2ts;*.mts;*.rec;*.ssif;*.vob;*.ifo;*.mkv;*.mk3d;*.webm;*.mp4;*.m4v;*.mp4v;*.mpv4;*.hdmov;*.ismv;*.mov;*.3gp;*.3gpp;*.3ga;*.3g2;*.3gp2;*.flv;*.f4v;*.ogm;*.ogv;*.rm;*.ram;*.rmm;*.rmvb;*.wmv;*.wmp;*.wm;*.asf;*.smk;*.bik;*.fli;*.flc;*.flic;*.roq;*.dsm;*.dsv;*.dsa;*.dss;*.y4m;*.h264;*.264;*.vc1;*.h265;*.265;*.hm10;*.hevc;*.obu;*.amv;*.wtv;*.dvr-ms;*.mxf;*.ivf;*.nut;*.dav;*.swf;*.avs;*.vpy;*.ac3;*.ec3;*.eac3;*.dts;*.dtshd;*.dtsma;*.aif;*.aifc;*.aiff;*.alac;*.amr;*.awb;*.ape;*.apl;*.au;*.snd;*.cda;*.aob;*.dsf;*.dff;*.flac;*.m4a;*.m4b;*.aac;*.mid;*.midi;*.rmi;*.kar;*.mka;*.weba;*.mlp;*.mp3;*.mpa;*.mp2;*.m1a;*.m2a;*.mpc;*.ofr;*.ofs;*.ogg;*.oga;*.ra;*.tak;*.tta;*.wav;*.w64;*.wma;*.wv;*.opus;*.spx;*.asx;*.m3u;*.m3u8;*.pls;*.wpl;*.mpcpl;*.xspf;*.mpls;*.bdmv;*.cue|Video files|*.avi;*.divx;*.mpg;*.mpeg;*.mpe;*.m1v;*.m2v;*.mpv2;*.mp2v;*.pva;*.evo;*.m2p;*.sfd;*.ts;*.tp;*.trp;*.m2t;*.m2ts;*.mts;*.rec;*.ssif;*.vob;*.ifo;*.mkv;*.mk3d;*.webm;*.mp4;*.m4v;*.mp4v;*.mpv4;*.hdmov;*.ismv;*.mov;*.3gp;*.3gpp;*.3ga;*.3g2;*.3gp2;*.flv;*.f4v;*.ogm;*.ogv;*.rm;*.ram;*.rmm;*.rmvb;*.wmv;*.wmp;*.wm;*.asf;*.smk;*.bik;*.fli;*.flc;*.flic;*.roq;*.dsm;*.dsv;*.dsa;*.dss;*.y4m;*.h264;*.264;*.vc1;*.h265;*.265;*.hm10;*.hevc;*.obu;*.amv;*.wtv;*.dvr-ms;*.mxf;*.ivf;*.nut;*.dav;*.mpls;*.bdmv|Audio files|*.ac3;*.ec3;*.eac3;*.dts;*.dtshd;*.dtsma;*.aif;*.aifc;*.aiff;*.alac;*.amr;*.awb;*.ape;*.apl;*.au;*.snd;*.cda;*.aob;*.dsf;*.dff;*.flac;*.m4a;*.m4b;*.aac;*.mid;*.midi;*.rmi;*.kar;*.mka;*.weba;*.mlp;*.mp3;*.mpa;*.mp2;*.m1a;*.m2a;*.mpc;*.ofr;*.ofs;*.ogg;*.oga;*.ra;*.tak;*.tta;*.wav;*.w64;*.wma;*.wv;*.opus;*.spx|AVI files|*.avi;*.divx|MPEG files|*.mpg;*.mpeg;*.mpe;*.m1v;*.m2v;*.mpv2;*.mp2v;*.pva;*.evo;*.m2p;*.sfd|MPEGTS files|*.ts;*.tp;*.trp;*.m2t;*.m2ts;*.mts;*.rec;*.ssif|DVDVIDEO files|*.vob;*.ifo|MKV files|*.mkv;*.mk3d|WEBM files|*.webm|MP4 files|*.mp4;*.m4v;*.mp4v;*.mpv4;*.hdmov;*.ismv|MOV files|*.mov|3GP files|*.3gp;*.3gpp;*.3ga|3G2 files|*.3g2;*.3gp2|FLV files|*.flv;*.f4v|OGM files|*.ogm;*.ogv|RM files|*.rm;*.ram;*.rmm;*.rmvb|WMV files|*.wmv;*.wmp;*.wm;*.asf|BINK files|*.smk;*.bik|FLIC files|*.fli;*.flc;*.flic|ROQ files|*.roq|DSM files|*.dsm;*.dsv;*.dsa;*.dss|RAWVIDEO files|*.y4m;*.h264;*.264;*.vc1;*.h265;*.265;*.hm10;*.hevc;*.obu|OTHER files|*.amv;*.wtv;*.dvr-ms;*.mxf;*.ivf;*.nut;*.dav|SWF files|*.swf|AVISYNTH files|*.avs|VAPOURSYNTH files|*.vpy|AC3 files|*.ac3;*.ec3;*.eac3|DTS files|*.dts;*.dtshd;*.dtsma|AIFF files|*.aif;*.aifc;*.aiff|ALAC files|*.alac|AMR files|*.amr;*.awb|APE files|*.ape;*.apl|AU files|*.au;*.snd|AUDIOCD files|*.cda|DVDAUDIO files|*.aob|DSD files|*.dsf;*.dff|FLAC files|*.flac|M4A files|*.m4a;*.m4b;*.aac|MIDI files|*.mid;*.midi;*.rmi;*.kar|MKA files|*.mka|WEBA files|*.weba|MLP files|*.mlp|MP3 files|*.mp3|MPA files|*.mpa;*.mp2;*.m1a;*.m2a|MPC files|*.mpc|OFR files|*.ofr;*.ofs|OGG files|*.ogg;*.oga|RA files|*.ra|TAK files|*.tak|TTA files|*.tta|WAV files|*.wav;*.w64|WMA files|*.wma|WAVPACK files|*.wv|OPUS files|*.opus|SPEEX files|*.spx|PLS files|*.asx;*.m3u;*.m3u8;*.pls;*.wpl;*.mpcpl;*.xspf|BDPLS files|*.mpls;*.bdmv|CUE files|*.cue|All files|*.*|" } else if field == 1 { "Audio files|*.ac3;*.ec3;*.eac3;*.dts;*.dtshd;*.dtsma;*.aif;*.aifc;*.aiff;*.alac;*.amr;*.awb;*.ape;*.apl;*.au;*.snd;*.cda;*.aob;*.dsf;*.dff;*.flac;*.m4a;*.m4b;*.aac;*.mid;*.midi;*.rmi;*.kar;*.mka;*.weba;*.mlp;*.mp3;*.mpa;*.mp2;*.m1a;*.m2a;*.mpc;*.ofr;*.ofs;*.ogg;*.oga;*.ra;*.tak;*.tta;*.wav;*.w64;*.wma;*.wv;*.opus;*.spx|AC3 files|*.ac3;*.ec3;*.eac3|DTS files|*.dts;*.dtshd;*.dtsma|AIFF files|*.aif;*.aifc;*.aiff|ALAC files|*.alac|AMR files|*.amr;*.awb|APE files|*.ape;*.apl|AU files|*.au;*.snd|AUDIOCD files|*.cda|DVDAUDIO files|*.aob|DSD files|*.dsf;*.dff|FLAC files|*.flac|M4A files|*.m4a;*.m4b;*.aac|MIDI files|*.mid;*.midi;*.rmi;*.kar|MKA files|*.mka|WEBA files|*.weba|MLP files|*.mlp|MP3 files|*.mp3|MPA files|*.mpa;*.mp2;*.m1a;*.m2a|MPC files|*.mpc|OFR files|*.ofr;*.ofs|OGG files|*.ogg;*.oga|RA files|*.ra|TAK files|*.tak|TTA files|*.tta|WAV files|*.wav;*.w64|WMA files|*.wma|WAVPACK files|*.wv|OPUS files|*.opus|SPEEX files|*.spx|All files|*.*|" } else { "" }
+    if text.len() > out.len() { return 0 }
+    for i in 0..text.len() { out[i] = text.byte(i) }
+    return text.len()
+}
+
+@export("redux_opening_media")
+pub fn opening_media(path: [u8]) -> i32 {
+    let end = path.len()
+    let dot = end
+    while dot > 0 {
+        dot -= 1
+        if path[dot] == 46 { break }
+        if path[dot] == 47 || path[dot] == 92 { return 0 }
+    }
+    if end == 0 || path[dot] != 46 || dot + 1 >= end { return 0 }
+    let extensions = "avi|divx|mpg|mpeg|mpe|m1v|m2v|mpv2|mp2v|pva|evo|m2p|sfd|ts|tp|trp|m2t|m2ts|mts|rec|ssif|vob|ifo|mkv|mk3d|webm|mp4|m4v|mp4v|mpv4|hdmov|ismv|mov|3gp|3gpp|3ga|3g2|3gp2|flv|f4v|ogm|ogv|rm|ram|rmm|rmvb|wmv|wmp|wm|asf|smk|bik|fli|flc|flic|roq|dsm|dsv|dsa|dss|y4m|h264|264|vc1|h265|265|hm10|hevc|obu|amv|wtv|dvr-ms|mxf|ivf|nut|dav|swf|avs|vpy|ac3|ec3|eac3|dts|dtshd|dtsma|aif|aifc|aiff|alac|amr|awb|ape|apl|au|snd|cda|aob|dsf|dff|flac|m4a|m4b|aac|mid|midi|rmi|kar|mka|weba|mlp|mp3|mpa|mp2|m1a|m2a|mpc|ofr|ofs|ogg|oga|ra|tak|tta|wav|w64|wma|wv|opus|spx|asx|m3u|m3u8|pls|wpl|mpcpl|xspf|mpls|bdmv|cue".split("|")
+    for ext in extensions {
+        if opening_eq(path[dot + 1..end], std.bytes.of_str(ext)) { return 1 }
+    }
+    return 0
+}
+
+test "opening native default category masks and folders" {
+    assert(opening_media(std.bytes.of_str("C:\\\\vid\\\\Video.MK3D")) == 1)
+    assert(opening_media(std.bytes.of_str("C:\\\\vid\\\\song.flac")) == 1)
+    assert(opening_media(std.bytes.of_str("C:\\\\vid\\\\document.txt")) == 0)
+    assert(opening_media(std.bytes.of_str("C:\\\\vid\\\\subtitle.srt")) == 0)
+    let bytes = Vec.filled(32768, 0u8)
+    let n = opening_filter(0, mut bytes.items.slice_mut(0, 32768))
+    assert(n > 1000)
+}
+// Profile extensions override the stock categories while retaining matching
+// native category labels. The first aggregate always includes custom entries.
+priv fn opening_list_has(list: str, ext: str) -> bool {
+    for item in list.split("|") {
+        if opening_eq(std.bytes.of_str(ext), std.bytes.of_str(item)) { return true }
+    }
+    return false
+}
+priv fn opening_profile_masks(list: str) -> str {
+    let out = ""
+    for ext in list.split("|") {
+        if ext.is_empty() { continue }
+        if !out.is_empty() { out.push(";") }
+        out.push("*.")
+        out.push(ext)
+    }
+    return out
+}
+@export("redux_opening_profile_filter")
+pub fn opening_profile_filter(field: i32, all: [u8], audio: [u8], mut out: [u8]) -> u64 {
+    if field != 0 && field != 1 { return 0 }
+    let selected = if field == 1 { std.text.from_utf8_slice(audio) ?? "" } else { std.text.from_utf8_slice(all) ?? "" }
+    let buf = Vec.filled(32768, 0u8)
+    let n = opening_filter(field, mut buf.items.slice_mut(0, 32768))
+    let native = std.text.from_utf8_slice(buf.items.view_of()[0..n]) ?? ""
+    let parts = native.split("|")
+    let text = ""
+    let index: u64 = 0
+    while index + 1 < parts.len() {
+        let label = parts.get_cloned(index) ?? ""
+        let masks = parts.get_cloned(index + 1) ?? ""
+        let filtered = ""
+        if index == 0 { filtered.push(opening_profile_masks(selected)) }
+        else if masks != "*.*" {
+            for mask in masks.split(";") {
+                if mask.len() > 2 {
+                    let ext = mask[2..mask.len()]
+                    if opening_list_has(selected, ext) {
+                        if !filtered.is_empty() { filtered.push(";") }
+                        filtered.push(mask)
+                    }
+                }
+            }
+        }
+        if !filtered.is_empty() {
+            text.push(label)
+            text.push("|")
+            text.push(filtered)
+            text.push("|")
+        }
+        index += 2
+    }
+    text.push("All files|*.*|")
+    if text.len() > out.len() { return 0 }
+    for i in 0..text.len() { out[i] = text.byte(i) }
+    return text.len()
+}
+@export("redux_opening_profile_media")
+pub fn opening_profile_media(path: [u8], formats: [u8]) -> i32 {
+    let end = path.len()
+    let dot = end
+    while dot > 0 {
+        dot -= 1
+        if path[dot] == 46 { break }
+        if path[dot] == 47 || path[dot] == 92 { return 0 }
+    }
+    if end == 0 || path[dot] != 46 || dot + 1 >= end { return 0 }
+    let ext = std.text.from_utf8_slice(path[dot + 1..end]) ?? ""
+    let list = std.text.from_utf8_slice(formats) ?? ""
+    if opening_list_has(list, ext) { return 1 }
+    return 0
+}
+
+test "opening profile changes both aggregate filter and folder matches" {
+    let all = std.bytes.of_str("mkv|flac|custom")
+    let audio = std.bytes.of_str("flac")
+    let buf = Vec.filled(32768, 0u8)
+    let n = opening_profile_filter(0, all, audio, mut buf.items.slice_mut(0, 32768))
+    let result = std.text.from_utf8_slice(buf.items.view_of()[0..n]) ?? ""
+    assert(result.contains("*.custom"))
+    assert(!result.contains("*.mp4"))
+    assert(opening_profile_media(std.bytes.of_str("clip.CUSTOM"), all) == 1)
+    assert(opening_profile_media(std.bytes.of_str("clip.mp4"), all) == 0)
+}
+

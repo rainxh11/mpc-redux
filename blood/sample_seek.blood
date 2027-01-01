@@ -1,0 +1,299 @@
+// All audio reaches the host as 48 kHz interleaved stereo. A seek may
+// restart a decoder at an earlier input packet or SWR phase boundary.
+// Apply the discard *after* conversion, including the resampler's drain.
+// State: mode (0 inactive), frames still to discard, next absolute frame,
+// and the two rounded presentation times of the last nonempty block.
+@export("redux_sample_trim_plan")
+pub fn sample_trim_plan(mut state: [i64], mode: i32, ms: i64, first: i64, total: i64) -> i32 {
+    if state.len()!=5 || mode<1 || mode>7 || ms<0 || ms>std.i64.MAX/48 || first<0 || first>total {return 0}
+    let target=std.num.min(ms*48,total)
+    if target<first {return 0}
+    state[0]=mode.to_i64()
+    state[1]=target-first
+    state[2]=target
+    state[3]=0
+    state[4]=0
+    return 1
+}
+priv fn sample_trim_ms(sample:i64)->i64 {
+    // Match positive AV_ROUND_NEAR_INF without overflowing on large clocks.
+    return sample/48 + (sample%48+24)/48
+}
+@export("redux_sample_trim_block")
+pub fn sample_trim_block(mut state:[i64],frames:i32)->i32 {
+    if state.len()!=5 || state[0]<1 || state[0]>7 || state[1]<0 || state[2]<0 || frames<0 {return -1}
+    let drop=std.num.min(state[1],frames.to_i64())
+    let keep=frames.to_i64()-drop
+    if keep>std.i64.MAX-state[2] {return -1}
+    state[1]-=drop
+    if keep>0 {
+        state[3]=sample_trim_ms(state[2])
+        state[2]+=keep
+        state[4]=sample_trim_ms(state[2])
+    }
+    return drop.to_i32()
+}
+
+test "sample trim spans blocks, saturates at EOF and rejects invalid clocks atomically" {
+    let s=Vec.filled<i64>(5,0)
+    assert sample_trim_plan(mut s,1,123,4800,10000)==1
+    assert s[1]==1104 && s[2]==5904
+    assert sample_trim_block(mut s,1024)==1024 && s[1]==80 && s[2]==5904
+    assert sample_trim_block(mut s,104)==80 && s[3]==123 && s[4]==124
+    assert sample_trim_block(mut s,24)==0 && s[3]==124 && s[4]==124
+    assert sample_trim_plan(mut s,2,3,145,1000)==0 && s[0]==1
+    assert sample_trim_plan(mut s,2,std.i64.MAX,0,1000)==0
+    assert sample_trim_plan(mut s,3,9000,100,149)==1 && s[1]==49 && s[2]==149
+    assert sample_trim_block(mut s,-1)==-1 && s[1]==49
+    assert sample_trim_block(mut s,49)==49 && s[1]==0
+    s[2]=std.i64.MAX
+    assert sample_trim_block(mut s,1)==-1 && s[2]==std.i64.MAX
+}
+
+// WavPack direct rows use normalized microseconds, including streams whose
+// original block indices start above zero. Recover and validate the 48 kHz
+// grid before choosing the block and its post-conversion discard count.
+@export("redux_wavpack_seek_index")
+pub fn wavpack_seek_index(rows:[i64],ms:i64,mut state:[i64])->i64 {
+    if rows.len()==0 || rows.len()%10!=0 || rows.len()/10>524288 || ms<0 || ms>std.i64.MAX/48 || state.len()!=5 {return -1}
+    let total:i64=0
+    let selected:i64=-1
+    let first:i64=0
+    let target=ms*48
+    for i in 0..rows.len()/10 {
+        let n=i*10
+        let duration=rows[n+5]
+        if rows[n]!=0 || rows[n+3]<0 || duration<1 || duration>89478485312 || rows[n+7]!=0 || rows[n+8]!=0 || total>(std.i64.MAX-24000)/1000000 {return -1}
+        let count=(duration*48000+500000)/1000000
+        if count<1 || count>4294967295 || rows[n+3]!=(total*1000000+24000)/48000 || duration!=(count*1000000+24000)/48000 {return -1}
+        if target>=total && target<total+count {selected=i.to_i64();first=total}
+        total+=count
+    }
+    if selected<0 {selected=(rows.len()/10).to_i64();first=total}
+    if sample_trim_plan(mut state,6,ms,first,total)==0 {return -1}
+    selected
+}
+
+test "WavPack normalized seek checks packet grid and trims block output" {
+    let rows:Vec<i64>=[0,1,32,0,0,500000,1,0,0,0, 0,1,32,500000,500000,500000,1,0,0,32, 0,1,32,1000000,1000000,500000,1,0,0,64]
+    let state=Vec.filled<i64>(5,0)
+    assert wavpack_seek_index(rows,750,mut state)==1 && state[1]==12000 && state[2]==36000
+    assert sample_trim_block(mut state,12010)==12000 && state[3]==750
+    assert wavpack_seek_index(rows,1500,mut state)==3 && state[1]==0
+    rows[13]+=1
+    assert wavpack_seek_index(rows,750,mut state)==-1
+}
+
+// Native QuickTime IMA has a 64-frame block per channel group. In AIFF-C
+// the input stream consists of one such packet per row. No packet timestamp
+// rounding is needed to find an exact 48 kHz point in that representation.
+@export("redux_ima4_seek_index")
+pub fn ima4_seek_index(rows:[i64],ms:i64,mut state:[i64])->i64 {
+    if rows.len()==0 || rows.len()%10!=0 || rows.len()/10>524288 || ms<0 || ms>std.i64.MAX/48 {return -1}
+    let count=(rows.len()/10).to_i64()
+    let total=count*64
+    let index=std.num.min(ms*48,total)/64
+    if sample_trim_plan(mut state,4,ms,index*64,total)==0 {return -1}
+    return index
+}
+
+@export("redux_ima4_prime_start")
+pub fn ima4_prime_start(rows:[i64],end:u64,stream:i32)->i64 {
+    if rows.len()%10!=0 || rows.len()/10>524288 || end>rows.len()/10 || stream<0 {return -1}
+    let p=std.num.min(end+1,rows.len()/10)
+    while p>0 {
+        p-=1
+        if rows[p*10]==stream.to_i64() && rows[p*10+6]&2!=0 {return p.to_i64()}
+    }
+    return 0
+}
+
+test "joined IMA4 seeks restart at the latest independent packet" {
+    let rows=Vec.filled<i64>(60,0)
+    let state=Vec.filled<i64>(5,0)
+    rows[26]=3
+    rows[46]=3
+    assert ima4_prime_start(rows,1,0)==0 && ima4_prime_start(rows,2,0)==2
+    assert ima4_prime_start(rows,3,0)==2 && ima4_prime_start(rows,5,0)==4
+    assert ima4_prime_start(rows,6,0)==4 && ima4_prime_start(rows,7,0)==-1
+    assert ima4_seek_index(rows,3,mut state)==2 && state[1]==16 && state[2]==144
+    assert ima4_seek_index(rows,9,mut state)==6 && state[1]==0 && state[2]==384
+}
+
+// Seek a contiguous single-stream FLAC index. Timestamps are rounded
+// microseconds. Reconstruct the sample grid before comparing positions.
+@export("redux_flac_seek_index")
+pub fn flac_seek_index(rows: [i64], hz: i32, ms: i64, mut sample: [i64]) -> i64 {
+    if rows.len() == 0 || rows.len() % 10 != 0 || rows.len() / 10 > 524288 || sample.len() == 0 { return -1 }
+    if hz < 1 || hz > 768000 || ms < 0 || ms > std.i64.MAX / hz.to_i64() { return -1 }
+    let rate = hz.to_i64()
+    let target = ms * rate / 1000
+    let expected: i64 = 0
+    let index: i64 = -1
+    for i in 0..rows.len()/10 {
+        let n = i*10
+        if rows[n] != 0 || rows[n+3] < 0 || rows[n+5] < 1 || rows[n+7] != 0 || rows[n+8] != 0 { return -1 }
+        // A frame is at most 65535 samples at >= 1 Hz.
+        if rows[n+5] > 65535000000 { return -1 }
+        let count = (rows[n+5]*rate + 500000) / 1000000
+        if count < 1 || count > 65535 || rows[n+3] != (expected*1000000 + rate/2) / rate { return -1 }
+        if target >= expected && target < expected+count { index = i.to_i64() }
+        expected += count
+    }
+    if target >= expected { sample[0] = 0; return (rows.len()/10).to_i64() }
+    sample[0] = target + 1
+    index
+}
+
+// Exact restart plan for selected source rates on the default 48 kHz SWR grid.
+// Return a packet index (or rows.len()/10 at EOF). out is [source sample+1,
+// output samples to discard, absolute 48 kHz output sample]. The source
+// anchor is aligned to input_rate/gcd(input_rate, 48000). At least 2048
+// source samples of filter history precede the target
+// when available. The caller must feed every sample from that anchor into a
+// fresh resampler before discarding output; no packet may be skipped.
+@export("redux_flac_resampled_seek_index")
+pub fn flac_resampled_seek_index(rows: [i64], hz: i32, ms: i64, mut out: [i64]) -> i64 {
+    if rows.len() == 0 || rows.len() % 10 != 0 || rows.len()/10 > 524288 || out.len() < 3 || (hz != 32000 && hz != 44100 && hz != 88200 && hz != 96000) || ms < 0 || ms > std.i64.MAX/48 { return -1 }
+    let rate = hz.to_i64()
+    let divisor = rate
+    let other: i64 = 48000
+    while other != 0 {
+        let remainder = divisor % other
+        divisor = other
+        other = remainder
+    }
+    let input_period = rate/divisor
+    let output_period = 48000/divisor
+    let total: i64 = 0
+    for i in 0..rows.len()/10 {
+        let n = i*10
+        if rows[n] != 0 || rows[n+3] < 0 || rows[n+5] < 1 || rows[n+5] > 65535000000 || rows[n+6] < 0 || rows[n+6] & 2 != 0 || rows[n+7] != 0 || rows[n+8] != 0 { return -1 }
+        let count = (rows[n+5]*rate + 500000)/1000000
+        if count < 1 || count > 65535 || rows[n+3] != (total*1000000 + rate/2)/rate { return -1 }
+        total += count
+    }
+    let target = ms*48
+    let output_total = (total/input_period)*output_period + ((total%input_period)*output_period+input_period-1)/input_period
+    if target >= output_total {
+        out[0] = 0
+        out[1] = 0
+        out[2] = target
+        return (rows.len()/10).to_i64()
+    }
+    let source_target = (target/output_period)*input_period + (target%output_period)*input_period/output_period
+    let anchor = if source_target > 2048 { ((source_target-2048)/input_period)*input_period } else { 0 }
+    let expected: i64 = 0
+    for i in 0..rows.len()/10 {
+        let count = (rows[i*10+5]*rate+500000)/1000000
+        if anchor >= expected && anchor < expected+count {
+            out[0] = anchor+1
+            out[1] = target-(anchor/input_period)*output_period
+            out[2] = target
+            return i.to_i64()
+        }
+        expected += count
+    }
+    -1
+}
+
+@export("redux_unpack_flac_tail")
+pub fn unpack_flac_tail(ch: i32, rate: i32, extra: [u8], packet: [u8], target: i64, mut output: [f32]) -> i32 {
+    if output.len() > 65535*8 || target < 0 || ch < 1 || rate < 1 { return -1 }
+    let scratch = Vec.filled<u8>(output.len()*4,0)
+    let meta = Vec.filled<u64>(6,0)
+    let frames = flac_decode_seek(extra,packet,target.to_u64(),mut output,
+        mut scratch.items.slice_mut(0,scratch.len()),mut meta.items.slice_mut(0,6))
+    if frames <= 0 || meta[1] != ch.to_u64() || meta[3] != rate.to_u64() { return -1 }
+    frames.to_i32()
+}
+
+test "FLAC seek validates contiguity and distinguishes the exact last sample boundary" {
+    let rows: Vec<i64> = [0,1,23,0,0,96000,1,0,0,0,0,2,40,96000,96000,4000,1,0,0,23]
+    let start: Vec<i64> = [0]
+    assert(flac_seek_index(rows, 48000, 95, mut start) == 0 && start[0] == 4561)
+    assert(flac_seek_index(rows, 48000, 96, mut start) == 1 && start[0] == 4609)
+    assert(flac_seek_index(rows, 48000, 100, mut start) == 2 && start[0] == 0)
+    assert(flac_seek_index(rows, 48000, std.i64.MAX, mut start) == -1)
+    rows[13] = 98000
+    assert(flac_seek_index(rows, 48000, 99, mut start) == -1)
+}
+
+test "resampled FLAC seek plans a bounded phase-aligned restart" {
+    let rows: Vec<i64> = [0,1,20,0,0,100000,1,0,0,0,0,2,20,100000,100000,100000,1,0,0,20]
+    let out: Vec<i64> = [0,0,0]
+    assert flac_resampled_seek_index(rows,44100,1,mut out) == 0
+    assert out[0] == 1 && out[1] == 48 && out[2] == 48
+    assert flac_resampled_seek_index(rows,44100,150,mut out) == 1
+    assert (out[0]-1)%147 == 0 && out[2] == 7200 && out[1] == 7200-(out[0]-1)/147*160
+    assert flac_resampled_seek_index(rows,44100,200,mut out) == 2 && out[0] == 0
+    assert flac_resampled_seek_index(rows,48000,1,mut out) == -1
+    assert flac_resampled_seek_index(rows,44100,-1,mut out) == -1
+    assert flac_resampled_seek_index(rows,44100,std.i64.MAX,mut out) == -1
+    rows[6] = 3
+    assert flac_resampled_seek_index(rows,44100,1,mut out) == -1
+    rows[6] = 1
+    rows[13] = 100001
+    assert flac_resampled_seek_index(rows,44100,1,mut out) == -1
+}
+
+test "resampled FLAC seek validates the common rational grids" {
+    let rows: Vec<i64> = [0,1,20,0,0,100000,1,0,0,0,0,2,20,100000,100000,100000,1,0,0,20]
+    let out: Vec<i64> = [0,0,0]
+    let rates: Vec<i32> = [32000,44100,88200,96000]
+    let inputs: Vec<i64> = [2,147,147,2]
+    let outputs: Vec<i64> = [3,160,80,1]
+    for i in 0..4 {
+        assert flac_resampled_seek_index(rows,rates[i],150,mut out) >= 0
+        let anchor = out[0]-1
+        assert anchor % inputs[i] == 0 && out[2] == 7200
+        assert out[1] == 7200-(anchor/inputs[i])*outputs[i]
+        assert flac_resampled_seek_index(rows,rates[i],200,mut out) == 2 && out[0] == 0
+        rows[13] = 100001
+        assert flac_resampled_seek_index(rows,rates[i],1,mut out) == -1
+        rows[13] = 100000
+        rows[6] = 3
+        assert flac_resampled_seek_index(rows,rates[i],1,mut out) == -1
+        rows[6] = 1
+        rows[15] = 0
+        assert flac_resampled_seek_index(rows,rates[i],1,mut out) == -1
+        rows[15] = 100000
+        rows[18] = 1
+        assert flac_resampled_seek_index(rows,rates[i],1,mut out) == -1
+        rows[18] = 0
+        assert flac_resampled_seek_index(rows,rates[i],std.i64.MAX,mut out) == -1
+    }
+    assert flac_resampled_seek_index(rows,22050,1,mut out) == -1
+    assert flac_resampled_seek_index(rows,48000,1,mut out) == -1
+    rows[17] = 1
+    assert flac_resampled_seek_index(rows,32000,1,mut out) == -1
+}
+
+// Compact converted interleaved stereo f32 samples after seeking. Bytes are
+// copied forward so all sample bit patterns survive overlapping compaction.
+@export("redux_sample_trim_pcm")
+pub fn sample_trim_pcm(mut state: [i64], mut data: [u8], frames: i32) -> i32 {
+    if frames < 0 || data.len() != frames.to_u64() * 8 { return -1 }
+    let drop = sample_trim_block(mut state, frames)
+    if drop < 0 || drop > frames { return -1 }
+    let keep = frames - drop
+    let offset = drop.to_u64() * 8
+    if drop != 0 {
+        for i in 0..keep.to_u64() * 8 { data[i] = data[offset + i] }
+    }
+    keep
+}
+
+test "seek trim compacts stereo bytes and rejects invalid buffers atomically" {
+    let state: [i64; 5] = [1,2,48,0,0]
+    let bytes = Vec.filled<u8>(32,0)
+    for i in 0..32 { bytes[i] = i.to_u8() }
+    assert sample_trim_pcm(mut state, mut bytes, 4) == 2
+    for i in 0..16 { assert bytes[i] == (i + 16).to_u8() }
+    assert state[1] == 0 && state[2] == 50 && state[3] == 1 && state[4] == 1
+    assert sample_trim_pcm(mut state, mut bytes, 3) == -1
+    assert state[2] == 50 && bytes[0] == 16
+    let empty: [u8; 0] = []
+    assert sample_trim_pcm(mut state, mut empty, 0) == 0
+    assert sample_trim_pcm(mut state, mut empty, -1) == -1
+}

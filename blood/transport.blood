@@ -1,0 +1,341 @@
+@repr(C)
+pub struct TransportState {
+    pub generation: i64
+    pub load: i64
+    pub error: i64
+    pub play: i64
+    pub position: i64
+    pub duration: i64
+    pub clock: i64
+    pub remainder: i64
+    pub rate: i64
+    pub ended: i64
+    pub repeat_forever: i64
+    pub repeat_a: i64
+    pub repeat_b: i64
+    pub volume: i64
+    pub muted: i64
+    pub delay: i64
+    pub audio: i64
+    pub subtitle: i64
+    pub video: i64
+    pub serial: i64
+    pub queued: i64
+    pub dropped: i64
+}
+
+@export("redux_transport_init")
+pub fn transport_init(mut s: TransportState) {
+    s.generation = 0
+    s.load = 0
+    s.error = 0
+    s.play = 0
+    s.position = 0
+    s.duration = 0
+    s.clock = 0
+    s.remainder = 0
+    s.rate = 20
+    s.ended = 0
+    s.repeat_forever = 0
+    s.repeat_a = -1
+    s.repeat_b = -1
+    s.volume = 100
+    s.muted = 0
+    s.delay = 0
+    s.audio = -1
+    s.subtitle = -1
+    s.video = -1
+    s.serial = 0
+    s.queued = 0
+    s.dropped = 0
+}
+
+@export("redux_transport_open")
+pub fn transport_open(mut s: TransportState) -> i64 {
+    if s.generation < 9223372036854775807 { s.generation += 1 } else { s.generation = 1 }
+    s.load = 1
+    s.error = 0
+    s.play = 0
+    s.position = 0
+    s.duration = 0
+    s.remainder = 0
+    s.ended = 0
+    s.repeat_a = -1
+    s.repeat_b = -1
+    s.audio = -1
+    s.subtitle = -1
+    s.video = -1
+    s.rate = 20
+    s.serial = if s.serial < 9223372036854775807 { s.serial + 1 } else { 1 }
+    s.queued = 0
+    s.dropped = 0
+    return s.generation
+}
+
+@export("redux_transport_ready")
+pub fn transport_ready(mut s: TransportState, generation: i64, duration: i64, now: i64) -> i32 {
+    if s.load != 1 || s.generation != generation || duration < 0 || duration > 1000000000000 || now < 0 { return 0 }
+    s.load = 2
+    s.duration = duration
+    s.clock = now
+    return 1
+}
+
+@export("redux_transport_fail")
+pub fn transport_fail(mut s: TransportState, generation: i64, code: i64) -> i32 {
+    if s.load != 1 || s.generation != generation || code == 0 { return 0 }
+    s.load = 3
+    s.error = code
+    s.play = 0
+    return 1
+}
+
+@export("redux_transport_close")
+pub fn transport_close(mut s: TransportState) {
+    if s.generation < 9223372036854775807 { s.generation += 1 } else { s.generation = 1 }
+    s.load = 0
+    s.play = 0
+    s.position = 0
+    s.duration = 0
+    s.error = 0
+    s.ended = 0
+    s.repeat_a = -1
+    s.repeat_b = -1
+    s.serial = if s.serial < 9223372036854775807 { s.serial + 1 } else { 1 }
+}
+
+priv fn transport_advance(mut s: TransportState, now: i64) {
+    if now < 0 || now < s.clock { return }
+    let elapsed = std.num.min(now - s.clock, 1000000000000)
+    s.clock = now
+    if s.load != 2 || s.play != 2 { return }
+    let scaled = elapsed * s.rate + s.remainder
+    let pos = std.num.min(1000000000000, s.position + scaled / 20)
+    s.remainder = scaled % 20
+    let loop_start = std.num.max(0, s.repeat_a)
+    if s.repeat_b > loop_start && pos >= s.repeat_b {
+        s.position = loop_start + (pos - loop_start) % (s.repeat_b - loop_start)
+        s.serial = if s.serial < 9223372036854775807 { s.serial + 1 } else { 1 }
+    } else if s.duration > 0 && pos >= s.duration {
+        if s.repeat_forever != 0 {
+            s.position = pos % s.duration
+            s.serial = if s.serial < 9223372036854775807 { s.serial + 1 } else { 1 }
+        } else {
+            s.position = s.duration
+            s.play = 0
+            s.ended = 1
+            s.remainder = 0
+        }
+    } else { s.position = pos }
+}
+
+@export("redux_transport_tick")
+pub fn transport_tick(mut s: TransportState, now: i64) { transport_advance(mut s, now) }
+
+// Audio-reference discipline is continuous. Never trigger a seek, replay a
+// position, jump over a loop boundary or let a changing device advance EOF.
+@export("redux_transport_correct")
+pub fn transport_correct(mut s: TransportState, delta: i64, previous: i64) {
+    if s.load != 2 || s.play != 2 || s.ended != 0 || previous < 0 || previous > s.position { return }
+    if delta < -10 || delta > 10 || s.position > 1000000000000 { return }
+    let next = std.num.max(previous, s.position + delta)
+    if next > 1000000000000 || (s.duration > 0 && next >= s.duration) { return }
+    if s.repeat_b > 0 && next >= s.repeat_b { return }
+    s.position = next
+}
+
+@export("redux_transport_action")
+pub fn transport_action(mut s: TransportState, action: i64, now: i64) -> i32 {
+    if s.load != 2 || now < 0 || now < s.clock { return 0 }
+    transport_advance(mut s, now)
+    if action == 0 {
+        if s.ended != 0 { s.position = 0
+        s.ended = 0
+        s.serial = if s.serial < 9223372036854775807 { s.serial + 1 } else { 1 } }
+        s.play = 2
+    } else if action == 1 { s.play = 1 }
+    else if action == 2 { s.repeat_a = -1
+        s.repeat_b = -1
+        s.play = 0
+        s.position = 0
+        s.ended = 0
+        s.remainder = 0
+        s.serial = if s.serial < 9223372036854775807 { s.serial + 1 } else { 1 } }
+    else if action == 3 {
+        if s.play == 2 { s.play = 1 } else {
+            if s.ended != 0 { s.position = 0
+        s.ended = 0
+        s.serial = if s.serial < 9223372036854775807 { s.serial + 1 } else { 1 } }
+            s.play = 2
+        }
+    } else { return 0 }
+    return 1
+}
+
+@export("redux_transport_seek")
+pub fn transport_seek(mut s: TransportState, position: i64, now: i64) -> i32 {
+    if s.load != 2 || position < 0 || position > 1000000000000 || now < 0 || now < s.clock { return 0 }
+    if s.duration > 0 && position > s.duration { return 0 }
+    transport_advance(mut s, now)
+    if (s.repeat_a >= 0 && position < s.repeat_a) || (s.repeat_b >= 0 && position > s.repeat_b) {
+        s.repeat_a = -1
+        s.repeat_b = -1
+    }
+    if s.play == 0 { s.play = 1 }
+    s.position = position
+    s.remainder = 0
+    s.ended = 0
+    s.serial = if s.serial < 9223372036854775807 { s.serial + 1 } else { 1 }
+    return 1
+}
+
+@export("redux_transport_rate")
+pub fn transport_rate(mut s: TransportState, rate: i64, now: i64) -> i32 {
+    if s.load != 2 || rate < 1 || rate > 400 || now < 0 || now < s.clock { return 0 }
+    transport_advance(mut s, now)
+    s.rate = rate
+    return 1
+}
+
+@export("redux_transport_repeat")
+pub fn transport_repeat(mut s: TransportState, a: i64, b: i64, forever: i64) -> i32 {
+    if s.load != 2 || a < -1 || b < -1 || (b >= 0 && b <= std.num.max(0, a)) { return 0 }
+    if (s.duration > 0 && (a > s.duration || b > s.duration)) || a > 1000000000000 || b > 1000000000000 { return 0 }
+    s.repeat_a = a
+    s.repeat_b = b
+    s.repeat_forever = if forever != 0 { 1 } else { 0 }
+    return 1
+}
+
+@export("redux_transport_control")
+pub fn transport_control(mut s: TransportState, which: i64, value: i64) -> i32 {
+    if which == 0 { if value < 0 || value > 100 { return 0 }
+        s.volume = value }
+    else if which == 1 { s.muted = if value != 0 { 1 } else { 0 } }
+    else if which == 2 { if value < -86400000 || value > 86400000 { return 0 }
+        s.delay = value }
+    else if which == 3 { if value < -1 || s.load != 2 { return 0 }
+        s.audio = value }
+    else if which == 4 { if value < -1 || s.load != 2 { return 0 }
+        s.subtitle = value }
+    else if which == 5 { if value < -1 || s.load != 2 { return 0 }
+        s.video = value }
+    else { return 0 }
+    return 1
+}
+
+@export("redux_transport_schedule")
+pub fn transport_schedule(mut s: TransportState, serial: i64, pts: i64, now: i64, late: i64) -> i32 {
+    if s.load != 2 || serial != s.serial || pts < 0 || late < 0 || late > 1000000000000 || now < 0 || now < s.clock { return -1 }
+    transport_advance(mut s, now)
+    if serial != s.serial { return -1 }
+    if pts < s.position && s.position - pts > late { s.dropped = if s.dropped < 9223372036854775807 { s.dropped + 1 } else { s.dropped }
+        return 0 }
+    s.queued = if s.queued < 9223372036854775807 { s.queued + 1 } else { s.queued }
+    if pts > s.position { return 2 }
+    return 1
+}
+
+
+@export("redux_transport_command")
+pub fn transport_command(mut s: TransportState, id: i64, now: i64) -> i32 {
+    if id == 887 { return transport_action(mut s, 0, now) }
+    if id == 888 { return transport_action(mut s, 1, now) }
+    if id == 889 { return transport_action(mut s, 3, now) }
+    if id == 890 { return transport_action(mut s, 2, now) }
+    if id == 894 || id == 895 {
+        if s.load != 2 || now < 0 || now < s.clock { return 0 }
+        let r = s.rate
+        let next: i64 = if id == 895 {
+            if r < 5 { 5 } else if r < 10 { 10 } else if r < 20 { 20 } else if r < 24 { 24 } else if r < 30 { 30 } else if r < 40 { 40 } else if r < 80 { 80 } else if r < 160 { 160 } else { 320 }
+        } else {
+            if r <= 5 { 0 } else if r <= 10 { 5 } else if r <= 20 { 10 } else if r <= 24 { 20 } else if r <= 30 { 24 } else if r <= 40 { 30 } else if r <= 80 { 40 } else if r <= 160 { 80 } else if r <= 320 { 160 } else { 320 }
+        }
+        if next == 0 { return 0 }
+        return transport_rate(mut s, next, now)
+    }
+    if id == 896 { return transport_rate(mut s, 20, now) }
+    if id == 907 { s.volume = std.num.min(100, s.volume + 5)
+        return 1 }
+    if id == 908 { s.volume = std.num.max(0, s.volume - 5)
+        return 1 }
+    if id == 909 { s.muted = if s.muted == 0 { 1 } else { 0 }
+        return 1 }
+    if id == 910 { s.muted = 0
+        return 1 }
+    if id == 967 { s.repeat_forever = if s.repeat_forever == 0 { 1 } else { 0 }
+        return 1 }
+    if id >= 899 && id <= 904 {
+        if s.load != 2 || now < 0 || now < s.clock { return 0 }
+        transport_advance(mut s, now)
+        let amount: i64 = if id <= 900 { 1000 } else if id <= 902 { 5000 } else { 20000 }
+        let target = if id % 2 == 1 { std.num.max(0, s.position - amount) } else { s.position + amount }
+        if s.duration > 0 { target = std.num.min(target, s.duration) }
+        return transport_seek(mut s, target, now)
+    }
+    if id >= 1201 && id <= 1203 {
+        if s.load != 2 || now < 0 || now < s.clock { return 0 }
+        transport_advance(mut s, now)
+        if id == 1201 {
+            if s.repeat_a < 0 && s.repeat_b < 0 { return 0 }
+            s.repeat_a = -1
+            s.repeat_b = -1
+        } else if id == 1202 {
+            if s.repeat_a >= 0 { s.repeat_a = -1 }
+            else if s.duration > 0 && s.position < s.duration {
+                s.repeat_a = s.position
+                if s.repeat_b >= 0 && s.repeat_a >= s.repeat_b { s.repeat_b = -1 }
+            } else { return 0 }
+        } else {
+            if s.repeat_b >= 0 { s.repeat_b = -1 }
+            else if s.position > std.num.max(0, s.repeat_a) && s.duration > 0 && s.position <= s.duration {
+                s.repeat_b = s.position
+                if s.play == 2 {
+                    s.position = std.num.max(0, s.repeat_a)
+                    s.remainder = 0
+                    s.serial = if s.serial < 9223372036854775807 { s.serial + 1 } else { 1 }
+                }
+            } else { return 0 }
+        }
+        return 1
+    }
+    if id == 1085 { return transport_seek(mut s, 0, now) }
+    return 0
+}
+
+
+
+@export("redux_transport_step")
+pub fn transport_step(mut s: TransportState, delta: i64, now: i64) -> i32 {
+    if s.load != 2 || delta == 0 || delta < -1000000 || delta > 1000000 || now < 0 || now < s.clock { return 0 }
+    transport_advance(mut s, now)
+    let target = std.num.max(0, s.position + delta)
+    if s.duration > 0 { target = std.num.min(target, s.duration) }
+    if transport_seek(mut s, target, now) == 0 { return 0 }
+    s.play = 1
+    return 1
+}
+
+
+
+// mode: 0 previous keyframe, 1 next keyframe, 2 previous chapter, 3 next chapter.
+@export("redux_transport_route")
+pub fn transport_route(mut s: TransportState, points: [i64], mode: i64, now: i64) -> i32 {
+    if s.load != 2 || now < 0 || now < s.clock || mode < 0 || mode > 3 || points.len() == 0 { return 0 }
+    let previous: i64 = -1
+    for point in points {
+        if point < 0 || point > 1000000000000 || point <= previous || (s.duration > 0 && point > s.duration) { return 0 }
+        previous = point
+    }
+    transport_advance(mut s, now)
+    let threshold = if mode == 2 { std.num.max(0, s.position - 3000) } else { s.position }
+    let target: i64 = -1
+    for point in points {
+        if mode == 0 && point < threshold { target = point }
+        if mode == 2 && point <= threshold { target = point }
+        if (mode == 1 || mode == 3) && point > threshold && target < 0 { target = point }
+    }
+    if target < 0 || (s.duration > 0 && target >= s.duration) { return 0 }
+    return transport_seek(mut s, target, now)
+}
+

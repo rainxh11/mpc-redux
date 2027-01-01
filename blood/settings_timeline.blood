@@ -1,0 +1,80 @@
+// Effective smart-seek and chapter-marker values are boolean at the ABI.
+@export("redux_settings_timeline_pair")
+pub fn settings_timeline_pair(previews: i32, markers: i32, mut out: [i32]) -> i32 {
+    if out.len() < 2 { return 0 }
+    out[0] = if previews != 0 { 1 } else { 0 }
+    out[1] = if markers != 0 { 1 } else { 0 }
+    return 1
+}
+// Exact native profile field names accepted by the isolated profile adapter.
+@export("redux_settings_timeline_alias")
+pub fn settings_timeline_alias(key: [u8]) -> i32 {
+    if settings_timeline_same(key,[85,115,101,83,109,97,114,116,83,101,101,107]) { return 1 }
+    if settings_timeline_same(key,[67,104,97,112,116,101,114,77,97,114,107,101,114]) { return 2 }
+    return 0
+}
+priv fn settings_timeline_same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    return true
+}
+// 0=new source/reset, 1=toggle, 2=visible query, 3=clear. The
+// persistent preference is not mutated by these per-source transitions.
+@export("redux_settings_timeline_session")
+pub fn settings_timeline_session(event: i32, configured: i32, eligible: i32, current: i32) -> i32 {
+    if (configured != 0 && configured != 1) || (eligible != 0 && eligible != 1) || (current != 0 && current != 1) { return -1 }
+    if event == 3 { return 0 }
+    if event == 0 || event == 2 {
+        if configured == 0 || eligible == 0 { return 0 }
+        if event == 0 { return 1 }
+        return current
+    }
+    if event == 1 {
+        if configured == 0 || eligible == 0 { return -1 }
+        return 1 - current
+    }
+    return -1
+}
+test "timeline aliases, normalized pairs and ephemeral preview state" {
+    assert(settings_timeline_alias([85,115,101,83,109,97,114,116,83,101,101,107]) == 1)
+    assert(settings_timeline_alias([67,104,97,112,116,101,114,77,97,114,107,101,114]) == 2)
+    assert(settings_timeline_alias([102,83,109,97,114,116,83,101,101,107]) == 0)
+    let out: [i32; 2] = [0,0]
+    assert(settings_timeline_pair(-3,0,mut out) == 1 && out[0] == 1 && out[1] == 0)
+    assert(settings_timeline_session(0,1,1,0) == 1)
+    assert(settings_timeline_session(1,1,1,1) == 0)
+    assert(settings_timeline_session(1,1,1,0) == 1)
+    assert(settings_timeline_session(1,0,1,1) == -1)
+    assert(settings_timeline_session(2,1,0,1) == 0)
+    assert(settings_timeline_session(3,1,1,1) == 0)
+}
+
+// Preview graph policy: source capability is fixed when the graph opens;
+// visibility is an independent session switch. Disc seeks require a title clock.
+@export("redux_preview_available")
+pub fn preview_available(load: i32, video: i32, graph: i32, visible: i32, live: i32, disc: i32) -> i32 {
+    if load != 1 || video != 1 || graph != 1 || visible != 1 || live != 0 || disc != 0 { return 0 }
+    return 1
+}
+test "preview availability fails closed" {
+    assert(preview_available(1,1,1,1,0,0) == 1)
+    assert(preview_available(0,1,1,1,0,0) == 0)
+    assert(preview_available(1,0,1,1,0,0) == 0)
+    assert(preview_available(1,1,0,1,0,0) == 0)
+    assert(preview_available(1,1,1,0,0,0) == 0)
+    assert(preview_available(1,1,1,1,1,0) == 0)
+    assert(preview_available(1,1,1,1,0,1) == 0)
+}
+
+// Open-time graph creation: online sources require the separate opt-in.
+@export("redux_preview_graph")
+pub fn preview_graph(configured: i32, online: i32, remote: i32) -> i32 {
+    if configured == 0 || (remote != 0 && online == 0) { return 0 }
+    return 1
+}
+test "preview graph settings are evaluated at open" {
+    assert(preview_graph(1,0,0) == 1)
+    assert(preview_graph(1,0,1) == 0)
+    assert(preview_graph(1,1,1) == 1)
+    assert(preview_graph(0,1,0) == 0)
+}

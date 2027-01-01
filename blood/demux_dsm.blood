@@ -1,0 +1,474 @@
+// Bounded DirectShow Media packets. All container parsing and mapping is here.
+priv fn demux_dsm_be(b: [u8], p: u64, n: u64) -> u64 {
+    let x: u64 = 0
+    for i in 0..n { x = x * 256 + b[p + i].to_u64() }
+    x
+}
+priv fn demux_dsm_le(b: [u8], p: u64, n: u64) -> u64 {
+    let x: u64 = 0
+    let m: u64 = 1
+    for i in 0..n {
+        x += b[p + i].to_u64() * m
+        if i + 1 < n { m *= 256 }
+    }
+    x
+}
+priv fn demux_dsm_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 { let r = x % y; x = y; y = r }
+    x
+}
+priv fn demux_dsm_guid(b: [u8], p: u64, a: u64, c: u64, d: u64, e: u64) -> bool {
+    demux_dsm_le(b,p,4) == a && demux_dsm_le(b,p + 4,4) == c && demux_dsm_le(b,p + 8,4) == d && demux_dsm_le(b,p + 12,4) == e
+}
+priv fn demux_dsm_baseguid(b: [u8], p: u64, a: u64) -> bool {
+    demux_dsm_guid(b,p,a,0x00100000,0xaa000080,0x719b3800)
+}
+priv fn demux_dsm_video_codec(tag: u64) -> u64 {
+    if tag == 0x34363248 || tag == 0x34363268 { return 1 }
+    if tag == 0x44495658 || tag == 0x58564944 || tag == 0x34504d46 || tag == 0x5634504d { return 2 }
+    if tag == 0x47504a4d || tag == 0x67706a6d { return 3 }
+    if tag == 0x31564d57 { return 4 }
+    if tag == 0x32564d57 { return 5 }
+    if tag == 0x33564d57 { return 6 }
+    if tag == 0x30385056 { return 7 }
+    if tag == 0x30395056 { return 8 }
+    if tag == 0x31305641 { return 9 }
+    if tag == 0x43564548 || tag == 0x63766568 { return 10 }
+    if tag == 0x31564c46 { return 11 }
+    if tag == 0x33363248 { return 12 }
+    0
+}
+// Descriptor: id, codec code, kind, width, height, sample rate, channels,
+// bits, extradata offset, extradata size. Caller passes a ten-word slice.
+priv fn demux_dsm_media(b: [u8], p: u64, end: u64, mut row: [u64]) -> bool {
+    if end - p < 53 || row.len() < 10 { return false }
+    let major = p + 1
+    let sub = p + 17
+    let format = p + 37
+    let data = p + 53
+    let size = end - data
+    row[0] = b[p].to_u64()
+    if demux_dsm_baseguid(b,major,0x73646976) {
+        // MEDIASUBTYPE_MPEG2_VIDEO with FORMAT_MPEG2Video stores its
+        // sequence header after MPEG2VIDEOINFO, not after BITMAPINFOHEADER.
+        let mpeg2 = demux_dsm_guid(b,sub,0xe06d8026,0x11cfdb46,0x8000d1b4,0xeabb6c5f)
+        if mpeg2 {
+            if !demux_dsm_guid(b,format,0xe06d80e3,0x11cfdb46,0x8000d1b4,0xeabb6c5f) || size < 132 { return false }
+            let hdr = data + 72
+            let hdrsize = demux_dsm_le(b,hdr,4)
+            let w = demux_dsm_le(b,hdr + 4,4)
+            let h = demux_dsm_le(b,hdr + 8,4)
+            let extra = demux_dsm_le(b,data + 116,4)
+            if hdrsize != 40 || w == 0 || w > 32768 || h == 0 || h > 32768 || extra != size - 132 { return false }
+            row[1] = 13
+            row[2] = 1
+            row[3] = w
+            row[4] = h
+            row[7] = demux_dsm_le(b,hdr + 14,2)
+            row[8] = data + 132
+            row[9] = extra
+            return true
+        }
+        let video1 = demux_dsm_guid(b,format,0x05589f80,0x11cec356,0xaa0001bf,0x5a595500)
+        let video2 = demux_dsm_guid(b,format,0xf72a76a0,0x11d0eb0a,0x0000e4ac,0xba16ccc0)
+        if !video1 && !video2 { return false }
+        let bih = if video1 { 48 } else { 72 }
+        if size < bih + 40 || !demux_dsm_baseguid(b,sub,demux_dsm_le(b,sub,4)) { return false }
+        let hdr = data + bih
+        let hdrsize = demux_dsm_le(b,hdr,4)
+        if hdrsize < 40 || hdrsize > size - bih { return false }
+        let w = demux_dsm_le(b,hdr + 4,4)
+        let h = demux_dsm_le(b,hdr + 8,4)
+        if w == 0 || w > 32768 || h == 0 || (h > 32768 && h < 4294934528) { return false }
+        let height = if h > 2147483647 { 4294967296 - h } else { h }
+        let tag = demux_dsm_le(b,sub,4)
+        if demux_dsm_le(b,hdr + 16,4) != tag { return false }
+        let codec = demux_dsm_video_codec(tag)
+        if codec == 0 { return false }
+        if codec == 1 && end - hdr > 40 && b[hdr + 40] == 1 { return false }
+        row[1] = codec
+        row[2] = 1
+        row[3] = w
+        row[4] = height
+        row[7] = demux_dsm_le(b,hdr + 14,2)
+        row[8] = hdr + 40
+        row[9] = end - hdr - 40
+        return true
+    }
+    if demux_dsm_baseguid(b,major,0x73647561) {
+        if !demux_dsm_guid(b,format,0x05589f81,0x11cec356,0xaa0001bf,0x5a595500) || size < 18 { return false }
+        let tag = demux_dsm_le(b,data,2)
+        let channels = demux_dsm_le(b,data + 2,2)
+        let rate = demux_dsm_le(b,data + 4,4)
+        let bits = demux_dsm_le(b,data + 14,2)
+        let extra = demux_dsm_le(b,data + 16,2)
+        if channels == 0 || channels > 64 || rate == 0 || rate > 768000 || extra != size - 18 || !demux_dsm_baseguid(b,sub,tag) { return false }
+        let codec: u64 = 0
+        if tag == 1 {
+            if bits == 8 { codec = 20 } else if bits == 16 { codec = 21 } else if bits == 24 { codec = 22 } else if bits == 32 { codec = 23 }
+        } else if tag == 3 {
+            if bits == 32 { codec = 24 } else if bits == 64 { codec = 25 }
+        } else if tag == 85 { codec = 26 }
+        else if tag == 255 { codec = 27 }
+        else if tag == 8192 { codec = 28 }
+        else if tag == 8193 { codec = 29 }
+        else if tag == 352 { codec = 30 }
+        else if tag == 353 { codec = 31 }
+        else if tag == 354 { codec = 32 }
+        else if tag == 355 { codec = 33 }
+        else if tag == 511 { codec = 34 }
+        else if tag == 80 && extra == 22 && demux_dsm_le(b,data + 18,2) == 2 { codec = 35 }
+        if codec == 0 { return false }
+        row[1] = codec
+        row[2] = 2
+        row[5] = rate
+        row[6] = channels
+        row[7] = bits
+        row[8] = data + 18
+        row[9] = extra
+        return true
+    }
+    if demux_dsm_baseguid(b,major,0x73747874) {
+        if !demux_dsm_guid(b,sub,0,0,0,0) || !demux_dsm_guid(b,format,0x0f6417d6,0x11d0c318,0xa0003fa4,0x963122c9) || size != 0 { return false }
+        row[1] = 45
+        row[2] = 3
+        row[8] = data
+        row[9] = 0
+        return true
+    }
+    if demux_dsm_guid(b,major,0xe487eb08,0x4be96b26,0x3499d39d,0xfd13d334) {
+        if !demux_dsm_guid(b,format,0xa33d2f7d,0x433796bc,0xb9a83bb2,0xe995c2fb) || size < 520 { return false }
+        let extra = demux_dsm_le(b,data,4)
+        if extra < 520 || extra > size { return false }
+        let codec: u64 = 0
+        if demux_dsm_guid(b,sub,0x87c0b230,0x4fdf03a8,0x7ab21080,0x0d204858) { codec = 40 }
+        else if demux_dsm_guid(b,sub,0x3020560f,0x4ddc255a,0x5c6c6e80,0x0ad7dcc6) { codec = 41 }
+        else if demux_dsm_guid(b,sub,0x326444f7,0x47ff686f,0xc9c8b2a4,0xc2b40763) || demux_dsm_guid(b,sub,0x370689e7,0x4f67b226,0x0bf18d97,0xaec6a9c1) { codec = 42 }
+        else if demux_dsm_guid(b,sub,0x04eba53e,0x436c9330,0x3e553391,0xdc3170c8) { codec = 43 }
+        else if demux_dsm_guid(b,sub,0xf7239e31,0x4e439599,0xaffbd58d,0xf137cf75) { codec = 44 }
+        if codec == 0 { return false }
+        row[1] = codec
+        row[2] = 3
+        row[8] = data + extra
+        row[9] = size - extra
+        return true
+    }
+    false
+}
+// Read one exact DSM packet, not a resynchronization search.
+priv fn demux_dsm_packet(b: [u8], p: u64, mut row: [u64]) -> bool {
+    if p > b.len() || b.len() - p < 6 || b[p] != 68 || b[p + 1] != 83 || b[p + 2] != 77 || b[p + 3] != 83 { return false }
+    let flags = b[p + 4].to_u64()
+    let width = (flags & 7) + 1
+    if width > b.len() - p - 5 { return false }
+    // Lengths with the top bit set cannot fit a bounded local file.
+    if width == 8 && b[p + 5] >= 128 { return false }
+    let n = demux_dsm_be(b,p + 5,width)
+    let start = p + 5 + width
+    if n > b.len() - start { return false }
+    row[0] = flags / 8
+    row[1] = start
+    row[2] = start + n
+    true
+}
+priv fn demux_dsm_zero(b: [u8], p: u64, end: u64) -> u64 {
+    let q = p
+    while q < end && b[q] != 0 { q += 1 }
+    q
+}
+// Identify font-like resources without treating generic binary attachments as
+// fonts. Detailed font validation is shared with the existing font renderer.
+priv fn demux_dsm_font_ascii_lower(c: u8) -> u8 {
+    if c >= 65 && c <= 90 { return c + 32 }
+    c
+}
+priv fn demux_dsm_font_equal(b: [u8], value: str) -> bool {
+    if b.len() != value.len() { return false }
+    for i in 0..b.len() { if demux_dsm_font_ascii_lower(b[i]) != value.byte(i) { return false } }
+    true
+}
+@export("redux_demux_dsm_font_candidate")
+pub fn demux_dsm_font_candidate(name: [u8], mime: [u8], data: [u8]) -> u32 {
+    if name.len() >= 4 {
+        let ext = name[name.len() - 4..name.len()]
+        if demux_dsm_font_equal(ext,".ttf") || demux_dsm_font_equal(ext,".otf") || demux_dsm_font_equal(ext,".ttc") { return 1 }
+    }
+    if mime.len() >= 5 && demux_dsm_font_equal(mime[0..5],"font/") { return 1 }
+    if demux_dsm_font_equal(mime,"application/x-truetype-font") || demux_dsm_font_equal(mime,"application/x-font-ttf") ||
+        demux_dsm_font_equal(mime,"application/vnd.ms-opentype") || demux_dsm_font_equal(mime,"application/x-font-opentype") ||
+        demux_dsm_font_equal(mime,"application/x-font-otf") || demux_dsm_font_equal(mime,"application/font-sfnt") { return 1 }
+    if data.len() >= 4 && ((data[0] == 0 && data[1] == 1 && data[2] == 0 && data[3] == 0) ||
+        (data[0] == 79 && data[1] == 84 && data[2] == 84 && data[3] == 79) ||
+        (data[0] == 116 && data[1] == 116 && data[2] == 99 && data[3] == 102)) { return 1 }
+    0
+}
+// Metadata records are kind, stream (256 means global), then bounded offsets,
+// sizes, and signed-magnitude microsecond timestamps, as documented in Rust.
+priv fn demux_dsm_tags(b: [u8], start: u64, end: u64, stream: u64, mut meta: [u64], mut counts: [u64]) -> bool {
+    let q = start
+    while q < end {
+        if end - q < 5 { return false }
+        let value = q + 4
+        let z = demux_dsm_zero(b,value,end)
+        if z == end || counts[2] >= meta.len() / 10 || counts[2] >= 524288 { return false }
+        let k = counts[2] * 10
+        meta[k] = 1
+        meta[k + 1] = stream
+        meta[k + 2] = q
+        meta[k + 3] = 4
+        meta[k + 4] = value
+        meta[k + 5] = z - value
+        counts[2] += 1
+        q = z + 1
+    }
+    true
+}
+// Stream rows are 10 words, packet rows 8, metadata rows 10. Counts contains
+// stream, packet, metadata totals. No partial result is accepted on failure.
+@export("redux_demux_dsm_scan")
+pub fn demux_dsm_scan(b: [u8], mut streams: [u64], mut packets: [u64], mut meta: [u64], mut counts: [u64]) -> u32 {
+    if b.len() < 7 || b.len() > 268435456 || streams.len() < 2560 || counts.len() < 3 { return 0 }
+    counts[0] = 0
+    counts[1] = 0
+    counts[2] = 0
+    let found: Vec<u64> = Vec.filled<u64>(256,0)
+    let ord: Vec<u64> = Vec.filled<u64>(256,0)
+    let defs: Vec<u64> = Vec.filled<u64>(2560,0)
+    let record: Vec<u64> = Vec.filled<u64>(3,0)
+    let desc: Vec<u64> = Vec.filled<u64>(10,0)
+    let p: u64 = 0
+    let sample_seen = false
+    while p < b.len() {
+        if !demux_dsm_packet(b,p,mut record) { return 0 }
+        let typ = record[0]
+        let start = record[1]
+        let end = record[2]
+        if p == 0 && (typ != 0 || start == end || b[start] > 1) { return 0 }
+        if p != 0 && typ == 0 { return 0 }
+        if typ > 6 { return 0 }
+        if typ == 4 { sample_seen = true }
+        if typ == 2 {
+            if sample_seen || end == start { return 0 }
+            let id = b[start].to_u64()
+            if found[id] != 0 { return 0 }
+            for i in 0..10 { desc[i] = 0 }
+            if !demux_dsm_media(b,start,end,mut desc) { return 0 }
+            found[id] = 1
+            for i in 0..10 { defs[id * 10 + i] = desc[i] }
+        }
+        p = end
+    }
+    for id in 0..256 {
+        if found[id] != 0 {
+            ord[id] = counts[0] + 1
+            for i in 0..10 { streams[counts[0] * 10 + i] = defs[id * 10 + i] }
+            counts[0] += 1
+        }
+    }
+    if counts[0] == 0 { return 0 }
+    p = 0
+    let timed = false
+    while p < b.len() {
+        if !demux_dsm_packet(b,p,mut record) { return 0 }
+        let typ = record[0]
+        let start = record[1]
+        let end = record[2]
+        if typ == 0 {
+            if !demux_dsm_tags(b,start + 1,end,256,mut meta,mut counts) { return 0 }
+        } else if typ == 1 {
+            if start == end { return 0 }
+            let id = b[start].to_u64()
+            if ord[id] == 0 || !demux_dsm_tags(b,start + 1,end,ord[id] - 1,mut meta,mut counts) { return 0 }
+        } else if typ == 2 {
+            // SUBTITLEINFO also carries an ISO-639 code and a UTF-16 track
+            // name. Stream-info tags take precedence in the Rust adapter.
+            let id = b[start].to_u64()
+            let code = defs[id * 10 + 1]
+            let kind = defs[id * 10 + 2]
+            let f = start + 53
+            if counts[2] >= meta.len() / 10 || counts[2] >= 524288 { return 0 }
+            let detail = counts[2] * 10
+            for i in 0..10 { meta[detail + i] = 0 }
+            meta[detail] = 7
+            meta[detail + 1] = ord[id] - 1
+            meta[detail + 8] = id
+            if kind == 2 {
+                meta[detail + 2] = demux_dsm_le(b,f + 8,4) * 8
+                meta[detail + 3] = demux_dsm_le(b,f + 12,2)
+            } else if kind == 1 {
+                meta[detail + 2] = demux_dsm_le(b,f + 32,4)
+                let ticks = demux_dsm_le(b,f + 40,8)
+                if ticks > 0 && ticks <= 4294967295 {
+                    let g = demux_dsm_gcd(10000000,ticks)
+                    meta[detail + 4] = 10000000 / g
+                    meta[detail + 5] = ticks / g
+                }
+                let is_v2 = code == 13 || demux_dsm_guid(b,start + 37,0xf72a76a0,0x11d0eb0a,0x0000e4ac,0xba16ccc0)
+                if is_v2 {
+                    let dx = demux_dsm_le(b,f + 56,4)
+                    let dy = demux_dsm_le(b,f + 60,4)
+                    if dx != 0 && dy != 0 {
+                        let x = dx * defs[id * 10 + 4]
+                        let y = dy * defs[id * 10 + 3]
+                        let g = demux_dsm_gcd(x,y)
+                        if x / g <= 4294967295 && y / g <= 4294967295 { meta[detail + 6] = x / g; meta[detail + 7] = y / g }
+                    }
+                }
+            }
+            counts[2] += 1
+            if code >= 40 && code <= 44 {
+                let lang_end = demux_dsm_zero(b,f + 4,f + 8)
+                if lang_end > f + 4 && lang_end < f + 8 {
+                    if counts[2] >= meta.len() / 10 || counts[2] >= 524288 { return 0 }
+                    let k = counts[2] * 10
+                    meta[k] = 5
+                    meta[k + 1] = ord[id] - 1
+                    meta[k + 2] = f + 4
+                    meta[k + 3] = lang_end - f - 4
+                    counts[2] += 1
+                }
+                let q = f + 8
+                let name_end = q
+                while name_end < q + 512 && (b[name_end] != 0 || b[name_end + 1] != 0) { name_end += 2 }
+                if name_end > q {
+                    if counts[2] >= meta.len() / 10 || counts[2] >= 524288 { return 0 }
+                    let k = counts[2] * 10
+                    meta[k] = 6
+                    meta[k + 1] = ord[id] - 1
+                    meta[k + 2] = q
+                    meta[k + 3] = name_end - q
+                    counts[2] += 1
+                }
+            }
+        } else if typ == 4 {
+            if end - start < 2 { return 0 }
+            let id = b[start].to_u64()
+            let flags = b[start + 1].to_u64()
+            let sign = (flags / 64) & 1
+            let tswidth = (flags / 8) & 7
+            let durwidth = flags & 7
+            if ord[id] == 0 || tswidth + durwidth > end - start - 2 { return 0 }
+            let data = start + 2 + tswidth + durwidth
+            if data == end || end - data > 67108864 || counts[1] >= packets.len() / 8 || counts[1] >= 524288 { return 0 }
+            let unknown = sign == 1 && tswidth == 0
+            if unknown && durwidth != 0 { return 0 }
+            let stamp = demux_dsm_be(b,start + 2,tswidth)
+            let dur = demux_dsm_be(b,start + 2 + tswidth,durwidth)
+            let k = counts[1] * 8
+            packets[k] = ord[id] - 1
+            packets[k + 1] = data
+            packets[k + 2] = end - data
+            packets[k + 3] = sign
+            packets[k + 4] = stamp / 10
+            packets[k + 5] = dur / 10
+            packets[k + 6] = (flags / 128) & 1
+            packets[k + 7] = if unknown { 1 } else { 0 }
+            if !unknown { timed = true }
+            counts[1] += 1
+        } else if typ == 3 || typ == 5 {
+            let q = start
+            let clock: i64 = 0
+            let filepos: u64 = 0
+            while q < end {
+                let flags = b[q].to_u64()
+                q += 1
+                let neg = flags / 128
+                let tw = (flags / 16) & 7
+                let fw = if typ == 5 { (flags / 2) & 7 } else { 0 }
+                if tw + fw > end - q { return 0 }
+                let delta = demux_dsm_be(b,q,tw).to_i64()
+                q += tw
+                if neg == 1 { clock -= delta } else { clock += delta }
+                if clock > 1152921504606846976 || clock < -1152921504606846976 { return 0 }
+                if counts[2] >= meta.len() / 10 || counts[2] >= 524288 { return 0 }
+                let k = counts[2] * 10
+                meta[k] = if typ == 3 { 3 } else { 4 }
+                meta[k + 1] = 256
+                meta[k + 2] = if clock < 0 { 1 } else { 0 }
+                meta[k + 3] = if clock < 0 { (0 - clock).to_u64() / 10 } else { clock.to_u64() / 10 }
+                if typ == 3 {
+                    let z = demux_dsm_zero(b,q,end)
+                    if z == end { return 0 }
+                    meta[k + 4] = q
+                    meta[k + 5] = z - q
+                    q = z + 1
+                } else {
+                    let delta_pos = demux_dsm_be(b,q,fw)
+                    q += fw
+                    if delta_pos > b.len() - filepos { return 0 }
+                    filepos += delta_pos
+                    if filepos >= b.len() || !demux_dsm_packet(b,filepos,mut record) || record[0] != 4 { return 0 }
+                    meta[k + 4] = filepos
+                }
+                counts[2] += 1
+            }
+        } else if typ == 6 {
+            if start == end || b[start] != 0 { return 0 }
+            let q = start + 1
+            if counts[2] >= meta.len() / 10 || counts[2] >= 524288 { return 0 }
+            let k = counts[2] * 10
+            meta[k] = 2
+            meta[k + 1] = 256
+            for i in 0..3 {
+                let z = demux_dsm_zero(b,q,end)
+                if z == end { return 0 }
+                meta[k + 2 + i * 2] = q
+                meta[k + 3 + i * 2] = z - q
+                q = z + 1
+            }
+            meta[k + 8] = q
+            meta[k + 9] = end - q
+            counts[2] += 1
+        }
+        p = end
+    }
+    if counts[1] == 0 || !timed { return 0 }
+    1
+}
+
+// Codec names are selected in Blood and copied through the ABI.
+@export("redux_demux_dsm_codec")
+pub fn demux_dsm_codec(code: u64, mut out: [u8]) -> u64 {
+    let name = if code == 1 { "h264" }
+    else if code == 2 { "mpeg4" }
+    else if code == 3 { "mjpeg" }
+    else if code == 4 { "wmv1" }
+    else if code == 5 { "wmv2" }
+    else if code == 6 { "wmv3" }
+    else if code == 7 { "vp8" }
+    else if code == 8 { "vp9" }
+    else if code == 9 { "av1" }
+    else if code == 10 { "hevc" }
+    else if code == 11 { "flv1" }
+    else if code == 12 { "h263" }
+    else if code == 13 { "mpeg2video" }
+    else if code == 20 { "pcm_u8" }
+    else if code == 21 { "pcm_s16le" }
+    else if code == 22 { "pcm_s24le" }
+    else if code == 23 { "pcm_s32le" }
+    else if code == 24 { "pcm_f32le" }
+    else if code == 25 { "pcm_f64le" }
+    else if code == 26 { "mp3" }
+    else if code == 27 { "aac" }
+    else if code == 28 { "ac3" }
+    else if code == 29 { "dts" }
+    else if code == 30 { "wmav1" }
+    else if code == 31 { "wmav2" }
+    else if code == 32 { "wmapro" }
+    else if code == 33 { "wmalossless" }
+    else if code == 34 { "aac_latm" }
+    else if code == 35 { "mp2" }
+    else if code == 40 { "subrip" }
+    else if code == 41 { "ass" }
+    else if code == 42 { "ass" }
+    else if code == 43 { "hdmv_pgs_subtitle" }
+    else if code == 44 { "dvd_subtitle" }
+    else if code == 45 { "text" }
+    else { "" }
+    if name.len() == 0 || name.len() > out.len() { return 0 }
+    for i in 0..name.len() { out[i] = name.byte(i) }
+    name.len()
+}
+

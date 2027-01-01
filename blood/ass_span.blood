@@ -1,0 +1,937 @@
+// ASS span parsing, line layout and deterministic premultiplied composition.
+@repr(C)
+pub struct AssSpanStyle {
+    pub name_start:u64
+    pub name_len:u64
+    pub color:i64
+    pub secondary:i64
+    pub opacity:i64
+    pub secondary_opacity:i64
+    pub weight:i64
+    pub italic:i64
+    pub underline:i64
+    pub size_milli:i64
+    pub outline_color:i64
+    pub shadow_color:i64
+    pub outline_opacity:i64
+    pub shadow_opacity:i64
+    pub border_milli:i64
+    pub shadow_milli:i64
+}
+@repr(C)
+pub struct AssSpan {
+    pub text_start:u64
+    pub text_len:u64
+    pub style_index:u64
+    pub line_break:i64
+    pub color:i64
+    pub secondary:i64
+    pub opacity:i64
+    pub secondary_opacity:i64
+    pub weight:i64
+    pub italic:i64
+    pub underline:i64
+    pub size_milli:i64
+    pub karaoke_id:i64
+    pub karaoke_mode:i64
+    pub karaoke_start:i64
+    pub karaoke_duration:i64
+    pub wrap_mode:i64
+    // 0 = inherited, 1 = UTF-8 source range, 2 = style reset.
+    pub font_start:u64
+    pub font_len:u64
+    pub font_override:i64
+    pub outline_color:i64
+    pub shadow_color:i64
+    pub outline_opacity:i64
+    pub shadow_opacity:i64
+    pub border_x_milli:i64
+    pub border_y_milli:i64
+    pub shadow_x_milli:i64
+    pub shadow_y_milli:i64
+    pub blur_milli:i64
+}
+@derive(Copy)
+@repr(C)
+pub struct AssSpanBox {
+    pub x:i64
+    pub y:i64
+    pub width:i64
+    pub height:i64
+    pub karaoke_x:i64
+    pub karaoke_width:i64
+}
+priv fn ass_span_hex(s:str,max_digits:u64)->i64 {
+    let value=s.trim().replace("&H", "").replace("&h", "").replace("&", "")
+    if value.is_empty() || value.len()>max_digits {return -1}
+    let result:i64=0
+    for i in 0..value.len() {
+        let c=value.byte(i)
+        let d:i64=if c>=48 && c<=57 {(c-48).to_i64()} else if c>=65 && c<=70 {(c-55).to_i64()} else if c>=97 && c<=102 {(c-87).to_i64()} else {-1}
+        if d<0{return -1}
+        result=result*16+d
+    }
+    return result
+}
+priv fn ass_span_rgb(v:i64)->i64 {return (v%256)*65536+((v/256)%256)*256+(v/65536)%256}
+priv fn ass_span_style_valid(s:AssSpanStyle)->bool {
+    return s.color>=0 && s.color<=16777215 && s.secondary>=0 && s.secondary<=16777215 && s.opacity>=0 && s.opacity<=255 && s.secondary_opacity>=0 && s.secondary_opacity<=255 && s.weight>=0 && s.weight<=1000 && s.size_milli>=1 && s.size_milli<=10000000 && s.outline_color>=0 && s.outline_color<=16777215 && s.shadow_color>=0 && s.shadow_color<=16777215 && s.outline_opacity>=0 && s.outline_opacity<=255 && s.shadow_opacity>=0 && s.shadow_opacity<=255 && s.border_milli>=0 && s.border_milli<=100000 && s.shadow_milli>=0 && s.shadow_milli<=100000
+}
+priv fn ass_span_empty(s:AssSpanStyle,index:u64)->AssSpan {
+    return AssSpan {text_start:0,text_len:0,style_index:index,line_break:0,color:s.color,secondary:s.secondary,opacity:s.opacity,secondary_opacity:s.secondary_opacity,weight:s.weight,italic:s.italic,underline:s.underline,size_milli:s.size_milli,karaoke_id:0,karaoke_mode:0,karaoke_start:0,karaoke_duration:0,wrap_mode:0,font_start:0,font_len:0,font_override:0,outline_color:s.outline_color,shadow_color:s.shadow_color,outline_opacity:s.outline_opacity,shadow_opacity:s.shadow_opacity,border_x_milli:s.border_milli,border_y_milli:s.border_milli,shadow_x_milli:s.shadow_milli,shadow_y_milli:s.shadow_milli,blur_milli:0}
+}
+priv fn ass_span_flush(mut spans:[AssSpan],count:u64,run:AssSpan,start:u64,end:u64)->u64 {
+    if end<=start {return count}
+    if count>=spans.len(){return 18446744073709551615}
+    let current=run
+    current.text_start=start
+    current.text_len=end-start
+    spans[count]=current
+    return count+1
+}
+priv fn ass_span_override_tags(block:str)->Option<Vec<str>> {
+    let tags:Vec<str>=[]
+    let cursor:u64=0
+    while cursor<block.len() {
+        let slash=block.find_from("\\",cursor) ?? block.len()
+        if slash>=block.len(){break}
+        let start=slash+1
+        let end=start
+        if start+1<block.len() && block.byte(start)==116 && block.byte(start+1)==40 {
+            end=start+2
+            let depth:u64=1
+            while end<block.len() && depth>0 {
+                if block.byte(end)==40 {depth+=1;if depth>32{return .None}}
+                if block.byte(end)==41 {depth-=1}
+                end+=1
+            }
+            if depth!=0{return .None}
+        } else {end=block.find_from("\\",start) ?? block.len()}
+        tags.push(block[start..end].clone())
+        cursor=end
+    }
+    return .Some(tags)
+}
+priv fn ass_span_effect_tag(mut run:AssSpan,tag:str,ratio:i64)->bool {
+    let prefix:u64=if tag.starts_with("xbord") || tag.starts_with("ybord") || tag.starts_with("xshad") || tag.starts_with("yshad") {5} else if tag.starts_with("bord") || tag.starts_with("shad") || tag.starts_with("blur") {4} else if tag.starts_with("be") || tag.starts_with("3c") || tag.starts_with("4c") || tag.starts_with("3a") || tag.starts_with("4a") {2} else {0}
+    if prefix==0{return false}
+    if tag.len()<=prefix{return true}
+    let value=tag[prefix..tag.len()].trim()
+    if tag.starts_with("3c") || tag.starts_with("4c") {
+        let color=ass_span_hex(value,6)
+        if color>=0 {if tag.starts_with("3c"){run.outline_color=subtitles_layout_color(run.outline_color,ass_span_rgb(color),ratio)}else{run.shadow_color=subtitles_layout_color(run.shadow_color,ass_span_rgb(color),ratio)}}
+    } else if tag.starts_with("3a") || tag.starts_with("4a") {
+        let alpha=ass_span_hex(value,2)
+        if alpha>=0 {if tag.starts_with("3a"){run.outline_opacity=subtitles_layout_ratio(run.outline_opacity,255-alpha,ratio)}else{run.shadow_opacity=subtitles_layout_ratio(run.shadow_opacity,255-alpha,ratio)}}
+    } else {
+        let n=std.num.parse_f64(value) ?? -1000001.0
+        if n>= -100.0 && n<=100.0 {
+            let target=(n*1000.0).to_i64()
+            if tag.starts_with("xbord") && target>=0 {run.border_x_milli=subtitles_layout_ratio(run.border_x_milli,target,ratio)}
+            else if tag.starts_with("ybord") && target>=0 {run.border_y_milli=subtitles_layout_ratio(run.border_y_milli,target,ratio)}
+            else if tag.starts_with("bord") && target>=0 {run.border_x_milli=subtitles_layout_ratio(run.border_x_milli,target,ratio);run.border_y_milli=subtitles_layout_ratio(run.border_y_milli,target,ratio)}
+            else if tag.starts_with("xshad") {run.shadow_x_milli=subtitles_layout_ratio(run.shadow_x_milli,target,ratio)}
+            else if tag.starts_with("yshad") {run.shadow_y_milli=subtitles_layout_ratio(run.shadow_y_milli,target,ratio)}
+            else if tag.starts_with("shad") {run.shadow_x_milli=subtitles_layout_ratio(run.shadow_x_milli,target,ratio);run.shadow_y_milli=subtitles_layout_ratio(run.shadow_y_milli,target,ratio)}
+            else if (tag.starts_with("blur") || tag.starts_with("be")) && target>=0 {run.blur_milli=subtitles_layout_ratio(run.blur_milli,target,ratio)}
+        }
+    }
+    return true
+}
+priv fn ass_span_transform(tag:str,mut run:AssSpan,elapsed:i64,duration:i64)->bool {
+    if !tag.starts_with("t(") || !tag.ends_with(")") {return false}
+    let parts=tag.split("\\")
+    if parts.len()<2{return false}
+    let secondary="{\\"
+    secondary.push(parts[0])
+    let has_secondary=false
+    for i in 1..parts.len() {
+        let target=parts[i].trim()
+        let probe=run.clone()
+        if !(target.starts_with("1c") || (target.starts_with("c") && !target.starts_with("clip")) || target.starts_with("alpha") || target.starts_with("1a") || (target.starts_with("fs") && !target.starts_with("fsc")) || ass_span_effect_tag(mut probe,target,0)) {return false}
+        if target.starts_with("alpha") {
+            secondary.push("\\")
+            if target.ends_with(")") {secondary.push(target[0..target.len()-1])} else {secondary.push(target)}
+            has_secondary=true
+        }
+    }
+    secondary.push(")}")
+    let wrapped="{\\"
+    wrapped.push(tag)
+    wrapped.push("}")
+    let options=SubtitlesAssOptions{alignment:2,pos_x:0,pos_y:0,has_pos:0,size_milli:run.size_milli,color:run.color,opacity:run.opacity,weight:run.weight,italic:run.italic,underline:run.underline,margin_l:0,margin_r:0,margin_v:0,face_len:0}
+    let timed=SubtitlesAssTimed{scale_x:100000,scale_y:100000,clip_mode:0,clip_x1:0,clip_y1:0,clip_x2:0,clip_y2:0}
+    if !subtitles_layout_transforms(wrapped,mut options,mut timed,elapsed,duration){return false}
+    let prefix=parts[0][2..parts[0].len()].trim()
+    let prefix=if prefix.ends_with(","){prefix[0..prefix.len()-1].trim()}else{prefix.clone()}
+    let times=if prefix.is_empty(){Vec.new<str>()}else{prefix.split(",")}
+    let start:i64=0;let end=duration;let accel:f64=1.0
+    if times.len()==1 {accel=std.num.parse_f64(times[0].trim()) ?? -1.0}
+    else if times.len()==2 || times.len()==3 {start=subtitles_layout_time(times[0]);end=subtitles_layout_time(times[1]);if times.len()==3 {accel=std.num.parse_f64(times[2].trim()) ?? -1.0}}
+    else if times.len()>3 {return false}
+    if start<0 || end<start || end>604800000 || !(accel>=0.01 && accel<=100.0){return false}
+    let fraction:f64=if elapsed<=start {0.0} else if elapsed>=end || end==start {1.0} else {(elapsed-start).to_f64()/(end-start).to_f64()}
+    let ratio=(std.f64.pow(fraction,accel)*1000000.0).to_i64()
+    for i in 1..parts.len() {
+        let raw=parts[i].trim()
+        let target=if raw.ends_with(")"){raw[0..raw.len()-1].trim()}else{raw.clone()}
+        if target.starts_with("alpha") && target.len()>5 {
+            let alpha=ass_span_hex(target[5..target.len()],2)
+            if alpha>=0 {run.outline_opacity=subtitles_layout_ratio(run.outline_opacity,255-alpha,ratio);run.shadow_opacity=subtitles_layout_ratio(run.shadow_opacity,255-alpha,ratio)}
+        } else {ass_span_effect_tag(mut run,target,ratio)}
+    }
+    if has_secondary {
+        let second=SubtitlesAssOptions{alignment:2,pos_x:0,pos_y:0,has_pos:0,size_milli:run.size_milli,color:run.secondary,opacity:run.secondary_opacity,weight:run.weight,italic:run.italic,underline:run.underline,margin_l:0,margin_r:0,margin_v:0,face_len:0}
+        if !subtitles_layout_transforms(secondary,mut second,mut timed,elapsed,duration){return false}
+        run.secondary_opacity=second.opacity
+    }
+    run.color=options.color;run.opacity=options.opacity;run.size_milli=options.size_milli
+    return true
+}
+// Styles[0] is the event style. Names are UTF-8 slices in `names`.
+// Text output is UTF-8; line breaks are explicit zero-length span records.
+priv fn ass_span_parse_internal(source:[u8],names:[u8],styles:[AssSpanStyle],mut text:[u8],mut spans:[AssSpan],elapsed:i64,duration:i64,animate:bool)->i64 {
+    if source.len()>1048576 || text.len()<source.len() || styles.len()==0 || styles.len()>256 || names.len()>65536 || spans.len()>4096 {return -1}
+    let input=std.text.from_utf8_slice(source) ?? {return -1}
+    let names_text=std.text.from_utf8_slice(names) ?? {return -1}
+    for s in styles {if !ass_span_style_valid(s) || s.name_len>256 || s.name_start>names.len() || s.name_len>names.len()-s.name_start || !names_text.is_char_boundary(s.name_start) || !names_text.is_char_boundary(s.name_start+s.name_len) {return -1}}
+    let run=ass_span_empty(styles[0],0)
+    let count:u64=0
+    let written:u64=0
+    let start:u64=0
+    let cursor:u64=0
+    let kara_clock:i64=0
+    let kara_id:i64=0
+    let blocks:u64=0
+    let tags:u64=0
+    let wrap_mode:i64=0
+    let wrap_seen=false
+    while cursor<input.len() {
+        let c=input.byte(cursor)
+        if c==123 {
+            blocks+=1
+            if blocks>4096 {return -1}
+            let end=input.find_from("}",cursor+1) ?? input.len()
+            if end==input.len(){return -1}
+            count=ass_span_flush(mut spans,count,run,start,written)
+            if count==18446744073709551615 {return -1}
+            start=written
+            let raw_block=input[cursor+1..end].clone()
+            let .Some(tokens)=ass_span_override_tags(raw_block) else {return -1}
+            let tag_cursor=cursor+1
+            for tag in tokens {
+                let slash=input.find_from("\\",tag_cursor) ?? end
+                if slash>=end || tag.len()>end-slash-1{return -1}
+                tag_cursor=slash+1+tag.len()
+                if tag.is_empty(){continue}
+                tags+=1
+                if tags>16384 {return -1}
+                if tag.starts_with("q") && tag.len()>1 {
+                    let mode=std.num.parse_i64(tag[1..tag.len()]) ?? -1
+                    if !wrap_seen && mode>=0 && mode<=3 {wrap_mode=mode;wrap_seen=true}
+                } else if tag.starts_with("t(") {
+                    if animate && !ass_span_transform(tag,mut run,elapsed,duration){return -1}
+                } else if tag.starts_with("r") {
+                    let name=tag[1..tag.len()].trim()
+                    let selected:u64=0
+                    if !name.is_empty() {
+                        let wanted=std.text.ascii_lower_str(name)
+                        for i in 0..styles.len() {
+                            let style=styles[i]
+                            let candidate=names_text[style.name_start..style.name_start+style.name_len].clone()
+                            if std.text.ascii_lower_str(candidate)==wanted {selected=i;break}
+                        }
+                    }
+                    let keep_id=run.karaoke_id;let keep_mode=run.karaoke_mode;let keep_start=run.karaoke_start;let keep_dur=run.karaoke_duration
+                    run=ass_span_empty(styles[selected],selected)
+                    run.karaoke_id=keep_id;run.karaoke_mode=keep_mode;run.karaoke_start=keep_start;run.karaoke_duration=keep_dur
+                    run.font_override=2
+                } else if tag.starts_with("kf") || tag.starts_with("K") || tag.starts_with("ko") || tag.starts_with("k") {
+                    let prefix:u64=if tag.starts_with("kf") || tag.starts_with("ko") {2} else {1}
+                    let number=std.num.parse_i64(tag[prefix..tag.len()]) ?? -1
+                    if number>=0 && number<=60480000 && kara_clock+number*10<=604800000 {
+                        kara_id+=1
+                        run.karaoke_id=kara_id
+                        run.karaoke_mode=if tag.starts_with("kf") || tag.starts_with("K") {2} else {1}
+                        run.karaoke_start=kara_clock
+                        run.karaoke_duration=number*10
+                        kara_clock+=number*10
+                    }
+                } else if ass_span_effect_tag(mut run,tag,1000000) {
+                    // Effect overrides are interpreted entirely in Blood.
+                } else if tag.starts_with("1c") || tag.starts_with("2c") || tag.starts_with("c") {
+                    let offset:u64=if tag.starts_with("1c") || tag.starts_with("2c") {2} else {1}
+                    let color=ass_span_hex(tag[offset..tag.len()],6)
+                    if color>=0 {if tag.starts_with("2c") {run.secondary=ass_span_rgb(color)} else {run.color=ass_span_rgb(color)}}
+                } else if tag.starts_with("alpha") || tag.starts_with("1a") || tag.starts_with("2a") {
+                    let offset:u64=if tag.starts_with("alpha") {5} else {2}
+                    let alpha=ass_span_hex(tag[offset..tag.len()],2)
+                    if alpha>=0 {if !tag.starts_with("2a") {run.opacity=255-alpha};if !tag.starts_with("1a") {run.secondary_opacity=255-alpha};if tag.starts_with("alpha") {run.outline_opacity=255-alpha;run.shadow_opacity=255-alpha}}
+                } else if tag.starts_with("fn") {
+                    if tag.len()==2 {run.font_override=2;run.font_start=0;run.font_len=0}
+                    else if tag.len()-2<=256 {run.font_start=slash+3;run.font_len=tag.len()-2;run.font_override=1}
+                    else {return -1}
+                } else if tag.starts_with("fs") {
+                    let n=std.num.parse_f64(tag[2..tag.len()]) ?? -1.0
+                    if n>=0.001 && n<=10000.0 {run.size_milli=(n*1000.0).to_i64()}
+                } else if tag.starts_with("b") {
+                    let n=std.num.parse_i64(tag[1..tag.len()]) ?? -1
+                    if n>=0 && n<=1000 {run.weight=if n==0 {400} else if n==1 {700} else {n}}
+                } else if tag.starts_with("i") {
+                    let n=std.num.parse_i64(tag[1..tag.len()]) ?? -1
+                    if n==0 || n==1 {run.italic=n}
+                } else if tag.starts_with("u") {
+                    let n=std.num.parse_i64(tag[1..tag.len()]) ?? -1
+                    if n==0 || n==1 {run.underline=n}
+                }
+            }
+            cursor=end+1
+        } else if c==10 || (c==92 && cursor+1<input.len() && (input.byte(cursor+1)==78 || input.byte(cursor+1)==110)) {
+            count=ass_span_flush(mut spans,count,run,start,written)
+            if count==18446744073709551615 || count>=spans.len(){return -1}
+            let newline=run
+            newline.text_start=written;newline.text_len=0;newline.line_break=1
+            spans[count]=newline;count+=1;start=written
+            cursor+=if c==10 {1} else {2}
+        } else if c==92 && cursor+1<input.len() && input.byte(cursor+1)==104 {
+            text[written]=32;written+=1;cursor+=2
+        } else {text[written]=c;written+=1;cursor+=1}
+    }
+    count=ass_span_flush(mut spans,count,run,start,written)
+    if count==18446744073709551615 {return -1}
+    for i in 0..count {spans[i].wrap_mode=wrap_mode}
+    return count.to_i64()
+}
+@export("redux_ass_span_parse")
+pub fn ass_span_parse(source:[u8],names:[u8],styles:[AssSpanStyle],mut text:[u8],mut spans:[AssSpan])->i64 {
+    return ass_span_parse_internal(source,names,styles,mut text,mut spans,0,1,false)
+}
+@export("redux_ass_span_parse_timed")
+pub fn ass_span_parse_timed(source:[u8],names:[u8],styles:[AssSpanStyle],mut text:[u8],mut spans:[AssSpan],elapsed:i64,duration:i64)->i64 {
+    if elapsed<0 || duration<=0 || duration>604800000{return -1}
+    return ass_span_parse_internal(source,names,styles,mut text,mut spans,elapsed,duration,true)
+}
+
+// `boxes` enters with measured pixel widths/heights; returns relative placements,
+// syllable-local position, and total layout width/height in bounds[0..2].
+@export("redux_ass_span_layout")
+pub fn ass_span_layout(spans:[AssSpan],mut boxes:[AssSpanBox],alignment:i64,mut bounds:[i64])->i32 {
+    if spans.len()!=boxes.len() || spans.len()>4096 || alignment<1 || alignment>3 || bounds.len()<2 {return 0}
+    let max_width:i64=0
+    let width:i64=0
+    let height:i64=0
+    let row_h:i64=0
+    for i in 0..spans.len() {
+        let b=boxes[i]
+        if b.width<0 || b.width>8192 || b.height<0 || b.height>8192 {return 0}
+        if spans[i].line_break!=0 {
+            max_width=std.num.max(max_width,width);height+=row_h;width=0;row_h=0
+        } else {width+=b.width;row_h=std.num.max(row_h,b.height)}
+        if width>65536 || height>65536{return 0}
+    }
+    max_width=std.num.max(max_width,width);height+=row_h
+    if height>65536{return 0}
+    bounds[0]=max_width;bounds[1]=height
+    let row_start:u64=0
+    let y:i64=0
+    while row_start<spans.len() {
+        let row_end=row_start
+        let row_width:i64=0
+        let row_height:i64=0
+        while row_end<spans.len() && spans[row_end].line_break==0 {
+            row_width+=boxes[row_end].width
+            row_height=std.num.max(row_height,boxes[row_end].height)
+            row_end+=1
+        }
+        let x=if alignment==1 {0} else if alignment==2 {(max_width-row_width)/2} else {max_width-row_width}
+        let i=row_start
+        while i<row_end {
+            let id=spans[i].karaoke_id
+            let group_end=i+1
+            let group_width=boxes[i].width
+            if id>0 {while group_end<row_end && spans[group_end].karaoke_id==id {group_width+=boxes[group_end].width;group_end+=1}}
+            let offset:i64=0
+            while i<group_end {
+                boxes[i].x=x;boxes[i].y=y;boxes[i].karaoke_x=offset;boxes[i].karaoke_width=group_width
+                x+=boxes[i].width;offset+=boxes[i].width;i+=1
+            }
+        }
+        if row_end<spans.len(){boxes[row_end].x=x;boxes[row_end].y=y}
+        y+=row_height
+        row_start=row_end+1
+    }
+    // Keep one continuous sweep when a syllable crosses a wrapped line.
+    let begin:u64=0
+    while begin<spans.len() {
+        if spans[begin].karaoke_id<=0 {begin+=1;continue}
+        let id=spans[begin].karaoke_id
+        let end=begin
+        let total:i64=0
+        while end<spans.len() && spans[end].karaoke_id==id {
+            if spans[end].line_break==0 {total+=boxes[end].width}
+            if total>65536{return 0}
+            end+=1
+        }
+        let offset:i64=0
+        for j in begin..end {
+            if spans[j].line_break==0 {boxes[j].karaoke_x=offset;boxes[j].karaoke_width=total;offset+=boxes[j].width}
+        }
+        begin=end
+    }
+    return 1
+}
+
+// Mask pixels are coverage bytes; destination is premultiplied BGRA.
+@export("redux_ass_span_blend")
+pub fn ass_span_blend(mut dst:[u8],width:i64,height:i64,mask:[u8],mask_w:i64,mask_h:i64,origin_x:i64,origin_y:i64,span:AssSpan,box:AssSpanBox,elapsed:i64)->i32 {
+    if width<=0 || height<=0 || width>8192 || height>8192 || width*height>33554432 || mask_w<=0 || mask_h<=0 || mask_w>8192 || mask_h>8192 || mask_w*mask_h>16777216 || dst.len()!=(width*height*4).to_u64() || mask.len()!=(mask_w*mask_h).to_u64() || origin_x< -10000000 || origin_x>10000000 || origin_y< -10000000 || origin_y>10000000 || box.x< -65536 || box.x>65536 || box.y< -65536 || box.y>65536 || box.width!=mask_w || box.height!=mask_h || box.karaoke_x<0 || box.karaoke_x>65536 || box.karaoke_width<0 || box.karaoke_width>65536 || box.karaoke_x+box.width>box.karaoke_width || elapsed<0 || elapsed>604800000 || span.karaoke_start<0 || span.karaoke_duration<0 || span.karaoke_start>604800000 || span.karaoke_duration>604800000 || span.karaoke_mode<0 || span.karaoke_mode>2 || span.color<0 || span.color>16777215 || span.secondary<0 || span.secondary>16777215 || span.opacity<0 || span.opacity>255 || span.secondary_opacity<0 || span.secondary_opacity>255 {return 0}
+    let left=origin_x+box.x;let top=origin_y+box.y
+    let x0=std.num.max(0,left);let y0=std.num.max(0,top)
+    let x1=std.num.min(width,left+mask_w);let y1=std.num.min(height,top+mask_h)
+    if x1<=x0 || y1<=y0{return 1}
+    let threshold:i64=0
+    if span.karaoke_mode==0 {threshold=box.karaoke_width}
+    else if span.karaoke_mode==1 || span.karaoke_duration==0 {threshold=if elapsed>=span.karaoke_start {box.karaoke_width} else {0}}
+    else {threshold=std.num.clamp(elapsed-span.karaoke_start,0,span.karaoke_duration)*box.karaoke_width/span.karaoke_duration}
+    for y in y0.to_u64()..y1.to_u64() {
+        for x in x0.to_u64()..x1.to_u64() {
+            let mx=x.to_i64()-left;let my=y.to_i64()-top
+            let primary=box.karaoke_x+mx<threshold
+            let color=if primary {span.color} else {span.secondary}
+            let opacity=if primary {span.opacity} else {span.secondary_opacity}
+            let alpha=(mask[(my*mask_w+mx).to_u64()].to_i64()*opacity+127)/255
+            let pixel=(y*width.to_u64()+x)*4
+            for channel in 0..3 {
+                let divisor:i64=if channel==0 {1} else if channel==1 {256} else {65536}
+                let component=(color/divisor)%256
+                dst[pixel+channel]=std.num.min(255,(component*alpha+dst[pixel+channel].to_i64()*(255-alpha)+127)/255).to_u8()
+            }
+            dst[pixel+3]=std.num.min(255,alpha+(dst[pixel+3].to_i64()*(255-alpha)+127)/255).to_u8()
+        }
+    }
+    return 1
+}
+
+test "ass span inline styles reset and syllable sweep" {
+    let names=std.bytes.of_str("BaseAlt")
+    let base=AssSpanStyle {name_start:0,name_len:4,color:16777215,secondary:255,opacity:255,secondary_opacity:255,weight:400,italic:0,underline:0,size_milli:20000,outline_color:0,shadow_color:0,outline_opacity:255,shadow_opacity:255,border_milli:0,shadow_milli:0}
+    let alt=AssSpanStyle {name_start:4,name_len:3,color:65280,secondary:255,opacity:128,secondary_opacity:255,weight:700,italic:1,underline:0,size_milli:30000,outline_color:0,shadow_color:0,outline_opacity:255,shadow_opacity:255,border_milli:0,shadow_milli:0}
+    let styles:Vec<AssSpanStyle>=[base.clone(),alt]
+    let source=std.bytes.of_str("{\\kf100}A{\\1c&H0000FF&\\1a&H80&}B{\\rAlt}C\\NΩ")
+    let text=Vec.filled<u8>(512,0)
+    let initial=ass_span_empty(base,0)
+    let spans=Vec.filled<AssSpan>(32,initial)
+    let n=ass_span_parse(source.view_of(),names.view_of(),styles.view_of(),mut text.items.slice_mut(0,512),mut spans.items.slice_mut(0,32))
+    assert(n==5 && spans[1].color==16711680 && spans[1].opacity==127 && spans[2].style_index==1 && spans[2].color==65280 && spans[3].line_break==1)
+    assert(spans[0].karaoke_id==1 && spans[1].karaoke_id==1 && spans[2].karaoke_id==1 && spans[0].karaoke_duration==1000)
+    let box=AssSpanBox{x:0,y:0,width:2,height:1,karaoke_x:0,karaoke_width:0}
+    let boxes=Vec.filled<AssSpanBox>(5,box)
+    boxes[3].width=0;boxes[3].height=0
+    let bounds=Vec.filled<i64>(2,0)
+    assert(ass_span_layout(spans.items.slice(0,5),mut boxes.items.slice_mut(0,5),1,mut bounds.items.slice_mut(0,2))==1)
+    assert(bounds[0]==6 && bounds[1]==2 && boxes[1].x==2 && boxes[1].karaoke_x==2 && boxes[1].karaoke_width==8)
+    let mask:Vec<u8>=[255,255]
+    let dst=Vec.filled<u8>(24,0)
+    assert(ass_span_blend(mut dst.items.slice_mut(0,24),6,1,mask.view_of(),2,1,0,0,spans[0],boxes[0],0)==1)
+    assert(dst[0]==255 && dst[2]==0)
+    for i in 0..24 {dst[i]=0}
+    assert(ass_span_blend(mut dst.items.slice_mut(0,24),6,1,mask.view_of(),2,1,0,0,spans[0],boxes[0],375)==1)
+    assert(dst[0]==255 && dst[1]==255 && dst[2]==255)
+    assert(ass_span_blend(mut dst.items.slice_mut(0,24),6,1,mask.view_of(),2,1,0,0,spans[1],boxes[1],375)==1)
+    assert(dst[10]==127 && dst[11]==127 && dst[12]==255 && dst[15]==255)
+}
+
+test "ass span guards invalid buffers and named reset" {
+    let style=AssSpanStyle{name_start:0,name_len:0,color:1,secondary:2,opacity:255,secondary_opacity:255,weight:400,italic:0,underline:0,size_milli:1000,outline_color:0,shadow_color:0,outline_opacity:255,shadow_opacity:255,border_milli:0,shadow_milli:0}
+    let styles:Vec<AssSpanStyle>=[style.clone()]
+    let source=std.bytes.of_str("{\\b1}x{\\rMissing}y")
+    let text=Vec.filled<u8>(128,0)
+    let spans=Vec.filled<AssSpan>(4,ass_span_empty(style,0))
+    let empty:Vec<u8>=[]
+    assert(ass_span_parse(source.view_of(),empty.view_of(),styles.view_of(),mut text.items.slice_mut(0,128),mut spans.items.slice_mut(0,4))==2)
+    assert(spans[0].weight==700 && spans[1].weight==400)
+    let bad=std.bytes.of_str("{\\b1")
+    assert(ass_span_parse(bad.view_of(),empty.view_of(),styles.view_of(),mut text.items.slice_mut(0,128),mut spans.items.slice_mut(0,4))== -1)
+}
+
+// Cue-level fade multiplier is isolated from per-span opacity overrides.
+@export("redux_ass_span_fade")
+pub fn ass_span_fade(data:[u8],elapsed:i64,duration:i64)->i64 {
+    if data.len()>1048576 || elapsed<0 || duration<=0 || duration>604800000 {return -1}
+    let source=std.text.from_utf8_slice(data) ?? {return -1}
+    let .Some(clean)=subtitles_layout_static(source) else {return -1}
+    let fake="{"
+    let cursor:u64=0
+    while cursor<clean.len() && clean.byte(cursor)==123 {
+        let end=clean.find_from("}",cursor+1) ?? clean.len()
+        if end==clean.len(){return -1}
+        let block=clean[cursor+1..end].clone()
+        for tag in block.split("\\") {
+            if tag.starts_with("fad(") || tag.starts_with("fade(") {fake.push("\\");fake.push(tag)}
+        }
+        cursor=end+1
+    }
+    fake.push("}")
+    let bytes=std.bytes.of_str(fake)
+    let opt=SubtitlesAssOptions{alignment:2,pos_x:0,pos_y:0,has_pos:0,size_milli:18000,color:16777215,opacity:255,weight:400,italic:0,underline:0,margin_l:0,margin_r:0,margin_v:0,face_len:0}
+    let timed=SubtitlesAssTimed{scale_x:100000,scale_y:100000,clip_mode:0,clip_x1:0,clip_y1:0,clip_x2:0,clip_y2:0}
+    let face=Vec.filled<u8>(1,0)
+    if subtitles_ass_options_timed(bytes.view_of(),mut opt,mut timed,elapsed,duration,mut face.items.slice_mut(0,1))==0{return -1}
+    return opt.opacity
+}
+
+// Composite a premultiplied block with cue-level scale, clip and fade.
+@export("redux_ass_span_composite")
+pub fn ass_span_composite(mut dst:[u8],width:i64,height:i64,src:[u8],sw:i64,sh:i64,rect:[i64],timed:SubtitlesAssTimed,script_w:i64,script_h:i64,fade:i64)->i32 {
+    if width<=0 || height<=0 || width>8192 || height>8192 || width*height>33554432 || sw<=0 || sh<=0 || sw>8192 || sh>8192 || sw*sh>16777216 || dst.len()!=(width*height*4).to_u64() || src.len()!=(sw*sh*4).to_u64() || rect.len()<4 || script_w<=0 || script_h<=0 || script_w>8192 || script_h>8192 || fade<0 || fade>255 {return 0}
+    if rect[0]< -10000000 || rect[0]>10000000 || rect[1]< -10000000 || rect[1]>10000000 || rect[2]<0 || rect[2]>65536 || rect[3]<0 || rect[3]>8192 || timed.clip_mode<0 || timed.clip_mode>2 || timed.clip_x1< -1000000 || timed.clip_x1>1000000 || timed.clip_y1< -1000000 || timed.clip_y1>1000000 || timed.clip_x2< -1000000 || timed.clip_x2>1000000 || timed.clip_y2< -1000000 || timed.clip_y2>1000000 {return 0}
+    if timed.clip_mode!=0 && (timed.clip_x1>timed.clip_x2 || timed.clip_y1>timed.clip_y2){return 0}
+    if rect[2]==0 || rect[3]==0 || fade==0{return 1}
+    let x0=std.num.max(0,rect[0]);let y0=std.num.max(0,rect[1]);let x1=std.num.min(width,rect[0]+rect[2]);let y1=std.num.min(height,rect[1]+rect[3])
+    let cx1=timed.clip_x1*width/script_w;let cy1=timed.clip_y1*height/script_h;let cx2=timed.clip_x2*width/script_w;let cy2=timed.clip_y2*height/script_h
+    if x1<=x0 || y1<=y0{return 1}
+    for y in y0.to_u64()..y1.to_u64() {
+        for x in x0.to_u64()..x1.to_u64() {
+            let inside=x.to_i64()>=cx1 && x.to_i64()<cx2 && y.to_i64()>=cy1 && y.to_i64()<cy2
+            if timed.clip_mode==0 || (timed.clip_mode==1 && inside) || (timed.clip_mode==2 && !inside) {
+                let sx=(x.to_i64()-rect[0])*sw/rect[2];let sy=(y.to_i64()-rect[1])*sh/rect[3]
+                let si=((sy*sw+sx)*4).to_u64();let di=(y*width.to_u64()+x)*4
+                let alpha=(src[si+3].to_i64()*fade+127)/255
+                for c in 0..3 {dst[di+c]=std.num.min(255,(src[si+c].to_i64()*fade+dst[di+c].to_i64()*(255-alpha)+127)/255).to_u8()}
+                dst[di+3]=std.num.min(255,alpha+(dst[di+3].to_i64()*(255-alpha)+127)/255).to_u8()
+            }
+        }
+    }
+    return 1
+}
+
+test "span cue fade and scaled clip preserve premultiplied channels" {
+    let text=std.bytes.of_str("{\\alpha&H80&\\fad(200,200)}test")
+    assert(ass_span_fade(text.view_of(),100,1000)==127)
+    let src:Vec<u8>=[0,0,128,128,255,0,0,255]
+    let dst=Vec.filled<u8>(16,0)
+    let rect:Vec<i64>=[0,0,4,1]
+    let timed=SubtitlesAssTimed{scale_x:200000,scale_y:100000,clip_mode:1,clip_x1:1,clip_y1:0,clip_x2:3,clip_y2:1}
+    assert(ass_span_composite(mut dst.items.slice_mut(0,16),4,1,src.view_of(),2,1,rect.view_of(),timed,4,1,127)==1)
+    assert(dst[3]==0 && dst[6]==64 && dst[7]==64 && dst[8]==127 && dst[11]==127 && dst[15]==0)
+}
+
+// Split only after ASCII whitespace followed by an ASCII printable character.
+// This conservative boundary never bisects a UTF-8 scalar or a non-ASCII
+// combining/ZWJ sequence; unsupported long tokens fall back to the old path.
+@export("redux_ass_span_tokens")
+pub fn ass_span_tokens(text:[u8],spans:[AssSpan],mut pieces:[AssSpan],mut breaks:[u8])->i64 {
+    if text.len()>1048576 || spans.len()>4096 || pieces.len()!=breaks.len() || pieces.len()>4096 {return -1}
+    let valid=std.text.from_utf8_slice(text) ?? {return -1}
+    let count:u64=0
+    for span in spans {
+        if span.text_start>text.len() || span.text_len>text.len()-span.text_start || !valid.is_char_boundary(span.text_start) || !valid.is_char_boundary(span.text_start+span.text_len) {return -1}
+        if span.line_break!=0 {
+            if count>=pieces.len(){return -1}
+            pieces[count]=span;breaks[count]=0;count+=1
+            continue
+        }
+        let begin=span.text_start
+        let end=begin+span.text_len
+        let cursor=begin
+        while cursor<end {
+            let c=text[cursor]
+            if (c==32 || c==9) && cursor+1<text.len() && text[cursor+1]>=33 && text[cursor+1]<=126 {
+                if count>=pieces.len(){return -1}
+                let item=span
+                item.text_start=begin;item.text_len=cursor+1-begin
+                pieces[count]=item;breaks[count]=1;count+=1;begin=cursor+1
+            }
+            cursor+=1
+        }
+        if begin<end {
+            if count>=pieces.len(){return -1}
+            let item=span
+            item.text_start=begin;item.text_len=end-begin
+            pieces[count]=item;breaks[count]=0;count+=1
+        }
+    }
+    return count.to_i64()
+}
+
+// Improve adjacent greedy lines without adding lines or crossing hard breaks.
+// ASS q0 prefers the upper line on ties; q3 prefers the lower line.
+priv fn ass_span_balance(spans:[AssSpan],boxes:[AssSpanBox],breaks:[u8],limit:i64,mode:i64,mut output:[u64],count:u64) {
+    if count>512{return}
+    let mark=std.u64.MAX
+    let k:u64=0
+    while k<count {
+        if output[k]!=mark {k+=1;continue}
+        let begin=k
+        while begin>0 {
+            let index=output[begin-1]
+            if index==mark || spans[index].line_break!=0 {break}
+            begin-=1
+        }
+        let end=k+1
+        while end<count {
+            let index=output[end]
+            if index==mark || spans[index].line_break!=0 {break}
+            end+=1
+        }
+        let total:i64=0
+        for j in begin..end {if j!=k {total+=boxes[output[j]].width}}
+        let left:i64=0
+        for j in begin..k {left+=boxes[output[j]].width}
+        let right=total-left
+        let distance=if left>=right {left-right} else {right-left}
+        let score=distance*2+if (mode==0 && left<right) || (mode==3 && left>right) {1} else {0}
+        let best=score
+        let best_pos=k
+        let prefix:i64=0
+        for j in begin..k {
+            let index=output[j]
+            prefix+=boxes[index].width
+            if j+1<k && breaks[index]!=0 {
+                let other=total-prefix
+                if prefix<=limit && other<=limit {
+                    let delta=if prefix>=other {prefix-other} else {other-prefix}
+                    let next=delta*2+if (mode==0 && prefix<other) || (mode==3 && prefix>other) {1} else {0}
+                    if next<best {best=next;best_pos=j+1}
+                }
+            }
+        }
+        if best_pos<k {
+            let j=k
+            while j>best_pos {output[j]=output[j-1];j-=1}
+            output[best_pos]=mark
+            k=best_pos
+        }
+        k+=1
+    }
+}
+
+// Output is source indices and u64::MAX as an inserted soft line break.
+@export("redux_ass_span_wrap")
+pub fn ass_span_wrap(spans:[AssSpan],boxes:[AssSpanBox],breaks:[u8],limit:i64,mut output:[u64])->i64 {
+    if spans.len()!=boxes.len() || spans.len()!=breaks.len() || spans.len()>4096 || limit<=0 || limit>8192 || output.len()>8192{return -1}
+    for i in 0..spans.len() {if boxes[i].width<0 || boxes[i].width>8192 || breaks[i]>1{return -1}}
+    let mode=if spans.len()==0{0}else{spans[0].wrap_mode}
+    if mode<0 || mode>3{return -1}
+    if mode==2 {
+        if output.len()<spans.len(){return -1}
+        for i in 0..spans.len(){output[i]=i}
+        return spans.len().to_i64()
+    }
+    let start:u64=0
+    let cursor:u64=0
+    let emitted:u64=0
+    let width:i64=0
+    let break_at:u64=18446744073709551615
+    while cursor<spans.len() {
+        if spans[cursor].line_break!=0 {
+            for j in start..=cursor {if emitted>=output.len(){return -1};output[emitted]=j;emitted+=1}
+            cursor+=1;start=cursor;width=0;break_at=18446744073709551615
+        } else if width+boxes[cursor].width>limit {
+            if break_at==18446744073709551615 || break_at<start{return -1}
+            for j in start..=break_at {if emitted>=output.len(){return -1};output[emitted]=j;emitted+=1}
+            if emitted>=output.len(){return -1}
+            output[emitted]=18446744073709551615;emitted+=1
+            cursor=break_at+1;start=cursor;width=0;break_at=18446744073709551615
+        } else {
+            width+=boxes[cursor].width
+            if breaks[cursor]!=0 {break_at=cursor}
+            cursor+=1
+        }
+    }
+    for j in start..cursor {if emitted>=output.len(){return -1};output[emitted]=j;emitted+=1}
+    if mode==0 || mode==3 {ass_span_balance(spans,boxes,breaks,limit,mode,mut output,emitted)}
+    return emitted.to_i64()
+}
+
+test "timed inline span colors and opacity interpolate" {
+    let base=AssSpanStyle{name_start:0,name_len:0,color:16777215,secondary:255,opacity:255,secondary_opacity:255,weight:400,italic:0,underline:0,size_milli:20000,outline_color:0,shadow_color:0,outline_opacity:255,shadow_opacity:255,border_milli:0,shadow_milli:0}
+    let styles:Vec<AssSpanStyle>=[base.clone()]
+    let empty:Vec<u8>=[]
+    let source=std.bytes.of_str("A{\\t(0,1000,\\c&H0000FF&\\1a&H80&)}B")
+    let text=Vec.filled<u8>(128,0)
+    let spans=Vec.filled<AssSpan>(8,ass_span_empty(base,0))
+    assert(ass_span_parse_timed(source.view_of(),empty.view_of(),styles.view_of(),mut text.items.slice_mut(0,128),mut spans.items.slice_mut(0,8),500,1000)==2)
+    assert(spans[0].color==16777215 && spans[1].color==16744576 && spans[1].opacity==191)
+    let alpha=std.bytes.of_str("{\\t(0,1000,\\alpha&H80&\\1c&H0000FF&)}X")
+    assert(ass_span_parse_timed(alpha.view_of(),empty.view_of(),styles.view_of(),mut text.items.slice_mut(0,128),mut spans.items.slice_mut(0,8),500,1000)==1)
+    assert(spans[0].opacity==191 && spans[0].secondary_opacity==191)
+}
+
+test "word wrap keeps unicode scalars and karaoke order" {
+    let base=AssSpanStyle{name_start:0,name_len:0,color:16777215,secondary:255,opacity:255,secondary_opacity:255,weight:400,italic:0,underline:0,size_milli:20000,outline_color:0,shadow_color:0,outline_opacity:255,shadow_opacity:255,border_milli:0,shadow_milli:0}
+    let styles:Vec<AssSpanStyle>=[base.clone()]
+    let empty:Vec<u8>=[]
+    let source=std.bytes.of_str("{\\kf100}á one two")
+    let text=Vec.filled<u8>(128,0)
+    let spans=Vec.filled<AssSpan>(8,ass_span_empty(base,0))
+    let n=ass_span_parse(source.view_of(),empty.view_of(),styles.view_of(),mut text.items.slice_mut(0,128),mut spans.items.slice_mut(0,8))
+    let pieces=Vec.filled<AssSpan>(8,ass_span_empty(base,0))
+    let breaks=Vec.filled<u8>(8,0)
+    assert(ass_span_tokens(text.items.slice(0,spans[n.to_u64()-1].text_start+spans[n.to_u64()-1].text_len),spans.items.slice(0,n.to_u64()),mut pieces.items.slice_mut(0,8),mut breaks.items.slice_mut(0,8))==3)
+    assert(pieces[0].text_len==4 && breaks[0]==1 && breaks[1]==1)
+    let box=AssSpanBox{x:0,y:0,width:2,height:1,karaoke_x:0,karaoke_width:0}
+    let boxes=Vec.filled<AssSpanBox>(3,box)
+    let plan=Vec.filled<u64>(8,0)
+    assert(ass_span_wrap(pieces.items.slice(0,3),boxes.view_of(),breaks.items.slice(0,3),4,mut plan.items.slice_mut(0,8))==4)
+    assert(plan[0]==0 && plan[1]==1 && plan[2]==std.u64.MAX && plan[3]==2)
+}
+
+test "ass wrap modes balance or preserve explicit no-wrap" {
+    let base=AssSpanStyle{name_start:0,name_len:0,color:16777215,secondary:0,opacity:255,secondary_opacity:255,weight:400,italic:0,underline:0,size_milli:10000,outline_color:0,shadow_color:0,outline_opacity:255,shadow_opacity:255,border_milli:0,shadow_milli:0}
+    let styles:Vec<AssSpanStyle>=[base.clone()]
+    let empty:Vec<u8>=[]
+    let text=Vec.filled<u8>(128,0)
+    let parsed=Vec.filled<AssSpan>(4,ass_span_empty(base,0))
+    let source=std.bytes.of_str("{\\q3}a b c")
+    assert(ass_span_parse(source.view_of(),empty.view_of(),styles.view_of(),mut text.items.slice_mut(0,128),mut parsed.items.slice_mut(0,4))==1)
+    assert(parsed[0].wrap_mode==3)
+    let p=parsed[0].clone()
+    let spans:Vec<AssSpan>=[p.clone(),p.clone(),p.clone()]
+    let b=AssSpanBox{x:0,y:0,width:4,height:2,karaoke_x:0,karaoke_width:0}
+    let boxes:Vec<AssSpanBox>=[b,b,b]
+    let breaks:Vec<u8>=[1,1,0]
+    let result=Vec.filled<u64>(8,0)
+    assert(ass_span_wrap(spans.view_of(),boxes.view_of(),breaks.view_of(),8,mut result.items.slice_mut(0,8))==4)
+    assert(result[0]==0 && result[1]==std.u64.MAX && result[2]==1 && result[3]==2)
+    for i in 0..3 {spans[i].wrap_mode=1}
+    assert(ass_span_wrap(spans.view_of(),boxes.view_of(),breaks.view_of(),8,mut result.items.slice_mut(0,8))==4)
+    assert(result[0]==0 && result[1]==1 && result[2]==std.u64.MAX && result[3]==2)
+    for i in 0..3 {spans[i].wrap_mode=0}
+    assert(ass_span_wrap(spans.view_of(),boxes.view_of(),breaks.view_of(),8,mut result.items.slice_mut(0,8))==4)
+    assert(result[0]==0 && result[1]==1 && result[2]==std.u64.MAX && result[3]==2)
+    for i in 0..3 {spans[i].wrap_mode=2}
+    assert(ass_span_wrap(spans.view_of(),boxes.view_of(),breaks.view_of(),8,mut result.items.slice_mut(0,8))==3)
+    assert(result[0]==0 && result[1]==1 && result[2]==2)
+}
+
+// Refine the existing line placement using measured GDI ascents, so different
+// font sizes share a baseline. Width/alignment and karaoke state stay intact.
+@export("redux_ass_span_layout_baseline")
+pub fn ass_span_layout_baseline(spans:[AssSpan],mut boxes:[AssSpanBox],ascents:[i64],alignment:i64,mut bounds:[i64])->i32 {
+    if spans.len()!=ascents.len() || spans.len()!=boxes.len() || spans.len()>4096 || bounds.len()<2 {return 0}
+    for i in 0..spans.len() {if ascents[i]<0 || ascents[i]>boxes[i].height {return 0}}
+    if ass_span_layout(spans,mut boxes,alignment,mut bounds)==0{return 0}
+    let start:u64=0
+    let y:i64=0
+    while start<spans.len() {
+        let end=start
+        let ascent:i64=0
+        let descent:i64=0
+        while end<spans.len() && spans[end].line_break==0 {
+            ascent=std.num.max(ascent,ascents[end])
+            descent=std.num.max(descent,boxes[end].height-ascents[end])
+            end+=1
+        }
+        if y+ascent+descent>65536{return 0}
+        for i in start..end {boxes[i].y=y+ascent-ascents[i]}
+        if end<spans.len(){boxes[end].y=y}
+        y+=ascent+descent
+        start=end+1
+    }
+    bounds[1]=y
+    return 1
+}
+
+test "mixed font sizes share baseline and preserve row spacing" {
+    let base=AssSpanStyle{name_start:0,name_len:0,color:16777215,secondary:0,opacity:255,secondary_opacity:255,weight:400,italic:0,underline:0,size_milli:10000,outline_color:0,shadow_color:0,outline_opacity:255,shadow_opacity:255,border_milli:0,shadow_milli:0}
+    let span=ass_span_empty(base,0)
+    let spans:Vec<AssSpan>=[span.clone(),span.clone(),span.clone()]
+    spans[2].line_break=1
+    let small=AssSpanBox{x:0,y:0,width:5,height:4,karaoke_x:0,karaoke_width:0}
+    let large=AssSpanBox{x:0,y:0,width:8,height:10,karaoke_x:0,karaoke_width:0}
+    let br=AssSpanBox{x:0,y:0,width:0,height:0,karaoke_x:0,karaoke_width:0}
+    let boxes:Vec<AssSpanBox>=[small,large,br]
+    let ascents:Vec<i64>=[3,7,0]
+    let bounds=Vec.filled<i64>(2,0)
+    assert(ass_span_layout_baseline(spans.view_of(),mut boxes.items.slice_mut(0,3),ascents.view_of(),1,mut bounds.items.slice_mut(0,2))==1)
+    assert(boxes[0].y==4 && boxes[1].y==0 && bounds[0]==13 && bounds[1]==10)
+}
+
+test "inline font source ranges and style resets remain independent" {
+    let style=AssSpanStyle{name_start:0,name_len:0,color:16777215,secondary:0,opacity:255,secondary_opacity:255,weight:400,italic:0,underline:0,size_milli:20000,outline_color:0,shadow_color:0,outline_opacity:255,shadow_opacity:255,border_milli:0,shadow_milli:0}
+    let styles:Vec<AssSpanStyle>=[style.clone()]
+    let names:Vec<u8>=[]
+    let source="{\\t(0,1000,\\c&H0000FF&)\\fnCourier New}A{\\fnخط}ب{\\r}C{\\fn}D"
+    let bytes=std.bytes.of_str(source)
+    let text=Vec.filled<u8>(256,0)
+    let spans=Vec.filled<AssSpan>(8,ass_span_empty(style,0))
+    assert(ass_span_parse_timed(bytes.view_of(),names.view_of(),styles.view_of(),mut text.items.slice_mut(0,256),mut spans.items.slice_mut(0,8),500,1000)==4)
+    assert(spans[0].font_override==1 && source[spans[0].font_start..spans[0].font_start+spans[0].font_len]=="Courier New")
+    assert(spans[1].font_override==1 && source[spans[1].font_start..spans[1].font_start+spans[1].font_len]=="خط")
+    assert(spans[2].font_override==2 && spans[3].font_override==2)
+}
+
+// Device-space effect metrics: radii, blur, shadow offsets, mask padding,
+// block padding. Bounded radii keep mask operations and allocations finite.
+@export("redux_ass_span_effect_metrics")
+pub fn ass_span_effect_metrics(span:AssSpan,height:i64,script_h:i64,scale_y:i64,mut out:[i64])->i32 {
+    if out.len()<9 || height<=0 || height>8192 || script_h<=0 || script_h>8192 || scale_y<=0 || scale_y>10000000 || span.border_x_milli<0 || span.border_x_milli>100000 || span.border_y_milli<0 || span.border_y_milli>100000 || span.shadow_x_milli< -100000 || span.shadow_x_milli>100000 || span.shadow_y_milli< -100000 || span.shadow_y_milli>100000 || span.blur_milli<0 || span.blur_milli>100000{return 0}
+    let den=script_h*100000000
+    let rx=(span.border_x_milli*height*scale_y+den/2)/den
+    let ry=(span.border_y_milli*height*scale_y+den/2)/den
+    let blur=(span.blur_milli*height*scale_y+den/2)/den
+    let dx=span.shadow_x_milli*height*scale_y/den
+    let dy=span.shadow_y_milli*height*scale_y/den
+    if rx>32 || ry>32 || blur>16 || dx< -128 || dx>128 || dy< -128 || dy>128{return 0}
+    let px=rx+blur;let py=ry+blur
+    out[0]=rx;out[1]=ry;out[2]=blur;out[3]=dx;out[4]=dy;out[5]=px;out[6]=py
+    out[7]=px+if dx<0 { -dx } else {dx}
+    out[8]=py+if dy<0 { -dy } else {dy}
+    return 1
+}
+
+// Separable max dilation followed by separable box blur, both on coverage.
+@export("redux_ass_span_effect_mask")
+pub fn ass_span_effect_mask(mask:[u8],width:i64,height:i64,metrics:[i64],mut output:[u8])->i32 {
+    if metrics.len()<9 || width<=0 || height<=0 || width>8192 || height>8192 || width*height>16777216 || mask.len()!=(width*height).to_u64(){return 0}
+    let rx=metrics[0];let ry=metrics[1];let blur=metrics[2];let px=metrics[5];let py=metrics[6]
+    if rx<0 || rx>32 || ry<0 || ry>32 || blur<0 || blur>16 || px!=rx+blur || py!=ry+blur{return 0}
+    let w=width+2*px;let h=height+2*py
+    if w>8192 || h>8192 || w*h>16777216 || w*h*(2*rx+2*ry+4*blur+4)>100000000 || output.len()!=(w*h).to_u64(){return 0}
+    let temp=Vec.filled<u8>((w*h).to_u64(),0)
+    let pass=Vec.filled<u8>((w*h).to_u64(),0)
+    for y in 0..h.to_u64() {
+        let sy=y.to_i64()-py
+        if sy>=0 && sy<height {
+            for x in 0..w.to_u64() {
+                let best:u8=0
+                for k in 0..(2*rx+1).to_u64() {
+                    let sx=x.to_i64()-px+k.to_i64()-rx
+                    if sx>=0 && sx<width {best=std.num.max(best,mask[(sy*width+sx).to_u64()])}
+                }
+                temp[y*w.to_u64()+x]=best
+            }
+        }
+    }
+    for y in 0..h.to_u64() {
+        for x in 0..w.to_u64() {
+            let best:u8=0
+            for k in 0..(2*ry+1).to_u64() {
+                let sy=y.to_i64()+k.to_i64()-ry
+                if sy>=0 && sy<h {best=std.num.max(best,temp[sy.to_u64()*w.to_u64()+x])}
+            }
+            pass[y*w.to_u64()+x]=best
+        }
+    }
+    if blur==0 {for i in 0..output.len(){output[i]=pass[i]};return 1}
+    for y in 0..h.to_u64() {
+        for x in 0..w.to_u64() {
+            let sum:i64=0
+            for k in 0..(2*blur+1).to_u64() {let sx=x.to_i64()+k.to_i64()-blur;if sx>=0 && sx<w {sum+=pass[y*w.to_u64()+sx.to_u64()].to_i64()}}
+            temp[y*w.to_u64()+x]=(sum/(2*blur+1)).to_u8()
+        }
+    }
+    for y in 0..h.to_u64() {
+        for x in 0..w.to_u64() {
+            let sum:i64=0
+            for k in 0..(2*blur+1).to_u64() {let sy=y.to_i64()+k.to_i64()-blur;if sy>=0 && sy<h {sum+=temp[sy.to_u64()*w.to_u64()+x].to_i64()}}
+            output[y*w.to_u64()+x]=(sum/(2*blur+1)).to_u8()
+        }
+    }
+    return 1
+}
+@export("redux_ass_span_effect_layer")
+pub fn ass_span_effect_layer(mut dst:[u8],width:i64,height:i64,mask:[u8],mw:i64,mh:i64,x:i64,y:i64,span:AssSpan,phase:i64)->i32 {
+    if phase<0 || phase>1{return 0}
+    let paint=span.clone()
+    paint.color=if phase==0 {span.shadow_color} else {span.outline_color}
+    paint.opacity=if phase==0 {span.shadow_opacity} else {span.outline_opacity}
+    paint.karaoke_mode=0
+    let box=AssSpanBox{x:0,y:0,width:mw,height:mh,karaoke_x:0,karaoke_width:mw}
+    return ass_span_blend(mut dst,width,height,mask,mw,mh,x,y,paint,box,0)
+}
+@export("redux_ass_span_effect_rect")
+pub fn ass_span_effect_rect(rect:[i64],w:i64,h:i64,padx:i64,pady:i64,mut out:[i64])->i32 {
+    if rect.len()<4 || out.len()<4 || w<=0 || h<=0 || w>8192 || h>8192 || padx<0 || padx>176 || pady<0 || pady>176 || w+2*padx>8192 || h+2*pady>8192 || rect[0]< -10000000 || rect[0]>10000000 || rect[1]< -10000000 || rect[1]>10000000 || rect[2]<0 || rect[2]>65536 || rect[3]<0 || rect[3]>8192{return 0}
+    out[0]=rect[0]-padx*rect[2]/w;out[1]=rect[1]-pady*rect[3]/h
+    out[2]=(w+2*padx)*rect[2]/w;out[3]=(h+2*pady)*rect[3]/h
+    return if out[2]<=65536 && out[3]<=8192 {1}else{0}
+}
+
+test "outline shadow blur and animated effect overrides" {
+    let base=AssSpanStyle{name_start:0,name_len:0,color:16777215,secondary:0,opacity:255,secondary_opacity:255,weight:400,italic:0,underline:0,size_milli:20000,outline_color:0,shadow_color:0,outline_opacity:255,shadow_opacity:255,border_milli:0,shadow_milli:0}
+    let styles:Vec<AssSpanStyle>=[base.clone()]
+    let names:Vec<u8>=[]
+    let source=std.bytes.of_str("{\\bord2\\shad4\\blur1\\3c&H0000FF&\\4c&HFF0000&\\t(0,1000,\\bord6\\shad0\\blur3\\3a&H80&)}X")
+    let text=Vec.filled<u8>(256,0);let spans=Vec.filled<AssSpan>(4,ass_span_empty(base,0))
+    assert(ass_span_parse_timed(source.view_of(),names.view_of(),styles.view_of(),mut text.items.slice_mut(0,256),mut spans.items.slice_mut(0,4),500,1000)==1)
+    assert(spans[0].border_x_milli==4000 && spans[0].border_y_milli==4000 && spans[0].shadow_x_milli==2000 && spans[0].blur_milli==2000)
+    assert(spans[0].outline_color==16711680 && spans[0].shadow_color==255 && spans[0].outline_opacity==191)
+    let more=std.bytes.of_str("{\\3c&H0000FF&\\xbord2\\ybord4\\xshad-6\\yshad3\\t(0,1000,\\3c&H00FF00&\\4a&H80&)}X")
+    assert(ass_span_parse_timed(more.view_of(),names.view_of(),styles.view_of(),mut text.items.slice_mut(0,256),mut spans.items.slice_mut(0,4),500,1000)==1)
+    assert(spans[0].outline_color==8421120 && spans[0].shadow_opacity==191 && spans[0].border_x_milli==2000 && spans[0].border_y_milli==4000 && spans[0].shadow_x_milli== -6000 && spans[0].shadow_y_milli==3000)
+}
+
+test "bounded effect mask dilation blur and premultiplied layer" {
+    let base=AssSpanStyle{name_start:0,name_len:0,color:16777215,secondary:0,opacity:255,secondary_opacity:255,weight:400,italic:0,underline:0,size_milli:20000,outline_color:16711680,shadow_color:255,outline_opacity:128,shadow_opacity:255,border_milli:1000,shadow_milli:1000}
+    let span=ass_span_empty(base,0)
+    let metrics=Vec.filled<i64>(9,0)
+    assert(ass_span_effect_metrics(span,100,100,100000,mut metrics.items.slice_mut(0,9))==1)
+    assert(metrics[0]==1 && metrics[1]==1 && metrics[3]==1 && metrics[7]==2)
+    let large=span.clone()
+    large.border_x_milli=2000;large.border_y_milli=2000;large.shadow_x_milli=3000;large.shadow_y_milli=3000
+    let hd=Vec.filled<i64>(9,0)
+    assert(ass_span_effect_metrics(large,2160,288,100000,mut hd.items.slice_mut(0,9))==1)
+    assert(hd[0]==15 && hd[1]==15 && hd[3]==22)
+    let mask:Vec<u8>=[255]
+    let outline=Vec.filled<u8>(9,0)
+    assert(ass_span_effect_mask(mask.view_of(),1,1,metrics.view_of(),mut outline.items.slice_mut(0,9))==1)
+    for p in outline {assert(p==255)}
+    let dst=Vec.filled<u8>(100,0)
+    assert(ass_span_effect_layer(mut dst.items.slice_mut(0,100),5,5,outline.view_of(),3,3,1,1,span,1)==1)
+    assert(dst[(1*5+1)*4+2]==128 && dst[(1*5+1)*4+3]==128)
+    assert(ass_span_effect_layer(mut dst.items.slice_mut(0,100),5,5,outline.view_of(),3,3,1,1,span,9)==0)
+    metrics[2]=1;metrics[5]=2;metrics[6]=2
+    let blur=Vec.filled<u8>(25,0)
+    assert(ass_span_effect_mask(mask.view_of(),1,1,metrics.view_of(),mut blur.items.slice_mut(0,25))==1)
+    assert(blur[0]<blur[12] && blur[12]>0)
+}
+
+// Paint a blurred primary/secondary glyph while keeping the karaoke sweep in
+// the original unpadded glyph coordinates.
+@export("redux_ass_span_blurred_fill")
+pub fn ass_span_blurred_fill(mut dst:[u8],width:i64,height:i64,mask:[u8],mw:i64,mh:i64,origin_x:i64,origin_y:i64,span:AssSpan,box:AssSpanBox,blur:i64,elapsed:i64)->i32 {
+    if width<=0 || height<=0 || width>8192 || height>8192 || width*height>33554432 || dst.len()!=(width*height*4).to_u64() || blur<=0 || blur>16 || box.width<=0 || box.width>8192 || box.height<=0 || box.height>8192 || mw<=0 || mw>8192 || mh<=0 || mh>8192 || mw!=box.width+2*blur || mh!=box.height+2*blur || mw*mh>16777216 || mask.len()!=(mw*mh).to_u64() || origin_x< -10000000 || origin_x>10000000 || origin_y< -10000000 || origin_y>10000000 || box.x< -65536 || box.x>65536 || box.y< -65536 || box.y>65536 || box.karaoke_x<0 || box.karaoke_x>65536 || box.karaoke_width<0 || box.karaoke_width>65536 || box.karaoke_x+box.width>box.karaoke_width || elapsed<0 || elapsed>604800000 || span.karaoke_start<0 || span.karaoke_start>604800000 || span.karaoke_duration<0 || span.karaoke_duration>604800000 || span.karaoke_mode<0 || span.karaoke_mode>2 || span.color<0 || span.color>16777215 || span.secondary<0 || span.secondary>16777215 || span.opacity<0 || span.opacity>255 || span.secondary_opacity<0 || span.secondary_opacity>255 {return 0}
+    let left=origin_x+box.x-blur;let top=origin_y+box.y-blur
+    let x0=std.num.max(0,left);let y0=std.num.max(0,top);let x1=std.num.min(width,left+mw);let y1=std.num.min(height,top+mh)
+    if x1<=x0 || y1<=y0{return 1}
+    let threshold:i64=0
+    if span.karaoke_mode==0 {threshold=box.karaoke_width}
+    else if span.karaoke_mode==1 || span.karaoke_duration==0 {threshold=if elapsed>=span.karaoke_start {box.karaoke_width} else {0}}
+    else {threshold=std.num.clamp(elapsed-span.karaoke_start,0,span.karaoke_duration)*box.karaoke_width/span.karaoke_duration}
+    for y in y0.to_u64()..y1.to_u64() {
+        for x in x0.to_u64()..x1.to_u64() {
+            let sx=x.to_i64()-left;let sy=y.to_i64()-top
+            let primary=box.karaoke_x+std.num.clamp(sx-blur,0,box.width-1)<threshold
+            let color=if primary {span.color} else {span.secondary}
+            let opacity=if primary {span.opacity} else {span.secondary_opacity}
+            let alpha=(mask[(sy*mw+sx).to_u64()].to_i64()*opacity+127)/255
+            let pixel=(y*width.to_u64()+x)*4
+            for c in 0..3 {
+                let divisor:i64=if c==0 {1} else if c==1 {256} else {65536}
+                dst[pixel+c]=std.num.min(255,((color/divisor)%256*alpha+dst[pixel+c].to_i64()*(255-alpha)+127)/255).to_u8()
+            }
+            dst[pixel+3]=std.num.min(255,alpha+(dst[pixel+3].to_i64()*(255-alpha)+127)/255).to_u8()
+        }
+    }
+    return 1
+}
+
+test "blurred karaoke fill preserves phase and premultiplied opacity" {
+    let base=AssSpanStyle{name_start:0,name_len:0,color:16711680,secondary:255,opacity:128,secondary_opacity:255,weight:400,italic:0,underline:0,size_milli:20000,outline_color:0,shadow_color:0,outline_opacity:0,shadow_opacity:0,border_milli:0,shadow_milli:0}
+    let span=ass_span_empty(base,0)
+    span.karaoke_mode=2;span.karaoke_duration=1000
+    let box=AssSpanBox{x:1,y:1,width:1,height:1,karaoke_x:0,karaoke_width:1}
+    let mask:Vec<u8>=[0,50,0,50,200,50,0,50,0]
+    let dst=Vec.filled<u8>(36,0)
+    assert(ass_span_blurred_fill(mut dst.items.slice_mut(0,36),3,3,mask.view_of(),3,3,0,0,span,box,1,0)==1)
+    assert(dst[16]==200 && dst[18]==0 && dst[19]==200)
+    for i in 0..36 {dst[i]=0}
+    assert(ass_span_blurred_fill(mut dst.items.slice_mut(0,36),3,3,mask.view_of(),3,3,0,0,span,box,1,1000)==1)
+    assert(dst[16]==0 && dst[18]==100 && dst[19]==100)
+    box.karaoke_x=9223372036854775807
+    assert(ass_span_blurred_fill(mut dst.items.slice_mut(0,36),3,3,mask.view_of(),3,3,0,0,span,box,1,1000)==0)
+    box.karaoke_x=0;box.width=9223372036854775807
+    assert(ass_span_blurred_fill(mut dst.items.slice_mut(0,36),3,3,mask.view_of(),3,3,0,0,span,box,1,1000)==0)
+}

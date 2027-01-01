@@ -1,0 +1,169 @@
+// The direct path sniffs at most a small prefix. Each reader must independently
+// validate the complete stream before its packet table can reach a decoder.
+priv fn direct_magic(b: [u8], at: u64, magic: str) -> bool {
+    if at > b.len() || magic.len() > b.len()-at { return false }
+    for n in 0..magic.len() {
+        if b[at+n] != magic.byte(n) { return false }
+    }
+    true
+}
+
+// ID3 can precede FLAC and WavPack as well as MPEG audio. During the prefix pass a
+// large tag may hide the signature. Re-run this bounded check on the mapped
+// bytes before building either index. Never scan inside picture/tag payload.
+priv fn direct_id3_kind(b: [u8]) -> i32 {
+    if b.len() < 10 || b[3] < 2 || b[3] > 4 || b[4] == 255 { return 8 }
+    let mask: u8 = if b[3] == 2 { 63 } else if b[3] == 3 { 31 } else { 15 }
+    if (b[5] & mask) != 0 { return 8 }
+    let size: u64 = 0
+    for i in 6..10 {
+        if b[i] >= 128 { return 8 }
+        size = size * 128 + b[i].to_u64()
+    }
+    let at = 10 + size
+    if (b[5] & 16) != 0 {
+        if !direct_magic(b, at, "3DI") || b.len() - at < 10 { return 8 }
+        for i in 3..10 { if b[at+i] != b[i] { return 8 } }
+        at += 10
+    }
+    if direct_magic(b, at, "fLaC") || direct_magic(b, at, "wvpk") { return 9 }
+    8
+}
+
+@export("redux_direct_kind")
+pub fn direct_kind(b: [u8]) -> i32 {
+    if b.len() < 4 { return 0 }
+    if direct_magic(b,0,"DSMS") { return 18 }
+    if direct_magic(b,0,"DHAV") || direct_magic(b,0,"luo ") ||
+        (direct_magic(b,0,"HXVS") && direct_magic(b,16,"HXVF")) { return 19 }
+    if b.len() >= 8 && b[4] == 248 && b[5] == 114 && b[6] == 111 &&
+        (b[7] == 186 || b[7] == 187) { return 12 }
+    if b[0] == 86 && (b[1] & 224) == 224 { return 8 }
+    if direct_magic(b,0,"RIFF") && direct_magic(b,8,"AVI ") { return 4 }
+    if direct_magic(b,0,"RIFF") || direct_magic(b,0,"RF64") || direct_magic(b,0,"BW64") ||
+        direct_magic(b,0,"riff") || direct_magic(b,0,"FORM") || direct_magic(b,0,".snd") { return 7 }
+    if direct_magic(b,0,"OggS") { return 5 }
+    if direct_magic(b,0,"fLaC") || direct_magic(b,0,"wvpk") { return 9 }
+    if direct_magic(b,0,"ID3") { return direct_id3_kind(b) }
+    if b[0] == 255 && (b[1] & 224) == 224 { return 8 }
+    if direct_magic(b,4,"ftyp") || direct_magic(b,4,"moov") || direct_magic(b,4,"mdat") ||
+        direct_magic(b,4,"free") || direct_magic(b,4,"wide") { return 1 }
+    if b[0] == 26 && b[1] == 69 && b[2] == 223 && b[3] == 163 { return 2 }
+    if b.len() >= 389 && ((b[0] == 71 && b[188] == 71 && b[376] == 71) ||
+        (b[4] == 71 && b[196] == 71 && b[388] == 71)) { return 3 }
+    if direct_magic(b,0,"FLV") { return 6 }
+    if b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 186 { return 10 }
+    if b[0] == 0 && b[1] == 0 && (b[2] == 1 || (b[2] == 0 && b[3] == 1)) { return 11 }
+    if direct_magic(b,0,"DKIF") || (b[0] == 255 && b[1] == 216) { return 11 }
+    if (b[0] == 11 && b[1] == 119) || (b[0] == 127 && b[1] == 254 && b[2] == 128 && b[3] == 1) { return 12 }
+    if direct_magic(b,0,".RMF") { return 13 }
+    if direct_magic(b,0,"BIK") || direct_magic(b,0,"KB2") ||
+        (b[0] == 132 && b[1] == 16) || (b.len() >= 6 && b[5] == 175 && ((b[4] >= 17 && b[4] <= 18) || b[4] == 68)) { return 14 }
+    if direct_magic(b,0,"TTA1") || direct_magic(b,0,"MAC ") { return 15 }
+    if direct_magic(b,0,"DSD ") || direct_magic(b,0,"FRM8") { return 16 }
+    if b[0] == 48 && b[1] == 38 && b[2] == 178 && b[3] == 117 { return 17 }
+    // AV1 temporal delimiter. The weak signature requires a full OBU parse.
+    if b[0] == 18 && b[1] == 0 { return 11 }
+    0
+}
+
+// Local regular-file policy shared by direct and probed native splitters.
+// MKV/MP4 parsers retain byte offsets: map even small inputs instead of
+// allocating a second complete copy. Other families keep their old policy.
+@export("redux_direct_local_storage")
+pub fn direct_local_storage(kind: i32, size: u64) -> i32 {
+    let policy = splitter_storage(kind, size)
+    if policy == 0 { return 0 }
+    if kind == 1 || kind == 2 { return 2 }
+    policy
+}
+
+// Subtract rather than add so even hostile 64-bit ranges cannot wrap.
+@export("redux_direct_local_window")
+pub fn direct_local_window(size: u64, offset: u64, length: u64) -> i32 {
+    if length == 0 || offset > size || length > size - offset { return 0 }
+    1
+}
+
+@export("redux_direct_packet_span")
+pub fn direct_packet_span(size: u64, offset: u64, length: u64) -> i32 {
+    if length > 67108864 { return 0 }
+    direct_local_window(size, offset, length)
+}
+
+// Integer sample-domain conversion keeps gapless playback independent of
+// the packet size and avoids accumulation of rounded frame durations.
+@export("redux_direct_sample_time")
+pub fn direct_sample_time(samples: u64, rate: u32) -> i64 {
+    if rate == 0 || rate > 28224000 || samples > 0x7fffffffffffffff / 1000000 { return -1 }
+    ((samples * 1000000 + rate.to_u64()/2) / rate.to_u64()).to_i64()
+}
+
+// The Annex B splitters retain unknown packet timestamps. Use the SPS rate
+// only after the decoder has reordered access units for display. Compute
+// from the frame ordinal so 30000/1001 does not accumulate rounding error.
+@export("redux_direct_frame_time")
+pub fn direct_frame_time(frame: i64, rate: i64, scale: i64, units: i64) -> i64 {
+    if frame < 0 || frame > 524288 || rate < 1 || rate > 2147483647 ||
+        scale < 1 || scale > 2147483647 || (units != 1000 && units != 1000000) { return -1 }
+    let ticks = frame * units
+    let lim = 864000 * units
+    if ticks / rate > lim / scale { return -1 }
+    let time = (ticks / rate) * scale + ((ticks % rate) * scale + rate / 2) / rate
+    if time > lim { return -1 }
+    time
+}
+
+// Stream rows are built by the owned adapter and borrowed only while opening.
+// Choose one default of each kind and check the timestamps before computing
+// the duration. A packet with no PTS uses DTS only when it is available.
+@export("redux_direct_plan")
+pub fn direct_plan(streams: [i64], packets: [i64], start: i64, length: i64, mut plan: [i64]) -> i32 {
+    if streams.len() == 0 || streams.len() % 25 != 0 || streams.len() > 256 * 25 || plan.len() < 5 { return 0 }
+    if splitter_validate_limit(packets, (streams.len()/25).to_i64(), 1099511627776) != 1 { return 0 }
+    if start < -864000000000 || start > 864000000000 || length > 864000000000 { return 0 }
+    let n: u64 = 0
+    let extra: i64 = 0
+    plan[0] = -1
+    plan[1] = -1
+    plan[2] = -1
+    while n < streams.len() {
+        let kind = streams[n]
+        if kind < 1 || kind > 3 || streams[n+1] == 0 || streams[n+3] < 0 || streams[n+3] > 4194304 { return 0 }
+        if streams[n+3] != 0 && streams[n+2] == 0 { return 0 }
+        extra += streams[n+3]
+        if extra > 16777216 { return 0 }
+        if streams[n+4] < 0 || streams[n+4] > 32768 || streams[n+5] < 0 || streams[n+5] > 32768 || streams[n+4] * streams[n+5] > 67108864 { return 0 }
+        if streams[n+10] < 0 || streams[n+10] > 28224000 || streams[n+11] < 0 || streams[n+11] > 64 { return 0 }
+        if streams[n+13] < 0 || streams[n+13] > 64 || streams[n+14] < 0 || streams[n+14] > 67108864 { return 0 }
+        if streams[n+15] < 0 || streams[n+15] > 2147483647 || streams[n+16] < 0 { return 0 }
+        if streams[n+18] < 0 || streams[n+18] > 2147483647 || streams[n+19] < 0 || streams[n+19] > 2147483647 { return 0 }
+        if (streams[n+18] == 0) != (streams[n+19] == 0) { return 0 }
+        let slot = (kind-1).to_u64()
+        if plan[slot] < 0 || (streams[n+22] == 1 && streams[plan[slot].to_u64()*25+22] == 0) {
+            plan[slot] = (n/25).to_i64()
+        }
+        n += 25
+    }
+    if plan[0] < 0 && plan[1] < 0 { return 0 }
+    let stop = start
+    let untimed = streams.len() == 25 && plan[0] == 0
+    n = 0
+    while n < packets.len() {
+        let at = if packets[n+3] == std.i64.MIN { packets[n+4] } else { packets[n+3] }
+        if at != std.i64.MIN {
+            untimed = false
+            if at < -864000000000 || at > 864000000000 { return 0 }
+            stop = std.num.max(stop, at + packets[n+5])
+        }
+        n += 10
+    }
+    plan[3] = start
+    plan[4] = if length > 0 { length } else { stop - start }
+    if untimed && length <= 0 {
+        plan[4] = direct_frame_time((packets.len()/10).to_i64(),streams[6],streams[7],1000000)
+    }
+    if plan.len() >= 6 { plan[5] = if untimed { 1 } else { 0 } }
+    if plan[4] <= 0 { return 0 }
+    1
+}

@@ -1,0 +1,798 @@
+// Plan uses actual selected FFmpeg stream IDs. Display ordinals are one based.
+@export("redux_filters_ordinal")
+pub fn filters_ordinal(kinds: [i32], ids: [i32], kind: i32, selected: i32) -> i32 {
+    if kinds.len() != ids.len() || kind < 1 || kind > 3 || selected < 0 { return 0 }
+    let ordinal: i32 = 0
+    for i in 0..kinds.len() {
+        if kinds[i] == kind {
+            ordinal += 1
+            if ids[i] == selected { return ordinal }
+        }
+    }
+    return 0
+}
+// Node IDs: demux 1, video decoder 2, audio decoder 3, video processor 4, audio processor 5.
+@export("redux_filters_plan")
+pub fn filters_plan(kinds: [i32], ids: [i32], video: i32, audio: i32, mut out: [i32]) -> i32 {
+    if kinds.len() != ids.len() || out.len() < 5 { return -1 }
+    let n: u64 = 0
+    out[n] = 1
+    n += 1
+    if filters_ordinal(kinds, ids, 1, video) > 0 {
+        out[n] = 2
+        n += 1
+        out[n] = 4
+        n += 1
+    }
+    if filters_ordinal(kinds, ids, 2, audio) > 0 {
+        out[n] = 3
+        n += 1
+        out[n] = 5
+        n += 1
+    }
+    return n.to_i32()
+}
+// Actual snapshot: subtitle composition is a stage only while video and a
+// subtitle selection are both active. Keep the original five-node ABI above.
+@export("redux_filters_plan_v2")
+pub fn filters_plan_v2(kinds: [i32], ids: [i32], video: i32, audio: i32, subtitle_active: i32, external_audio: i32, mut out: [i32]) -> i32 {
+    if kinds.len() != ids.len() || out.len() < 6 || (subtitle_active != 0 && subtitle_active != 1) || (external_audio != 0 && external_audio != 1) { return -1 }
+    let n: u64 = 0
+    out[n] = 1
+    n += 1
+    if filters_ordinal(kinds, ids, 1, video) > 0 {
+        out[n] = 2
+        n += 1
+        out[n] = 4
+        n += 1
+        if subtitle_active == 1 {
+            out[n] = 6
+            n += 1
+        }
+    }
+    if external_audio == 1 || filters_ordinal(kinds, ids, 2, audio) > 0 {
+        out[n] = 3
+        n += 1
+        out[n] = 5
+        n += 1
+    }
+    n.to_i32()
+}
+// Choice 0 disables; following choices address embedded stream IDs, then
+// external sources. -2 invalid, -1 disabled, nonnegative embedded ID,
+// -3-external_index for a valid external source.
+@export("redux_filters_choice")
+pub fn filters_choice(kinds: [i32], ids: [i32], kind: i32, choice: i32, external: i32) -> i32 {
+    if kinds.len() != ids.len() || kind < 1 || kind > 3 || choice < 0 || external < 0 || external > 1000000 { return -2 }
+    if choice == 0 { return -1 }
+    let ordinal: i32 = 0
+    for i in 0..kinds.len() {
+        if kinds[i] == kind {
+            ordinal += 1
+            if ordinal == choice { return if ids[i] >= 0 { ids[i] } else { -2 } }
+        }
+    }
+    let index = choice - ordinal - 1
+    if index >= 0 && index < external { return -3 - index }
+    -2
+}
+@export("redux_filters_selected_choice")
+pub fn filters_selected_choice(kinds: [i32], ids: [i32], kind: i32, selected: i32, external_index: i32, subtitle_index: i32) -> i32 {
+    if kinds.len() != ids.len() || kinds.len() > 1000000 || kind < 1 || kind > 3 || external_index < -1 || external_index > 1000000 || subtitle_index < -1 || subtitle_index > 1000000 { return -1 }
+    if kind == 3 { return subtitle_index + 1 }
+    if kind == 2 && external_index >= 0 {
+        let count: i32 = 0
+        for k in kinds { if k == 2 { count += 1 } }
+        return count + external_index + 1
+    }
+    filters_ordinal(kinds, ids, kind, selected)
+}
+// Pin identifiers describe connections, not COM objects. Return -1 for invalid
+// node, flags or capacity; 0..n entries are written only after validation.
+@export("redux_filters_pins")
+pub fn filters_pins(node: i32, video: i32, audio: i32, subtitle: i32, mut out: [i32]) -> i32 {
+    if out.len() < 4 || video < 0 || video > 1 || audio < 0 || audio > 1 || subtitle < 0 || subtitle > 1 { return -1 }
+    let n: u64 = 0
+    match node {
+        1 => {
+            out[n] = 1
+            n += 1
+            if video == 1 { out[n] = 2
+                n += 1 }
+            if audio == 1 { out[n] = 3
+                n += 1 }
+            if subtitle == 1 { out[n] = 4
+                n += 1 }
+        }
+        2 => { out[0] = 5
+            out[1] = 6
+            n = 2 }
+        3 => { out[0] = 7
+            out[1] = 8
+            n = 2 }
+        4 => { out[0] = 9
+            out[1] = 10
+            n = 2 }
+        5 => { out[0] = 11
+            out[1] = 12
+            n = 2 }
+        6 => { out[0] = 13
+            out[1] = 14
+            out[2] = 15
+            n = 3 }
+        _ => return -1
+    }
+    n.to_i32()
+}
+// A selected external stream replaces the embedded source output.
+@export("redux_filters_source_audio_pin")
+pub fn filters_source_audio_pin(embedded: i32, external: i32) -> i32 {
+    if embedded < 0 || embedded > 1 || external < 0 || external > 1 { return -1 }
+    if embedded == 1 && external == 0 { 1 } else { 0 }
+}
+// The PCM processor does not feed the sink while encoded output is selected.
+@export("redux_filters_audio_pin_text")
+pub fn filters_audio_pin_text(encoded: i32, mut out: [u8]) -> u64 {
+    if encoded < 0 || encoded > 1 { return 0 }
+    let text = if encoded == 1 { "PCM processing bypassed by encoded sink (last reported)" } else { "Stereo PCM (output status unavailable)" }
+    filters_write(std.bytes.of_str(text), mut out)
+}
+// Positive values refer to node IDs; -1 external audio, -2 presenter,
+// -3 external subtitle, and 0 means no connected peer in this snapshot.
+@export("redux_filters_pin_peer")
+pub fn filters_pin_peer(pin: i32, external_audio: i32, subtitle_embedded: i32, subtitle_active: i32) -> i32 {
+    if external_audio < 0 || external_audio > 1 || subtitle_embedded < 0 || subtitle_embedded > 1 || subtitle_active < 0 || subtitle_active > 1 { return 0 }
+    match pin {
+        2 => 2
+        3 => if external_audio == 1 { 0 } else { 3 }
+        4 => if subtitle_active == 1 { 6 } else { 0 }
+        5 => 1
+        6 => 4
+        7 => if external_audio == 1 { -1 } else { 1 }
+        8 => 5
+        9 => 2
+        10 => if subtitle_active == 1 { 6 } else { -2 }
+        11 => 3
+        13 => 4
+        14 => if subtitle_embedded == 1 { 1 } else { -3 }
+        15 => -2
+        _ => 0
+    }
+}
+// Each descriptor carries direction (0 input, 1 output) and media source.
+// Media source IDs are interpreted by the ABI bridge, not pin numbers.
+@export("redux_filters_pin_descriptor")
+pub fn filters_pin_descriptor(pin: i32, mut out: [i32]) -> i32 {
+    if out.len() < 2 || pin < 1 || pin > 15 { return 0 }
+    out[0] = match pin { 1 | 5 | 7 | 9 | 11 | 13 | 14 => 0, _ => 1 }
+    out[1] = match pin { 1 => 1, 2 | 5 => 2, 3 | 7 => 3, 4 | 14 => 4, 6 => 5, 8 | 11 => 6, 9 | 10 | 13 | 15 => 7, 12 => 8, _ => 0 }
+    1
+}
+@export("redux_filters_pin_name")
+pub fn filters_pin_name(pin: i32, mut out: [u8]) -> u64 {
+    let name = match pin {
+        1 => "Source", 2 | 9 | 13 => "Video", 3 | 8 | 11 => "Audio",
+        4 => "Subtitle packets", 5 => "Compressed video", 6 => "BGRA video",
+        7 => "Compressed audio", 10 => "Processed video", 12 => "Processed audio",
+        14 => "Subtitle", 15 => "Composited video", _ => "",
+    }
+    filters_write(std.bytes.of_str(name), mut out)
+}
+// The selected subtitle index refers to the combined embedded/external list.
+@export("redux_filters_embedded_subtitle")
+pub fn filters_embedded_subtitle(kinds: [i32], ids: [i32], selected: i32, index: i32) -> i32 {
+    if index < 0 { return 0 }
+    let ordinal = filters_ordinal(kinds,ids,3,selected)
+    if ordinal > 0 && ordinal - 1 == index { 1 } else { 0 }
+}
+@export("redux_filters_pin_peer_v2")
+pub fn filters_pin_peer_v2(pin: i32, external: i32, embedded_subtitle: i32, subtitle: i32, encoded: i32) -> i32 {
+    if encoded < 0 || encoded > 1 { return 0 }
+    if encoded == 1 && (pin == 8 || pin == 11) { return 0 }
+    filters_pin_peer(pin,external,embedded_subtitle,subtitle)
+}
+@export("redux_filters_same_output")
+pub fn filters_same_output(old: i32, current: i32) -> i32 {
+    if old < 0 || old > 3 || current < 0 || current > 3 { return 0 }
+    if old == current { 1 } else { 0 }
+}
+@export("redux_filters_same_graph")
+pub fn filters_same_graph(old: [i64], current: [i64], source: i32, external: i32, splitter: i32, native_audio: i32) -> i32 {
+    if old.len() != current.len() || old.len() != 10 || source != 1 || external != 1 || splitter != 1 || native_audio != 1 { return 0 }
+    for i in 0..old.len() { if old[i] != current[i] { return 0 } }
+    1
+}
+// Snapshot identity includes the reported output and, for session writes,
+// the three stream-local controls. Strings are compared by the adapter.
+@export("redux_filters_snapshot_current")
+pub fn filters_snapshot_current(old: [i64], current: [i64], source: i32, external: i32, splitter: i32, native_audio: i32, session: i32) -> i32 {
+    if old.len() != 14 || current.len() != 14 || (session != 0 && session != 1) { return 0 }
+    if filters_same_graph(old[0..10], current[0..10], source, external, splitter, native_audio) != 1 { return 0 }
+    if old[10] < 0 || old[10] > 3 || old[10] != current[10] { return 0 }
+    if session == 1 {
+        for i in 11..14 { if old[i] != current[i] { return 0 } }
+    }
+    1
+}
+@export("redux_filters_setting_valid")
+pub fn filters_setting_valid(id: i32, value: i32) -> i32 {
+    match id {
+        1 => if value >= -6000 && value <= 2000 { 1 } else { 0 }
+        2 => if value >= -100 && value <= 100 { 1 } else { 0 }
+        3 => if value == 0 || value == 1 { 1 } else { 0 }
+        4 => if value >= -100 && value <= 100 { 1 } else { 0 }
+        5 | 6 => if value >= 0 && value <= 400 { 1 } else { 0 }
+        7 => if value >= -180 && value <= 180 { 1 } else { 0 }
+        8 => if value == 0 || value == 1 { 1 } else { 0 }
+        9 | 13 => if value >= 0 && value <= 2 { 1 } else { 0 }
+        10 => if value >= 1 && value <= 100 { 1 } else { 0 }
+        11 => if value >= 20 && value <= 250 { 1 } else { 0 }
+        12 => if value >= 1 && value <= 8 { 1 } else { 0 }
+        14 => if value >= -2000 && value <= 2000 { 1 } else { 0 }
+        15 => if value >= 0 && value <= 3 { 1 } else { 0 }
+        _ => 0
+    }
+}
+@export("redux_filters_setting_enabled")
+pub fn filters_setting_enabled(id: i32, normalization: i32, replaygain: i32) -> i32 {
+    if id == 10 && normalization != 1 { return 0 }
+    if id == 14 && replaygain != 1 && replaygain != 2 { return 0 }
+    if id < 1 || id > 15 { return 0 }
+    1
+}
+// -1 invalid, 0 unchanged, 1 changed.
+@export("redux_filters_setting_action")
+pub fn filters_setting_action(id: i32, old: i32, value: i32, normalization: i32, replaygain: i32) -> i32 {
+    if filters_setting_valid(id, value) == 0 || filters_setting_enabled(id, normalization, replaygain) == 0 { return -1 }
+    if old == value { return 0 }
+    1
+}
+@export("redux_filters_parse_value")
+pub fn filters_parse_value(kind: i32, input: [u8], mut out: [i32]) -> i32 {
+    if out.len() == 0 || input.len() == 0 { return 0 }
+    let text = std.text.from_utf8_slice(input) ?? ""
+    if text.is_empty() { return 0 }
+    if kind == 4 {
+        let value = std.num.parse_f64(text) ?? 1e100
+        if value != value || value < -60.0 || value > 20.0 { return 0 }
+        out[0] = std.f64.round(value * 100.0).to_i32()
+        return 1
+    }
+    let value = std.num.parse_i64(text) ?? std.i64.MIN
+    if value < -2147483648 || value > 2147483647 { return 0 }
+    out[0] = value.to_i32()
+    1
+}
+// Return the setting identifier for a node and zero-based row, or 0 at end.
+@export("redux_filters_property")
+pub fn filters_property(node: i32, row: i32) -> i32 {
+    match node {
+        2 => match row { 0 => 8, 1 => 9, _ => 0 }
+        4 => match row { 0 => 4, 1 => 5, 2 => 6, 3 => 7, 4 => 12, 5 => 15, _ => 0 }
+        5 => match row { 0 => 1, 1 => 2, 2 => 3, 3 => 10, 4 => 11, 5 => 13, 6 => 14, _ => 0 }
+        _ => 0
+    }
+}
+priv fn filters_write(bytes: [u8], mut out: [u8]) -> u64 {
+    if out.len() >= bytes.len() { for i in 0..bytes.len() { out[i] = bytes[i] } }
+    bytes.len()
+}
+@export("redux_filters_setting_text")
+pub fn filters_setting_text(kind: i32, value: i32, mut out: [u8]) -> u64 {
+    let text = std.bytes.Bytes.new()
+    if kind == 4 {
+        let n = value.to_i64()
+        let magnitude = if n < 0 {
+            text.push_str("-")
+            -n
+        } else { n }
+        text.push_i64(magnitude / 100)
+        text.push_str(".")
+        if magnitude % 100 < 10 { text.push_str("0") }
+        text.push_i64(magnitude % 100)
+    } else { text.push_i64(value.to_i64()) }
+    filters_write(text.view_of(), mut out)
+}
+@export("redux_filters_setting_choice_text")
+pub fn filters_setting_choice_text(id: i32, choice: i32, mut out: [u8]) -> u64 {
+    let value = match id {
+        9 => match choice { 0 => "Off", 1 => "Automatic", 2 => "Bob", _ => "" }
+        13 => match choice { 0 => "Off", 1 => "Track", 2 => "Album", _ => "" }
+        15 => match choice { 0 => "GPUI/default", 1 => "Bilinear", 2 => "Bicubic", 3 => "Lanczos", _ => "" }
+        _ => ""
+    }
+    filters_write(std.bytes.of_str(value), mut out)
+}
+@export("redux_filters_track_text")
+pub fn filters_track_text(kind: i32, ordinal: i32, id: i32, codec: [u8], language: [u8], title: [u8], mut out: [u8]) -> u64 {
+    if kind < 1 || kind > 3 || ordinal < 1 || id < 0 { return 0 }
+    let text = std.bytes.Bytes.new()
+    text.push_str(match kind { 1 => "Video", 2 => "Audio", _ => "Subtitle" })
+    text.push_str(" #")
+    text.push_i64(ordinal.to_i64())
+    text.push_str(" · stream ")
+    text.push_i64(id.to_i64())
+    text.push_str(" · ")
+    if codec.is_empty() { text.push_str("Unknown codec") } else { text.push_bytes(codec) }
+    if !language.is_empty() {
+        text.push_str(" · ")
+        text.push_bytes(language)
+    }
+    if !title.is_empty() {
+        text.push_str(" · ")
+        text.push_bytes(title)
+    }
+    filters_write(text.view_of(), mut out)
+}
+// Calculate displayed ordinals and selection from the loaded stream snapshot.
+@export("redux_filters_stream_rows")
+pub fn filters_stream_rows(kinds: [i32], ids: [i32], video: i32, audio: i32, subtitle: i32, mut out: [i32]) -> i32 {
+    if kinds.len() != ids.len() || kinds.len() > 1000000 || out.len() < kinds.len() * 2 { return 0 }
+    for i in 0..kinds.len() {
+        if kinds[i] < 1 || kinds[i] > 3 || ids[i] < 0 { return 0 }
+    }
+    let counts: [i32; 3] = [0, 0, 0]
+    for i in 0..kinds.len() {
+        let kind = kinds[i]
+        let k = (kind - 1).to_u64()
+        counts[k] += 1
+        out[i * 2] = counts[k]
+        let selected = match kind { 1 => video, 2 => audio, _ => subtitle }
+        out[i * 2 + 1] = if selected >= 0 && ids[i] == selected { 1 } else { 0 }
+    }
+    1
+}
+// Decide which container-level measurements are meaningful for loaded tracks.
+@export("redux_filters_metadata_fields")
+pub fn filters_metadata_fields(duration: i64, width: i64, height: i64, sar_n: i64, sar_d: i64, fps_n: i64, fps_d: i64, fps: f64, video: i32) -> i32 {
+    if video != 0 && video != 1 { return 0 }
+    let flags: i32 = 0
+    if duration >= 0 { flags += 1 }
+    if video == 1 && width > 0 && height > 0 { flags += 2 }
+    if video == 1 && sar_n > 0 && sar_d > 0 { flags += 4 }
+    if video == 1 && fps_n > 0 && fps_d > 0 && fps == fps && fps > 0.0 && fps <= 1000000000.0 { flags += 8 }
+    flags
+}
+// Codec and major type are reported per demuxed track, not inferred from
+// a negotiated DirectShow media type or a different stream's properties.
+@export("redux_filters_media_detail")
+pub fn filters_media_detail(kind: i32, label: [u8], codec: [u8], format: [i64], mut out: [u8]) -> u64 {
+    if kind < 1 || kind > 3 || (format.len() != 0 && format.len() != 7) { return 0 }
+    let text = std.bytes.Bytes.new()
+    text.push_bytes(label)
+    text.push_str("\nMajor type: ")
+    text.push_str(match kind { 1 => "Video", 2 => "Audio", _ => "Subtitle" })
+    text.push_str("\nCodec: ")
+    if codec.is_empty() { text.push_str("Unknown") } else { text.push_bytes(codec) }
+    if format.len() == 7 {
+        if kind == 1 && format[0] > 0 && format[1] > 0 {
+            text.push_str("\nVideo size: ")
+            text.push_i64(format[0])
+            text.push_str(" × ")
+            text.push_i64(format[1])
+        }
+        if kind == 2 {
+            if format[2] > 0 {
+                text.push_str("\nSample rate: ")
+                text.push_i64(format[2])
+                text.push_str(" Hz")
+            }
+            if format[3] > 0 {
+                text.push_str("\nChannels: ")
+                text.push_i64(format[3])
+            }
+        }
+        if kind != 3 && format[4] > 0 {
+            text.push_str("\nBits per raw sample: ")
+            text.push_i64(format[4])
+        }
+        if kind != 3 && format[5] > 0 && format[5] != format[4] {
+            text.push_str("\nBits per coded sample: ")
+            text.push_i64(format[5])
+        }
+        if format[6] > 0 {
+            text.push_str("\nBit rate: ")
+            text.push_i64(format[6])
+            text.push_str(" bit/s")
+        }
+    }
+    filters_write(text.view_of(), mut out)
+}
+// Codec parameter dimensions belong to the selected source track, not to
+// the first video decoder opened for the file.
+@export("redux_filters_video_dimensions")
+pub fn filters_video_dimensions(format: [i64], mut out: [u8]) -> u64 {
+    if format.len() != 7 || format[0] <= 0 || format[1] <= 0 { return 0 }
+    let text = std.bytes.Bytes.new()
+    text.push_i64(format[0])
+    text.push_str(" × ")
+    text.push_i64(format[1])
+    filters_write(text.view_of(), mut out)
+}
+// Metadata value formatting. All numbers and text remain caller-owned.
+@export("redux_filters_metadata_text")
+pub fn filters_metadata_text(mode: i32, a: i64, b: i64, rate: f64, tail: [u8], mut out: [u8]) -> u64 {
+    let text = std.bytes.Bytes.new()
+    match mode {
+        1 => {
+            text.push_i64(a)
+            text.push_str(" ms")
+        }
+        2 => {
+            text.push_i64(a)
+            text.push_str(" × ")
+            text.push_i64(b)
+        }
+        3 => {
+            text.push_i64(a)
+            text.push_str(":")
+            text.push_i64(b)
+        }
+        4 => {
+            if rate != rate || rate < 0.0 || rate > 1000000000.0 { return 0 }
+            let scaled = std.f64.round(rate * 1000.0).to_i64()
+            text.push_i64(a)
+            text.push_str("/")
+            text.push_i64(b)
+            text.push_str(" (")
+            text.push_i64(scaled / 1000)
+            text.push_str(".")
+            if scaled % 1000 < 100 { text.push_str("0") }
+            if scaled % 1000 < 10 { text.push_str("0") }
+            text.push_i64(scaled % 1000)
+            text.push_str(" fps)")
+        }
+        5 => {
+            text.push_i64(a)
+            text.push_str("–")
+            text.push_i64(b)
+            text.push_str(" ms ")
+            text.push_bytes(tail)
+        }
+        6 => {
+            text.push_bytes(tail)
+            if a == 1 { text.push_str(" (selected)") }
+        }
+        7 => {
+            if a < 1 || a > 3 || b < 1 { return 0 }
+            text.push_str(match a { 1 => "Video #", 2 => "Audio #", _ => "Subtitle #" })
+            text.push_i64(b)
+        }
+        8 => text.push_i64(a)
+        9 => {
+            text.push_str("Track ")
+            text.push_i64(a)
+        }
+        10 => {
+            text.push_bytes(tail)
+            text.push_str(" (last reported)")
+        }
+        11 => {
+            text.push_str("External subtitle #")
+            text.push_i64(a)
+        }
+        12 => {
+            text.push_str("Chapter ")
+            text.push_i64(a)
+        }
+        13 => {
+            text.push_str("redux:")
+            text.push_i64(a)
+        }
+        _ => return 0
+    }
+    filters_write(text.view_of(), mut out)
+}
+@export("redux_filters_line_text")
+pub fn filters_line_text(label: [u8], value: [u8], mut out: [u8]) -> u64 {
+    let text = std.bytes.Bytes.new()
+    text.push_bytes(label)
+    text.push_str(": ")
+    text.push_bytes(value)
+    filters_write(text.view_of(), mut out)
+}
+@export("redux_filters_size_text")
+pub fn filters_size_text(size: u64, mut out: [u8]) -> u64 {
+    let text = std.bytes.Bytes.new()
+    text.push_u64(size)
+    text.push_str(" bytes")
+    filters_write(text.view_of(), mut out)
+}
+@export("redux_filters_resource_text")
+pub fn filters_resource_text(name: [u8], mime: [u8], size: u64, mut out: [u8]) -> u64 {
+    let text = std.bytes.Bytes.new()
+    text.push_bytes(name)
+    text.push_str(" (")
+    text.push_bytes(mime)
+    text.push_str(", ")
+    text.push_u64(size)
+    text.push_str(" bytes)")
+    filters_write(text.view_of(), mut out)
+}
+@export("redux_filters_source_text")
+pub fn filters_source_text(input: [u8], mut out: [u8]) -> u64 {
+    let end = input.len()
+    let marker = end
+    let i: u64 = 0
+    while i + 2 < end {
+        if input[i] == 58 && input[i + 1] == 47 && input[i + 2] == 47 {
+            marker = i
+            break
+        }
+        i += 1
+    }
+    if marker == end { return filters_write(input, mut out) }
+    let head = marker + 3
+    let authority_end = head
+    while authority_end < end && input[authority_end] != 47 && input[authority_end] != 63 && input[authority_end] != 35 { authority_end += 1 }
+    let host = head
+    for n in head..authority_end { if input[n] == 64 { host = n + 1 } }
+    let tail = authority_end
+    while tail < end && input[tail] != 63 && input[tail] != 35 { tail += 1 }
+    let text = std.bytes.Bytes.new()
+    for n in 0..head { text.push_byte(input[n]) }
+    for n in host..authority_end { text.push_byte(input[n]) }
+    for n in authority_end..tail { text.push_byte(input[n]) }
+    filters_write(text.view_of(), mut out)
+}
+@export("redux_filters_route_text")
+pub fn filters_route_text(format: [u8], direct: i32, mut out: [u8]) -> u64 {
+    if direct != 0 && direct != 1 { return 0 }
+    let text = std.bytes.Bytes.new()
+    if direct == 1 {
+        text.push_str("Blood")
+        if !format.is_empty() {
+            text.push_str(" ")
+            text.push_bytes(format)
+        }
+        text.push_str(" direct reader")
+    } else if format.len() == 5 && format[0] == 67 && format[1] == 68 && format[2] == 45 && format[3] == 88 && format[4] == 65 {
+        text.push_str("Blood CD-XA sector reader · FFmpeg demuxer")
+    } else if !format.is_empty() {
+        text.push_str("Blood ")
+        text.push_bytes(format)
+        text.push_str(" packet index · FFmpeg stream probe")
+    } else { text.push_str("FFmpeg demuxer") }
+    filters_write(text.view_of(), mut out)
+}
+@export("redux_filters_node_text")
+pub fn filters_node_text(node: i32, track: [u8], native: [u8], external: i32, acceleration: i32, mut out: [u8]) -> u64 {
+    if external < 0 || external > 1 || acceleration < 0 || acceleration > 2 { return 0 }
+    let text = std.bytes.Bytes.new()
+    match node {
+        2 => {
+            text.push_str("FFmpeg ")
+            text.push_bytes(track)
+            text.push_str(" decoder · ")
+            text.push_str(match acceleration { 2 => "D3D11VA reported", 1 => "software reported", _ => "pending" })
+        }
+        3 => {
+            if external == 1 { text.push_str("External audio decoder") }
+            else {
+                if native.is_empty() { text.push_str("FFmpeg") } else { text.push_bytes(native) }
+                text.push_str(" ")
+                text.push_bytes(track)
+                text.push_str(" decoder (last reported)")
+            }
+        }
+        4 => text.push_str("Blood video processing")
+        5 => text.push_str("Blood audio processing")
+        6 => text.push_str("Blood subtitle composition")
+        _ => return 0
+    }
+    filters_write(text.view_of(), mut out)
+}
+// The encoded codec is set only after a successful sink submission. A partial
+// burst may still be buffered, so this does not claim receiver playback.
+@export("redux_filters_output_text")
+pub fn filters_output_text(codec: i32, mut out: [u8]) -> u64 {
+    let text = match codec {
+        0 => "Encoded sink inactive; PCM or pending",
+        1 => "AC-3 encoded sink; accepted input (playback not confirmed)",
+        2 => "E-AC-3 encoded sink; accepted input (playback not confirmed)",
+        3 => "DTS encoded sink; accepted input (playback not confirmed)",
+        _ => return 0,
+    }
+    filters_write(std.bytes.of_str(text), mut out)
+}
+// Stream-local playback actions; -1 invalid, 0 unchanged, 1 changed.
+@export("redux_filters_stream_action")
+pub fn filters_stream_action(id: i32, old: i32, value: i32, active: i32) -> i32 {
+    if active != 1 { return -1 }
+    if id == 1 || id == 3 {
+        if value < -86400000 || value > 86400000 { return -1 }
+    } else if id == 2 {
+        if value != 0 && value != 1 { return -1 }
+    } else { return -1 }
+    if old == value { return 0 }
+    1
+}
+@export("redux_filters_update_action")
+pub fn filters_update_action(id: i32, replaygain: i32) -> i32 {
+    if (id >= 4 && id <= 7) || id == 15 { return 1 }
+    if id == 2 || id == 3 || id == 10 { return 2 }
+    if id == 1 && replaygain == 0 { return 3 }
+    0
+}
+@export("redux_filters_scalar")
+pub fn filters_scalar(id: i32, value: i32) -> f32 {
+    if id == 7 { return value.to_f32() * 0.017453292519943295 }
+    value.to_f32() / 100.0
+}
+test "graph uses selected stream IDs and one based ordinals" {
+    let kinds: Vec<i32> = [2, 1, 2, 3]
+    let ids: Vec<i32> = [3, 7, 9, 15]
+    let plan: Vec<i32> = [0, 0, 0, 0, 0]
+    assert(filters_ordinal(kinds, ids, 2, 9) == 2)
+    assert(filters_ordinal(kinds, ids, 1, 9) == 0)
+    assert(filters_plan(kinds, ids, 7, 9, mut plan) == 5)
+    assert(plan[0] == 1 && plan[1] == 2 && plan[2] == 4 && plan[3] == 3 && plan[4] == 5)
+    assert(filters_plan(kinds, ids, -1, 99, mut plan) == 1)
+}
+test "settings reject invalid ids and bounds" {
+    assert(filters_setting_valid(1, -6000) == 1)
+    assert(filters_setting_valid(1, 2001) == 0)
+    assert(filters_setting_valid(3, 2) == 0)
+    assert(filters_setting_valid(7, -180) == 1)
+    assert(filters_setting_valid(8, 0) == 1)
+    assert(filters_setting_valid(9, 3) == 0)
+    assert(filters_setting_valid(10, 1) == 1)
+    assert(filters_setting_valid(11, 251) == 0)
+    assert(filters_setting_valid(12, 9) == 0)
+    assert(filters_setting_valid(14, -2001) == 0)
+    assert(filters_setting_valid(15, 3) == 1)
+    assert(filters_setting_valid(15, 4) == 0)
+    assert(filters_setting_action(10, 75, 80, 0, 0) == -1)
+    assert(filters_setting_action(10, 75, 80, 1, 0) == 1)
+    assert(filters_setting_action(10, 75, 75, 1, 0) == 0)
+    assert(filters_setting_enabled(14, 1, 0) == 0)
+}
+test "plan and stream choices reflect selected subtitle and external sources" {
+    let kinds: Vec<i32> = [2, 1, 2, 3]
+    let ids: Vec<i32> = [3, 7, 9, 15]
+    let plan: Vec<i32> = [0, 0, 0, 0, 0, 0]
+    assert(filters_plan_v2(kinds, ids, 7, 9, 1, 0, mut plan) == 6)
+    assert(plan[0] == 1 && plan[1] == 2 && plan[2] == 4 && plan[3] == 6 && plan[4] == 3 && plan[5] == 5)
+    assert(filters_plan_v2(kinds, ids, -1, 9, 1, 0, mut plan) == 3)
+    assert(filters_plan_v2(kinds, ids, -1, -1, 0, 1, mut plan) == 3)
+    assert(filters_choice(kinds, ids, 2, 0, 2) == -1)
+    assert(filters_choice(kinds, ids, 2, 2, 2) == 9)
+    assert(filters_choice(kinds, ids, 2, 3, 2) == -3)
+    assert(filters_choice(kinds, ids, 2, 4, 2) == -4)
+    assert(filters_choice(kinds, ids, 2, 5, 2) == -2)
+    assert(filters_selected_choice(kinds, ids, 2, 3, 1, -1) == 4)
+    let pins: Vec<i32> = [0, 0, 0, 0]
+    assert(filters_pins(1, 1, 1, 1, mut pins) == 4)
+    assert(pins[0] == 1 && pins[1] == 2 && pins[2] == 3 && pins[3] == 4)
+    assert(filters_pin_peer(3, 1, 0, 1) == 0)
+    assert(filters_pin_peer(10, 0, 0, 0) == -2)
+    let identity: Vec<i64> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    assert(filters_same_graph(identity, identity, 1, 1, 1, 1) == 1)
+    assert(filters_same_graph(identity, identity, 1, 0, 1, 1) == 0)
+}
+test "labels are formatted and sensitive URL components are removed" {
+    let output = Vec.filled<u8>(256, 0)
+    let n = filters_source_text(std.bytes.of_str("https://u:secret@example.test/vid?token=x#y"), mut output.items.slice_mut(0, 256))
+    let text = std.text.from_utf8_slice(output.items.slice_mut(0, n)) ?? ""
+    assert(text == "https://example.test/vid")
+    let n2 = filters_track_text(2, 2, 9, std.bytes.of_str("aac"), std.bytes.of_str("ar"), std.bytes.of_str("مثال"), mut output.items.slice_mut(0, 256))
+    let label = std.text.from_utf8_slice(output.items.slice_mut(0, n2)) ?? ""
+    assert(label == "Audio #2 · stream 9 · aac · ar · مثال")
+    let n3 = filters_setting_text(4, -50, mut output.items.slice_mut(0, 256))
+    assert((std.text.from_utf8_slice(output.items.slice_mut(0, n3)) ?? "") == "-0.50")
+    assert(filters_source_text(std.bytes.of_str("file"), mut output.items.slice_mut(0, 1)) == 4)
+    let n4 = filters_metadata_text(4, 30000, 1001, 29.970029, [], mut output.items.slice_mut(0, 256))
+    assert((std.text.from_utf8_slice(output.items.slice_mut(0, n4)) ?? "") == "30000/1001 (29.970 fps)")
+    let n5 = filters_resource_text(std.bytes.of_str("cover"), std.bytes.of_str("image/png"), 42, mut output.items.slice_mut(0, 256))
+    assert((std.text.from_utf8_slice(output.items.slice_mut(0, n5)) ?? "") == "cover (image/png, 42 bytes)")
+}
+test "property selection route and stream-specific controls" {
+    let output = Vec.filled<u8>(256, 0)
+    assert(filters_property(2, 0) == 8 && filters_property(2, 2) == 0)
+    assert(filters_property(4, 5) == 15 && filters_property(5, 6) == 14)
+    assert(filters_stream_action(1, 0, 86400000, 1) == 1)
+    assert(filters_stream_action(1, 0, 86400001, 1) == -1)
+    assert(filters_stream_action(2, 0, 1, 0) == -1)
+    assert(filters_update_action(4, 0) == 1 && filters_update_action(9, 0) == 0)
+    assert(filters_update_action(1, 0) == 3 && filters_update_action(1, 1) == 0)
+    assert(filters_scalar(10, 75) == 0.75)
+    let parsed: Vec<i32> = [0]
+    assert(filters_parse_value(4, std.bytes.of_str("-0.50"), mut parsed) == 1 && parsed[0] == -50)
+    assert(filters_parse_value(4, std.bytes.of_str("1e0"), mut parsed) == 1 && parsed[0] == 100)
+    assert(filters_parse_value(1, std.bytes.of_str("+5"), mut parsed) == 1 && parsed[0] == 5)
+    assert(filters_parse_value(1, std.bytes.of_str(" 5"), mut parsed) == 0)
+    assert(filters_parse_value(4, std.bytes.of_str("NaN"), mut parsed) == 0)
+    assert(filters_parse_value(1, std.bytes.of_str("2147483648"), mut parsed) == 0)
+    let n = filters_route_text(std.bytes.of_str("FLAC"), 1, mut output.items.slice_mut(0, 256))
+    assert((std.text.from_utf8_slice(output.items.slice_mut(0, n)) ?? "") == "Blood FLAC direct reader")
+    let n2 = filters_setting_choice_text(15, 3, mut output.items.slice_mut(0, 256))
+    assert((std.text.from_utf8_slice(output.items.slice_mut(0, n2)) ?? "") == "Lanczos")
+    let n3 = filters_node_text(3, std.bytes.of_str("Audio #1"), std.bytes.of_str("Blood FLAC"), 0, 0, mut output.items.slice_mut(0, 256))
+    assert((std.text.from_utf8_slice(output.items.slice_mut(0, n3)) ?? "") == "Blood FLAC Audio #1 decoder (last reported)")
+}
+
+test "encoded output state uses reported sink and supports fallback" {
+    let output = Vec.filled<u8>(128, 0)
+    let inactive = filters_output_text(0, mut output.items.slice_mut(0, 128))
+    assert((std.text.from_utf8_slice(output.items.slice_mut(0, inactive)) ?? "") == "Encoded sink inactive; PCM or pending")
+    let active = filters_output_text(2, mut output.items.slice_mut(0, 128))
+    assert((std.text.from_utf8_slice(output.items.slice_mut(0, active)) ?? "") == "E-AC-3 encoded sink; accepted input (playback not confirmed)")
+    assert(filters_output_text(4, mut output.items.slice_mut(0, 128)) == 0)
+}
+
+test "source and audio pins follow selected output" {
+    assert(filters_source_audio_pin(1, 0) == 1)
+    assert(filters_source_audio_pin(1, 1) == 0)
+    assert(filters_source_audio_pin(0, 1) == 0)
+    assert(filters_source_audio_pin(2, 0) == -1)
+    let out = Vec.filled<u8>(128, 0)
+    let n = filters_audio_pin_text(1, mut out.items.slice_mut(0,128))
+    assert((std.text.from_utf8_slice(out.items.slice_mut(0,n)) ?? "") == "PCM processing bypassed by encoded sink (last reported)")
+}
+
+test "loaded streams and measurements form valid reports" {
+    let kinds: [i32; 4] = [2, 1, 2, 3]
+    let ids: [i32; 4] = [4, 7, 9, 11]
+    let out = Vec.filled<i32>(8, 0)
+    assert(filters_stream_rows(kinds, ids, 7, 9, -1, mut out.items.slice_mut(0,8)) == 1)
+    assert(out[0] == 1 && out[1] == 0 && out[2] == 1 && out[3] == 1)
+    assert(out[4] == 2 && out[5] == 1 && out[6] == 1 && out[7] == 0)
+    assert(filters_stream_rows(kinds, ids, 7, 9, -1, mut out.items.slice_mut(0,7)) == 0)
+    assert(filters_metadata_fields(1200, 320, 240, 1, 1, 25, 1, 25.0, 1) == 15)
+    assert(filters_metadata_fields(-1, 320, 240, 1, 0, 25, 0, 25.0, 1) == 2)
+    assert(filters_metadata_fields(0, 320, 240, 1, 1, 25, 1, 25.0, 0) == 1)
+    let text = Vec.filled<u8>(128,0)
+    let n=filters_track_text(2,1,4,[],[],[],mut text.items.slice_mut(0,128))
+    assert((std.text.from_utf8_slice(text.items.slice_mut(0,n)) ?? "") == "Audio #1 · stream 4 · Unknown codec")
+}
+
+test "media details use each track codec without invented format" {
+    let out = Vec.filled<u8>(128,0)
+    let n=filters_media_detail(2,std.bytes.of_str("Audio #2 · stream 4"),std.bytes.of_str("aac"),[],mut out.items.slice_mut(0,128))
+    assert((std.text.from_utf8_slice(out.items.slice_mut(0,n)) ?? "") == "Audio #2 · stream 4\nMajor type: Audio\nCodec: aac")
+    assert(filters_media_detail(4,[],[],[],mut out.items.slice_mut(0,128)) == 0)
+    let m=filters_media_detail(2,[],std.bytes.of_str("pcm"),[0,0,48000,2,16,16,1536000],mut out.items.slice_mut(0,128))
+    assert((std.text.from_utf8_slice(out.items.slice_mut(0,m)) ?? "") == "\nMajor type: Audio\nCodec: pcm\nSample rate: 48000 Hz\nChannels: 2\nBits per raw sample: 16\nBit rate: 1536000 bit/s")
+}
+
+test "dimensions follow selected track parameters" {
+    let a: [i64; 7] = [160,112,0,0,0,0,0]
+    let b: [i64; 7] = [320,180,0,0,0,0,0]
+    let unknown: [i64; 7] = [0,180,0,0,0,0,0]
+    let out=Vec.filled<u8>(32,0)
+    let na=filters_video_dimensions(a,mut out.items.slice_mut(0,32))
+    assert((std.text.from_utf8_slice(out.items.slice_mut(0,na)) ?? "") == "160 × 112")
+    let nb=filters_video_dimensions(b,mut out.items.slice_mut(0,32))
+    assert((std.text.from_utf8_slice(out.items.slice_mut(0,nb)) ?? "") == "320 × 180")
+    assert(filters_video_dimensions(unknown,mut out.items.slice_mut(0,32)) == 0)
+}
+
+test "pin descriptors routes and subtitle selection" {
+    let out: [i32; 2] = [0,0]
+    assert(filters_pin_descriptor(5,mut out) == 1 && out[0] == 0 && out[1] == 2)
+    assert(filters_pin_descriptor(8,mut out) == 1 && out[0] == 1 && out[1] == 6)
+    assert(filters_pin_descriptor(16,mut out) == 0)
+    assert(filters_pin_peer_v2(8,0,0,0,0) == 5)
+    assert(filters_pin_peer_v2(8,0,0,0,1) == 0)
+    assert(filters_pin_peer_v2(11,0,0,0,1) == 0)
+    let kinds: [i32; 3] = [1,3,3]
+    let ids: [i32; 3] = [0,2,4]
+    assert(filters_embedded_subtitle(kinds,ids,4,1) == 1)
+    assert(filters_embedded_subtitle(kinds,ids,4,2) == 0)
+    assert(filters_embedded_subtitle(kinds,ids,-1,0) == 0)
+    assert(filters_same_output(0,0) == 1 && filters_same_output(1,2) == 0)
+}
+
+test "snapshot validation includes output and session state" {
+    let old: [i64; 14] = [1,2,3,4,5,6,7,8,0,1,2,30,1,40]
+    let now: [i64; 14] = [1,2,3,4,5,6,7,8,0,1,2,30,1,40]
+    assert(filters_snapshot_current(old, now, 1,1,1,1,1) == 1)
+    now[10] = 1
+    assert(filters_snapshot_current(old, now, 1,1,1,1,0) == 0)
+    now[10] = 2
+    now[11] = 31
+    assert(filters_snapshot_current(old, now, 1,1,1,1,0) == 1)
+    assert(filters_snapshot_current(old, now, 1,1,1,1,1) == 0)
+    assert(filters_snapshot_current(old, now, 1,1,0,1,0) == 0)
+    assert(filters_snapshot_current(old, now, 1,1,1,1,2) == 0)
+}

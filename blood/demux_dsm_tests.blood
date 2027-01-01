@@ -1,0 +1,56 @@
+// Synthetic headers contain file and stream tags, chapters, a resource, two
+// media descriptions and a small timestamped video sample.
+test "dsm reads media mapping packets and metadata" {
+    let b: Vec<u8> = [
+        68,83,77,83,0,19,1,84,73,84,76,83,121,110,116,104,101,116,105,99,32,68,83,77,
+        0,68,83,77,83,16,141,9,118,105,100,115,0,0,16,0,128,0,0,170,0,56,155,113,
+        72,50,54,52,0,0,16,0,128,0,0,170,0,56,155,113,0,0,0,0,128,159,88,5,
+        86,195,206,17,191,1,0,170,0,85,89,90,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,40,0,0,0,96,0,0,0,64,0,0,0,
+        1,0,24,0,72,50,54,52,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,68,83,77,83,16,71,3,97,117,100,115,0,0,16,0,128,0,0,170,0,
+        56,155,113,85,0,0,0,0,0,16,0,128,0,0,170,0,56,155,113,0,0,0,0,129,
+        159,88,5,86,195,206,17,191,1,0,170,0,85,89,90,85,0,1,0,68,172,0,0,128,
+        62,0,0,161,1,0,0,0,0,68,83,77,83,8,21,9,76,65,78,71,101,110,103,0,
+        78,65,77,69,80,97,116,116,101,114,110,0,68,83,77,83,48,47,0,110,111,116,101,46,
+        116,120,116,0,100,101,115,99,114,105,112,116,105,111,110,0,116,101,120,116,47,112,108,97,
+        105,110,0,114,101,115,111,117,114,99,101,32,98,121,116,101,115,68,83,77,83,24,21,176,
+        7,161,32,80,114,101,108,117,100,101,0,48,38,37,160,77,97,105,110,0,68,83,77,83,
+        32,10,9,219,22,227,96,30,132,128,17,34
+    ]
+    let streams: Vec<u64> = Vec.filled<u64>(2560,0)
+    let packets: Vec<u64> = Vec.filled<u64>(80,0)
+    let metadata: Vec<u64> = Vec.filled<u64>(100,0)
+    let counts: Vec<u64> = Vec.filled<u64>(3,0)
+    assert(demux_dsm_scan(b, mut streams, mut packets, mut metadata, mut counts) == 1)
+    assert(counts[0] == 2)
+    assert(counts[1] == 1)
+    assert(counts[2] == 8)
+    assert(streams[0] == 3)
+    assert(streams[1] == 26)
+    assert(streams[10] == 9)
+    assert(streams[11] == 1)
+    assert(streams[13] == 96)
+    assert(streams[14] == 64)
+    assert(packets[0] == 1)
+    assert(packets[1] == 370)
+    assert(packets[2] == 2)
+    assert(packets[3] == 1)
+    assert(packets[4] == 150000)
+    assert(packets[5] == 200000)
+    assert(packets[6] == 1)
+    let short = b.slice(0,b.len() - 1)
+    assert(demux_dsm_scan(short, mut streams, mut packets, mut metadata, mut counts) == 0)
+}
+
+test "dsm distinguishes font candidates from other resources" {
+    let name: Vec<u8> = [102,111,110,116,46,84,84,70]
+    let mime: Vec<u8> = [97,112,112,108,105,99,97,116,105,111,110,47,111,99,116,101,116,45,115,116,114,101,97,109]
+    let ordinary: Vec<u8> = [1,2,3,4]
+    assert(demux_dsm_font_candidate(name,mime,ordinary) == 1)
+    let other: Vec<u8> = [110,111,116,101,46,116,120,116]
+    assert(demux_dsm_font_candidate(other,mime,ordinary) == 0)
+    let signature: Vec<u8> = [0,1,0,0]
+    assert(demux_dsm_font_candidate(other,mime,signature) == 1)
+}

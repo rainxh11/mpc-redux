@@ -1,0 +1,199 @@
+// Immutable interval index. Original cue indices remain distinct, including
+// byte-identical duplicates; queries are independent of playback direction.
+@derive(Copy)
+@repr(C)
+pub struct SubtitlesIndexEntry {
+    pub start:i64
+    pub end:i64
+    pub prefix_end:i64
+    pub ordinal:u64
+}
+@export("redux_subtitles_index_build")
+pub fn subtitles_index_build(timings:[SubtitlesTiming],mut output:[SubtitlesIndexEntry])->i64 {
+    if timings.len()>1000000 || output.len()<timings.len(){return -1}
+    let values:Vec<SubtitlesIndexEntry>=[]
+    for i in 0..timings.len() {
+        let t=timings[i]
+        if t.preview_end>t.preview_start {values.push(SubtitlesIndexEntry{start:t.preview_start,end:t.preview_end,prefix_end:t.preview_end,ordinal:i})}
+    }
+    let n=values.len()
+    let zero=SubtitlesIndexEntry{start:0,end:0,prefix_end:0,ordinal:0}
+    let temp=Vec.filled<SubtitlesIndexEntry>(n,zero)
+    let width:u64=1
+    while width<n {
+        let base:u64=0
+        while base<n {
+            let middle=std.num.min(n,base+width)
+            let end=std.num.min(n,middle+width)
+            let a=base;let b=middle;let at=base
+            while at<end {
+                if a<middle && (b>=end || values[a].start<=values[b].start) {temp[at]=values[a];a+=1}
+                else {temp[at]=values[b];b+=1}
+                at+=1
+            }
+            base=end
+        }
+        for i in 0..n {values[i]=temp[i]}
+        width*=2
+    }
+    let max_end:i64= -9223372036854775807-1
+    for i in 0..n {
+        max_end=std.num.max(max_end,values[i].end)
+        values[i].prefix_end=max_end
+        output[i]=values[i]
+    }
+    return n.to_i64()
+}
+
+@export("redux_subtitles_index_query")
+pub fn subtitles_index_query(index:[SubtitlesIndexEntry],position:i64,delay:i64,mut output:[u64])->u64 {
+    if index.len()>1000000 || output.len()>1000000{return std.u64.MAX}
+    if delay>0 && position< -9223372036854775807+delay-1{return 0}
+    if delay<0 && position>9223372036854775807+delay{return 0}
+    let now=position-delay
+    let left:u64=0;let right=index.len()
+    while left<right {
+        let mid=left+(right-left)/2
+        if index[mid].start<=now {left=mid+1} else {right=mid}
+    }
+    let matches:Vec<u64>=[]
+    let cursor=left
+    while cursor>0 {
+        let i=cursor-1
+        if index[i].prefix_end<=now {break}
+        if index[i].start<=now && now<index[i].end {matches.push(index[i].ordinal)}
+        cursor=i
+    }
+    matches.sort()
+    if output.len()>=matches.len(){for i in 0..matches.len(){output[i]=matches[i]}}
+    return matches.len()
+}
+
+test "interval index handles duplicates overlaps seeks and delay" {
+    let z=SubtitlesTiming{start:0,end:0,original_start:0,original_end:0,flags:0,layer:0,preview_start:0,preview_end:0}
+    let t=Vec.filled<SubtitlesTiming>(5,z)
+    t[0].preview_start=100;t[0].preview_end=300
+    t[1].preview_start=0;t[1].preview_end=1000
+    t[2].preview_start=100;t[2].preview_end=300
+    t[3].preview_start=300;t[3].preview_end=400
+    t[4].preview_start=500;t[4].preview_end=400
+    let zindex=SubtitlesIndexEntry{start:0,end:0,prefix_end:0,ordinal:0}
+    let idx=Vec.filled<SubtitlesIndexEntry>(5,zindex)
+    assert(subtitles_index_build(t.view_of(),mut idx.items.slice_mut(0,5))==4)
+    let out=Vec.filled<u64>(5,99)
+    assert(subtitles_index_query(idx.items.slice(0,4),100,0,mut out.items.slice_mut(0,5))==3)
+    assert(out[0]==0 && out[1]==1 && out[2]==2)
+    assert(subtitles_index_query(idx.items.slice(0,4),300,0,mut out.items.slice_mut(0,5))==2 && out[0]==1 && out[1]==3)
+    assert(subtitles_index_query(idx.items.slice(0,4),100,100,mut out.items.slice_mut(0,5))==1 && out[0]==1)
+    assert(subtitles_index_query(idx.items.slice(0,4),50,0,mut out.items.slice_mut(0,5))==1 && out[0]==1)
+    assert(subtitles_index_query(idx.items.slice(0,4), -9223372036854775807-1,1,mut out.items.slice_mut(0,5))==0)
+    assert(subtitles_index_query(idx.items.slice(0,4),9223372036854775807, -1,mut out.items.slice_mut(0,5))==0)
+    assert(subtitles_index_query(idx.items.slice(0,4),100,0,mut out.items.slice_mut(0,1))==3)
+}
+
+// Exact serialized snapshot keys. Equal keys remain separate occurrences.
+@derive(Copy)
+@repr(C)
+pub struct SubtitlesSnapshotKey {
+    pub offset:u64
+    pub len:u64
+    pub count:u64
+}
+@derive(Copy)
+priv struct SubtitlesSnapshotItem {
+    priv key:SubtitlesSnapshotKey
+    priv ordinal:u64
+}
+priv fn subtitles_snapshot_key_compare(bytes:[u8],a:SubtitlesSnapshotKey,b:SubtitlesSnapshotKey)->i32 {
+    let n=std.num.min(a.len,b.len)
+    for i in 0..n {
+        if bytes[a.offset+i]<bytes[b.offset+i]{return -1}
+        if bytes[a.offset+i]>bytes[b.offset+i]{return 1}
+    }
+    return if a.len<b.len {-1} else if a.len>b.len {1} else {0}
+}
+priv fn subtitles_snapshot_order(bytes:[u8],current:[SubtitlesSnapshotKey])->Vec<SubtitlesSnapshotItem> {
+    let items:Vec<SubtitlesSnapshotItem>=[]
+    for i in 0..current.len() {items.push(SubtitlesSnapshotItem{key:current[i],ordinal:i})}
+    let dummy=SubtitlesSnapshotItem{key:SubtitlesSnapshotKey{offset:0,len:0,count:1},ordinal:0}
+    let tmp=Vec.filled<SubtitlesSnapshotItem>(items.len(),dummy)
+    let width:u64=1
+    while width<items.len() {
+        let base:u64=0
+        while base<items.len() {
+            let mid=std.num.min(items.len(),base+width);let end=std.num.min(items.len(),mid+width)
+            let a=base;let b=mid;let at=base
+            while at<end {
+                if a<mid && (b>=end || subtitles_snapshot_key_compare(bytes,items[a].key,items[b].key)<=0) {tmp[at]=items[a];a+=1}
+                else {tmp[at]=items[b];b+=1}
+                at+=1
+            }
+            base=end
+        }
+        for i in 0..items.len(){items[i]=tmp[i]}
+        width*=2
+    }
+    return items
+}
+@export("redux_subtitles_snapshot_groups")
+pub fn subtitles_snapshot_groups(bytes:[u8],current:[SubtitlesSnapshotKey],mut output:[u64])->i32 {
+    if bytes.len()>67108864 || current.len()>250000 || output.len()<current.len() || output.len()>250000{return -1}
+    for key in current {if key.offset>bytes.len() || key.len>bytes.len()-key.offset || key.count!=1{return -1}}
+    let items=subtitles_snapshot_order(bytes,current)
+    let i:u64=0
+    while i<items.len() {
+        let end=i+1
+        while end<items.len() && subtitles_snapshot_key_compare(bytes,items[i].key,items[end].key)==0 {end+=1}
+        let representative=items[i].ordinal
+        for j in i..end {output[items[j].ordinal]=representative}
+        i=end
+    }
+    return 1
+}
+@export("redux_subtitles_snapshot_match")
+pub fn subtitles_snapshot_match(bytes:[u8],current:[SubtitlesSnapshotKey],groups:[SubtitlesSnapshotKey],mut output:[u64])->i32 {
+    if bytes.len()>67108864 || current.len()>250000 || groups.len()>250000 || output.len()>250000{return -1}
+    for key in current {if key.offset>bytes.len() || key.len>bytes.len()-key.offset || key.count!=1{return -1}}
+    let required:u64=0
+    for key in groups {
+        if key.offset>bytes.len() || key.len>bytes.len()-key.offset || key.count==0{return -1}
+        if key.count>current.len() || required>current.len()-key.count{return 0}
+        required+=key.count
+    }
+    if output.len()<required{return -1}
+    let items=subtitles_snapshot_order(bytes,current)
+    let mapped:Vec<u64>=[]
+    for key in groups {
+        let lo:u64=0;let hi=items.len()
+        while lo<hi {let mid=lo+(hi-lo)/2;if subtitles_snapshot_key_compare(bytes,items[mid].key,key)<0 {lo=mid+1}else{hi=mid}}
+        let first=lo
+        lo=first;hi=items.len()
+        while lo<hi {let mid=lo+(hi-lo)/2;if subtitles_snapshot_key_compare(bytes,items[mid].key,key)<=0 {lo=mid+1}else{hi=mid}}
+        let end=lo
+        if end-first!=key.count{return 0}
+        for i in first..end {mapped.push(items[i].ordinal)}
+    }
+    for i in 0..mapped.len(){output[i]=mapped[i]}
+    return 1
+}
+
+test "snapshot matching preserves duplicate order and rejects partial replay atomically" {
+    let bytes=std.bytes.of_str("abba")
+    let a=SubtitlesSnapshotKey{offset:0,len:1,count:1}
+    let b=SubtitlesSnapshotKey{offset:1,len:1,count:1}
+    let group_a=SubtitlesSnapshotKey{offset:3,len:1,count:2}
+    let current:Vec<SubtitlesSnapshotKey>=[a,b,a]
+    let expected:Vec<SubtitlesSnapshotKey>=[group_a,b]
+    let out=Vec.filled<u64>(3,99)
+    assert(subtitles_snapshot_groups(bytes.view_of(),current.view_of(),mut out.items.slice_mut(0,3))==1)
+    assert(out[0]==0 && out[1]==1 && out[2]==0)
+    assert(subtitles_snapshot_match(bytes.view_of(),current.view_of(),expected.view_of(),mut out.items.slice_mut(0,3))==1)
+    assert(out[0]==0 && out[1]==2 && out[2]==1)
+    let shorter:Vec<SubtitlesSnapshotKey>=[a,b]
+    out[0]=99;out[1]=99;out[2]=99
+    assert(subtitles_snapshot_match(bytes.view_of(),shorter.view_of(),expected.view_of(),mut out.items.slice_mut(0,3))==0)
+    assert(out[0]==99 && out[1]==99 && out[2]==99)
+    let wrong:Vec<SubtitlesSnapshotKey>=[a,b,b]
+    assert(subtitles_snapshot_match(bytes.view_of(),wrong.view_of(),expected.view_of(),mut out.items.slice_mut(0,3))==0)
+    assert(out[0]==99 && out[1]==99 && out[2]==99)
+}

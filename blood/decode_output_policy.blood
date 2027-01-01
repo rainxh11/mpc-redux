@@ -1,0 +1,104 @@
+// The AVFrame tag takes precedence unless FFmpeg marks it unspecified.
+@export("redux_decoder_color_value")
+pub fn decoder_color_value(frame: i32, codec: i32, unspecified: i32) -> i32 {
+    if frame != unspecified { frame } else { codec }
+}
+
+// Return the existing BGRA output byte count, or -1 on invalid dimensions.
+// FFmpeg remains responsible for its additional image-size limits.
+@export("redux_decoder_bgra_size")
+pub fn decoder_bgra_size(width: i32, height: i32) -> i64 {
+    if width <= 0 || height <= 0 || width > 536870911 { return -1 }
+    let bytes = width.to_i64() * height.to_i64() * 4
+    if bytes > 2147483647 { return -1 }
+    bytes
+}
+
+// 0 SDR; 1 supported HDR; negative codes retain the adapter's error order.
+@export("redux_decoder_hdr_policy")
+pub fn decoder_hdr_policy(transfer: i32, primaries: i32, matrix: i32, rgb: i32, width: i32) -> i32 {
+    if transfer != 16 && transfer != 18 { return 0 }
+    if primaries != 1 && primaries != 9 { return -1 }
+    if rgb == 0 && matrix != 9 && matrix != 1 && matrix != 2 { return -2 }
+    if width > 268435455 { return -3 }
+    1
+}
+
+// Buffer allocation bound for interleaved f32 stereo and optional source mix.
+@export("redux_decoder_audio_size_policy")
+pub fn decoder_audio_size_policy(samples: i32, channels: i32) -> i32 {
+    if samples < 0 || samples > 268435455 { return -1 }
+    if channels < 0 || channels > 9 { return -2 }
+    if channels != 0 && samples.to_i64() * channels.to_i64() * 4 > 2147483647 { return -2 }
+    1
+}
+
+test "decoder output policies preserve metadata priority and size limits" {
+    assert decoder_color_value(2, 9, 2) == 9
+    assert decoder_color_value(1, 9, 2) == 1
+    assert decoder_color_value(0, 2, 0) == 2
+    assert decoder_bgra_size(1920, 1080) == 8294400
+    assert decoder_bgra_size(0, 1) == -1
+    assert decoder_bgra_size(536870911, 2) == -1
+    assert decoder_hdr_policy(1, 0, 0, 0, 1920) == 0
+    assert decoder_hdr_policy(16, 9, 9, 0, 1920) == 1
+    assert decoder_hdr_policy(18, 0, 0, 0, 1920) == -1
+    assert decoder_hdr_policy(16, 9, 5, 0, 1920) == -2
+    assert decoder_hdr_policy(16, 9, 5, 1, 1920) == 1
+    assert decoder_hdr_policy(16, 9, 1, 0, 268435456) == -3
+    assert decoder_audio_size_policy(1024, 6) == 1
+    assert decoder_audio_size_policy(-1, 0) == -1
+    assert decoder_audio_size_policy(100000000, 9) == -2
+}
+
+// AV_NOPTS is handled before rescaling; origin subtraction matches FFmpeg's
+// signed saturation when timestamps straddle the i64 range.
+@export("redux_decoder_timestamp")
+pub fn decoder_timestamp(value: i64, origin: i64, known: i32) -> i64 {
+    if known == 0 { return 0 }
+    if origin > 0 && value < std.i64.MIN + origin { return std.i64.MIN }
+    if origin < 0 && value > std.i64.MAX + origin { return std.i64.MAX }
+    value - origin
+}
+
+test "decoder timestamp uses missing and saturating origin rules" {
+    assert decoder_timestamp(12, 20, 0) == 0
+    assert decoder_timestamp(12, 20, 1) == -8
+    assert decoder_timestamp(std.i64.MIN, 1, 1) == std.i64.MIN
+    assert decoder_timestamp(std.i64.MAX, -1, 1) == std.i64.MAX
+    assert decoder_timestamp(-1, std.i64.MIN, 1) == std.i64.MAX
+}
+
+// Error codes preserve the adapter's format-change diagnostics.
+@export("redux_decoder_audio_format_policy")
+pub fn decoder_audio_format_policy(rate: i32, samples: i32, channels: i32, trim: i32, source_rate: i32, float_format: i32, layout_equal: i32) -> i32 {
+    if rate <= 0 || samples < 0 || channels <= 0 { return -1 }
+    if trim == 1 && (rate != source_rate || float_format == 0) { return -2 }
+    if trim == 7 && (rate != source_rate || layout_equal == 0) { return -3 }
+    1
+}
+@export("redux_decoder_audio_trim_valid")
+pub fn decoder_audio_trim_valid(trim: i32, rate: i32, channels: i32) -> i32 {
+    if (trim != 1 && trim != 7 && rate != 48000) || (trim == 2 && channels != 2) { return 0 }
+    1
+}
+@export("redux_decoder_audio_end")
+pub fn decoder_audio_end(timestamp: i64, duration: i64) -> i64 {
+    if duration > 0 && timestamp > std.i64.MAX - duration { return std.i64.MAX }
+    if duration < 0 && timestamp < std.i64.MIN - duration { return std.i64.MIN }
+    timestamp + duration
+}
+
+test "decoded audio format trim and end timestamp policy" {
+    assert decoder_audio_format_policy(48000, 1024, 2, 0, 0, 0, 0) == 1
+    assert decoder_audio_format_policy(0, 0, 2, 0, 0, 0, 0) == -1
+    assert decoder_audio_format_policy(44100, 20, 2, 1, 48000, 1, 1) == -2
+    assert decoder_audio_format_policy(48000, 20, 2, 1, 48000, 0, 1) == -2
+    assert decoder_audio_format_policy(48000, 20, 2, 7, 48000, 1, 0) == -3
+    assert decoder_audio_trim_valid(1, 44100, 2) == 1
+    assert decoder_audio_trim_valid(2, 48000, 1) == 0
+    assert decoder_audio_trim_valid(3, 44100, 2) == 0
+    assert decoder_audio_end(100, 20) == 120
+    assert decoder_audio_end(std.i64.MAX, 1) == std.i64.MAX
+    assert decoder_audio_end(std.i64.MIN, -1) == std.i64.MIN
+}

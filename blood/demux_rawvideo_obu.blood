@@ -1,0 +1,179 @@
+// AV1 low-overhead OBU elementary video. This conservative subset requires
+// one shown OBU_FRAME per temporal unit and sequence parameters that make its
+// dimensions and key flags unambiguous without a decoder.
+priv fn demux_rawvideo_obu_header(b: [u8], at: u64, mut h: [u64]) -> bool {
+    if at >= b.len() || h.len() < 4 { return false }
+    let v = b[at].to_u64()
+    if v >= 128 || v % 2 != 0 || v / 2 % 2 != 1 { return false }
+    let typ = v / 8 % 16
+    let p = at + 1
+    if v / 4 % 2 == 1 {
+        if p >= b.len() || b[p] != 0 { return false }
+        p += 1
+    }
+    let size: u64 = 0
+    let factor: u64 = 1
+    let bytes: u64 = 0
+    let done = false
+    while bytes < 4 && !done {
+        if p >= b.len() { return false }
+        let x = b[p].to_u64()
+        p += 1
+        bytes += 1
+        if x % 128 > (268435456 - size) / factor { return false }
+        size += x % 128 * factor
+        if x < 128 {
+            if bytes > 1 && x == 0 { return false }
+            done = true
+        } else { factor *= 128 }
+    }
+    if !done || size > b.len() - p { return false }
+    h[0] = typ
+    h[1] = p
+    h[2] = size
+    h[3] = p + size
+    true
+}
+// State: width, height, seq_force_screen_content_tools, seq_force_integer_mv.
+priv fn demux_rawvideo_obu_sequence(b: [u8], mut m: [u64]) -> bool {
+    if b.len() == 0 || b.len() > 65536 || m.len() < 4 { return false }
+    let c: Vec<u64> = [0]
+    if demux_rawvideo_bits(b,mut c,3) != 0 || demux_rawvideo_bits(b,mut c,1) != 0 || demux_rawvideo_bits(b,mut c,1) != 0 || demux_rawvideo_bits(b,mut c,1) != 0 { return false }
+    let display = demux_rawvideo_bits(b,mut c,1)
+    if display > 1 || demux_rawvideo_bits(b,mut c,5) != 0 || demux_rawvideo_bits(b,mut c,12) != 0 { return false }
+    let level = demux_rawvideo_bits(b,mut c,5)
+    if level > 31 { return false }
+    if level > 7 && demux_rawvideo_bits(b,mut c,1) > 1 { return false }
+    if display == 1 {
+        let present = demux_rawvideo_bits(b,mut c,1)
+        if present > 1 { return false }
+        if present == 1 && demux_rawvideo_bits(b,mut c,4) > 15 { return false }
+    }
+    let wb = demux_rawvideo_bits(b,mut c,4)
+    let hb = demux_rawvideo_bits(b,mut c,4)
+    if wb > 15 || hb > 15 { return false }
+    let width = demux_rawvideo_bits(b,mut c,wb + 1)
+    let height = demux_rawvideo_bits(b,mut c,hb + 1)
+    if width >= 8192 || height >= 8192 || demux_rawvideo_bits(b,mut c,1) != 0 { return false }
+    for i in 0..7 { if demux_rawvideo_bits(b,mut c,1) > 1 { return false } }
+    let order = demux_rawvideo_bits(b,mut c,1)
+    if order > 1 { return false }
+    if order == 1 && (demux_rawvideo_bits(b,mut c,1) > 1 || demux_rawvideo_bits(b,mut c,1) > 1) { return false }
+    let choose = demux_rawvideo_bits(b,mut c,1)
+    if choose > 1 { return false }
+    let screen = if choose == 1 { 2 } else { demux_rawvideo_bits(b,mut c,1) }
+    if screen > 2 { return false }
+    let integer: u64 = 2
+    if screen > 0 {
+        let choose_integer = demux_rawvideo_bits(b,mut c,1)
+        if choose_integer > 1 { return false }
+        integer = if choose_integer == 1 { 2 } else { demux_rawvideo_bits(b,mut c,1) }
+        if integer > 2 { return false }
+    }
+    if order == 1 && demux_rawvideo_bits(b,mut c,3) > 7 { return false }
+    if demux_rawvideo_bits(b,mut c,1) != 0 || demux_rawvideo_bits(b,mut c,1) > 1 || demux_rawvideo_bits(b,mut c,1) > 1 { return false }
+    // Profile 0, 8-bit, non-monochrome 4:2:0, no film grain.
+    if demux_rawvideo_bits(b,mut c,1) != 0 || demux_rawvideo_bits(b,mut c,1) != 0 { return false }
+    let color = demux_rawvideo_bits(b,mut c,1)
+    if color > 1 { return false }
+    if color == 1 {
+        let primaries = demux_rawvideo_bits(b,mut c,8)
+        let transfer = demux_rawvideo_bits(b,mut c,8)
+        let matrix = demux_rawvideo_bits(b,mut c,8)
+        if primaries > 255 || transfer > 255 || matrix > 255 || (primaries == 1 && transfer == 13 && matrix == 0) { return false }
+    }
+    if demux_rawvideo_bits(b,mut c,1) > 1 || demux_rawvideo_bits(b,mut c,2) > 2 || demux_rawvideo_bits(b,mut c,1) > 1 || demux_rawvideo_bits(b,mut c,1) != 0 { return false }
+    if !demux_rawvideo_annex_trailing(b,c[0]) { return false }
+    m[0] = width + 1
+    m[1] = height + 1
+    m[2] = screen
+    m[3] = integer
+    true
+}
+// Returns 0 inter, 1 key, 2 unsupported/truncated. Only shown frames with
+// frame_size_override_flag=0 can safely use the sequence dimensions.
+priv fn demux_rawvideo_obu_frame(b: [u8], m: [u64]) -> u64 {
+    let c: Vec<u64> = [0]
+    if b.len() < 2 || m.len() < 4 || demux_rawvideo_bits(b,mut c,1) != 0 { return 2 }
+    let typ = demux_rawvideo_bits(b,mut c,2)
+    if typ > 1 || demux_rawvideo_bits(b,mut c,1) != 1 { return 2 }
+    if typ == 1 && demux_rawvideo_bits(b,mut c,1) > 1 { return 2 }
+    if demux_rawvideo_bits(b,mut c,1) > 1 { return 2 }
+    let screen = if m[2] == 2 { demux_rawvideo_bits(b,mut c,1) } else { m[2] }
+    if screen > 1 { return 2 }
+    if screen == 1 && m[3] == 2 && demux_rawvideo_bits(b,mut c,1) > 1 { return 2 }
+    if demux_rawvideo_bits(b,mut c,1) != 0 || c[0] > b.len() * 8 || b.len() * 8 - c[0] < 8 { return 2 }
+    if typ == 0 { 1 } else { 0 }
+}
+// Accept bounded, byte-aligned HDR content-light and mastering-display
+// metadata. Other AV1 metadata types stay on the fallback path.
+priv fn demux_rawvideo_obu_hdr_metadata(b: [u8]) -> bool {
+    if b.len() == 6 && b[0] == 1 && b[5] == 128 { return true }
+    if b.len() == 26 && b[0] == 2 && b[25] == 128 { return true }
+    false
+}
+// Records: offset, length, PTS, duration, key. Raw OBU has no timestamp
+// source; libavformat's OBU demuxer uses its default 25 fps time grid.
+// Metadata: width, height, initial sequence/extradata offset and length.
+@export("redux_demux_rawvideo_obu")
+pub fn demux_rawvideo_obu(b: [u8], mut out: [u64], mut meta: [u64]) -> u64 {
+    if b.len() < 8 || b.len() > 268435456 || meta.len() < 4 || b[0] != 18 || b[1] != 0 { return 0 }
+    let state: Vec<u64> = [0,0,0,0]
+    let header: Vec<u64> = [0,0,0,0]
+    let seq_start: u64 = 0
+    let seq_len: u64 = 0
+    let extra_len: u64 = 0
+    let pos: u64 = 0
+    let count: u64 = 0
+    while pos < b.len() {
+        let begin = pos
+        if count >= 524288 || out.len() / 5 <= count || !demux_rawvideo_obu_header(b,pos,mut header) || header[0] != 2 || header[2] != 0 || header[3] - pos != 2 { return 0 }
+        pos = header[3]
+        let has_seq = false
+        if !demux_rawvideo_obu_header(b,pos,mut header) { return 0 }
+        if header[0] == 1 {
+            if header[2] == 0 || header[2] > 65536 { return 0 }
+            let n = header[3] - pos
+            if seq_len == 0 {
+                if !demux_rawvideo_obu_sequence(b[header[1]..header[3]],mut state) { return 0 }
+                seq_start = pos
+                seq_len = n
+                extra_len = n
+            } else {
+                if n != seq_len { return 0 }
+                for i in 0..n { if b[seq_start + i] != b[pos + i] { return 0 } }
+            }
+            has_seq = true
+            pos = header[3]
+            if !demux_rawvideo_obu_header(b,pos,mut header) { return 0 }
+        }
+        let metadata_count: u64 = 0
+        while header[0] == 5 {
+            if seq_len == 0 || metadata_count >= 16 || !demux_rawvideo_obu_hdr_metadata(b[header[1]..header[3]]) { return 0 }
+            if count == 0 { extra_len = header[3] - seq_start }
+            metadata_count += 1
+            pos = header[3]
+            if !demux_rawvideo_obu_header(b,pos,mut header) { return 0 }
+        }
+        if seq_len == 0 || header[0] != 6 || header[2] == 0 { return 0 }
+        let key = demux_rawvideo_obu_frame(b[header[1]..header[3]],state)
+        if key > 1 || (count == 0 && (key != 1 || !has_seq)) { return 0 }
+        pos = header[3]
+        let size = pos - begin
+        if size > 67108864 { return 0 }
+        let row = count * 5
+        out[row] = begin
+        out[row + 1] = size
+        out[row + 2] = count * 40000
+        out[row + 3] = 40000
+        out[row + 4] = key
+        count += 1
+    }
+    if count == 0 { return 0 }
+    meta[0] = state[0]
+    meta[1] = state[1]
+    meta[2] = seq_start
+    meta[3] = extra_len
+    count
+}
+

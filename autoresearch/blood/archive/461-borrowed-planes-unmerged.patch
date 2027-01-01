@@ -1,0 +1,221 @@
+--- a/crates/blood-ui/src/decode.rs
++++ b/crates/blood-ui/src/decode.rs
+@@ -64,6 +64,7 @@
+ unsafe extern "C" {
+     fn redux_codec_raw_name(handle: u64) -> u64;
+     fn redux_codec_raw_info(handle: u64, out: *mut i64, len: usize) -> i32;
++    fn redux_codec_raw_plane_view(handle:u64,plane:i32,out:*mut u64,len:usize)->i32;
+     fn redux_mpcvr_capture_info(info:*const i64,info_len:usize,format:*const u8,format_len:usize)->u32;
+     fn redux_codec_renderer_lazy(handle:u64,enabled:i32)->i32;
+     fn redux_codec_renderer_raw_only(handle:u64)->i32;
+@@ -640,6 +641,27 @@
+                 timestamp_known: v[9] != 0, interlaced: v[10] != 0, top_field_first: v[11] != 0, hardware_downloaded: v[12] != 0, materialized:false })
+         }
+     }
++    // The borrow is confined to this call: D3D copies each plane during
++    // UpdateSubresource, before the decoder may advance or unref its frame.
++    fn render_borrowed_video(&self)->Option<Vec<u8>> {
++        let mut info=[0i64;42];
++        unsafe {
++            if redux_codec_raw_info(self.handle,info.as_mut_ptr(),info.len())!=1{return None}
++            let format=copy_text(redux_codec_raw_name(self.handle))?;
++            let plan=crate::video::borrowed_plan(&info,&format)?;
++            let count=usize::try_from(info[13]).ok()?;if !(2..=3).contains(&count){return None}
++            let mut planes=Vec::with_capacity(count);
++            for index in 0..count {
++                let mut view=[0u64;5];
++                if redux_codec_raw_plane_view(self.handle,index as i32,view.as_mut_ptr(),view.len())!=1{return None}
++                let ptr=usize::try_from(view[0]).ok()? as *const u8;let len=usize::try_from(view[1]).ok()?;
++                let pitch=u32::try_from(view[2]).ok()?;let rows=u32::try_from(view[3]).ok()?;
++                if ptr.is_null() || len==0 || len>isize::MAX as usize{return None}
++                planes.push(crate::video::BorrowedPlane{data:slice::from_raw_parts(ptr,len),row_bytes:pitch,height:rows});
++            }
++            crate::video::render_borrowed_hdr(&plan,&planes)
++        }
++    }
+     pub fn next_frame(&mut self) -> Result<Option<Frame>, String> {
+         self.raw_video = None;
+         if let Some(frame) = self.second_field.take() { return Ok(Some(frame)); }
+@@ -671,11 +693,14 @@
+                     let width = redux_decode_info(self.handle,4).max(0) as u32;
+                     let height = redux_decode_info(self.handle,5).max(0) as u32;
+                     let fields = redux_decode_info(self.handle,21);
+-                    if self.raw_video_enabled && !(fields != 0 && self.deinterlace != 0) {
++                    let lazy=redux_codec_renderer_raw_only(self.handle) == 1;
++                    let borrowed=if lazy && self.raw_video_renderer_only {self.renderer_gpu_used=true;self.render_borrowed_video()} else {None};
++                    if borrowed.is_none() && self.raw_video_enabled && !(fields != 0 && self.deinterlace != 0) {
+                         self.raw_video = self.snapshot_raw_video();
+                     }
+                     let mut bgra = bytes;
+-                    if redux_codec_renderer_raw_only(self.handle) == 1 {
++                    if let Some(pixels)=borrowed {bgra=pixels;}
++                    else if lazy {
+                         self.renderer_gpu_used=true;
+                         let converted=self.raw_video.as_ref().and_then(crate::video::render_raw_hdr);
+                         if let Some(pixels)=converted {
+--- a/crates/blood-ui/src/decode_planes_tests.rs
++++ b/crates/blood-ui/src/decode_planes_tests.rs
+@@ -154,3 +154,26 @@
+         assert!(decoder.take_raw_video_frame().is_none());
+     }
+ }
++
++#[test]
++#[ignore = "requires pinned FFmpeg HEVC encoder and D3D11"]
++fn uhd_borrowed_upload_preserves_full_pixels_and_failure_fallback() {
++    let _blood=crate::BloodThread::enter().unwrap();
++    let media=crate::fixtures::Media::new("borrow-4k-pq.mkv",&[
++        "-f","lavfi","-i","testsrc2=size=3840x2160:rate=1:duration=1,format=yuv420p10le",
++        "-c:v","libx265","-preset","ultrafast","-x265-params","log-level=error:pools=none:frame-threads=1:keyint=1:chromaloc=2:colorprim=9:transfer=16:colormatrix=9:range=limited:max-cll=1051,400",
++        "-color_primaries","bt2020","-color_trc","smpte2084","-colorspace","bt2020nc","-color_range","tv","-chroma_sample_location","topleft"]);
++    let mut decoder=Decoder::open_options(media.0.to_str().unwrap(),&Cancel::default(),false).unwrap();
++    decoder.set_raw_video_enabled(true);
++    let Some(Frame::Video{width,height,bgra:generic,..})=decoder.next_frame().unwrap() else {panic!("generic frame")};
++    assert_eq!((width,height),(3840,2160));let raw=decoder.take_raw_video_frame().unwrap();
++    let expected=crate::video::render_raw_hdr(&raw).expect("owned GPU conversion");drop(raw);
++    decoder.seek(0).unwrap();decoder.set_renderer_raw_video_enabled(true);
++    let Some(Frame::Video{width,height,bgra:borrowed,..})=decoder.next_frame().unwrap() else {panic!("borrowed frame")};
++    assert_eq!((width,height),(3840,2160));assert_eq!(borrowed,expected);
++    assert!(decoder.take_raw_video_frame().is_none(),"renderer borrowed upload must not retain owned plane copies");
++    assert_eq!(decoder.native_video(),None,"successful GPU upload must not invoke the CPU HDR path");
++    decoder.seek(0).unwrap();crate::video::renderer_force_failure(true);let result=decoder.next_frame();crate::video::renderer_force_failure(false);
++    let Some(Frame::Video{bgra:fallback,..})=result.unwrap() else {panic!("fallback frame")};
++    assert_eq!(fallback,generic);assert_eq!(decoder.native_video(),Some("Blood HDR"));
++}
+--- a/blood/codecs/decoder_planes.h
++++ b/blood/codecs/decoder_planes.h
+@@ -91,3 +91,26 @@
+     for (int i=0;i<rows;i++) memcpy(out+(size_t)i*rowbytes, f->data[plane]+(ptrdiff_t)i*f->linesize[plane], rowbytes);
+     return (int64_t)capacity;
+ }
++/* Borrowed plane is valid only until the next decoder operation. Positive
++ * stride and a complete final pitch are required for D3D UpdateSubresource.
++ * The caller must finish the upload before allowing decoder progress. */
++int32_t redux_codec_raw_plane_view(uint64_t h, int32_t plane, uint64_t *out, size_t count) {
++    Decode *d=ctx(h); AVFrame *f=raw_video_frame(d);
++    if (!out || count != 5) return 0;
++    memset(out,0,count*sizeof(*out));
++    if (!d || !d->renderer_raw_only || !f || !raw_video_format(f) || f->width<=0 || f->height<=0 ||
++        f->width>8192 || f->height>8192 || (int64_t)f->width*f->height>16777216 ||
++        plane<0 || plane>=av_pix_fmt_count_planes(f->format)) return 0;
++    const AVPixFmtDescriptor *desc=av_pix_fmt_desc_get(f->format);
++    if (!desc) return 0;
++    int rowbytes=av_image_get_linesize(f->format,f->width,plane);
++    int rows=plane==0 ? f->height : AV_CEIL_RSHIFT(f->height,desc->log2_chroma_h);
++    int pitch=f->linesize[plane];
++    if (rowbytes<=0 || rows<=0 || pitch<rowbytes || (uint64_t)pitch*(uint64_t)rows>134217728) return 0;
++    AVBufferRef *buf=av_frame_get_plane_buffer(f,plane);
++    if (!buf || !redux_color_plane_valid((uint64_t)(uintptr_t)buf->data,buf->size,
++        (uint64_t)(uintptr_t)f->data[plane],pitch,(uint64_t)rows,(uint64_t)pitch,0,0)) return 0;
++    out[0]=(uint64_t)(uintptr_t)f->data[plane];out[1]=(uint64_t)pitch*(uint64_t)rows;
++    out[2]=(uint64_t)pitch;out[3]=(uint64_t)rows;out[4]=(uint64_t)rowbytes;
++    return 1;
++}
+--- a/blood/mpcvr_color.blood
++++ b/blood/mpcvr_color.blood
+@@ -278,3 +278,27 @@
+     assert mpcvr_capture_info(info, std.bytes.of_str("nv12")) == 0
+     assert mpcvr_capture_info(info, std.bytes.of_str("yuv420p10le")) == 1
+ }
++// Only UHD renderer frames use the synchronous borrowed-plane upload. Generic
++// decoder capture and smaller renderer frames retain owned snapshot behavior.
++@export("redux_mpcvr_borrow_plan")
++pub fn mpcvr_borrow_plan(info: [i64], format: [u8], mut out: [f64]) -> u32 {
++    if (out.len() < 4 || mpcvr_capture_info(info,format) != 1 || info[0].to_u64() * info[1].to_u64() < 8294400) { return 0 }
++    let master: f64 = 0.0
++    if (info[14] != 0 && info[16] != 0) { master = info[35].to_f64() / info[36].to_f64() }
++    let cll = if (info[37] != 0) { info[38].to_f64() } else { 0.0 }
++    let plan = Vec.filled<f64>(2,0.0)
++    if (mpcvr_pq_plan(info[5].to_i32(),info[6].to_i32(),info[4].to_i32(),info[3].to_i32(),info[40].to_i32(),0,0,cll,master,125.0,mut plan.items.slice_mut(0,2)) != 1) { return 0 }
++    out[0] = (mpcvr_format(format,info[2].to_u32()) - 1).to_f64()
++    out[1] = plan[1]; out[2] = 125.0; out[3] = plan[0]
++    1
++}
++test "borrowed upload remains restricted to eligible UHD frames" {
++    let info = Vec.filled<i64>(42,0); let out = Vec.filled<f64>(4,0.0)
++    info[0] = 1920; info[1] = 1080; info[2] = 10; info[3] = 1; info[4] = 9; info[5] = 16; info[6] = 9; info[40] = 3
++    assert mpcvr_borrow_plan(info,std.bytes.of_str("yuv420p10le"),mut out.items.slice_mut(0,4)) == 0
++    info[0] = 3840; info[1] = 2160; info[37] = 1; info[38] = 1051
++    assert mpcvr_borrow_plan(info,std.bytes.of_str("yuv420p10le"),mut out.items.slice_mut(0,4)) == 1
++    assert out[0] == 1.0 && out[1] == 1.0 && out[2] == 125.0 && out[3] == 1051.0
++    info[41] = 1
++    assert mpcvr_borrow_plan(info,std.bytes.of_str("yuv420p10le"),mut out.items.slice_mut(0,4)) == 0
++}
+--- a/crates/blood-ui/src/mpcvr_gpu.rs
++++ b/crates/blood-ui/src/mpcvr_gpu.rs
+@@ -2,6 +2,7 @@
+ use std::{cell::RefCell, ffi::c_void};
+ use windows::{Win32::{Foundation::HMODULE, Graphics::{Direct3D::*,Direct3D11::*,Dxgi::Common::*}}};
+ use crate::decode::RawVideoFrame;
++use super::BorrowedPlane;
+ unsafe extern "C" { fn redux_mpcvr_shader(out:*mut u8,len:usize)->u64; }
+ const VS:&str="struct V {float4 p:SV_POSITION;float2 uv:TEXCOORD;}; V main(uint id:SV_VertexID){V o;float2 p=float2((id<<1)&2,id&2);o.uv=p;o.p=float4(p.x*2-1,1-p.y*2,0,1);return o;}";
+ fn err(e:windows::core::Error)->String {format!("D3D11: {e}")}
+@@ -41,17 +42,17 @@
+     let desc=D3D11_BUFFER_DESC{ByteWidth:32,Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_CONSTANT_BUFFER.0 as u32,..Default::default()};let mut constants=None;self.device.CreateBuffer(&desc,None,Some(&mut constants)).map_err(err)?;
+     Ok(Textures{w,h,planar,y,u,v,views,output,rtv:rtv.ok_or("Missing output view")?,staging,constants:constants.ok_or("Missing constants")?})
+  }}
+- fn run(&mut self,raw:&RawVideoFrame,layout:u32,range:u32,target:f64,peak:f64)->Result<Vec<u8>,String>{unsafe{
+-    let w=raw.width;let h=raw.height;let planar=layout%2==1;
++ fn run(&mut self,w:u32,h:u32,transfer:i32,chroma:i32,p:&[BorrowedPlane<'_>],layout:u32,range:u32,target:f64,peak:f64)->Result<Vec<u8>,String>{unsafe{
++    let planar=layout%2==1;
+     if w==0 || h==0 || w%2!=0 || h%2!=0 || w>8192 || h>8192 || u64::from(w)*u64::from(h)>16_777_216 {return Err("Unsupported frame dimensions".into())}
+-    let count=if planar {3}else{2};if raw.planes.len()!=count {return Err("Invalid plane count".into())}
+-    for (i,p) in raw.planes.iter().enumerate() {let (row,rows)=if i==0 {(w*2,h)} else {(if planar {w}else{w*2},h/2)};if p.row_bytes<row || p.height<rows || (p.row_bytes as usize).checked_mul(rows as usize).is_none_or(|n|n>p.data.len()) {return Err("Invalid plane".into())}}
++    let count=if planar {3}else{2};if p.len()!=count {return Err("Invalid plane count".into())}
++    for (i,p) in p.iter().enumerate() {let (row,rows)=if i==0 {(w*2,h)} else {(if planar {w}else{w*2},h/2)};if p.row_bytes<row || p.height<rows || (p.row_bytes as usize).checked_mul(rows as usize).is_none_or(|n|n>p.data.len()) {return Err("Invalid plane".into())}}
+     if self.tex.as_ref().is_none_or(|t|t.w!=w||t.h!=h||t.planar!=planar){self.tex=Some(self.resources(w,h,planar)?)}
+-    let t=self.tex.as_ref().unwrap();let p=&raw.planes;
++    let t=self.tex.as_ref().unwrap();
+     self.context.UpdateSubresource(&t.y,0,None,p[0].data.as_ptr().cast::<c_void>(),p[0].row_bytes,0);
+     self.context.UpdateSubresource(&t.u,0,None,p[1].data.as_ptr().cast::<c_void>(),p[1].row_bytes,0);
+     if let Some(v)=&t.v {self.context.UpdateSubresource(v,0,None,p[2].data.as_ptr().cast::<c_void>(),p[2].row_bytes,0)}
+-    let params=[w as f32,h as f32,target as f32,peak as f32,layout as f32,raw.chroma_location as f32,range as f32,raw.color_transfer as f32];
++    let params=[w as f32,h as f32,target as f32,peak as f32,layout as f32,chroma as f32,range as f32,transfer as f32];
+     self.context.UpdateSubresource(&t.constants,0,None,params.as_ptr().cast(),0,0);
+     self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);self.context.VSSetShader(&self.vs,None);self.context.PSSetShader(&self.ps,None);
+     self.context.RSSetViewports(Some(&[D3D11_VIEWPORT{Width:w as f32,Height:h as f32,MinDepth:0.0,MaxDepth:1.0,..Default::default()}]));
+@@ -65,8 +66,13 @@
+ thread_local! {static GPU:RefCell<Option<Gpu>>=const {RefCell::new(None)};}
+ #[cfg(test)] thread_local! {static FORCE_FAILURE:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
+ #[cfg(test)] pub(super) fn force_failure(value:bool) { FORCE_FAILURE.with(|flag|flag.set(value)); }
+-pub(super) fn render(raw:&RawVideoFrame,layout:u32,range:u32,target:f64,peak:f64)->Result<Vec<u8>,String>{#[cfg(test)] if FORCE_FAILURE.with(|flag|flag.get()) {return Err("Injected GPU failure".into())} GPU.with_borrow_mut(|g|{if g.is_none(){*g=Some(Gpu::new(false)?)}let result=g.as_mut().unwrap().run(raw,layout,range,target,peak);if result.is_err(){*g=None}result})}
+-#[cfg(test)] pub(super) fn render_warp(raw:&RawVideoFrame,layout:u32,range:u32,target:f64,peak:f64)->Result<Vec<u8>,String>{Gpu::new(true)?.run(raw,layout,range,target,peak)}
++fn views(raw:&RawVideoFrame)->Vec<BorrowedPlane<'_>> {raw.planes.iter().map(|p|BorrowedPlane{data:&p.data,row_bytes:p.row_bytes,height:p.height}).collect()}
++pub(super) fn render_borrowed(w:u32,h:u32,transfer:i32,chroma:i32,planes:&[BorrowedPlane<'_>],layout:u32,range:u32,target:f64,peak:f64)->Result<Vec<u8>,String>{
++ #[cfg(test)] if FORCE_FAILURE.with(|flag|flag.get()) {return Err("Injected GPU failure".into())}
++ GPU.with_borrow_mut(|g|{if g.is_none(){*g=Some(Gpu::new(false)?)}let result=g.as_mut().unwrap().run(w,h,transfer,chroma,planes,layout,range,target,peak);if result.is_err(){*g=None}result})
++}
++pub(super) fn render(raw:&RawVideoFrame,layout:u32,range:u32,target:f64,peak:f64)->Result<Vec<u8>,String>{render_borrowed(raw.width,raw.height,raw.color_transfer,raw.chroma_location,&views(raw),layout,range,target,peak)}
++#[cfg(test)] pub(super) fn render_warp(raw:&RawVideoFrame,layout:u32,range:u32,target:f64,peak:f64)->Result<Vec<u8>,String>{Gpu::new(true)?.run(raw.width,raw.height,raw.color_transfer,raw.chroma_location,&views(raw),layout,range,target,peak)}
+ 
+ #[cfg(test)] pub(super) fn force_warp()->Result<(),String> {let gpu=Gpu::new(true)?;GPU.with_borrow_mut(|slot|*slot=Some(gpu));Ok(())}
+ 
+--- a/crates/blood-ui/src/video.rs
++++ b/crates/blood-ui/src/video.rs
+@@ -98,14 +98,25 @@
+     }
+ }
+ 
++pub(crate) struct BorrowedPlane<'a> {pub data:&'a [u8],pub row_bytes:u32,pub height:u32}
++pub(crate) struct BorrowPlan {pub width:u32,pub height:u32,pub transfer:i32,pub chroma:i32,pub layout:u32,pub range:u32,pub target:f64,pub peak:f64}
+ #[path = "mpcvr_gpu.rs"] mod mpcvr_gpu;
+ pub(crate) fn shutdown_renderer() { mpcvr_gpu::shutdown(); }
+ #[cfg(test)] pub(crate) fn renderer_active() -> bool { mpcvr_gpu::active() }
+ #[cfg(test)] pub(crate) fn renderer_force_failure(value:bool) { mpcvr_gpu::force_failure(value); }
+ unsafe extern "C" {
++    fn redux_mpcvr_borrow_plan(info:*const i64,info_len:usize,format:*const u8,format_len:usize,out:*mut f64,out_len:usize)->u32;
+     fn redux_mpcvr_pq_plan(transfer:i32,primaries:i32,matrix:i32,range:i32,siting:i32,interlaced:u32,dolby:u32,cll:f64,mastering:f64,target:f64,out:*mut f64,len:usize)->u32;
+     fn redux_mpcvr_format(name:*const u8,len:usize,depth:u32)->u32;
+     fn redux_mpcvr_pq420(y:*const u8,yn:usize,u:*const u8,un:usize,v:*const u8,vn:usize,dst:*mut u8,dn:usize,w:u32,h:u32,ys:u32,us:u32,vs:u32,layout:u32,siting:u32,range:u32,target:f64,peak:f64)->u32;
++}
++pub(crate) fn borrowed_plan(info:&[i64;42],format:&str)->Option<BorrowPlan> {
++    let mut out=[0f64;4];
++    if unsafe{redux_mpcvr_borrow_plan(info.as_ptr(),info.len(),format.as_ptr(),format.len(),out.as_mut_ptr(),out.len())}!=1{return None}
++    Some(BorrowPlan{width:u32::try_from(info[0]).ok()?,height:u32::try_from(info[1]).ok()?,transfer:i32::try_from(info[5]).ok()?,chroma:i32::try_from(info[40]).ok()?,layout:out[0] as u32,range:out[1] as u32,target:out[2],peak:out[3]})
++}
++pub(crate) fn render_borrowed_hdr(plan:&BorrowPlan,planes:&[BorrowedPlane<'_>])->Option<Vec<u8>> {
++    mpcvr_gpu::render_borrowed(plan.width,plan.height,plan.transfer,plan.chroma,planes,plan.layout,plan.range,plan.target,plan.peak).ok()
+ }
+ /// Convert supported progressive PQ/HLG samples using MPCVR's metadata spline.
+ /// Unsupported or unspecified inputs retain the decoder's compatible BGRA.

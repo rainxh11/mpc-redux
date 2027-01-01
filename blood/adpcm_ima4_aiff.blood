@@ -1,0 +1,112 @@
+// Direct AIFF-C ima4 reader; no borrowed packet payloads are transformed.
+priv fn adpcm_ima4_be(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = v * 256 + b[p+i].to_u64() }
+    v
+}
+priv fn adpcm_ima4_tag(b: [u8], p: u64, a: u8, c: u8, d: u8, e: u8) -> bool {
+    p <= b.len() && b.len()-p >= 4 && b[p] == a && b[p+1] == c && b[p+2] == d && b[p+3] == e
+}
+// out: sample rate, channels, data offset, bytes per packet, count, duration us, bit rate.
+@export("redux_adpcm_ima4_aiff")
+pub fn adpcm_ima4_aiff(b: [u8], mut out: [u64]) -> u32 {
+    if b.len() < 12 || b.len() > 268435456 || out.len() < 7 || !adpcm_ima4_tag(b,0,70,79,82,77) || !adpcm_ima4_tag(b,8,65,73,70,67) { return 0 }
+    let end = adpcm_ima4_be(b,4,4)+8
+    if end < 12 || end > b.len() { return 0 }
+    let p: u64 = 12
+    let rate: u64 = 0
+    let channels: u64 = 0
+    let frames: u64 = 0
+    let start: u64 = 0
+    let size: u64 = 0
+    let common = false
+    let sound = false
+    let version = false
+    while p < end {
+        if end-p < 8 { return 0 }
+        let n = adpcm_ima4_be(b,p+4,4)
+        let body = p+8
+        if n > end-body || n%2 > end-body-n { return 0 }
+        if adpcm_ima4_tag(b,p,70,86,69,82) {
+            if version || n != 4 || adpcm_ima4_be(b,body,4) != 2726318400 { return 0 }
+            version = true
+        } else if adpcm_ima4_tag(b,p,67,79,77,77) {
+            if common || n < 23 { return 0 }
+            common = true
+            channels = adpcm_ima4_be(b,body,2)
+            frames = adpcm_ima4_be(b,body+2,4)
+            let bits = adpcm_ima4_be(b,body+6,2)
+            let exponent = adpcm_ima4_be(b,body+8,2)
+            let mantissa = adpcm_ima4_be(b,body+10,8)
+            if channels < 1 || channels > 2 || bits != 4 || frames == 0 || !adpcm_ima4_tag(b,body+18,105,109,97,52) || b[body+22].to_u64() > n-23 || exponent < 16383 || exponent > 16402 || mantissa < 9223372036854775808 { return 0 }
+            let shift = 63 - (exponent-16383)
+            rate = mantissa >> shift
+            if mantissa != (rate << shift) || rate == 0 || rate > 768000 { return 0 }
+        } else if adpcm_ima4_tag(b,p,83,83,78,68) {
+            if sound || n < 8 { return 0 }
+            sound = true
+            let offset = adpcm_ima4_be(b,body,4)
+            let blocksize = adpcm_ima4_be(b,body+4,4)
+            if offset > n-8 || blocksize != 0 { return 0 }
+            start = body+8+offset
+            size = n-8-offset
+        } else if adpcm_ima4_tag(b,p,73,68,51,32) || adpcm_ima4_tag(b,p,105,100,51,32) { return 0 }
+        p = body+n+n%2
+    }
+    if !version || !common || !sound { return 0 }
+    let block = channels*34
+    if size == 0 || size % block != 0 || size/block != frames || frames > 524288 { return 0 }
+    for n in 0..frames {
+        let at = start+n*block
+        if adpcm_ima4_count(channels.to_i32(),b[at..at+block]) != 64 { return 0 }
+    }
+    out[0] = rate
+    out[1] = channels
+    out[2] = start
+    out[3] = block
+    out[4] = frames
+    out[5] = (frames*64*1000000 + rate/2) / rate
+    out[6] = rate*channels*34*8/64
+    1
+}
+@export("redux_adpcm_ima4_aiff_packet")
+pub fn adpcm_ima4_aiff_packet(meta: [u64], n: u64, mut out: [u64]) -> u32 {
+    if meta.len() < 6 || out.len() < 4 || meta[0] == 0 || meta[0] > 768000 || meta[1] < 1 || meta[1] > 2 || meta[3] != meta[1]*34 || meta[4] > 524288 || n >= meta[4] || meta[2] > 268435456 || meta[4] > (268435456 - meta[2])/meta[3] { return 0 }
+    out[0] = meta[2]+n*meta[3]
+    out[1] = meta[3]
+    out[2] = (n*64*1000000 + meta[0]/2)/meta[0]
+    out[3] = (64*1000000 + meta[0]/2)/meta[0]
+    1
+}
+
+// Return one complete physical FORM boundary, leaving semantic validation to
+// adpcm_ima4_aiff. This lets the direct reader reject trailing garbage.
+@export("redux_adpcm_ima4_aiff_link")
+pub fn adpcm_ima4_aiff_link(b: [u8], offset: u64) -> u64 {
+    if offset > b.len() || b.len()-offset < 12 || !adpcm_ima4_tag(b,offset,70,79,82,77) || !adpcm_ima4_tag(b,offset+8,65,73,70,67) { return 0 }
+    let n = adpcm_ima4_be(b,offset+4,4)
+    if n < 4 || n > b.len()-offset-8 { return 0 }
+    offset+8+n
+}
+
+test "aiff ima4 physical link bounds" {
+    let b: Vec<u8> = [70,79,82,77,0,0,0,4,65,73,70,67,70,79,82,77,0,0,0,4,65,73,70,67]
+    assert(adpcm_ima4_aiff_link(b,0) == 12)
+    assert(adpcm_ima4_aiff_link(b,12) == 24)
+    assert(adpcm_ima4_aiff_link(b,13) == 0)
+    assert(adpcm_ima4_aiff_link(b.slice(0,23),12) == 0)
+}
+
+// Rounded absolute sample clock for joined links; -1 signals overflow or bad rate.
+@export("redux_adpcm_ima4_sample_time")
+pub fn adpcm_ima4_sample_time(samples: u64, rate: u32) -> i64 {
+    if rate == 0 || rate > 768000 || samples > (9223372036854775807-rate.to_u64()/2)/1000000 { return -1 }
+    ((samples*1000000+rate.to_u64()/2)/rate.to_u64()).to_i64()
+}
+
+test "ima4 joined sample clock" {
+    assert(adpcm_ima4_sample_time(64,44100) == 1451)
+    assert(adpcm_ima4_sample_time(128,44100) == 2902)
+    assert(adpcm_ima4_sample_time(1,0) == -1)
+    assert(adpcm_ima4_sample_time(std.u64.MAX,44100) == -1)
+}

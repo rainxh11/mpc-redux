@@ -1,0 +1,211 @@
+// Bounded DSF, uncompressed DSDIFF and AMR packetization. Rows: offset, size, pts, duration.
+priv fn demux_dsd_le32(b: [u8], p: u64) -> u64 {
+    b[p].to_u64() + b[p + 1].to_u64() * 256 + b[p + 2].to_u64() * 65536 + b[p + 3].to_u64() * 16777216
+}
+priv fn demux_dsd_le64(b: [u8], p: u64) -> u64 {
+    let hi = demux_dsd_le32(b, p + 4)
+    if hi != 0 { return 4294967296 }
+    demux_dsd_le32(b, p)
+}
+priv fn demux_dsd_be32(b: [u8], p: u64) -> u64 {
+    b[p].to_u64() * 16777216 + b[p + 1].to_u64() * 65536 + b[p + 2].to_u64() * 256 + b[p + 3].to_u64()
+}
+priv fn demux_dsd_be64(b: [u8], p: u64) -> u64 {
+    if demux_dsd_be32(b, p) != 0 { return 4294967296 }
+    demux_dsd_be32(b, p + 4)
+}
+priv fn demux_dsd_time(n: u64, rate: u64) -> u64 {
+    (n * 1000000 + rate / 2) / rate
+}
+priv fn demux_dsd_amr(b: [u8], mut out: [u64], wb: bool) -> u64 {
+    let p: u64 = if wb { 9 } else { 6 }
+    let count: u64 = 0
+    let nb: Vec<u64> = [13,14,16,18,20,21,27,32,6,1,1,1,1,1,1,1]
+    let wide: Vec<u64> = [18,24,33,37,41,47,51,59,61,6,0,0,0,0,1,1]
+    while p < b.len() {
+        let mode = (b[p].to_u64() / 8) % 16
+        let size = if wb { wide[mode] } else { nb[mode] }
+        if size == 0 || size > b.len() - p || count >= 524288 || count >= out.len() / 4 { return 0 }
+        out[count * 4] = p
+        out[count * 4 + 1] = size
+        out[count * 4 + 2] = count * 20000
+        out[count * 4 + 3] = 20000
+        count += 1
+        p += size
+    }
+    count
+}
+priv fn demux_dsd_blocks(start: u64, size: u64, block: u64, channels: u64, rate: u64, mut out: [u64]) -> u64 {
+    if block == 0 || channels == 0 || rate == 0 || size == 0 || size % channels != 0 { return 0 }
+    let p: u64 = 0
+    let count: u64 = 0
+    while p < size {
+        let n = std.num.min(block, size - p)
+        if n == 0 || n % channels != 0 || count >= 524288 || count >= out.len() / 4 { return 0 }
+        out[count * 4] = start + p
+        out[count * 4 + 1] = n
+        out[count * 4 + 2] = demux_dsd_time(p / channels, rate)
+        out[count * 4 + 3] = demux_dsd_time(n / channels, rate)
+        count += 1
+        p += n
+    }
+    count
+}
+@export("redux_demux_dsd_parse")
+pub fn demux_dsd_parse(b: [u8], mut out: [u64]) -> u64 {
+    if b.len() < 6 || b.len() > 268435456 { return 0 }
+    if b[0] == 35 && b[1] == 33 && b[2] == 65 && b[3] == 77 && b[4] == 82 {
+        if b[5] == 10 { return demux_dsd_amr(b, mut out, false) }
+        if b.len() >= 9 && b[5] == 45 && b[6] == 87 && b[7] == 66 && b[8] == 10 { return demux_dsd_amr(b, mut out, true) }
+        return 0
+    }
+    if b.len() >= 92 && demux_dsd_be32(b, 0) == 1146307616 {
+        if demux_dsd_le64(b, 4) != 28 || demux_dsd_le64(b, 12) != b.len() || demux_dsd_be32(b, 28) != 1718449184 || demux_dsd_le64(b, 32) != 52 || demux_dsd_le32(b, 40) != 1 || demux_dsd_le32(b, 44) != 0 || demux_dsd_be32(b, 80) != 1684108385 { return 0 }
+        let channels = demux_dsd_le32(b, 52)
+        let hz = demux_dsd_le32(b, 56)
+        let bits = demux_dsd_le32(b, 60)
+        let block = demux_dsd_le32(b, 72)
+        let data_size = demux_dsd_le64(b, 84)
+        let metadata = demux_dsd_le64(b, 20)
+        if channels == 0 || channels > 8 || hz < 8 || hz % 8 != 0 || (bits != 1 && bits != 8) || block == 0 || block > 1048576 || data_size < 12 || data_size - 12 > b.len() - 92 { return 0 }
+        let size = data_size - 12
+        if size % (block * channels) != 0 || (metadata == 0 && 92 + size != b.len()) || (metadata != 0 && metadata != 92 + size) { return 0 }
+        return demux_dsd_blocks(92, size, block * channels, channels, hz / 8, mut out)
+    }
+    if b.len() < 16 || demux_dsd_be32(b, 0) != 1179798840 || demux_dsd_be64(b, 4) != b.len() - 12 || demux_dsd_be32(b, 12) != 1146307616 { return 0 }
+    let p: u64 = 16
+    let channels: u64 = 0
+    let hz: u64 = 0
+    let compression: u64 = 0
+    let start: u64 = 0
+    let size: u64 = 0
+    while p < b.len() {
+        if b.len() - p < 12 { return 0 }
+        let id = demux_dsd_be32(b, p)
+        let n = demux_dsd_be64(b, p + 4)
+        if n > b.len() - p - 12 || n % 2 > b.len() - p - 12 - n { return 0 }
+        let end = p + 12 + n
+        if id == 1347571536 {
+            if n < 4 || demux_dsd_be32(b, p + 12) != 1397638176 || hz != 0 || channels != 0 || compression != 0 { return 0 }
+            let q = p + 16
+            while q < end {
+                if end - q < 12 { return 0 }
+                let sub = demux_dsd_be32(b, q)
+                let sn = demux_dsd_be64(b, q + 4)
+                if sn > end - q - 12 || sn % 2 > end - q - 12 - sn { return 0 }
+                if sub == 1179852832 {
+                    if sn != 4 || hz != 0 { return 0 }
+                    hz = demux_dsd_be32(b, q + 12)
+                } else if sub == 1128812108 {
+                    if sn < 2 || channels != 0 { return 0 }
+                    channels = b[q + 12].to_u64() * 256 + b[q + 13].to_u64()
+                    if channels == 0 || channels > 8 || sn < 2 + 4 * channels { return 0 }
+                } else if sub == 1129140306 {
+                    if sn < 4 || compression != 0 { return 0 }
+                    compression = demux_dsd_be32(b, q + 12)
+                }
+                q += 12 + sn + sn % 2
+            }
+        } else if id == 1146307616 {
+            if start != 0 { return 0 }
+            start = p + 12
+            size = n
+        } else if id == 1146311712 { return 0 }
+        p = end + n % 2
+    }
+    if start == 0 || hz < 8 || hz % 8 != 0 || channels == 0 || compression != 1146307616 { return 0 }
+    demux_dsd_blocks(start, size, 8192 * channels, channels, hz / 8, mut out)
+}
+// Metadata for the conservative direct-open subset. Row: codec, rate, channels,
+// channel mask, bit depth, bit rate, codec tag, duration in microseconds.
+// Full packetization is independently validated by demux_dsd_parse.
+@export("redux_demux_dsd_direct")
+pub fn demux_dsd_direct(b: [u8], mut out: [u64]) -> u64 {
+    if out.len() < 8 || b.len() < 16 || b.len() > 268435456 { return 0 }
+    let rate: u64 = 0
+    let channels: u64 = 0
+    let samples: u64 = 0
+    let codec: u64 = 0
+    let tag: u64 = 0
+    if demux_dsd_be32(b, 0) == 1146307616 {
+        if b.len() < 92 || demux_dsd_le64(b, 4) != 28 || demux_dsd_le64(b, 12) != b.len() || demux_dsd_le64(b, 20) != 0 || demux_dsd_be32(b, 28) != 1718449184 || demux_dsd_le64(b, 32) != 52 || demux_dsd_le32(b, 40) != 1 || demux_dsd_le32(b, 44) != 0 || demux_dsd_be32(b, 80) != 1684108385 { return 0 }
+        let layout = demux_dsd_le32(b, 48)
+        channels = demux_dsd_le32(b, 52)
+        if !((channels == 1 && layout == 1) || (channels == 2 && layout == 2)) { return 0 }
+        let hz = demux_dsd_le32(b, 56)
+        let bits = demux_dsd_le32(b, 60)
+        let block = demux_dsd_le32(b, 72)
+        let data_size = demux_dsd_le64(b, 84)
+        if hz < 8 || hz % 8 != 0 || (bits != 1 && bits != 8) || block == 0 || block > 1048576 || data_size < 12 || data_size - 12 != b.len() - 92 { return 0 }
+        let bytes = data_size - 12
+        if bytes == 0 || bytes % (block * channels) != 0 { return 0 }
+        samples = bytes / channels
+        if demux_dsd_le64(b, 64) != samples * 8 { return 0 }
+        rate = hz / 8
+        codec = if bits == 1 { 1 } else { 2 }
+    } else {
+        if demux_dsd_be32(b, 0) != 1179798840 || demux_dsd_be64(b, 4) != b.len() - 12 || demux_dsd_be32(b, 12) != 1146307616 { return 0 }
+        let p: u64 = 16
+        let hz: u64 = 0
+        let compression: u64 = 0
+        let data_size: u64 = 0
+        let seen_prop = false
+        let seen_data = false
+        while p < b.len() {
+            if b.len() - p < 12 { return 0 }
+            let id = demux_dsd_be32(b, p)
+            let n = demux_dsd_be64(b, p + 4)
+            if n > b.len() - p - 12 || n % 2 > b.len() - p - 12 - n { return 0 }
+            let end = p + 12 + n
+            if id == 1180058962 {
+                if n != 4 { return 0 }
+            } else if id == 1347571536 {
+                if seen_prop || n < 4 || demux_dsd_be32(b, p + 12) != 1397638176 { return 0 }
+                seen_prop = true
+                let q = p + 16
+                while q < end {
+                    if end - q < 12 { return 0 }
+                    let sub = demux_dsd_be32(b, q)
+                    let sn = demux_dsd_be64(b, q + 4)
+                    if sn > end - q - 12 || sn % 2 > end - q - 12 - sn { return 0 }
+                    if sub == 1179852832 {
+                        if sn != 4 || hz != 0 { return 0 }
+                        hz = demux_dsd_be32(b, q + 12)
+                    } else if sub == 1128812108 {
+                        if sn < 2 || channels != 0 { return 0 }
+                        channels = b[q + 12].to_u64() * 256 + b[q + 13].to_u64()
+                        if channels == 1 {
+                            if sn != 6 || demux_dsd_be32(b, q + 14) != 1126178848 { return 0 }
+                        } else if channels == 2 {
+                            if sn != 10 || demux_dsd_be32(b, q + 14) != 1397507668 || demux_dsd_be32(b, q + 18) != 1397901140 { return 0 }
+                        } else { return 0 }
+                    } else if sub == 1129140306 {
+                        if sn < 4 || compression != 0 { return 0 }
+                        compression = demux_dsd_be32(b, q + 12)
+                    } else { return 0 }
+                    q += 12 + sn + sn % 2
+                }
+            } else if id == 1146307616 {
+                if seen_data { return 0 }
+                seen_data = true
+                data_size = n
+            } else { return 0 }
+            p = end + n % 2
+        }
+        if !seen_prop || !seen_data || channels == 0 || hz < 8 || hz % 8 != 0 || compression != 1146307616 || data_size == 0 || data_size % channels != 0 { return 0 }
+        rate = hz / 8
+        samples = data_size / channels
+        codec = 3
+        tag = 541348676
+    }
+    out[0] = codec
+    out[1] = rate
+    out[2] = channels
+    out[3] = if channels == 1 { 4 } else { 3 }
+    out[4] = 8
+    out[5] = rate * channels * 8
+    out[6] = tag
+    out[7] = demux_dsd_time(samples, rate)
+    1
+}
+

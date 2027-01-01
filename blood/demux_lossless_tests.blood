@@ -1,0 +1,109 @@
+test "lossless crc and malformed inputs" {
+    let check: Vec<u8> = [49,50,51,52,53,54,55,56,57]
+    assert(demux_lossless_crc(check,0,9,8) == 244)
+    assert(demux_lossless_crc(check,0,9,16) == 65256)
+    let out: Vec<u64> = Vec.filled(64,0)
+    let bad: Vec<u8> = [102,76,97,67,128,0,0,34]
+    assert(demux_lossless_parse(bad,mut out) == 0)
+    let wv: Vec<u8> = [119,118,112,107,24,0,0,0]
+    assert(demux_lossless_parse(wv,mut out) == 0)
+}
+test "lossless streaminfo fields and WavPack channel metadata" {
+    let b: Vec<u8> = Vec.filled(42,0)
+    b[0] = 102; b[1] = 76; b[2] = 97; b[3] = 67; b[4] = 128; b[7] = 34
+    b[18] = 0x0a; b[19] = 0xc4; b[20] = 0x4a; b[21] = 0xf0; b[24] = 0xac; b[25] = 0x44
+    let out: Vec<u64> = Vec.filled(8,0)
+    assert(demux_lossless_format(b,mut out) == 1)
+    assert(out[0] == 1 && out[1] == 44100 && out[2] == 6 && out[3] == 16 && out[4] == 44100 && out[5] == 63 && out[6] == 8 && out[7] == 34)
+    let w: Vec<u8> = Vec.filled(40,0)
+    w[0] = 119; w[1] = 118; w[2] = 112; w[3] = 107; w[4] = 32; w[8] = 0x10; w[9] = 4; w[12] = 1
+    w[24] = 0xb3; w[25] = 8; w[26] = 0x60; w[27] = 5
+    w[32] = 0x4d; w[33] = 3; w[34] = 6; w[35] = 63
+    let info: Vec<u64> = [0,0,0,0]
+    assert(demux_lossless_wv_info(w,0,40,mut info))
+    assert(info[0] == 48000 && info[1] == 6 && info[2] == 32 && info[3] == 63)
+    w[33] = 0
+    assert(!demux_lossless_wv_info(w,0,40,mut info))
+}
+
+test "lossless ID3 prefix and FLAC header depth validation" {
+    let b: Vec<u8> = [73,68,51,4,0,0,0,0,0,0,102,76,97,67,128,0,0,34]
+    for i in 0..34 { b.push(0) }
+    b[28] = 0x0a
+    b[29] = 0xc4
+    b[30] = 0x40
+    b[31] = 0xf0
+    b[35] = 1
+    let out: Vec<u64> = Vec.filled(8,0)
+    assert demux_lossless_flac_start(b) == 10
+    assert demux_lossless_format(b,mut out) == 1 && out[6] == 18
+    b[6] = 128
+    assert demux_lossless_flac_start(b) == std.u64.MAX
+    let header: Vec<u8> = [255,248,96,14,0,15]
+    header.push(demux_lossless_crc(header,0,header.len(),8).to_u8())
+    let h: Vec<u64> = [0,0,0]
+    assert demux_lossless_flac_header(header,0,48000,16,1,32,mut h)
+    assert h[0] == 0 && h[1] == 16 && h[2] == 7
+    assert !demux_lossless_flac_header(header,0,48000,16,2,32,mut h)
+    assert !demux_lossless_flac_header(header,0,48000,16,1,16,mut h)
+    header[5] = 16
+    header[6] = demux_lossless_crc(header,0,6,8).to_u8()
+    assert !demux_lossless_flac_header(header,0,48000,16,1,32,mut h)
+}
+
+test "lossless rejects malformed picture bounds" {
+    let b: Vec<u8> = Vec.filled(32,0)
+    b[11] = 4
+    assert !demux_lossless_flac_picture(b,0,32)
+    b[11] = 0
+    assert demux_lossless_flac_picture(b,0,32)
+}
+
+priv fn demux_lossless_test_put(mut b: [u8], p: u64, n: u64, value: u64) {
+    let v = value
+    for i in 0..n { b[p+i] = (v % 256).to_u8(); v /= 256 }
+}
+priv fn demux_lossless_test_wv(mut b: [u8], p: u64, index: u64, samples: u64) {
+    b[p] = 119; b[p+1] = 118; b[p+2] = 112; b[p+3] = 107
+    demux_lossless_test_put(mut b,p+4,4,24)
+    demux_lossless_test_put(mut b,p+8,2,1040)
+    demux_lossless_test_put(mut b,p+12,4,4294967295)
+    demux_lossless_test_put(mut b,p+16,4,index)
+    demux_lossless_test_put(mut b,p+20,4,samples)
+    demux_lossless_test_put(mut b,p+24,4,83892225)
+}
+test "wavpack id3 metadata blocks unknown duration and nonzero origin" {
+    let b: Vec<u8> = Vec.filled(138,0)
+    b[0] = 73; b[1] = 68; b[2] = 51; b[3] = 4
+    demux_lossless_test_wv(mut b,10,0,0)
+    demux_lossless_test_wv(mut b,42,2400,1000)
+    demux_lossless_test_wv(mut b,74,3400,400)
+    demux_lossless_test_wv(mut b,106,0,0)
+    let out: Vec<u64> = Vec.filled(16,0)
+    assert(demux_lossless_parse(b,mut out) == 2)
+    assert(out[0] == 42 && out[1] == 32 && out[2] == 0 && out[3] == 20833)
+    assert(out[4] == 74 && out[5] == 32 && out[6] == 20833 && out[7] == 8333)
+    let info: Vec<u64> = Vec.filled(8,0)
+    assert(demux_lossless_format(b,mut info) == 1)
+    assert(info[0] == 2 && info[1] == 48000 && info[2] == 2 && info[4] == 1400 && info[6] == 50)
+    b[6] = 128
+    assert(demux_lossless_parse(b,mut out) == 0)
+}
+
+test "wavpack small ape footer takes precedence over incidental id3 marker" {
+    let b: Vec<u8> = Vec.filled(173,0)
+    demux_lossless_test_wv(mut b,0,0,1)
+    demux_lossless_test_put(mut b,12,4,1)
+    demux_lossless_test_put(mut b,32,4,96)
+    b[40] = 78; b[41] = 111; b[42] = 116; b[43] = 101
+    b[45] = 84; b[46] = 65; b[47] = 71
+    b[141] = 65; b[142] = 80; b[143] = 69; b[144] = 84
+    b[145] = 65; b[146] = 71; b[147] = 69; b[148] = 88
+    demux_lossless_test_put(mut b,149,4,2000)
+    demux_lossless_test_put(mut b,153,4,141)
+    demux_lossless_test_put(mut b,157,4,1)
+    let out: Vec<u64> = Vec.filled(4,0)
+    assert(demux_lossless_parse(b,mut out) == 1 && out[0] == 0 && out[1] == 32)
+    b[157] = 2
+    assert(demux_lossless_parse(b,mut out) == 0)
+}

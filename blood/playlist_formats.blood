@@ -1,0 +1,968 @@
+// CUE line classification: 0 ignored, 1 FILE, 2 TRACK, 3 TITLE,
+// 4 PERFORMER, 5 INDEX 01, 0xffffffff malformed/unsupported. Result fields
+// are byte offsets for strings, or track number / milliseconds for numbers.
+priv fn playlist_format_space(c: u8) -> bool { return c == 32 || c == 9 }
+priv fn playlist_format_number(line: [u8], start: u64, end: u64) -> u64 {
+    if start >= end || end > line.len() { return std.u64.MAX }
+    let value: u64 = 0
+    for i in start..end {
+        if line[i] < 48 || line[i] > 57 || value > 10000000 { return std.u64.MAX }
+        value = value * 10 + (line[i] - 48).to_u64()
+    }
+    return value
+}
+@export("redux_playlist_cue_line")
+pub fn playlist_cue_line(line: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 3 { return 4294967295 }
+    out[0] = 0
+    out[1] = 0
+    out[2] = 0
+    if line.len() == 0 { return 0 }
+    let end: u64 = 0
+    while end < line.len() && !playlist_format_space(line[end]) { end += 1 }
+    let start = end
+    while start < line.len() && playlist_format_space(line[start]) { start += 1 }
+    let cmd = line[0..end]
+    if playlist_has_field(cmd,0,cmd.len(),"rem") || playlist_has_field(cmd,0,cmd.len(),"catalog") || playlist_has_field(cmd,0,cmd.len(),"isrc") || playlist_has_field(cmd,0,cmd.len(),"flags") || playlist_has_field(cmd,0,cmd.len(),"cdtextfile") { return 0 }
+    if playlist_has_field(cmd,0,cmd.len(),"file") {
+        if start >= line.len() || line[start] != 34 { return 4294967295 }
+        let stop = start + 1
+        while stop < line.len() && line[stop] != 34 { stop += 1 }
+        if stop == line.len() || stop == start + 1 { return 4294967295 }
+        out[0] = start + 1
+        out[1] = stop
+        return 1
+    }
+    if playlist_has_field(cmd,0,cmd.len(),"track") {
+        let stop = start
+        while stop < line.len() && !playlist_format_space(line[stop]) { stop += 1 }
+        let num = playlist_format_number(line,start,stop)
+        let ty = stop
+        while ty < line.len() && playlist_format_space(line[ty]) { ty += 1 }
+        if num == 0 || num > 999 || !playlist_has_field(line,ty,line.len(),"audio") { return 4294967295 }
+        out[2] = num
+        return 2
+    }
+    if playlist_has_field(cmd,0,cmd.len(),"title") || playlist_has_field(cmd,0,cmd.len(),"performer") {
+        let a = start
+        let b = line.len()
+        if a < b && line[a] == 34 {
+            if b <= a + 1 || line[b - 1] != 34 { return 4294967295 }
+            a += 1
+            b -= 1
+        }
+        out[0] = a
+        out[1] = b
+        if playlist_has_field(cmd,0,cmd.len(),"title") { return 3 }
+        return 4
+    }
+    if playlist_has_field(cmd,0,cmd.len(),"index") {
+        let stop = start
+        while stop < line.len() && !playlist_format_space(line[stop]) { stop += 1 }
+        let which = playlist_format_number(line,start,stop)
+        if which == std.u64.MAX { return 4294967295 }
+        if which != 1 { return 0 }
+        let a = stop
+        while a < line.len() && playlist_format_space(line[a]) { a += 1 }
+        let b = a
+        while b < line.len() && line[b] != 58 { b += 1 }
+        if b >= line.len() { return 4294967295 }
+        let c = b + 1
+        while c < line.len() && line[c] != 58 { c += 1 }
+        if c >= line.len() { return 4294967295 }
+        let mm = playlist_format_number(line,a,b)
+        let ss = playlist_format_number(line,b + 1,c)
+        let ff = playlist_format_number(line,c + 1,line.len())
+        if mm > 10000000 || ss >= 60 || ff >= 75 { return 4294967295 }
+        out[2] = (mm * 60 + ss) * 1000 + ff * 1000 / 75
+        return 5
+    }
+    if playlist_has_field(cmd,0,cmd.len(),"pregap") || playlist_has_field(cmd,0,cmd.len(),"postgap") { return 4294967295 }
+    return 0
+}
+
+test "CUE parsing and timing bounds" {
+    let out = Vec.filled<u64>(3,0)
+    let file = std.bytes.of_str("FILE \"disc.wav\" WAVE")
+    assert(playlist_cue_line(file.view_of(),mut out.items.slice_mut(0,3)) == 1)
+    assert(out[0] == 6 && out[1] == 14)
+    let track = std.bytes.of_str("TRACK 02 AUDIO")
+    assert(playlist_cue_line(track.view_of(),mut out.items.slice_mut(0,3)) == 2 && out[2] == 2)
+    let index = std.bytes.of_str("INDEX 01 02:03:37")
+    assert(playlist_cue_line(index.view_of(),mut out.items.slice_mut(0,3)) == 5 && out[2] == 123493)
+    let bad = std.bytes.of_str("INDEX 01 00:60:75")
+    assert(playlist_cue_line(bad.view_of(),mut out.items.slice_mut(0,3)) == 4294967295)
+}
+// Permit HTTP(S) only as an opaque media string. The caller must not fetch it.
+@export("redux_playlist_http_ref")
+pub fn playlist_http_ref(path: [u8]) -> u32 {
+    for c in path { if c < 32 || c == 127 { return 0 } }
+    let start: u64 = 0
+    if path.len() >= 7 && playlist_has_field(path,0,7,"http://") { start = 7 }
+    else if path.len() >= 8 && playlist_has_field(path,0,8,"https://") { start = 8 }
+    else { return 0 }
+    if start >= path.len() || path[start] == 47 || path[start] == 63 || path[start] == 35 { return 0 }
+    return 1
+}
+
+test "HTTP references are explicit and bounded" {
+    assert(playlist_http_ref(std.bytes.of_str("HTTPS://example.invalid/a").view_of()) == 1)
+    assert(playlist_http_ref(std.bytes.of_str("http:///x").view_of()) == 0)
+    assert(playlist_http_ref(std.bytes.of_str("file://server/a").view_of()) == 0)
+}
+// Decimal seconds (PLS / EXTINF), supporting millisecond fractions. -1 is
+// unknown, -2 malformed. Limits prevent overflow and negative non-sentinel data.
+@export("redux_playlist_duration_seconds")
+pub fn playlist_duration_seconds(value: [u8]) -> i64 {
+    if value.len() == 2 && value[0] == 45 && value[1] == 49 { return -1 }
+    if value.len() == 0 { return -2 }
+    let dot = value.len()
+    for i in 0..value.len() { if value[i] == 46 { dot = i; break } }
+    let seconds = playlist_format_number(value,0,dot)
+    if seconds == std.u64.MAX || seconds > 10000000 { return -2 }
+    let fraction: u64 = 0
+    if dot < value.len() {
+        if dot + 1 >= value.len() { return -2 }
+        let digits = value.len() - dot - 1
+        for i in dot + 1..value.len() { if value[i] < 48 || value[i] > 57 { return -2 } }
+        let take = std.num.min(digits,3)
+        for i in 0..take { fraction = fraction * 10 + (value[dot + 1 + i] - 48).to_u64() }
+        if take == 1 { fraction *= 100 }
+        if take == 2 { fraction *= 10 }
+    }
+    return (seconds * 1000 + fraction).to_i64()
+}
+// Native MPCPL time uses HH:MM:SS.mmm or MM:SS.mmm.
+@export("redux_playlist_duration_clock")
+pub fn playlist_duration_clock(value: [u8]) -> i64 {
+    let parts = std.text.from_utf8_slice(value) ?? ""
+    let split = parts.split(":")
+    if split.len() != 2 && split.len() != 3 { return -2 }
+    let a = std.num.parse_u64(split[0]) ?? std.u64.MAX
+    let b = if split.len() == 3 { std.num.parse_u64(split[1]) ?? std.u64.MAX } else { a }
+    let hours = if split.len() == 3 { a } else { 0 }
+    let sec = if split.len() == 3 { split[2] } else { split[1] }
+    let seconds = playlist_duration_seconds(std.bytes.of_str(sec).view_of())
+    if hours > 100000 || b >= 60 || seconds < 0 || seconds >= 60000 { return -2 }
+    return (hours * 3600000 + b * 60000).to_i64() + seconds
+}
+priv fn playlist_format_two(mut s: str, value: u64) {
+    if value < 10 { s.push("0") }
+    std.text.push_u64(mut s,value)
+}
+priv fn playlist_format_time(ms: u64) -> str {
+    let s = ""
+    playlist_format_two(mut s,ms / 3600000)
+    s.push(":")
+    playlist_format_two(mut s,(ms / 60000) % 60)
+    s.push(":")
+    playlist_format_two(mut s,(ms / 1000) % 60)
+    s.push(".")
+    let fraction = ms % 1000
+    if fraction < 100 { s.push("0") }
+    if fraction < 10 { s.push("0") }
+    std.text.push_u64(mut s,fraction)
+    return s
+}
+// Legacy MPC-BE emits raw ampersands in ASX. Refuse strings that would be
+// interpreted as an entity on re-import instead of silently changing them.
+priv fn playlist_asx_ambiguous(value:str)->bool {
+    let i:u64=0
+    while i<value.len() {
+        if value.byte(i)==38 {
+            let j=i+1
+            while j<value.len() && j-i<=16 {
+                if value.byte(j)==59{return true}
+                if value.byte(j)==38 || value.byte(j)==60 || value.byte(j)==32 {break}
+                j+=1
+            }
+        }
+        i+=1
+    }
+    return false
+}
+@export("redux_playlist_record_timed")
+pub fn playlist_record_timed(format: u32, index: u64, path: [u8], label: [u8], duration_ms: i64, selected: u32, mut out: [u8]) -> u64 {
+    let p = std.text.from_utf8_slice(path) ?? ""
+    let name = std.text.from_utf8_slice(label) ?? ""
+    if p.is_empty() || p.contains("\n") || p.contains("\r") || name.contains("\n") || name.contains("\r") || duration_ms < -1 { return 0 }
+    let text = if format == 1 {
+        let s = "$index,type,0\n"
+        if !name.is_empty() { s.push("$index,label,$name\n") }
+        if duration_ms >= 0 { let t = playlist_format_time(duration_ms.to_u64()); s.push("$index,time,$t\n") }
+        if selected != 0 { s.push("$index,selected,1\n") }
+        s.push("$index,filename,$p\n")
+        s
+    } else if format == 2 {
+        let s = "File$index=$p\n"
+        if !name.is_empty() { s.push("Title$index=$name\n") }
+        if duration_ms >= 0 { let seconds = (duration_ms.to_u64() + 500) / 1000; s.push("Length$index=$seconds\n") }
+        s
+    } else if format == 3 {
+        let s = ""
+        if !name.is_empty() || duration_ms >= 0 {
+            let seconds = if duration_ms < 0 { "-1" } else { std.text.show((duration_ms.to_u64() + 500) / 1000) }
+            s.push("#EXTINF:$seconds,$name\n")
+        }
+        s.push("$p\n")
+        s
+    } else if format == 4 {
+        if p.contains("\"") || p.contains("<") || p.contains(">") || name.contains("<") || name.contains(">") || playlist_asx_ambiguous(p) || playlist_asx_ambiguous(name) { return 0 }
+        let s = "<Entry>"
+        if !name.is_empty() { s.push("<title>$name</title>") }
+        if duration_ms >= 0 { let t = playlist_format_time(duration_ms.to_u64()); s.push("<duration value=\"$t\"/>") }
+        s.push("<Ref href=\"$p\"/></Entry>\n")
+        s
+    } else { return 0 }
+    if text.len() > out.len() { return 0 }
+    for i in 0..text.len() { out[i] = text.byte(i) }
+    return text.len()
+}
+@export("redux_playlist_duration_display")
+pub fn playlist_duration_display(duration_ms:i64, mut out:[u8])->u64 {
+    if duration_ms < 0 { return 0 }
+    let text=playlist_format_time(duration_ms.to_u64())
+    if text.len()>out.len(){return 0}
+    for i in 0..text.len(){out[i]=text.byte(i)}
+    return text.len()
+}
+
+test "duration text round trips and validates" {
+    let text=std.bytes.of_str("62.375")
+    assert(playlist_duration_seconds(text.view_of())==62375)
+    let bad=std.bytes.of_str("1.x")
+    assert(playlist_duration_seconds(bad.view_of()) == -2)
+    let clock=std.bytes.of_str("00:01:02.375")
+    assert(playlist_duration_clock(clock.view_of()) == 62375)
+    let out=Vec.filled<u8>(128,0)
+    assert(playlist_duration_display(62375,mut out.items.slice_mut(0,128)) == 12)
+}
+priv fn playlist_format_u63(value:[u8],start:u64,end:u64)->u64 {
+    if start>=end || end>value.len(){return std.u64.MAX}
+    let n:u64=0
+    for i in start..end {
+        if value[i]<48 || value[i]>57{return std.u64.MAX}
+        let d=(value[i]-48).to_u64()
+        if n>(9223372036854775807-d)/10{return std.u64.MAX}
+        n=n*10+d
+    }
+    return n
+}
+@export("redux_playlist_chapter_parse")
+pub fn playlist_chapter_parse(value:[u8], mut out:[u64])->u32 {
+    if out.len()<4{return 0}
+    let a:u64=0
+    while a<value.len() && value[a]!=44 {a+=1}
+    if a>=value.len(){return 0}
+    let b=a+1
+    while b<value.len() && value[b]!=44 {b+=1}
+    if b>=value.len(){return 0}
+    let c=b+1
+    while c<value.len() && value[c]!=44 {c+=1}
+    if c>=value.len(){return 0}
+    let start=playlist_format_u63(value,0,a)
+    let finish=playlist_format_u63(value,a+1,b)
+    let flag=playlist_format_number(value,b+1,c)
+    if start==std.u64.MAX || finish==std.u64.MAX || start>=finish || finish>9223372036854775807 || flag>1 || (flag==0 && c+1<value.len()) {return 0}
+    out[0]=start
+    out[1]=finish
+    out[2]=flag
+    out[3]=c+1
+    return 1
+}
+@export("redux_playlist_chapter_record")
+pub fn playlist_chapter_record(index:u64,start:u64,finish:u64,has_title:u32,title:[u8],mut out:[u8])->u64 {
+    if start>=finish || finish>9223372036854775807 || has_title>1{return 0}
+    let name=std.text.from_utf8_slice(title) ?? ""
+    if name.contains("\n") || name.contains("\r") || (has_title==0 && !name.is_empty()) {return 0}
+    let s="$index,chapter,$start,$finish,$has_title,$name\n"
+    if s.len()>out.len(){return 0}
+    for i in 0..s.len(){out[i]=s.byte(i)}
+    return s.len()
+}
+priv fn playlist_asx_match(xml:[u8],pos:u64,tag:str)->bool {
+    if pos>xml.len() || tag.len()>xml.len()-pos{return false}
+    for i in 0..tag.len(){if playlist_lower(xml[pos+i])!=tag.byte(i){return false}}
+    return true
+}
+// Locate the title of the Entry enclosing a reference payload.
+@export("redux_playlist_asx_title")
+pub fn playlist_asx_title(xml:[u8],ref_pos:u64)->u64 {
+    if ref_pos>xml.len(){return 0}
+    let i:u64=0
+    let entry:u64=std.u64.MAX
+    while i<ref_pos {
+        if playlist_asx_match(xml,i,"<entry>"){entry=i+7}
+        if playlist_asx_match(xml,i,"</entry>"){entry=std.u64.MAX}
+        i+=1
+    }
+    if entry==std.u64.MAX{return 0}
+    i=entry
+    while i<xml.len() && !playlist_asx_match(xml,i,"</entry>") {
+        if playlist_asx_match(xml,i,"<title>") {
+            let start=i+7
+            let end=start
+            while end<xml.len() && !playlist_asx_match(xml,end,"</title>"){end+=1}
+            if end>=xml.len()||end>=4294967295{return 0}
+            return ((end+1)<<32)|(start+1)
+        }
+        i+=1
+    }
+    return 0
+}
+
+test "ASX title and malformed ref" {
+    let xml=std.bytes.of_str("<ASX><Entry><Ref href=\"a\"/><title>hello</title></Entry></ASX>")
+    let found=playlist_asx_ref(xml.view_of(),0)
+    assert(found!=0 && found!=std.u64.MAX)
+    let title=playlist_asx_title(xml.view_of(),(found & 4294967295)-1)
+    assert(title!=0)
+    let bad=std.bytes.of_str("<Entry><ref href=\"unterminated")
+    assert(playlist_asx_ref(bad.view_of(),0)==std.u64.MAX)
+}
+@export("redux_playlist_asx_entryref")
+pub fn playlist_asx_entryref(xml:[u8],value_pos:u64)->u32 {
+    if value_pos>xml.len(){return 0}
+    let i=value_pos
+    while i>0 && xml[i-1]!=60 {i-=1}
+    if i==0 || i+8>xml.len(){return 0}
+    if playlist_has_field(xml,i,i+8,"entryref"){return 1}
+    return 0
+}
+
+test "ASX entryref is surfaced" {
+    let data=std.bytes.of_str("<ASX><EntryRef href=\"nested.m3u\"/></ASX>")
+    let found=playlist_asx_ref(data.view_of(),0)
+    assert(found!=0 && found!=std.u64.MAX)
+    assert(playlist_asx_entryref(data.view_of(),(found & 4294967295)-1)==1)
+}
+// Optional ASX Entry duration value; zero means absent, MAX means malformed.
+@export("redux_playlist_asx_duration")
+pub fn playlist_asx_duration(xml:[u8],ref_pos:u64)->u64 {
+    if ref_pos>xml.len(){return std.u64.MAX}
+    let i:u64=0
+    let entry:u64=std.u64.MAX
+    while i<ref_pos {
+        if playlist_asx_match(xml,i,"<entry>"){entry=i+7}
+        if playlist_asx_match(xml,i,"</entry>"){entry=std.u64.MAX}
+        i+=1
+    }
+    if entry==std.u64.MAX{return 0}
+    i=entry
+    while i<xml.len() && !playlist_asx_match(xml,i,"</entry>") {
+        if playlist_asx_match(xml,i,"<duration") {
+            let j=i+9
+            while j<xml.len() && xml[j]!=62 {
+                if playlist_asx_match(xml,j,"value") {
+                    let k=j+5
+                    while k<xml.len() && (xml[k]==32 || xml[k]==9){k+=1}
+                    if k>=xml.len() || xml[k]!=61{return std.u64.MAX}
+                    k+=1
+                    while k<xml.len() && (xml[k]==32 || xml[k]==9){k+=1}
+                    if k>=xml.len() || (xml[k]!=34 && xml[k]!=39){return std.u64.MAX}
+                    let quote=xml[k]
+                    let start=k+1
+                    k=start
+                    while k<xml.len() && xml[k]!=quote {k+=1}
+                    if k>=xml.len() || k==start || k>=4294967295{return std.u64.MAX}
+                    return ((k+1)<<32)|(start+1)
+                }
+                j+=1
+            }
+            return std.u64.MAX
+        }
+        i+=1
+    }
+    return 0
+}
+
+test "ASX optional duration" {
+    let xml=std.bytes.of_str("<Entry><Ref href=\"a\"/><duration value=\"00:01:02.375\"/></Entry>")
+    let reference=playlist_asx_ref(xml.view_of(),0)
+    let value=playlist_asx_duration(xml.view_of(),(reference & 4294967295)-1)
+    assert(value!=0 && value!=std.u64.MAX)
+}
+// Decode XML character references in one pass while preserving literal '&'
+// emitted by MPC-BE's legacy ASX writer. Invalid numeric scalars fail closed.
+@export("redux_playlist_asx_unescape")
+pub fn playlist_asx_unescape(input:[u8],mut out:[u8])->u64 {
+    let bytes=std.bytes.Bytes.new()
+    let i:u64=0
+    while i<input.len() {
+        if input[i]!=38 {bytes.push_byte(input[i]);i+=1;continue}
+        let stop=i+1
+        while stop<input.len() && stop-i<=16 && input[stop]!=59 && input[stop]!=38 && input[stop]!=60 {stop+=1}
+        if stop>=input.len() || input[stop]!=59 {bytes.push_byte(38);i+=1;continue}
+        let ent=input[i+1..stop]
+        if playlist_has_field(ent,0,ent.len(),"amp"){bytes.push_byte(38)}
+        else if playlist_has_field(ent,0,ent.len(),"lt"){bytes.push_byte(60)}
+        else if playlist_has_field(ent,0,ent.len(),"gt"){bytes.push_byte(62)}
+        else if playlist_has_field(ent,0,ent.len(),"quot"){bytes.push_byte(34)}
+        else if playlist_has_field(ent,0,ent.len(),"apos"){bytes.push_byte(39)}
+        else if ent.len()>1 && ent[0]==35 {
+            let p:u64=1
+            let radix:u64=10
+            if p<ent.len() && (ent[p]==120 || ent[p]==88){radix=16;p+=1}
+            if p>=ent.len(){return 0}
+            let scalar:u64=0
+            while p<ent.len() {
+                let c=ent[p]
+                let d=if c>=48 && c<=57 {(c-48).to_u64()} else if c>=65 && c<=70 {(c-65).to_u64()+10} else if c>=97 && c<=102 {(c-97).to_u64()+10} else {return 0}
+                if d>=radix || scalar>(1114111-d)/radix{return 0}
+                scalar=scalar*radix+d
+                p+=1
+            }
+            if scalar==0 || scalar>1114111 || (scalar>=55296 && scalar<=57343){return 0}
+            bytes.push_str(std.text.from_scalar(scalar.to_u32()))
+        } else {bytes.push_byte(38);i+=1;continue}
+        i=stop+1
+    }
+    if bytes.len()>out.len(){return 0}
+    let data=bytes.view_of()
+    for j in 0..data.len(){out[j]=data[j]}
+    return data.len()+1
+}
+
+test "ASX entities decode once and reject invalid scalars" {
+    let value=std.bytes.of_str("&#x96ea; &amp;quot; x&y")
+    let out=Vec.filled<u8>(128,0)
+    let n=playlist_asx_unescape(value.view_of(),mut out.items.slice_mut(0,128))
+    assert(n>1)
+    let text=std.text.from_utf8_slice(out.view_of()[0..n-1]) ?? ""
+    assert(text=="雪 &quot; x&y")
+    let bad=std.bytes.of_str("&#xD800;")
+    assert(playlist_asx_unescape(bad.view_of(),mut out.items.slice_mut(0,128))==0)
+}
+// Reject empty, unclosed and nested ASX Entry tags before extracting any refs.
+@export("redux_playlist_asx_check")
+pub fn playlist_asx_check(xml:[u8])->u32 {
+    let i:u64=0
+    let inside=false
+    let has_ref=false
+    while i<xml.len() {
+        if playlist_asx_match(xml,i,"<!--") {
+            i+=4
+            while i+3<=xml.len() && !playlist_asx_match(xml,i,"-->"){i+=1}
+            if i+3>xml.len(){return 0}
+            i+=3
+            continue
+        }
+        if playlist_asx_match(xml,i,"</entry>") {
+            if !inside || !has_ref{return 0}
+            inside=false
+            i+=8
+            continue
+        }
+        if playlist_asx_match(xml,i,"<entry") && i+6<xml.len() && (xml[i+6]==62 || xml[i+6]==32 || xml[i+6]==9 || xml[i+6]==10 || xml[i+6]==13) {
+            if inside{return 0}
+            inside=true
+            has_ref=false
+            i+=6
+            while i<xml.len() && xml[i]!=62 {i+=1}
+            if i>=xml.len(){return 0}
+            i+=1
+            continue
+        }
+        if inside && playlist_asx_match(xml,i,"<ref") && i+4<xml.len() && (xml[i+4]==62 || xml[i+4]==47 || xml[i+4]==32 || xml[i+4]==9 || xml[i+4]==10 || xml[i+4]==13) {has_ref=true}
+        i+=1
+    }
+    if inside{return 0}
+    return 1
+}
+
+test "ASX entry validation does not discard a broken entry" {
+    let valid=std.bytes.of_str("<ASX><Entry><Ref href=\"a\"/></Entry></ASX>")
+    assert(playlist_asx_check(valid.view_of())==1)
+    let bad=std.bytes.of_str("<ASX><Entry><Ref href=\"a\"/></Entry><Entry><title>x</title></Entry></ASX>")
+    assert(playlist_asx_check(bad.view_of())==0)
+}
+test "ASX ambiguous entities fail rather than change metadata" {
+    let path=std.bytes.of_str("song&amp;.flac")
+    let label=std.bytes.of_str("label")
+    let out=Vec.filled<u8>(256,0)
+    assert(playlist_record_timed(4,1,path.view_of(),label.view_of(),-1,0,mut out.items.slice_mut(0,256))==0)
+}
+// A bounded two-pass CUE plan. Header: count, album offset/length and album
+// performer offset/length. Each 8-word row is file offset/length, track
+// number, start-ms, title offset/length, performer offset/length.
+priv fn playlist_cue_write(mut out:[u64],count:u64,work:[u64])->bool {
+    if work.len()<11 || work[6]==0{return false}
+    if out.len()==0{return true}
+    let pos=5+count*8
+    if pos>out.len() || out.len()-pos<8{return false}
+    for i in 0..8 {out[pos+i]=work[3+i]}
+    out[pos+3]-=1
+    return true
+}
+@export("redux_playlist_cue_plan")
+pub fn playlist_cue_plan(data:[u8],mut out:[u64],mut work:[u64])->u64 {
+    if data.len()==0 || data.len()>10485760 || work.len()<11{return 0}
+    for i in 0..11{work[i]=0}
+    let pos:u64=0
+    let count:u64=0
+    let file_off:u64=0
+    let file_len:u64=0
+    let album_off:u64=0
+    let album_len:u64=0
+    let performer_off:u64=0
+    let performer_len:u64=0
+    let pending=false
+    while pos<data.len() {
+        let line_end=pos
+        while line_end<data.len() && data[line_end]!=10{line_end+=1}
+        let a=pos
+        let b=line_end
+        while a<b && (data[a]==32 || data[a]==9 || data[a]==13){a+=1}
+        while b>a && (data[b-1]==32 || data[b-1]==9 || data[b-1]==13){b-=1}
+        if b-a>65536{return 0}
+        let kind=playlist_cue_line(data[a..b],mut work[0..3])
+        if kind==4294967295{return 0}
+        if kind==1 || kind==2 {
+            if pending {
+                if count>=100000 || !playlist_cue_write(mut out,count,work){return 0}
+                count+=1
+                pending=false
+            }
+            if kind==1 {
+                file_off=a+work[0]
+                file_len=work[1]-work[0]
+                if file_len==0{return 0}
+                for i in file_off..file_off+file_len {if data[i]==0{return 0}}
+            } else {
+                if file_len==0{return 0}
+                work[3]=file_off
+                work[4]=file_len
+                work[5]=work[2]
+                work[6]=0
+                work[7]=0
+                work[8]=0
+                work[9]=performer_off
+                work[10]=performer_len
+                pending=true
+            }
+        } else if kind==3 || kind==4 {
+            let start=a+work[0]
+            let len=work[1]-work[0]
+            for i in start..start+len {if data[i]==0{return 0}}
+            if kind==3 {if pending {work[7]=start;work[8]=len}else{album_off=start;album_len=len}}
+            else {if pending {work[9]=start;work[10]=len}else{performer_off=start;performer_len=len}}
+        } else if kind==5 {
+            if !pending || work[6]!=0 || work[2]>=9223372036854775807{return 0}
+            work[6]=work[2]+1
+        }
+        pos=if line_end<data.len(){line_end+1}else{line_end}
+    }
+    if pending {
+        if count>=100000 || !playlist_cue_write(mut out,count,work){return 0}
+        count+=1
+    }
+    if count==0{return 0}
+    if out.len()!=0 {
+        if out.len()<5+count*8{return 0}
+        out[0]=count
+        out[1]=album_off
+        out[2]=album_len
+        out[3]=performer_off
+        out[4]=performer_len
+    }
+    return count
+}
+
+test "CUE plan preserves file metadata and timings" {
+    let data=std.bytes.of_str("TITLE \"旅\"\nFILE \"a.wav\" WAVE\n TRACK 01 AUDIO\n TITLE \"one\"\n INDEX 01 00:00:00\n TRACK 02 AUDIO\n INDEX 01 00:01:37\n")
+    let work=Vec.filled<u64>(11,0)
+    let empty=Vec.filled<u64>(0,0)
+    let count=playlist_cue_plan(data.view_of(),mut empty.items.slice_mut(0,0),mut work.items.slice_mut(0,11))
+    assert(count==2)
+    let out=Vec.filled<u64>(5+count*8,0)
+    assert(playlist_cue_plan(data.view_of(),mut out.items.slice_mut(0,out.len()),mut work.items.slice_mut(0,11))==2)
+    assert(out[0]==2 && out[7]==1 && out[8]==0 && out[16]==1493)
+}
+// Group CUE tracks by exact resolved file path in first-appearance order.
+// The host supplies one normalized path per FILE reference. Sorting avoids
+// a hash table over untrusted names. Each end is the next start for that
+// file, or i64::MAX for its last track.
+@export("redux_playlist_cue_groups")
+pub fn playlist_cue_groups(paths:[u8],offsets:[u64],files:[u32],times:[u64],mut groups:[u32],mut ends:[u64])->u32 {
+    let n=files.len()
+    if n==0 || n>100000 || times.len()!=n || groups.len()!=n || ends.len()!=n || offsets.len()<2 || offsets.len()>100001 {return 0}
+    let nf=offsets.len()-1
+    let kinds=Vec.filled<u32>(nf,0)
+    let keys=Vec.filled<u64>(nf,0)
+    let order=Vec.filled<u32>(nf,0)
+    if playlist_order(paths,offsets,kinds.view_of(),keys.view_of(),5,0,0,mut order.items.slice_mut(0,nf))!=1 {return 0}
+    let representatives=Vec.filled<u32>(nf,0)
+    for i in 0..nf {
+        let index=order[i].to_u64()
+        let rep=index
+        if i>0 {
+            let prev=order[i-1].to_u64()
+            let a=offsets[index]
+            let b=offsets[prev]
+            let length=offsets[index+1]-a
+            let equal=length==offsets[prev+1]-b
+            if equal {for j in 0..length {if paths[a+j]!=paths[b+j] {equal=false}}}
+            if equal {rep=representatives[prev].to_u64()}
+        }
+        representatives[index]=rep.to_u32()
+    }
+    let ids=Vec.filled<u32>(nf,0)
+    let last=Vec.filled<u32>(nf,0)
+    let count:u32=0
+    for i in 0..n {
+        let file=files[i].to_u64()
+        if file>=nf || times[i]>=9223372036854775807 {return 0}
+        let rep=representatives[file].to_u64()
+        if ids[rep]==0 {count+=1
+            ids[rep]=count}
+        let id=ids[rep]
+        groups[i]=id-1
+        ends[i]=9223372036854775807
+        if last[rep]!=0 {
+            let prev=(last[rep]-1).to_u64()
+            if times[i]<=times[prev] {return 0}
+            ends[prev]=times[i]
+        }
+        last[rep]=(i+1).to_u32()
+    }
+    return 1
+}
+
+test "CUE groups retain first appearance and reject decreasing time" {
+    let paths=std.bytes.of_str("abca")
+    let offsets:Vec<u64>=[0,1,2,3,4]
+    let files:Vec<u32>=[0,1,3,2]
+    let times:Vec<u64>=[0,0,100,5]
+    let groups=Vec.filled<u32>(4,0)
+    let ends=Vec.filled<u64>(4,0)
+    assert(playlist_cue_groups(paths.view_of(),offsets.view_of(),files.view_of(),times.view_of(),mut groups.items.slice_mut(0,4),mut ends.items.slice_mut(0,4))==1)
+    assert(groups[0]==0 && groups[1]==1 && groups[2]==0 && groups[3]==2)
+    assert(ends[0]==100 && ends[2]==9223372036854775807)
+}
+
+@export("redux_playlist_cue_boundary")
+pub fn playlist_cue_boundary(previous:i64,next:i64)->i64 {
+    if previous<0 || next<=previous{return -1}
+    return next
+}
+// Parse all ASX references in Blood. Each row has path offset/length,
+// title offset/length, title-present, duration+1 (0 unknown), EntryRef flag.
+@export("redux_playlist_asx_plan")
+pub fn playlist_asx_plan(data:[u8],mut out:[u64])->u64 {
+    if data.len()==0 || data.len()>10485760 || playlist_asx_check(data)!=1{return 0}
+    let pos:u32=0
+    let count:u64=0
+    while pos.to_u64()<data.len() {
+        let found=playlist_asx_ref(data,pos)
+        if found==0{break}
+        if found==std.u64.MAX{return 0}
+        let start=(found & 4294967295)-1
+        let end=(found >> 32)-1
+        if start>=end || end>=data.len() || count>=100000{return 0}
+        let title=playlist_asx_title(data,start)
+        let duration=playlist_asx_duration(data,start)
+        if duration==std.u64.MAX{return 0}
+        let ms:i64=-1
+        if duration!=0 {
+            let first=(duration & 4294967295)-1
+            let last=(duration >> 32)-1
+            if first>=last || last>data.len(){return 0}
+            ms=playlist_duration_clock(data[first..last])
+            if ms<0{return 0}
+        }
+        if out.len()!=0 {
+            let at=count*7
+            if at>out.len() || out.len()-at<7{return 0}
+            out[at]=start
+            out[at+1]=end-start
+            if title!=0 {
+                let first=(title & 4294967295)-1
+                let last=(title >> 32)-1
+                if first>last || last>data.len(){return 0}
+                out[at+2]=first
+                out[at+3]=last-first
+                out[at+4]=1
+            } else {out[at+2]=0;out[at+3]=0;out[at+4]=0}
+            out[at+5]=if ms<0 {0} else {ms.to_u64()+1}
+            out[at+6]=playlist_asx_entryref(data,start).to_u64()
+        }
+        count+=1
+        pos=(end+1).to_u32()
+    }
+    return count
+}
+
+test "ASX plan extracts all references and metadata" {
+    let xml=std.bytes.of_str("<ASX><Entry><title>雪</title><duration value=\"00:00:02.500\"/><Ref href=\"one\"/><Ref href=\"two\"/></Entry></ASX>")
+    let empty=Vec.filled<u64>(0,0)
+    let n=playlist_asx_plan(xml.view_of(),mut empty.items.slice_mut(0,0))
+    assert(n==2)
+    let out=Vec.filled<u64>(n*7,0)
+    assert(playlist_asx_plan(xml.view_of(),mut out.items.slice_mut(0,out.len()))==2)
+    assert(out[4]==1 && out[5]==2501 && out[11]==1 && out[12]==2501)
+}
+// Collect indexed MPCPL / PLS records after validating each known field.
+// Header: count, declared PLS count+1 (0 means absent). Rows of 8 words:
+// item index, field, value offset/length, aux0..aux3.
+priv fn playlist_indexed_malformed(line:[u8],format:u32)->bool {
+    if format==1 {
+        let first:u64=0
+        while first<line.len() && line[first]!=44{first+=1}
+        if first>=line.len(){return false}
+        let second=first+1
+        while second<line.len() && line[second]!=44{second+=1}
+        if second>=line.len(){return false}
+        let start=first+1
+        return playlist_has_field(line,start,second,"filename") || playlist_has_field(line,start,second,"type") || playlist_has_field(line,start,second,"subtitle") || playlist_has_field(line,start,second,"time") || playlist_has_field(line,start,second,"selected") || playlist_has_field(line,start,second,"chapter")
+    }
+    if format==2 {
+        let eq:u64=0
+        while eq<line.len() && line[eq]!=61{eq+=1}
+        if eq==line.len(){return false}
+        return (eq>=4 && playlist_has_field(line,0,4,"file")) || (eq>=6 && playlist_has_field(line,0,6,"length"))
+    }
+    return false
+}
+@export("redux_playlist_indexed_plan")
+pub fn playlist_indexed_plan(data:[u8],format:u32,mut out:[u64],mut work:[u64])->u64 {
+    if data.len()==0 || data.len()>10485760 || (format!=1 && format!=2) || work.len()<4{return 0}
+    let pos:u64=0
+    let line_no:u64=0
+    let count:u64=0
+    let declared:u64=0
+    let indices=Vec.new<u32>()
+    while pos<data.len() {
+        let end=pos
+        while end<data.len() && data[end]!=10{end+=1}
+        let a=pos
+        let b=end
+        while a<b && (data[a]==32 || data[a]==9 || data[a]==13){a+=1}
+        while b>a && (data[b-1]==32 || data[b-1]==9 || data[b-1]==13){b-=1}
+        let line=data[a..b]
+        if line_no==0 {
+            if (format==1 && !playlist_has_field(line,0,line.len(),"mpcplaylist")) || (format==2 && !playlist_has_field(line,0,line.len(),"[playlist]")){return 0}
+        } else if line.len()>0 {
+            let eq:u64=0
+            while eq<line.len() && line[eq]!=61{eq+=1}
+            let is_count=format==2 && eq<line.len() && playlist_has_field(line,0,eq,"numberofentries")
+            if is_count {
+                if declared!=0{return 0}
+                let start=eq+1
+                while start<line.len() && (line[start]==32 || line[start]==9){start+=1}
+                let n=playlist_format_u63(line,start,line.len())
+                if n==std.u64.MAX || n>100000{return 0}
+                declared=n+1
+            } else {
+                let info=playlist_record_info(format,line)
+                if info==0 {
+                    if playlist_indexed_malformed(line,format){return 0}
+                } else {
+                    let index=info >> 32
+                    let field=(info >> 24)&255
+                    let value=(info & 16777215)-1
+                    let aux0:u64=0
+                    let aux1:u64=0
+                    let aux2:u64=0
+                    let aux3:u64=0
+                    if field==3 && !(line.len()-value==1 && line[value]==48){return 0}
+                    if field==5 {
+                        let ms=if format==1 {playlist_duration_clock(line[value..line.len()])} else {playlist_duration_seconds(line[value..line.len()])}
+                        if ms< -1{return 0}
+                        aux0=if ms<0 {0} else {ms.to_u64()+1}
+                    } else if field==6 {
+                        if line.len()-value!=1 || (line[value]!=48 && line[value]!=49){return 0}
+                        aux0=(line[value]-48).to_u64()
+                    } else if field==7 {
+                        if playlist_chapter_parse(line[value..line.len()],mut work[0..4])!=1{return 0}
+                        aux0=work[0]
+                        aux1=work[1]
+                        aux2=work[2]
+                        aux3=a+value+work[3]
+                    }
+                    if count>=400000{return 0}
+                    if format==2 {indices.push(index.to_u32())}
+                    if out.len()!=0 {
+                        let at=2+count*8
+                        if at>out.len() || out.len()-at<8{return 0}
+                        out[at]=index
+                        out[at+1]=field
+                        out[at+2]=a+value
+                        out[at+3]=line.len()-value
+                        out[at+4]=aux0
+                        out[at+5]=aux1
+                        out[at+6]=aux2
+                        out[at+7]=aux3
+                    }
+                    count+=1
+                }
+            }
+        }
+        line_no+=1
+        pos=if end<data.len(){end+1}else{end}
+    }
+    if count==0{return 0}
+    if format==2 && declared!=0 {
+        indices.sort()
+        let unique:u64=0
+        for i in 0..indices.len(){if i==0 || indices[i]!=indices[i-1]{unique+=1}}
+        if unique+1!=declared{return 0}
+    }
+    if out.len()!=0 {
+        if out.len()<2+count*8{return 0}
+        out[0]=count
+        out[1]=declared
+    }
+    return count
+}
+
+// Stable, numeric grouping and structural validation for an indexed plan.
+// Returned indices refer to the original eight-word rows, preserving field
+// order within each item (notably primary/attached files and chapters).
+@export("redux_playlist_indexed_group")
+pub fn playlist_indexed_group(plan:[u64],format:u32,mut out:[u32])->u32 {
+    if (format!=1 && format!=2) || plan.len()<2 || plan[0]>400000 || plan[0]!=out.len() { return 0 }
+    let n=out.len()
+    if n==0 || plan.len()!=2+n*8 { return 0 }
+    let offsets=Vec.filled<u64>(n+1,0)
+    let groups=Vec.filled<u32>(n,0)
+    let keys=Vec.filled<u64>(n,0)
+    for i in 0..n {
+        let row=2+i*8
+        if plan[row]==0 || plan[row]>4294967295 || plan[row+1]<1 || plan[row+1]>7 { return 0 }
+        keys[i]=plan[row]
+    }
+    if playlist_order([],offsets.view_of(),groups.view_of(),keys.view_of(),1,0,0,mut out)!=1 { return 0 }
+    let current:u64=0
+    let has_path=false
+    let supported=false
+    let chapter_end:u64=0
+    for i in 0..n {
+        let row=2+out[i].to_u64()*8
+        let index=plan[row]
+        let field=plan[row+1]
+        if index!=current {
+            if current!=0 && (!has_path || !supported) { return 0 }
+            current=index
+            has_path=false
+            supported=format==2
+            chapter_end=0
+        }
+        if field==1 {
+            if has_path && format==2 { return 0 }
+            has_path=true
+        } else if field==3 {
+            supported=true
+        } else if field==7 {
+            if chapter_end>plan[row+4] { return 0 }
+            chapter_end=plan[row+5]
+        }
+    }
+    if !has_path || !supported { return 0 }
+    return 1
+}
+
+test "indexed grouping is numeric stable and checks each item" {
+    let plan:Vec<u64> = [4,0, 2,3,0,0,0,0,0,0, 1,1,0,0,0,0,0,0, 2,1,0,0,0,0,0,0, 1,3,0,0,0,0,0,0]
+    let out=Vec.filled<u32>(4,0)
+    assert(playlist_indexed_group(plan.view_of(),1,mut out.items.slice_mut(0,4))==1)
+    assert(out[0]==1 && out[1]==3 && out[2]==0 && out[3]==2)
+    assert(playlist_indexed_group(plan.view_of(),2,mut out.items.slice_mut(0,4))==1)
+    let missing:Vec<u64> = [1,0, 1,2,0,0,0,0,0,0]
+    assert(playlist_indexed_group(missing.view_of(),1,mut out.items.slice_mut(0,1))==0)
+}
+
+test "indexed plan rejects malformed mixed records" {
+    let data=std.bytes.of_str("[playlist]\nFile1=one.flac\nTitle1=雪\nLength1=1.5\nNumberOfEntries=1\n")
+    let work=Vec.filled<u64>(4,0)
+    let empty=Vec.filled<u64>(0,0)
+    let n=playlist_indexed_plan(data.view_of(),2,mut empty.items.slice_mut(0,0),mut work.items.slice_mut(0,4))
+    assert(n==3)
+    let out=Vec.filled<u64>(2+n*8,0)
+    assert(playlist_indexed_plan(data.view_of(),2,mut out.items.slice_mut(0,out.len()),mut work.items.slice_mut(0,4))==3)
+    assert(out[1]==2 && out[22]==1501)
+    let bad=std.bytes.of_str("MPCPLAYLIST\n1,type,0\n1,filename,good\n2,type,1\n")
+    assert(playlist_indexed_plan(bad.view_of(),1,mut empty.items.slice_mut(0,0),mut work.items.slice_mut(0,4))==0)
+}
+// Extended M3U scan: returns MAX for an HLS manifest, zero for malformed or
+// empty input, otherwise the item count. Rows are path offset/length, label
+// offset/length, has-label, duration-ms+1 (zero means unknown).
+@export("redux_playlist_m3u_plan")
+pub fn playlist_m3u_plan(data:[u8],mut out:[u64])->u64 {
+    if data.len()==0 || data.len()>10485760{return 0}
+    let pos:u64=0
+    while pos<data.len(){
+        let end=pos
+        while end<data.len() && data[end]!=10{end+=1}
+        let a=pos
+        while a<end && (data[a]==32 || data[a]==9 || data[a]==13){a+=1}
+        if playlist_asx_match(data,a,"#ext-x-"){return std.u64.MAX}
+        pos=if end<data.len(){end+1}else{end}
+    }
+    pos=0
+    let count:u64=0
+    let pending=false
+    let label_off:u64=0
+    let label_len:u64=0
+    let has_label=false
+    let duration:u64=0
+    while pos<data.len(){
+        let end=pos
+        while end<data.len() && data[end]!=10{end+=1}
+        let a=pos
+        let b=end
+        while a<b && (data[a]==32 || data[a]==9 || data[a]==13){a+=1}
+        while b>a && (data[b-1]==32 || data[b-1]==9 || data[b-1]==13){b-=1}
+        if playlist_asx_match(data,a,"#extinf:") {
+            if pending{return 0}
+            let comma=a+8
+            while comma<b && data[comma]!=44{comma+=1}
+            if comma>=b{return 0}
+            let time_start=a+8
+            while time_start<comma && (data[time_start]==32 || data[time_start]==9){time_start+=1}
+            let time_end=comma
+            while time_end>time_start && (data[time_end-1]==32 || data[time_end-1]==9){time_end-=1}
+            let ms=playlist_duration_seconds(data[time_start..time_end])
+            if ms< -1{return 0}
+            duration=if ms<0 {0} else {ms.to_u64()+1}
+            label_off=comma+1
+            label_len=b-label_off
+            has_label=label_len!=0
+            pending=true
+        } else if a<b && data[a]!=35 {
+            if count>=100000{return 0}
+            if out.len()!=0 {
+                let at=count*6
+                if at>out.len() || out.len()-at<6{return 0}
+                out[at]=a
+                out[at+1]=b-a
+                out[at+2]=label_off
+                out[at+3]=label_len
+                out[at+4]=if has_label {1} else {0}
+                out[at+5]=duration
+            }
+            count+=1
+            pending=false
+            label_off=0
+            label_len=0
+            has_label=false
+            duration=0
+        }
+        pos=if end<data.len(){end+1}else{end}
+    }
+    if pending{return 0}
+    return count
+}
+
+test "M3U plan detects metadata HLS and dangling records" {
+    let src=std.bytes.of_str("#EXTM3U\n#EXTINF:1.25,雪\ntrack.flac\n")
+    let empty=Vec.filled<u64>(0,0)
+    let n=playlist_m3u_plan(src.view_of(),mut empty.items.slice_mut(0,0))
+    assert(n==1)
+    let out=Vec.filled<u64>(6,0)
+    assert(playlist_m3u_plan(src.view_of(),mut out.items.slice_mut(0,6))==1)
+    assert(out[4]==1 && out[5]==1251)
+    let hls=std.bytes.of_str("#EXTM3U\n#EXT-X-VERSION:3\n")
+    assert(playlist_m3u_plan(hls.view_of(),mut empty.items.slice_mut(0,0))==std.u64.MAX)
+    let bad=std.bytes.of_str("one.flac\n#EXTINF:4,title\n")
+    assert(playlist_m3u_plan(bad.view_of(),mut empty.items.slice_mut(0,0))==0)
+}

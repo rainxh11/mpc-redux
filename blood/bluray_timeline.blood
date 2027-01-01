@@ -1,0 +1,53 @@
+// Map an entry mark to the title clock. A mark exactly at a nonfinal
+// playitem end belongs to the next playitem. The final end is not seekable.
+// MAX means invalid; MAX-1 means the legitimate terminal mark is omitted.
+@export("redux_bluray_chapter_tick")
+pub fn bluray_chapter_tick(start:u64, end:u64, offset:u64, mark:u64, duration:u64) -> u64 {
+    if end <= start || mark < start || mark > end || duration >= std.u64.MAX - 1 { return std.u64.MAX }
+    let delta = mark - start
+    if offset > std.u64.MAX - delta { return std.u64.MAX }
+    let result = offset + delta
+    if result > duration { return std.u64.MAX }
+    if result == duration { return std.u64.MAX - 1 }
+    return result
+}
+
+// Triples are clip in, clip out, and cumulative title offset.  Reject gaps,
+// overlaps, overflow and stale totals instead of choosing an unrelated item.
+// Returns one-based playitem index, or zero for malformed/out-of-range input.
+@export("redux_bluray_locate")
+pub fn bluray_locate(items:[u64], duration:u64, position:u64) -> u64 {
+    if items.len()==0 || items.len()%3!=0 || position>=duration {return 0}
+    let offset:u64=0
+    let found:u64=0
+    let i:u64=0
+    while i<items.len() {
+        let start=items[i]
+        let end=items[i+1]
+        let at=items[i+2]
+        if end<=start || at!=offset || offset>std.u64.MAX-(end-start) {return 0}
+        let next=offset+(end-start)
+        if position>=offset && position<next {found=i/3+1}
+        offset=next
+        i+=3
+    }
+    if offset!=duration {return 0}
+    return found
+}
+
+// Each item is 0 for a shared path, otherwise its authored selectable angle
+// count (including the primary). A requested angle must exist on every
+// multi-angle item, even if the target item itself is shared.
+@export("redux_bluray_angle_path")
+pub fn bluray_angle_path(counts:[u64], item:u64, angle:u64)->u64 {
+    if item>=counts.len() {return std.u64.MAX}
+    let multi=false
+    for count in counts {
+        if count>0 {
+            multi=true
+            if angle>=count {return std.u64.MAX}
+        }
+    }
+    if !multi && angle!=0 {return std.u64.MAX}
+    return if counts[item]==0 {0} else {angle}
+}

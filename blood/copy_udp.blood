@@ -1,0 +1,77 @@
+// Output: IPv4 octets and port. Accept the FFmpeg-style optional @ and
+// query options; the socket uses the address and port only.
+@export("redux_copy_udp_parse")
+pub fn copy_udp_parse(b: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 5 || b.len() < 9 || b.len() > 4096 { return 0 }
+    if (b[0] | 32) != 117 || (b[1] | 32) != 100 || (b[2] | 32) != 112 || b[3] != 58 || b[4] != 47 || b[5] != 47 { return 0 }
+    let p: u64 = 6
+    if b[p] == 64 { p += 1 }
+    for part in 0..4 {
+        let value: u64 = 0
+        let digits: u64 = 0
+        while p < b.len() && b[p] >= 48 && b[p] <= 57 {
+            value = value * 10 + (b[p]-48).to_u64()
+            digits += 1
+            if digits > 3 || value > 255 { return 0 }
+            p += 1
+        }
+        if digits == 0 || p >= b.len() { return 0 }
+        if part < 3 && b[p] != 46 { return 0 }
+        if part == 3 && b[p] != 58 { return 0 }
+        out[part] = value
+        p += 1
+    }
+    let port: u64 = 0
+    let digits: u64 = 0
+    while p < b.len() && b[p] >= 48 && b[p] <= 57 {
+        port = port * 10 + (b[p]-48).to_u64()
+        digits += 1
+        if digits > 5 || port > 65535 { return 0 }
+        p += 1
+    }
+    if digits == 0 || port == 0 { return 0 }
+    if p < b.len() {
+        if b[p] != 63 || p+1 == b.len() { return 0 }
+        p += 1
+        while p < b.len() {
+            if b[p] < 33 || b[p] > 126 || b[p] == 35 { return 0 }
+            p += 1
+        }
+    }
+    out[4] = port
+    1
+}
+
+@export("redux_copy_udp_policy")
+pub fn copy_udp_policy(destination: [u8], exists: i32, overwrite: i32, merge: i32) -> i32 {
+    if library_allowed(destination) == 0 || library_remote(destination) != 0 || merge != 0 { return 0 }
+    if exists != 0 && overwrite == 0 { return 2 }
+    1
+}
+
+// GUI phases for recording, publication, success, cancellation and failure.
+@export("redux_copy_udp_phase")
+pub fn copy_udp_phase(event: u32) -> i32 {
+    match event { 1 => 1, 2 => 7, 3 => 3, 4 => 5, 5 => 4, _ => -1 }
+}
+
+// command: 0 continue, 1 keep, 2 cancel. event: 0 poll, 1 timeout,
+// 2 datagram, 3 I/O error. Actions: 1 receive, 2 publish, 3 cancel, 4 fail.
+// s: total bytes, consecutive timeouts, terminal action.
+@export("redux_copy_udp_step")
+pub fn copy_udp_step(mut s: [u64], command: u32, event: u32, bytes: u64) -> u32 {
+    if s.len() < 3 || s[2] != 0 || command > 2 || event > 3 { return 4 }
+    if command == 2 { s[2] = 3; return 3 }
+    if event == 3 { s[2] = 4; return 4 }
+    if event == 2 {
+        if bytes > 65535 || s[0] > std.u64.MAX-bytes { s[2] = 4; return 4 }
+        s[0] += bytes
+        s[1] = 0
+    }
+    if event == 1 { s[1] += 1 }
+    if command == 1 || s[1] >= 21 {
+        s[2] = if s[0] == 0 { 4 } else { 2 }
+        return s[2].to_u32()
+    }
+    1
+}

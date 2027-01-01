@@ -1,0 +1,1959 @@
+// Strict, bounded EBML primitives for the Matroska packet demuxer.
+// Based on MPC-BE MatroskaFile.cpp: SimpleBlock::Parse.
+priv fn demux_mkv_uint(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = v * 256 + b[p + i].to_u64() }
+    v
+}
+priv fn demux_mkv_vint(b: [u8], p: u64, end: u64, mut out: [u64]) -> bool {
+    if p >= end || end > b.len() || b[p] == 0 { return false }
+    let mask: u8 = 128
+    let n: u64 = 1
+    while b[p] & mask == 0 && n < 8 { mask = mask / 2; n += 1 }
+    if b[p] & mask == 0 || n > end - p { return false }
+    let v = (b[p] & (mask - 1)).to_u64()
+    for i in 1..n { v = v * 256 + b[p + i].to_u64() }
+    out[0] = v
+    out[1] = n
+    true
+}
+priv fn demux_mkv_element(b: [u8], p: u64, end: u64, mut out: [u64]) -> bool {
+    if p >= end || end > b.len() || b[p] == 0 { return false }
+    let mask: u8 = 128
+    let n: u64 = 1
+    while b[p] & mask == 0 && n < 4 { mask = mask / 2; n += 1 }
+    if b[p] & mask == 0 || n > end - p { return false }
+    let v: Vec<u64> = [0,0]
+    if !demux_mkv_vint(b, p + n, end, mut v) { return false }
+    let body = p + n + v[1]
+    let max: u64 = 1
+    for i in 0..v[1] { max = max * 128 }
+    let id = demux_mkv_uint(b, p, n)
+    if v[0] == max - 1 { if id != 408125543 { return false }; v[0] = end - body }
+    if v[0] > end - body { return false }
+    out[0] = id
+    out[1] = body
+    out[2] = body + v[0]
+    true
+}
+// Only a complete Cues ID and size extending past EOF qualifies. This helper
+// is used at Segment level, never while walking Cluster or Block payloads.
+priv fn demux_mkv_partial_cues(b: [u8], p: u64, end: u64) -> bool {
+    if end != b.len() || p > end || end - p < 5 || demux_mkv_uint(b,p,4) != 475249515 { return false }
+    let size: Vec<u64> = [0,0]
+    if !demux_mkv_vint(b,p + 4,end,mut size) { return false }
+    let max: u64 = 1
+    for i in 0..size[1] { max *= 128 }
+    let body = p + 4 + size[1]
+    if size[0] == max - 1 || size[0] <= end - body { return false }
+    // A known Segment extent must end exactly at this Cues element's
+    // advertised end; otherwise trailing non-cue elements may be missing.
+    let header: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b,0,end,mut header) || header[0] != 440786851 { return false }
+    let seg = header[2]
+    if seg > end || end - seg < 5 || demux_mkv_uint(b,seg,4) != 408125543 { return false }
+    let total: Vec<u64> = [0,0]
+    if !demux_mkv_vint(b,seg + 4,end,mut total) { return false }
+    let limit: u64 = 1
+    for i in 0..total[1] { limit *= 128 }
+    let segment_start = seg + 4 + total[1]
+    if total[0] == limit - 1 || p < segment_start || total[0] < p - segment_start { return false }
+    total[0] - (p - segment_start) == 4 + size[1] + size[0]
+}
+priv fn demux_mkv_top(b: [u8], p: u64, end: u64, mut out: [u64]) -> bool {
+    if demux_mkv_element(b,p,end,mut out) { return true }
+    if !demux_mkv_partial_cues(b,p,end) { return false }
+    // Treat a truncated final Cues element as absent.
+    out[0] = 236; out[1] = end; out[2] = end
+    true
+}
+priv fn demux_mkv_segment(b: [u8], p: u64, mut out: [u64]) -> bool {
+    if demux_mkv_element(b,p,b.len(),mut out) { return out[0] == 408125543 && out[2] == b.len() }
+    if p > b.len() || b.len() - p < 5 || demux_mkv_uint(b,p,4) != 408125543 { return false }
+    let size: Vec<u64> = [0,0]
+    if !demux_mkv_vint(b,p + 4,b.len(),mut size) { return false }
+    let max: u64 = 1
+    for i in 0..size[1] { max *= 128 }
+    let start = p + 4 + size[1]
+    if size[0] == max - 1 || size[0] <= b.len() - start { return false }
+    let q = start; let cluster = false; let budget: u64 = 524288
+    while q < b.len() {
+        if budget == 0 { return false }; budget -= 1
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b,q,b.len(),mut h) {
+            if !cluster || !demux_mkv_partial_cues(b,q,b.len()) { return false }
+            out[0] = 408125543; out[1] = start; out[2] = b.len()
+            return true
+        }
+        if h[0] == 524531317 { cluster = true }
+        q = h[2]
+    }
+    false
+}
+// Returns the block frame byte ranges. All four Matroska lacing forms are
+// decoded here, with exact bounds and no partially returned records.
+@export("redux_demux_mkv_laces")
+pub fn demux_mkv_laces(b: [u8], mut out: [u64]) -> u64 {
+    demux_mkv_laces_inner(b, mut out)
+}
+priv fn demux_mkv_laces_inner(b: [u8], mut out: [u64]) -> u64 {
+    let tr: Vec<u64> = [0,0]
+    if !demux_mkv_vint(b, 0, b.len(), mut tr) || tr[0] == 0 || b.len() - tr[1] < 3 { return 0 }
+    let flags = b[tr[1] + 2]
+    let mode = (flags & 6) / 2
+    let p = tr[1] + 3
+    let n: u64 = 1
+    if mode != 0 {
+        if p >= b.len() { return 0 }
+        n = b[p].to_u64() + 1
+        p += 1
+    }
+    if out.len() < n * 2 { return 0 }
+    let lens: Vec<u64> = Vec.filled(n, 0)
+    let total: u64 = 0
+    if mode == 1 {
+        for i in 0..n - 1 {
+            let size: u64 = 0
+            let done = false
+            while !done {
+                if p >= b.len() { return 0 }
+                let v = b[p].to_u64()
+                p += 1
+                if size > b.len() || v > b.len() - size { return 0 }
+                size += v
+                done = v != 255
+            }
+            lens[i] = size
+            if total > b.len() - size { return 0 }
+            total += size
+        }
+    } else if mode == 3 {
+        if n > 1 {
+            let v: Vec<u64> = [0,0]
+            if !demux_mkv_vint(b, p, b.len(), mut v) { return 0 }
+            p += v[1]
+            if v[0] > b.len() { return 0 }
+            lens[0] = v[0]
+            total = v[0]
+            for i in 1..n - 1 {
+                if !demux_mkv_vint(b, p, b.len(), mut v) { return 0 }
+                p += v[1]
+                let bias: u64 = 1
+                for j in 0..v[1] { bias = bias * 128 }
+                bias = bias / 2 - 1
+                if v[0] >= bias {
+                    let delta = v[0] - bias
+                    if delta > b.len() || lens[i - 1] > b.len() - delta { return 0 }
+                    lens[i] = lens[i - 1] + delta
+                } else {
+                    let delta = bias - v[0]
+                    if delta > lens[i - 1] { return 0 }
+                    lens[i] = lens[i - 1] - delta
+                }
+                if total > b.len() - lens[i] { return 0 }
+                total += lens[i]
+            }
+        }
+    }
+    if mode == 2 {
+        if (b.len() - p) % n != 0 { return 0 }
+        for i in 0..n { lens[i] = (b.len() - p) / n }
+    } else {
+        if total > b.len() - p { return 0 }
+        lens[n - 1] = b.len() - p - total
+    }
+    for i in 0..n {
+        if lens[i] == 0 || lens[i] > b.len() - p { return 0 }
+        out[2 * i] = p
+        out[2 * i + 1] = lens[i]
+        p += lens[i]
+    }
+    if p != b.len() { return 0 }
+    n
+}
+priv fn demux_mkv_equal(b: [u8], start: u64, end: u64, text: str) -> bool {
+    if end - start != text.len() { return false }
+    for i in 0..text.len() { if b[start + i] != text.byte(i) { return false } }
+    true
+}
+priv fn demux_mkv_rate(b: [u8], start: u64, end: u64) -> u64 {
+    let n = end - start
+    if n != 4 && n != 8 { return 0 }
+    let bits = demux_mkv_uint(b, start, n)
+    if (n == 4 && bits >= 2147483648) || (n == 8 && bits >= 9223372036854775808) { return 0 }
+    let frac: u64 = 8388608
+    let bias: u64 = 127
+    if n == 8 { frac = 4503599627370496; bias = 1023 }
+    let exp = bits / frac
+    if n == 4 { exp = exp % 256 } else { exp = exp % 2048 }
+    if exp < bias || exp > bias + 20 { return 0 }
+    let mantissa = bits % frac + frac
+    let factor: u64 = 1
+    for i in 0..exp - bias { factor = factor * 2 }
+    if mantissa % (frac / factor) != 0 { return 0 }
+    let rate = mantissa / (frac / factor)
+    if rate < 1000 || rate > 768000 { return 0 }
+    rate
+}
+priv fn demux_mkv_audio(b: [u8], start: u64, end: u64, mut desc: [u64]) -> bool {
+    let p = start
+    desc[0] = 8000
+    desc[1] = 1
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut h) { return false }
+        if h[0] == 181 { desc[0] = demux_mkv_rate(b, h[1], h[2]) }
+        if h[0] == 159 || h[0] == 25188 {
+            if h[2] == h[1] || h[2] - h[1] > 8 { return false }
+            if h[0] == 159 { desc[1] = demux_mkv_uint(b, h[1], h[2] - h[1]) }
+            if h[0] == 25188 { desc[2] = demux_mkv_uint(b, h[1], h[2] - h[1]) }
+        }
+        p = h[2]
+    }
+    desc[0] > 0 && desc[1] > 0 && desc[1] <= 32
+}
+// Narrow HEVC SPS reader: single temporal layer, with bounded unsigned Exp-Golomb fields.
+priv fn demux_mkv_bits(b: [u8], n: u64, mut state: [u64]) -> u64 {
+    if n > 32 || state[0] > b.len() * 8 || n > b.len() * 8 - state[0] { state[1] = 1; return 0 }
+    let v: u64 = 0
+    for i in 0..n {
+        let bit = state[0] + i
+        let divisor: u8 = 1
+        for j in 0..7 - bit % 8 { divisor = divisor * 2 }
+        v = v * 2 + ((b[bit / 8] / divisor) & 1).to_u64()
+    }
+    state[0] += n
+    v
+}
+priv fn demux_mkv_ue(b: [u8], mut state: [u64]) -> u64 {
+    let zeros: u64 = 0
+    while state[1] == 0 && demux_mkv_bits(b, 1, mut state) == 0 {
+        zeros += 1
+        if zeros > 30 { state[1] = 1; return 0 }
+    }
+    let base: u64 = 1
+    for i in 0..zeros { base = base * 2 }
+    base - 1 + demux_mkv_bits(b, zeros, mut state)
+}
+// Extract the single-layer SPS identity and reorder depth from a bounded NAL.
+priv fn demux_mkv_hevc_sps(b: [u8], start: u64, end: u64, mut meta: [u64]) -> bool {
+    if start > end || end > b.len() || end - start < 5 || end - start > 65536 || meta.len() < 3 { return false }
+    let rbsp: Vec<u8> = []
+    let zeros: u64 = 0
+    for k in start + 2..end {
+        let v = b[k]
+        if zeros >= 2 && v == 3 { zeros = 0 }
+        else { rbsp.push(v); if v == 0 { zeros += 1 } else { zeros = 0 } }
+    }
+    let state: Vec<u64> = [0,0]
+    let vps_id = demux_mkv_bits(rbsp, 4, mut state)
+    let layers = demux_mkv_bits(rbsp, 3, mut state)
+    if layers != 0 { return false }
+    demux_mkv_bits(rbsp, 1, mut state)
+    for q in 0..3 { demux_mkv_bits(rbsp, 32, mut state) }
+    let sps_id = demux_mkv_ue(rbsp, mut state)
+    let chroma = demux_mkv_ue(rbsp, mut state)
+    if chroma > 3 { return false }
+    if chroma == 3 { demux_mkv_bits(rbsp, 1, mut state) }
+    demux_mkv_ue(rbsp, mut state)
+    demux_mkv_ue(rbsp, mut state)
+    if demux_mkv_bits(rbsp, 1, mut state) == 1 { for q in 0..4 { demux_mkv_ue(rbsp, mut state) } }
+    demux_mkv_ue(rbsp, mut state)
+    demux_mkv_ue(rbsp, mut state)
+    demux_mkv_ue(rbsp, mut state)
+    demux_mkv_bits(rbsp, 1, mut state)
+    demux_mkv_ue(rbsp, mut state)
+    let reorder = demux_mkv_ue(rbsp, mut state)
+    demux_mkv_ue(rbsp, mut state)
+    if state[1] != 0 || reorder > 16 || sps_id > 15 { return false }
+    meta[0] = sps_id
+    meta[1] = reorder
+    meta[2] = vps_id
+    true
+}
+priv fn demux_mkv_hevc_reorder(b: [u8], start: u64, end: u64) -> u64 {
+    if start > end || end > b.len() || end - start < 23 || b[start] != 1 { return 100 }
+    let p = start + 23
+    let arrays = b[start + 22].to_u64()
+    // 101 is resolved against the first access unit only after packet indexing.
+    if arrays == 0 {
+        if p != end || (b[start + 21] & 3) == 2 || b[start + 13] & 240 != 240 ||
+            b[start + 15] & 252 != 252 || b[start + 16] & 252 != 252 ||
+            b[start + 17] & 248 != 248 || b[start + 18] & 248 != 248 { return 100 }
+        return 101
+    }
+    let found: u64 = 100
+    for i in 0..arrays {
+        if p > end || end - p < 3 { return 100 }
+        let typ = b[p] & 63
+        let count = demux_mkv_uint(b, p + 1, 2)
+        p += 3
+        for j in 0..count {
+            if p > end || end - p < 2 { return 100 }
+            let len = demux_mkv_uint(b, p, 2)
+            p += 2
+            if len > end - p { return 100 }
+            if typ == 33 {
+                let meta: Vec<u64> = [0,0,0]
+                if found != 100 || !demux_mkv_hevc_sps(b, p, p + len, mut meta) { return 100 }
+                found = meta[1]
+            }
+            p += len
+        }
+    }
+    found
+}
+// Extract two Exp-Golomb identities from a bounded PPS or a slice header.
+priv fn demux_mkv_hevc_ids(b: [u8], start: u64, end: u64, typ: u64, mut ids: [u64]) -> bool {
+    if start > end || end > b.len() || end - start < 3 || ids.len() < 2 { return false }
+    let rbsp: Vec<u8> = []
+    let stop = std.num.min(end, start + 258)
+    let zeros: u64 = 0
+    for k in start + 2..stop {
+        let v = b[k]
+        if zeros >= 2 && v == 3 {
+            if k + 1 >= end || b[k + 1] > 3 { return false }
+            zeros = 0
+        } else { rbsp.push(v); if v == 0 { zeros += 1 } else { zeros = 0 } }
+    }
+    let state: Vec<u64> = [0,0]
+    if typ == 34 {
+        ids[0] = demux_mkv_ue(rbsp, mut state)
+        ids[1] = demux_mkv_ue(rbsp, mut state)
+        return state[1] == 0 && ids[0] <= 63 && ids[1] <= 15
+    }
+    ids[1] = demux_mkv_bits(rbsp, 1, mut state)
+    if typ >= 16 && typ <= 23 { demux_mkv_bits(rbsp, 1, mut state) }
+    ids[0] = demux_mkv_ue(rbsp, mut state)
+    state[1] == 0 && ids[0] <= 63
+}
+// Validate bounded emulation-prevention bytes before parsing parameter sets.
+priv fn demux_mkv_hevc_escape_valid(b: [u8], start: u64, end: u64) -> bool {
+    if start > end || end > b.len() { return false }
+    let zeros: u64 = 0
+    for i in start..end {
+        let v = b[i]
+        if zeros >= 2 && v == 3 {
+            if i + 1 >= end || b[i + 1] > 3 { return false }
+            zeros = 0
+        } else if v == 0 { zeros += 1 } else { zeros = 0 }
+    }
+    true
+}
+// The first access unit must contain one VPS, SPS and PPS before VCL, and
+// every slice must resolve to that PPS and SPS. Ambiguity fails closed.
+priv fn demux_mkv_hevc_inband(b: [u8], start: u64, end: u64, prefix: u64, mut refs: [u64]) -> u64 {
+    if refs.len() < 8 { return 100 }
+    if start > end || end > b.len() || end - start > 16777216 || prefix < 1 || prefix > 4 || prefix == 3 { return 100 }
+    let p = start
+    let count: u64 = 0
+    let vps = false
+    let vps_id: u64 = 0
+    let have_sps = false
+    let have_pps = false
+    let first_slice = false
+    let sps: Vec<u64> = [0,0,0]
+    let pps: Vec<u64> = [0,0]
+    while p < end {
+        count += 1
+        if count > 256 || end - p < prefix { return 100 }
+        let size = demux_mkv_uint(b, p, prefix)
+        p += prefix
+        if size < 2 || size > end - p || b[p] & 128 != 0 || b[p] & 1 != 0 || b[p + 1] / 8 != 0 || b[p + 1] & 7 == 0 { return 100 }
+        let typ = ((b[p] / 2) & 63).to_u64()
+        if typ >= 32 && typ <= 34 && (size > 65536 || !demux_mkv_hevc_escape_valid(b,p + 2,p + size)) { return 100 }
+        if typ == 32 { if vps || first_slice || size < 3 || size > 65536 { return 100 }; vps_id = (b[p + 2] / 16).to_u64(); refs[0] = p; refs[1] = size; vps = true }
+        if typ == 33 {
+            if have_sps || first_slice || !vps || !demux_mkv_hevc_sps(b,p,p + size,mut sps) || sps[2] != vps_id { return 100 }
+            refs[2] = p; refs[3] = size; have_sps = true
+        }
+        if typ == 34 {
+            if have_pps || first_slice || !have_sps || size < 5 || size > 65536 || !demux_mkv_hevc_ids(b,p,p + size,typ,mut pps) || pps[1] != sps[0] { return 100 }
+            refs[4] = p; refs[5] = size; refs[6] = pps[0]; refs[7] = sps[0]; have_pps = true
+        }
+        if typ <= 31 {
+            let ids: Vec<u64> = [0,0]
+            if !have_pps || !demux_mkv_hevc_ids(b,p,p + size,typ,mut ids) || ids[0] != pps[0] { return 100 }
+            if !first_slice { if ids[1] != 1 { return 100 }; first_slice = true }
+            else if ids[1] != 0 { return 100 }
+        }
+        p += size
+    }
+    if !vps || !have_sps || !have_pps || !first_slice { return 100 }
+    sps[1]
+}
+// Subsequent access units may repeat VPS/SPS and update PPS under the same
+// identities. Inspect bounded NAL headers without copying frame payloads.
+priv fn demux_mkv_hevc_followup(b: [u8], start: u64, end: u64, prefix: u64, refs: [u64]) -> bool {
+    if refs.len() < 8 || start > end || end > b.len() || end - start > 16777216 || prefix < 1 || prefix > 4 || prefix == 3 { return false }
+    let p = start
+    let count: u64 = 0
+    let first_slice = false
+    while p < end {
+        count += 1
+        if count > 256 || end - p < prefix { return false }
+        let size = demux_mkv_uint(b,p,prefix)
+        p += prefix
+        if size < 2 || size > end - p || b[p] & 128 != 0 || b[p] & 1 != 0 || b[p + 1] / 8 != 0 || b[p + 1] & 7 == 0 { return false }
+        let typ = ((b[p] / 2) & 63).to_u64()
+        if typ == 32 || typ == 33 {
+            let at = (typ - 32) * 2
+            if size != refs[at + 1] || refs[at] > b.len() || size > b.len() - refs[at] { return false }
+            for i in 0..size { if b[p + i] != b[refs[at] + i] { return false } }
+        }
+        // PPS updates are consumed by the decoder; they do not change SPS
+        // timing. Keep the same referenced PPS/SPS identities.
+        if typ == 34 {
+            let ids: Vec<u64> = [0,0]
+            if size < 5 || size > 65536 || !demux_mkv_hevc_escape_valid(b,p + 2,p + size) || !demux_mkv_hevc_ids(b,p,p + size,typ,mut ids) || ids[0] != refs[6] || ids[1] != refs[7] { return false }
+        }
+        if typ <= 31 {
+            let ids: Vec<u64> = [0,0]
+            if !demux_mkv_hevc_ids(b,p,p + size,typ,mut ids) || ids[0] != refs[6] { return false }
+            if !first_slice { if ids[1] != 1 { return false }; first_slice = true }
+            else if ids[1] != 0 { return false }
+        }
+        p += size
+    }
+    first_slice
+}
+priv fn demux_mkv_avc_reorder(b: [u8], start: u64, end: u64) -> u64 {
+    if end - start < 9 || b[start] != 1 || b[start + 5] & 31 == 0 { return 100 }
+    let len = demux_mkv_uint(b, start + 6, 2)
+    let p = start + 8
+    if len < 4 || len > end - p || len > 65536 || b[p] & 31 != 7 { return 100 }
+    let rbsp: Vec<u8> = []
+    let zeros: u64 = 0
+    for k in p + 1..p + len {
+        let v = b[k]
+        if zeros >= 2 && v == 3 { zeros = 0 }
+        else { rbsp.push(v); if v == 0 { zeros += 1 } else { zeros = 0 } }
+    }
+    let st: Vec<u64> = [0,0]
+    let profile = demux_mkv_bits(rbsp, 8, mut st)
+    demux_mkv_bits(rbsp, 8, mut st)
+    demux_mkv_bits(rbsp, 8, mut st)
+    demux_mkv_ue(rbsp, mut st)
+    if profile != 66 && profile != 100 && profile != 110 && profile != 122 && profile != 244 { return 100 }
+    if profile != 66 {
+        let chroma = demux_mkv_ue(rbsp, mut st)
+        if chroma > 3 { return 100 }
+        if chroma == 3 { demux_mkv_bits(rbsp, 1, mut st) }
+        demux_mkv_ue(rbsp, mut st)
+        demux_mkv_ue(rbsp, mut st)
+        demux_mkv_bits(rbsp, 1, mut st)
+        if demux_mkv_bits(rbsp, 1, mut st) != 0 { return 100 }
+    }
+    demux_mkv_ue(rbsp, mut st)
+    let poc = demux_mkv_ue(rbsp, mut st)
+    if poc == 0 { demux_mkv_ue(rbsp, mut st) } else if poc != 2 { return 100 }
+    demux_mkv_ue(rbsp, mut st)
+    demux_mkv_bits(rbsp, 1, mut st)
+    demux_mkv_ue(rbsp, mut st)
+    demux_mkv_ue(rbsp, mut st)
+    if demux_mkv_bits(rbsp, 1, mut st) == 0 { demux_mkv_bits(rbsp, 1, mut st) }
+    demux_mkv_bits(rbsp, 1, mut st)
+    if demux_mkv_bits(rbsp, 1, mut st) == 1 { for i in 0..4 { demux_mkv_ue(rbsp, mut st) } }
+    if st[1] != 0 { return 100 }
+    if profile == 66 { return 0 }
+    if demux_mkv_bits(rbsp, 1, mut st) == 0 { return 100 }
+    if demux_mkv_bits(rbsp, 1, mut st) == 1 {
+        let aspect = demux_mkv_bits(rbsp, 8, mut st)
+        if aspect == 255 { demux_mkv_bits(rbsp, 16, mut st); demux_mkv_bits(rbsp, 16, mut st) }
+    }
+    if demux_mkv_bits(rbsp, 1, mut st) == 1 { demux_mkv_bits(rbsp, 1, mut st) }
+    if demux_mkv_bits(rbsp, 1, mut st) == 1 {
+        demux_mkv_bits(rbsp, 4, mut st)
+        if demux_mkv_bits(rbsp, 1, mut st) == 1 { demux_mkv_bits(rbsp, 24, mut st) }
+    }
+    if demux_mkv_bits(rbsp, 1, mut st) == 1 { demux_mkv_ue(rbsp, mut st); demux_mkv_ue(rbsp, mut st) }
+    if demux_mkv_bits(rbsp, 1, mut st) == 1 { demux_mkv_bits(rbsp, 32, mut st); demux_mkv_bits(rbsp, 32, mut st); demux_mkv_bits(rbsp, 1, mut st) }
+    if demux_mkv_bits(rbsp, 1, mut st) != 0 || demux_mkv_bits(rbsp, 1, mut st) != 0 { return 100 }
+    demux_mkv_bits(rbsp, 1, mut st)
+    if demux_mkv_bits(rbsp, 1, mut st) == 0 { return 100 }
+    demux_mkv_bits(rbsp, 1, mut st)
+    for i in 0..4 { demux_mkv_ue(rbsp, mut st) }
+    let reorder = demux_mkv_ue(rbsp, mut st)
+    demux_mkv_ue(rbsp, mut st)
+    if st[1] != 0 || reorder > 16 { return 100 }
+    reorder
+}
+// One complete independent AC-3/E-AC-3 or 16-bit DTS core frame.
+// Outputs coded size, sample rate, sample count and channel mask.
+priv fn demux_mkv_surround(b: [u8], codec: u64, mut out: [u64]) -> bool {
+    if b.len() < 16 || out.len() < 5 { return false }
+    let size: u64 = 0
+    let rate: u64 = 0
+    let samples: u64 = 0
+    let mask: u64 = 0
+    let bitrate: u64 = 0
+    if codec == 13 || codec == 14 {
+        if b[0] != 11 || b[1] != 119 { return false }
+        let bsid = b[5] / 8
+        let mode: u64 = 0
+        let lfe: u64 = 0
+        if codec == 13 {
+            if bsid > 10 { return false }
+            let code = (b[4] & 63).to_u64()
+            let fs = b[4] / 64
+            if code >= 38 || fs >= 3 { return false }
+            let rates: Vec<u64> = [32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640]
+            let r = rates[code / 2]
+            bitrate = r * 1000
+            if fs == 0 { size = 4 * r; rate = 48000 }
+            if fs == 1 { size = 2 * (320 * r / 147 + code % 2); rate = 44100 }
+            if fs == 2 { size = 6 * r; rate = 32000 }
+            if bsid > 8 { for i in 8..bsid { rate = rate / 2; bitrate = bitrate / 2 } }
+            mode = (b[6] / 32).to_u64()
+            let flags: Vec<u8> = [16,16,4,4,4,1,4,1]
+            if b[6] & flags[mode] != 0 { lfe = 1 }
+        } else {
+            if bsid <= 10 || bsid > 16 || b[2] / 64 != 0 || b[2] & 56 != 0 { return false }
+            size = (((b[2] & 7).to_u64() * 256) + b[3].to_u64() + 1) * 2
+            let fs = b[4] / 64
+            let sub = (b[4] / 16) & 3
+            if fs == 3 {
+                if sub == 3 { return false }
+                let rs: Vec<u64> = [24000,22050,16000]
+                rate = rs[sub.to_u64()]
+            } else {
+                let rs: Vec<u64> = [48000,44100,32000]
+                if sub != 3 { return false }
+                rate = rs[fs.to_u64()]
+            }
+            bitrate = size * 8 * rate / 1536
+            mode = ((b[4] / 2) & 7).to_u64()
+            lfe = (b[4] & 1).to_u64()
+        }
+        let layouts: Vec<u64> = [3,4,3,7,259,263,1539,1543]
+        mask = layouts[mode]
+        if lfe != 0 { mask = mask | 8 }
+        samples = 1536
+    } else if codec == 15 {
+        let h: Vec<u8> = Vec.filled(16, 0)
+        let little = b[0] == 254 && b[1] == 127 && b[2] == 1 && b[3] == 128
+        let big = b[0] == 127 && b[1] == 254 && b[2] == 128 && b[3] == 1
+        if !little && !big { return false }
+        for i in 0..16 { h[i] = if little { b[i ^ 1] } else { b[i] } }
+        size = (h[5] & 3).to_u64() * 4096 + h[6].to_u64() * 16 + (h[7] / 16).to_u64() + 1
+        samples = (((h[4] & 1).to_u64() * 64 + (h[5] / 4).to_u64()) + 1) * 32
+        let rs: Vec<u64> = [0,8000,16000,32000,0,0,11025,22050,44100,0,0,12000,24000,48000,96000,192000]
+        rate = rs[((h[8] & 60) / 4).to_u64()]
+        let mode = (h[7] & 15).to_u64() * 4 + (h[8] / 64).to_u64()
+        if size < 96 || samples < 192 || rate == 0 || mode > 9 || h[9] & 16 != 0 || h[10] & 16 != 0 { return false }
+        let layouts: Vec<u64> = [4,3,3,3,3,7,259,263,1539,1543]
+        let rates: Vec<u64> = [32000,56000,64000,96000,112000,128000,192000,224000,256000,320000,384000,448000,512000,576000,640000,768000,960000,1024000,1152000,1280000,1344000,1408000,1411200,1472000,1536000,1920000,2048000,3072000,3840000,0,0,0]
+        bitrate = rates[(h[8] & 3).to_u64() * 8 + (h[9] / 32).to_u64()]
+        mask = layouts[mode]
+        let lfe = (h[10] / 2) & 3
+        if lfe == 3 { return false }
+        if lfe != 0 { mask = mask | 8 }
+    } else { return false }
+    if size != b.len() { return false }
+    out[0] = size
+    out[1] = rate
+    out[2] = samples
+    out[3] = mask
+    out[4] = bitrate
+    true
+}
+priv fn demux_mkv_mask_channels(mask: u64) -> u64 {
+    let m = mask
+    let n: u64 = 0
+    while m > 0 { n += m & 1; m = m / 2 }
+    n
+}
+// FLAC frame-header block-size code; frame number and optional size bytes only.
+priv fn demux_mkv_flac_samples(b: [u8], rate: u64, channels: u64, bits: u64) -> u64 {
+    if b.len() < 7 || b[0] != 255 || b[1] & 254 != 248 || b[3] & 1 != 0 { return 0 }
+    let block = b[2] / 16
+    let sr = b[2] & 15
+    let assignment = b[3] / 16
+    let bps = (b[3] / 2) & 7
+    if block == 0 || sr == 15 || assignment > 10 || bps == 3 || bps == 7 { return 0 }
+    let coded_channels = if assignment <= 7 { assignment.to_u64() + 1 } else { 2 }
+    if coded_channels != channels { return 0 }
+    let depths: Vec<u64> = [0,8,12,0,16,20,24,0]
+    if bps != 0 && depths[bps.to_u64()] != bits { return 0 }
+    let q: u64 = 4
+    let first = b[q]
+    let n: u64 = 0
+    let mask: u8 = 128
+    while n < 7 && first & mask != 0 { n += 1; mask = mask / 2 }
+    if n == 0 { n = 1 } else if n == 1 || n > 7 { return 0 }
+    if n > b.len() - q { return 0 }
+    for i in 1..n { if b[q + i] & 192 != 128 { return 0 } }
+    q += n
+    let samples: u64 = 0
+    if block == 1 { samples = 192 }
+    else if block <= 5 { samples = 576 * (1 << (block.to_u64() - 2)) }
+    else if block == 6 { if q >= b.len() { return 0 }; samples = b[q].to_u64() + 1; q += 1 }
+    else if block == 7 { if b.len() - q < 2 { return 0 }; samples = demux_mkv_uint(b, q, 2) + 1; q += 2 }
+    else { samples = 256 * (1 << (block.to_u64() - 8)) }
+    let actual = rate
+    let rates: Vec<u64> = [0,88200,176400,192000,8000,16000,22050,24000,32000,44100,48000,96000]
+    if sr > 0 && sr < 12 { actual = rates[sr.to_u64()] }
+    if sr == 12 { if q >= b.len() { return 0 }; actual = b[q].to_u64() * 1000; q += 1 }
+    if sr == 13 || sr == 14 { if b.len() - q < 2 { return 0 }; actual = demux_mkv_uint(b, q, 2); q += 2; if sr == 14 { actual *= 10 } }
+    if actual != rate || q >= b.len() { return 0 }
+    let crc: u64 = 0
+    for i in 0..q + 1 {
+        crc = crc ^ b[i].to_u64()
+        for j in 0..8 { crc = if crc & 128 != 0 { ((crc * 2) ^ 7) & 255 } else { (crc * 2) & 255 } }
+    }
+    if crc != 0 { return 0 }
+    samples
+}
+// Validate the fixed AV1CodecConfigurationRecord header before forwarding it
+// to the decoder. Config OBUs and frames remain in their original byte form.
+priv fn demux_mkv_av1_config(b: [u8], start: u64, end: u64) -> bool {
+    if start > end || end > b.len() || end - start < 4 || end - start > 4194304 { return false }
+    if b[start] != 129 || b[start + 1] / 32 > 2 || b[start + 3] & 224 != 0 { return false }
+    if b[start + 3] & 16 == 0 && b[start + 3] & 15 != 0 { return false }
+    if b[start + 2] & 32 != 0 && b[start + 2] & 64 == 0 { return false }
+    true
+}
+// The supported MPEG subset is progressive, has a stable sequence header and
+// one complete frame per Matroska block. It deliberately rejects field and
+// pulldown timing that cannot be described by the current direct index.
+priv fn demux_mkv_mpeg_sequence(b: [u8], start: u64, end: u64, codec: u64, width: u64, height: u64, duration: u64) -> bool {
+    if start > end || end > b.len() || end - start < 12 || b[start] != 0 || b[start + 1] != 0 || b[start + 2] != 1 || b[start + 3] != 179 { return false }
+    let w = b[start + 4].to_u64() * 16 + b[start + 5].to_u64() / 16
+    let h = (b[start + 5].to_u64() % 16) * 256 + b[start + 6].to_u64()
+    let rate = b[start + 7].to_u64() % 16
+    if w == 0 || h == 0 || (width != 0 && w != width) || (height != 0 && h != height) || rate == 0 || rate > 8 || b[start + 10] & 32 == 0 { return false }
+    let rates: Vec<u64> = [0,24000,24,25,30000,30,50,60000,60]
+    let scales: Vec<u64> = [0,1001,1,1,1001,1,1,1001,1]
+    let ns = 1000000000 * scales[rate] / rates[rate]
+    if duration == 0 || (duration + 1 < ns || duration > ns + 1) { return false }
+    // Restrict quantizer matrices to the standard no-custom-matrix form.
+    if b[start + 11] & 3 != 0 { return false }
+    if codec == 18 { return end - start == 12 }
+    if codec != 19 || end - start != 22 || b[start + 12] != 0 || b[start + 13] != 0 || b[start + 14] != 1 || b[start + 15] != 181 { return false }
+    let ext = b[start + 16..end]
+    let state: Vec<u64> = [0,0]
+    if demux_mkv_bits(ext,4,mut state) != 1 { return false }
+    demux_mkv_bits(ext,8,mut state)
+    if demux_mkv_bits(ext,1,mut state) != 1 || demux_mkv_bits(ext,2,mut state) != 1 || demux_mkv_bits(ext,2,mut state) != 0 || demux_mkv_bits(ext,2,mut state) != 0 { return false }
+    demux_mkv_bits(ext,12,mut state)
+    if demux_mkv_bits(ext,1,mut state) != 1 { return false }
+    demux_mkv_bits(ext,8,mut state)
+    if demux_mkv_bits(ext,1,mut state) != 0 || demux_mkv_bits(ext,2,mut state) != 0 || demux_mkv_bits(ext,5,mut state) != 0 { return false }
+    state[1] == 0
+}
+priv fn demux_mkv_mpeg_picture(b: [u8], start: u64, end: u64, codec: u64) -> u64 {
+    if start > end || end > b.len() || end - start < 8 { return 0 }
+    let p = start
+    let kind: u64 = 0
+    let picture_ext = false
+    let slice = false
+    while p + 4 <= end {
+        if b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 { p += 1; continue }
+        let code = b[p + 3].to_u64()
+        if code == 0 {
+            if kind != 0 || end - p < 8 { return 0 }
+            kind = (b[p + 5].to_u64() / 8) % 8
+            if kind < 1 || kind > 3 { return 0 }
+        } else if code == 181 && kind != 0 && p + 5 <= end && b[p + 4] / 16 == 8 {
+            if codec != 19 || picture_ext || slice || end - p < 9 { return 0 }
+            let ext = b[p + 4..p + 9]
+            let st: Vec<u64> = [0,0]
+            if demux_mkv_bits(ext,4,mut st) != 8 { return 0 }
+            demux_mkv_bits(ext,16,mut st)
+            demux_mkv_bits(ext,2,mut st)
+            if demux_mkv_bits(ext,2,mut st) != 3 { return 0 }
+            for j in 0..6 { demux_mkv_bits(ext,1,mut st) }
+            if demux_mkv_bits(ext,1,mut st) != 0 { return 0 }
+            demux_mkv_bits(ext,1,mut st)
+            if demux_mkv_bits(ext,1,mut st) != 1 || st[1] != 0 { return 0 }
+            picture_ext = true
+        } else if code >= 1 && code <= 175 && kind != 0 {
+            if end - p < 5 || b[p + 4] / 8 == 0 { return 0 }
+            slice = true
+        }
+        p += 4
+    }
+    if !slice || (codec == 19 && !picture_ext) { return 0 }
+    kind
+}
+priv fn demux_mkv_tracks(b: [u8], start: u64, end: u64, mut tracks: [u64], mut count: [u64]) -> bool {
+    let p = start
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut h) { return false }
+        if h[0] == 174 {
+            if count[0] >= 1024 { return false }
+            let q = h[1]
+            let number: u64 = 0
+            let typ: u64 = 0
+            let codec: u64 = 0
+            let duration: u64 = 0
+            let audio: Vec<u64> = [0,0,0]
+            let delay: u64 = 0
+            let private_start: u64 = 0
+            let private_end: u64 = 0
+            while q < h[2] {
+                let a: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut a) { return false }
+                let len = a[2] - a[1]
+                if a[0] == 215 || a[0] == 131 || a[0] == 2352003 {
+                    if len == 0 || len > 8 { return false }
+                    let value = demux_mkv_uint(b, a[1], len)
+                    if a[0] == 215 { number = value }
+                    if a[0] == 131 { typ = value }
+                    if a[0] == 2352003 { duration = value }
+                }
+                if a[0] == 134 {
+                    if demux_mkv_equal(b, a[1], a[2], "V_FFV1") { codec = 1 }
+                    if demux_mkv_equal(b, a[1], a[2], "S_TEXT/UTF8") { codec = 2 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_PCM/INT/LIT") { codec = 3 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_VP9") { codec = 4 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_AV1") { codec = 17 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_MPEG1") { codec = 18 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_MPEG2") { codec = 19 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_VP8") { codec = 12 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_OPUS") { codec = 5 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_AC3") { codec = 13 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_EAC3") { codec = 14 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_DTS") { codec = 15 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_FLAC") { codec = 16 }
+                    if demux_mkv_equal(b, a[1], a[2], "S_TEXT/ASS") || demux_mkv_equal(b, a[1], a[2], "S_TEXT/SSA") { codec = 6 }
+                    if demux_mkv_equal(b, a[1], a[2], "S_HDMV/PGS") { codec = 10 }
+                    if demux_mkv_equal(b, a[1], a[2], "S_VOBSUB") { codec = 11 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_MPEG4/ISO/AVC") { codec = 7 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_AAC") { codec = 8 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_MPEGH/ISO/HEVC") { codec = 9 }
+                }
+                if a[0] == 225 && !demux_mkv_audio(b, a[1], a[2], mut audio) { return false }
+                if a[0] == 25506 { private_start = a[1]; private_end = a[2] }
+                if a[0] == 22186 { if len == 0 || len > 8 { return false }; delay = demux_mkv_uint(b, a[1], len) }
+                // The shared seek policy supplies at most 250ms of audio preroll.
+                if a[0] == 22203 { if len == 0 || len > 8 || demux_mkv_uint(b, a[1], len) > 250000000 { return false } }
+                // Compressed/encrypted/header-stripped tracks require payload transformation.
+                if a[0] == 28032 || a[0] == 2306383 { return false }
+                q = a[2]
+            }
+            if number == 0 || codec == 0 || (codec == 1 && typ != 1) || (codec == 2 && typ != 17) || (codec == 3 && (typ != 2 || audio[0] == 0 || (audio[2] != 8 && audio[2] != 16 && audio[2] != 24 && audio[2] != 32))) || ((codec == 4 || codec == 12 || codec == 17 || codec == 18 || codec == 19) && typ != 1) || (codec == 5 && (typ != 2 || audio[0] != 48000)) || (codec == 6 && typ != 17) || (codec == 7 && typ != 1) || (codec == 8 && (typ != 2 || audio[0] == 0)) || (codec == 9 && typ != 1) || ((codec == 13 || codec == 14 || codec == 15 || codec == 16) && (typ != 2 || audio[0] == 0 || audio[1] == 0)) || ((codec == 10 || codec == 11) && typ != 17) || (codec != 5 && codec != 8 && codec != 13 && codec != 14 && delay != 0) || delay > 1000000000 || duration > 1000000000000 { return false }
+            if codec == 17 && !demux_mkv_av1_config(b, private_start, private_end) { return false }
+            if codec == 16 {
+                if private_end - private_start < 42 || !demux_mkv_equal(b, private_start, private_start + 4, "fLaC") || b[private_start + 4] & 127 != 0 || demux_mkv_uint(b, private_start + 5, 3) != 34 { return false }
+                let si = private_start + 8
+                let rate = b[si + 10].to_u64() * 4096 + b[si + 11].to_u64() * 16 + b[si + 12].to_u64() / 16
+                let channels = ((b[si + 12] / 2) & 7).to_u64() + 1
+                let bits = ((b[si + 12] & 1).to_u64() * 16 + b[si + 13].to_u64() / 16) + 1
+                if rate != audio[0] || channels != audio[1] || bits < 4 || bits > 32 || (audio[2] != 0 && bits != audio[2]) { return false }
+                audio[2] = bits
+            }
+            let reorder: u64 = 0
+            if codec == 7 { reorder = demux_mkv_avc_reorder(b, private_start, private_end); if reorder > 16 || duration == 0 { return false } }
+            if codec == 9 { reorder = demux_mkv_hevc_reorder(b, private_start, private_end); if (reorder > 16 && reorder != 101) || duration == 0 { return false } }
+            if codec == 8 {
+                if private_end - private_start < 2 || b[private_start] / 8 != 2 || b[private_start + 1] & 4 != 0 { return false }
+                let rate_index = (b[private_start] & 7).to_u64() * 2 + (b[private_start + 1] / 128).to_u64()
+                let rates: Vec<u64> = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350]
+                if rate_index >= rates.len() || rates[rate_index] != audio[0] { return false }
+            }
+            for i in 0..count[0] { if tracks[i * 9] == number { return false } }
+            let at = count[0] * 9
+            tracks[at] = number
+            tracks[at + 1] = codec
+            tracks[at + 2] = duration
+            tracks[at + 3] = audio[0]
+            tracks[at + 4] = audio[1]
+            tracks[at + 5] = if codec == 7 { (b[private_start + 4] & 3).to_u64() + 1 } else if codec == 9 { (b[private_start + 21] & 3).to_u64() + 1 } else if codec >= 13 && codec <= 15 { 0 } else { audio[2] }
+            tracks[at + 6] = delay
+            tracks[at + 7] = 0
+            tracks[at + 8] = reorder
+            count[0] += 1
+        }
+        p = h[2]
+    }
+    true
+}
+// Every accepted PGS display set can be decoded after seeking directly to it.
+priv fn demux_mkv_pgs_independent(b: [u8], start: u64, end: u64) -> bool {
+    let p = start
+    let pcs = false
+    let clear = false
+    let palette_id: u64 = 256
+    let referenced_palette: u64 = 256
+    let object_id: u64 = 65536
+    let referenced_object: u64 = 65536
+    let terminal = false
+    while p < end {
+        if end - p < 3 { return false }
+        let typ = b[p]
+        let len = demux_mkv_uint(b, p + 1, 2)
+        p += 3
+        if len > end - p { return false }
+        if typ == 22 {
+            if pcs || len < 11 { return false }
+            pcs = true
+            let objects = b[p + 10]
+            clear = objects == 0
+            if !clear {
+                if objects != 1 || len < 19 || b[p + 7] & 128 == 0 || b[p + 14] & 128 != 0 { return false }
+                referenced_palette = b[p + 9].to_u64()
+                referenced_object = demux_mkv_uint(b, p + 11, 2)
+            }
+        }
+        if typ == 20 {
+            if len < 2 || palette_id != 256 { return false }
+            palette_id = b[p].to_u64()
+        }
+        if typ == 21 {
+            if len < 11 || object_id != 65536 || b[p + 3] & 192 != 192 { return false }
+            object_id = demux_mkv_uint(b, p, 2)
+            if demux_mkv_uint(b, p + 4, 3) != len - 7 { return false }
+        }
+        if typ == 128 { if len != 0 || p != end { return false }; terminal = true }
+        p += len
+    }
+    pcs && terminal && (clear || (palette_id == referenced_palette && object_id == referenced_object))
+}
+// Called only after the display set passed demux_mkv_pgs_independent.
+priv fn demux_mkv_pgs_visible(b: [u8], start: u64, end: u64) -> bool {
+    let p = start
+    while p < end {
+        let typ = b[p]
+        let len = demux_mkv_uint(b, p + 1, 2)
+        p += 3
+        if typ == 22 { return b[p + 10] != 0 }
+        p += len
+    }
+    false
+}
+
+priv fn demux_mkv_block(b: [u8], start: u64, end: u64, cluster: u64, scale: u64, mut tracks: [u64], count: u64, duration: u64, padding: i64, simple: bool, reference: bool, mut out: [i64], mut written: [u64]) -> bool {
+    let v: Vec<u64> = [0,0]
+    if !demux_mkv_vint(b, start, end, mut v) || end - start < v[1] + 3 { return false }
+    let stream = count
+    for i in 0..count { if tracks[i * 9] == v[0] { stream = i } }
+    if stream == count { return false }
+    let tick = demux_mkv_uint(b, start + v[1], 2)
+    if cluster > 1000000000000 || scale == 0 || scale > 1000000000 { return false }
+    let t = cluster.to_i64() + (if tick >= 32768 { tick.to_i64() - 65536 } else { tick.to_i64() })
+    if t > 864000000000000 / scale.to_i64() || t < -864000000000000 / scale.to_i64() { return false }
+    let pts = (t - ((tracks[stream * 9 + 6] + scale / 2) / scale).to_i64()) * scale.to_i64() / 1000
+    let flags = b[start + v[1] + 2]
+    let laces: Vec<u64> = if flags & 6 == 0 { Vec.filled(2, 0) } else { Vec.filled(512, 0) }
+    let n = demux_mkv_laces_inner(b[start..end], mut laces)
+    if n == 0 || n > 524288 - written[0] { return false }
+    if out.len() / 9 < written[0] + n { written[0] = 524289; return false }
+    let codec = tracks[stream * 9 + 1]
+    if n > 1 && codec != 3 && codec != 5 && codec != 8 && (codec < 13 || codec > 16) { return false }
+    if n > 1 && codec != 5 && codec != 8 && tracks[stream * 9 + 2] == 0 && duration == 0 { return false }
+    let packet_pts = pts
+    for part in 0..n {
+        let offset = laces[part * 2]
+        let length = laces[part * 2 + 1]
+        let trim = if part + 1 == n { padding } else { 0 }
+        let dur = if duration > 0 { duration * scale / 1000 } else { ((tracks[stream * 9 + 2] + scale / 2) / scale) * scale / 1000 }
+        let frame_ns: u64 = 0
+        let lace_step: u64 = 0
+        // libavformat truncates the nominal HEVC duration to stream ticks.
+        if codec == 9 && duration == 0 { dur = (tracks[stream * 9 + 2] / scale) * scale / 1000 }
+        if codec == 18 || codec == 19 {
+            if duration != 0 { return false }
+            dur = (tracks[stream * 9 + 2] / scale) * scale / 1000
+        }
+        if codec == 3 {
+            let frame = tracks[stream * 9 + 4] * (tracks[stream * 9 + 5] / 8)
+            if frame == 0 || length % frame != 0 { return false }
+            let samples = length / frame
+            if samples > 10000000 { return false }
+            let rate = tracks[stream * 9 + 3]
+            let ticks = (samples * 1000000000 / rate) / scale
+            dur = ticks * scale / 1000
+            frame_ns = samples * 1000000000 / rate
+        }
+        if codec >= 13 && codec <= 15 {
+            let frame: Vec<u64> = [0,0,0,0,0]
+            if !demux_mkv_surround(b[start + offset..start + offset + length], codec, mut frame) { return false }
+            if frame[1] != tracks[stream * 9 + 3] || demux_mkv_mask_channels(frame[3]) != tracks[stream * 9 + 4] { return false }
+            if tracks[stream * 9 + 5] != 0 && tracks[stream * 9 + 5] != frame[3] { return false }
+            tracks[stream * 9 + 5] = frame[3]
+            frame_ns = frame[2] * 1000000000 / frame[1]
+            if duration == 0 { dur = (frame[2] * 1000000000 / frame[1] / scale) * scale / 1000 }
+        }
+        if codec == 16 {
+            let samples = demux_mkv_flac_samples(b[start + offset..start + offset + length], tracks[stream * 9 + 3], tracks[stream * 9 + 4], tracks[stream * 9 + 5])
+            if samples == 0 { return false }
+            frame_ns = samples * 1000000000 / tracks[stream * 9 + 3]
+            if duration == 0 { dur = (samples * 1000000000 / tracks[stream * 9 + 3] / scale) * scale / 1000 }
+        }
+        if codec == 8 {
+            let rate = tracks[stream * 9 + 3]
+            frame_ns = 1024 * 1000000000 / rate
+            let track_ns = tracks[stream * 9 + 2]
+            let ticks = if n == 1 && track_ns != 0 { track_ns / scale } else { frame_ns / scale }
+            dur = if duration > 0 && n == 1 { duration * scale / 1000 } else { ticks * scale / 1000 }
+        }
+        if n > 1 && codec != 5 {
+            let track_ns = tracks[stream * 9 + 2]
+            if track_ns != 0 && (track_ns + 1 < frame_ns || track_ns > frame_ns + 1) { return false }
+            if codec == 8 && track_ns == 0 && duration == 0 {
+                // Without a declared duration FFmpeg derives AAC timestamps
+                // from cumulative 1024-sample frames and floors each duration.
+                let rate = tracks[stream * 9 + 3]
+                let first_tick = (1024 * 1000000000 * part / rate) / scale
+                let last_tick = (1024 * 1000000000 * (part + 1) / rate) / scale
+                dur = (frame_ns / scale) * scale / 1000
+                lace_step = (last_tick - first_tick) * scale / 1000
+            } else {
+                let total_ticks = if duration > 0 { duration } else { track_ns * n / scale }
+                let first_tick = total_ticks * part / n
+                let last_tick = total_ticks * (part + 1) / n
+                dur = (last_tick - first_tick) * scale / 1000
+            }
+        }
+        let skip: u64 = 0
+        let discard: u64 = 0
+        let first_aac = codec == 8 && tracks[stream * 9 + 7] == 0
+        if codec == 8 || codec == 13 || codec == 14 {
+            if codec == 8 && tracks[stream * 9 + 7] >= 9223372036854775808 { return false }
+            if tracks[stream * 9 + 7] == 0 { skip = (tracks[stream * 9 + 6] * tracks[stream * 9 + 3] + 500000000) / 1000000000 }
+            tracks[stream * 9 + 7] += 1
+        }
+        let step = if lace_step != 0 { lace_step } else { dur }
+        // The first unlaced AAC packet without block or track duration is
+        // unknown in libavformat. Zero is the existing packet ABI's unknown.
+        if first_aac && n == 1 && duration == 0 && tracks[stream * 9 + 2] == 0 && trim == 0 { dur = 0 }
+        if codec == 5 {
+            let off = start + offset
+            let toc = b[off].to_u64()
+            let config = toc / 8
+            let frame_us: u64 = 0
+            if config >= 16 { frame_us = 2500; for i in 0..config % 4 { frame_us = frame_us * 2 } }
+            else if config >= 12 { frame_us = if config % 2 == 0 { 10000 } else { 20000 } }
+            else { frame_us = if config % 4 == 3 { 60000 } else { 10000 }; if config % 4 != 3 { for i in 0..config % 4 { frame_us = frame_us * 2 } } }
+            let frames: u64 = if toc % 4 == 0 { 1 } else { 2 }
+            if toc % 4 == 3 { if length < 2 { return false }; frames = (b[off + 1] & 63).to_u64() }
+            if frames == 0 || frame_us * frames > 120000 { return false }
+            let full_ns = frame_us * frames * 1000
+            if trim < 0 || trim.to_u64() > full_ns { return false }
+            // libavformat truncates an untrimmed Opus duration to the stream
+            // time base before assigning successive laced timestamps. A final
+            // DiscardPadding duration instead rounds the remaining time.
+            step = (full_ns / scale) * scale / 1000
+            dur = if trim == 0 { step } else { ((full_ns - trim.to_u64() + scale / 2) / scale) * scale / 1000 }
+            discard = (trim.to_u64() * 48000 + 500000000) / 1000000000
+            if tracks[stream * 9 + 7] == 0 { skip = (tracks[stream * 9 + 6] * 48000 + 500000000) / 1000000000 }
+            tracks[stream * 9 + 7] += 1
+        } else if codec == 8 && trim != 0 {
+            if trim < 0 || trim.to_u64() > frame_ns { return false }
+            discard = (trim.to_u64() * tracks[stream * 9 + 3] + 500000000) / 1000000000
+            tracks[stream * 9 + 7] = 9223372036854775808
+        } else if trim != 0 { return false }
+        if duration > 1000000000 || dur > 86400000000 { return false }
+        if (codec == 10 || codec == 11) && dur == 0 { return false }
+        if codec == 10 && !demux_mkv_pgs_independent(b, start + offset, start + offset + length) { return false }
+        let at = written[0] * 9
+        out[at] = stream.to_i64()
+        out[at + 1] = (start + offset).to_i64()
+        out[at + 2] = length.to_i64()
+        out[at + 3] = packet_pts
+        out[at + 4] = packet_pts
+        out[at + 5] = dur.to_i64()
+        out[at + 6] = if (simple && flags & 128 != 0) || (!simple && !reference) { 1 } else { 0 }
+        out[at + 7] = skip.to_i64()
+        out[at + 8] = discard.to_i64()
+        written[0] += 1
+        packet_pts += step.to_i64()
+    }
+    true
+}
+priv fn demux_mkv_cluster(b: [u8], start: u64, end: u64, scale: u64, mut tracks: [u64], count: u64, mut out: [i64], mut written: [u64]) -> bool {
+    let p = start
+    let cluster: u64 = 0
+    let time_seen = false
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut h) { return false }
+        if h[0] == 231 {
+            if time_seen || h[2] == h[1] || h[2] - h[1] > 8 { return false }
+            cluster = demux_mkv_uint(b, h[1], h[2] - h[1])
+            time_seen = true
+        }
+        if h[0] == 163 {
+            if !time_seen || !demux_mkv_block(b, h[1], h[2], cluster, scale, mut tracks, count, 0, 0, true, false, mut out, mut written) { return false }
+        }
+        if h[0] == 160 {
+            let q = h[1]
+            let bs: u64 = 0
+            let be: u64 = 0
+            let duration: u64 = 0
+            let reference = false
+            let padding: i64 = 0
+            while q < h[2] {
+                let a: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut a) { return false }
+                if a[0] == 161 { if bs != 0 { return false }; bs = a[1]; be = a[2] }
+                if a[0] == 155 { if a[2] == a[1] || a[2] - a[1] > 8 { return false }; duration = demux_mkv_uint(b, a[1], a[2] - a[1]); if duration > 1000000000 { return false } }
+                if a[0] == 251 { reference = true }
+                if a[0] == 30114 {
+                    let len = a[2] - a[1]
+                    if len == 0 || len > 8 || b[a[1]] >= 128 { return false }
+                    padding = demux_mkv_uint(b, a[1], len).to_i64()
+                }
+                if a[0] == 30113 || a[0] == 164 { return false }
+                q = a[2]
+            }
+            if !time_seen || bs == 0 || !demux_mkv_block(b, bs, be, cluster, scale, mut tracks, count, duration, padding, false, reference, mut out, mut written) { return false }
+        }
+        p = h[2]
+    }
+    true
+}
+// A single AVC access unit has no inter-frame reordering. Admit it only when
+// its four-byte length-prefixed NAL units contain IDR slices and no non-IDR
+// slices; container keyframe flags alone are not sufficient.
+priv fn demux_mkv_single_avc_idr(b: [u8], start: u64, end: u64) -> bool {
+    if start > end || end > b.len() { return false }
+    let p = start; let idr = false
+    while p < end {
+        if end - p < 5 { return false }
+        let n = demux_mkv_uint(b,p,4); p += 4
+        if n == 0 || n > end - p { return false }
+        let header = b[p]
+        let typ = header & 31
+        if header & 128 != 0 || typ == 0 || typ >= 24 || (typ >= 1 && typ <= 4) { return false }
+        if typ == 5 { idr = true }
+        p += n
+    }
+    idr
+}
+@export("redux_demux_mkv_parse")
+pub fn demux_mkv_parse(b: [u8], mut out: [i64]) -> u64 {
+    if b.len() < 12 || b.len() > 1099511627776 { return 0 }
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b, 0, b.len(), mut h) || h[0] != 440786851 { return 0 }
+    let header_end = h[2]
+    let hp = h[1]
+    let doctype = false
+    while hp < header_end {
+        let a: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, hp, header_end, mut a) { return 0 }
+        if a[0] == 17026 { if doctype || (!demux_mkv_equal(b, a[1], a[2], "matroska") && !demux_mkv_equal(b, a[1], a[2], "webm")) { return 0 }; doctype = true }
+        hp = a[2]
+    }
+    if !doctype { return 0 }
+    let p = header_end
+    if !demux_mkv_segment(b, p, mut h) { return 0 }
+    let start = h[1]
+    let end = h[2]
+    let tracks: Vec<u64> = Vec.filled(9216, 0)
+    let count: Vec<u64> = [0]
+    let scale: u64 = 1000000
+    let tracks_seen = false
+    let info_seen = false
+    let scale_seen = false
+    p = start
+    while p < end {
+        if !demux_mkv_top(b, p, end, mut h) { return 0 }
+        if h[0] == 374648427 {
+            if tracks_seen || !demux_mkv_tracks(b, h[1], h[2], mut tracks, mut count) { return 0 }
+            tracks_seen = true
+        }
+        if h[0] == 357149030 {
+            if info_seen { return 0 }; info_seen = true
+            let q = h[1]
+            while q < h[2] {
+                let a: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut a) { return 0 }
+                if a[0] == 2807729 { if scale_seen || a[2] == a[1] || a[2] - a[1] > 8 { return 0 }; scale_seen = true; scale = demux_mkv_uint(b, a[1], a[2] - a[1]) }
+                q = a[2]
+            }
+        }
+        p = h[2]
+    }
+    if !tracks_seen || count[0] == 0 || scale == 0 || scale > 1000000000 || scale % 1000 != 0 { return 0 }
+
+    let written: Vec<u64> = [0]
+    p = start
+    while p < end {
+        if !demux_mkv_top(b, p, end, mut h) { return 0 }
+        if h[0] == 524531317 && !demux_mkv_cluster(b, h[1], h[2], scale, mut tracks, count[0], mut out, mut written) {
+            if written[0] == 524289 { return std.u64.MAX }
+            return 0
+        }
+        p = h[2]
+    }
+    for stream in 0..count[0] {
+        let codec = tracks[stream * 9 + 1]
+        if codec == 2 || codec == 6 || codec == 10 || codec == 11 {
+            // SubRip and ASS allow multiple simultaneous captions. Bitmap
+            // packets may update a single palette or composition instead.
+            let text_track = codec == 2 || codec == 6
+            let last_start: i64 = std.i64.MIN
+            let end_pts: i64 = std.i64.MIN
+            let pgs_visible = false
+            for i in 0..written[0] {
+                let at = i * 9
+                if out[at] == stream.to_i64() {
+                    let pts = out[at + 3]
+                    let dur = out[at + 5]
+                    if dur <= 0 || pts < last_start || (!text_track && pts < end_pts) || pts > std.i64.MAX - dur { return 0 }
+                    last_start = pts
+                    if codec == 10 {
+                        if pgs_visible && pts != end_pts { return 0 }
+                        let start = out[at + 1].to_u64()
+                        let stop = start + out[at + 2].to_u64()
+                        pgs_visible = demux_mkv_pgs_visible(b, start, stop)
+                    }
+                    end_pts = pts + dur
+                }
+            }
+            if pgs_visible { return 0 }
+        }
+    }
+    for stream in 0..count[0] {
+        let mpeg_codec = tracks[stream * 9 + 1]
+        if mpeg_codec == 18 || mpeg_codec == 19 {
+            let times: Vec<i64> = []
+            let first: i64 = std.i64.MIN
+            let first_kind: u64 = 0
+            let first_has_sequence = false
+            for i in 0..written[0] {
+                let at = i * 9
+                if out[at] == stream.to_i64() {
+                    let pos = out[at + 1].to_u64(); let len = out[at + 2].to_u64()
+                    if pos > b.len() || len > b.len() - pos { return 0 }
+                    let kind = demux_mkv_mpeg_picture(b,pos,pos + len,mpeg_codec)
+                    if kind == 0 || (out[at + 6] == 1 && kind != 1) { return 0 }
+                    if times.len() == 0 {
+                        first = out[at + 3]; first_kind = kind
+                        if out[at + 6] != 1 { return 0 }
+                        first_has_sequence = len >= 4 && b[pos] == 0 && b[pos + 1] == 0 && b[pos + 2] == 1 && b[pos + 3] == 179
+                    }
+                    times.push(out[at + 3])
+                }
+            }
+            if times.len() < 2 || first_kind != 1 { return 0 }
+            times.sort()
+            if first != times[0] { return 0 }
+            let default_ns = tracks[stream * 9 + 2]
+            if default_ns == 0 { return 0 }
+            let lo = (default_ns / scale * scale / 1000).to_i64()
+            let hi = ((default_ns + scale - 1) / scale * scale / 1000).to_i64()
+            if lo == 0 { return 0 }
+            for i in 1..times.len() { let gap = times[i] - times[i - 1]; if gap < lo || gap > hi { return 0 } }
+            let rank: u64 = 0
+            let previous_ref: i64 = std.i64.MIN
+            let current_ref: i64 = std.i64.MIN
+            for i in 0..written[0] {
+                let at = i * 9
+                if out[at] == stream.to_i64() {
+                    let known_mpeg2 = mpeg_codec == 19 && first_has_sequence
+                    let dts = if rank == 0 { if known_mpeg2 { times[0] - (default_ns / scale * scale / 1000).to_i64() } else { times[0] } } else if !known_mpeg2 && rank == 1 { times[0] + (default_ns / scale * scale / 1000).to_i64() } else { times[rank - 1] }
+                    let pos = out[at + 1].to_u64(); let kind = demux_mkv_mpeg_picture(b,pos,pos + out[at + 2].to_u64(),mpeg_codec)
+                    if out[at + 3] < dts || (kind == 3 && out[at + 3] != dts) || (rank < 2 && kind == 3) { return 0 }
+                    if kind == 3 {
+                        if previous_ref == std.i64.MIN || out[at + 3] <= previous_ref || out[at + 3] >= current_ref { return 0 }
+                    } else {
+                        if current_ref != std.i64.MIN && out[at + 3] <= current_ref { return 0 }
+                        previous_ref = current_ref; current_ref = out[at + 3]
+                    }
+                    out[at + 4] = dts; rank += 1
+                }
+            }
+        }
+        if tracks[stream * 9 + 1] == 9 || tracks[stream * 9 + 1] == 7 {
+            let times: Vec<i64> = []
+            for i in 0..written[0] { if out[i * 9] == stream.to_i64() { times.push(out[i * 9 + 3]) } }
+            let inband = tracks[stream * 9 + 1] == 9 && tracks[stream * 9 + 8] == 101
+            let reorder = tracks[stream * 9 + 8]
+            if inband {
+                let first_packet = false
+                let refs: Vec<u64> = Vec.filled(8, 0)
+                for i in 0..written[0] {
+                    let at = i * 9
+                    if out[at] == stream.to_i64() {
+                        if out[at + 1] < 0 || out[at + 2] <= 0 { return 0 }
+                        let pos = out[at + 1].to_u64()
+                        let len = out[at + 2].to_u64()
+                        if pos > b.len() || len > b.len() - pos { return 0 }
+                        if !first_packet {
+                            if out[at + 6] != 1 { return 0 }
+                            reorder = demux_mkv_hevc_inband(b,pos,pos + len,tracks[stream * 9 + 5],mut refs)
+                            if reorder > 16 { return 0 }
+                            first_packet = true
+                        } else if !demux_mkv_hevc_followup(b,pos,pos + len,tracks[stream * 9 + 5],refs) { return 0 }
+                    }
+                }
+                if !first_packet { return 0 }
+            }
+            if times.len() == 1 && reorder > 0 && tracks[stream * 9 + 1] == 7 {
+                if tracks[stream * 9 + 5] != 4 { return 0 }
+                for i in 0..written[0] {
+                    let at = i * 9
+                    if out[at] == stream.to_i64() {
+                        if out[at + 1] < 0 || out[at + 2] <= 0 || out[at + 6] != 1 { return 0 }
+                        let start = out[at + 1].to_u64(); let size = out[at + 2].to_u64()
+                        if start > b.len() || size > b.len() - start || !demux_mkv_single_avc_idr(b,start,start + size) { return 0 }
+                        // FFmpeg leaves DTS unknown when the configured reorder
+                        // depth exceeds this single packet's available history.
+                        out[at + 4] = std.i64.MIN
+                    }
+                }
+                continue
+            }
+            if times.len() <= reorder { return 0 }
+            let first = times[0]
+            times.sort()
+            if first != times[0] { return 0 }
+            let default_ns = tracks[stream * 9 + 2]
+            let lo = (default_ns / scale * scale / 1000).to_i64()
+            let hi = ((default_ns + scale - 1) / scale * scale / 1000).to_i64()
+            if lo == 0 { return 0 }
+            for i in 1..times.len() { let gap = times[i] - times[i - 1]; if gap < lo || gap > hi { return 0 } }
+            let rank: u64 = 0
+            for i in 0..written[0] {
+                let at = i * 9
+                if out[at] == stream.to_i64() {
+                    if inband && reorder != 0 && rank == 0 { out[at + 4] = out[at + 3] }
+                    else if rank < reorder || (inband && reorder != 0 && rank == reorder) { out[at + 4] = std.i64.MIN }
+                    else { out[at + 4] = times[rank - reorder] }
+                    rank += 1
+                }
+            }
+        }
+    }
+    written[0]
+}
+
+
+
+
+
+
+
+
+
+// Direct stream/chapter description. The host copies only validated ranges.
+priv fn demux_mkv_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 { let r = x % y; x = y; y = r }
+    x
+}
+priv fn demux_mkv_float(b: [u8], start: u64, end: u64) -> f64 {
+    let n = end - start
+    if n != 4 && n != 8 { return -1.0 }
+    let bits = demux_mkv_uint(b, start, n)
+    if (n == 4 && bits >= 2147483648) || (n == 8 && bits >= 9223372036854775808) { return -1.0 }
+    let frac: u64 = 8388608
+    let bias: u64 = 127
+    let maxexp: u64 = 255
+    if n == 8 { frac = 4503599627370496; bias = 1023; maxexp = 2047 }
+    let exp = bits / frac % (maxexp + 1)
+    if exp == maxexp { return -1.0 }
+    if exp == 0 { return 0.0 }
+    if exp > bias + 40 || exp + 40 < bias { return -1.0 }
+    let value = (bits % frac + frac).to_f64() / frac.to_f64()
+    if exp >= bias { for i in 0..exp - bias { value = value * 2.0 } }
+    else { for i in 0..bias - exp { value = value / 2.0 } }
+    value
+}
+priv fn demux_mkv_direct_video(b: [u8], start: u64, end: u64, mut row: [i64]) -> bool {
+    let p = start
+    let width: u64 = 0
+    let height: u64 = 0
+    let display_w: u64 = 0
+    let display_h: u64 = 0
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut h) { return false }
+        let id = h[0]
+        if id == 176 || id == 186 || id == 21680 || id == 21690 || id == 21682 || id == 21674 || id == 21691 || id == 21708 || id == 21725 {
+            let len = h[2] - h[1]
+            if len == 0 || len > 8 { return false }
+            let v = demux_mkv_uint(b, h[1], len)
+            if id == 176 { width = v }
+            if id == 186 { height = v }
+            if id == 21680 { display_w = v }
+            if id == 21690 { display_h = v }
+            if (id == 21682 || id == 21674 || id == 21691 || id == 21708 || id == 21725) && v != 0 { return false }
+        }
+        p = h[2]
+    }
+    if width == 0 || height == 0 || width > 16384 || height > 16384 { return false }
+    if display_w == 0 { display_w = width }
+    if display_h == 0 { display_h = height }
+    if display_w > 16384 || display_h > 16384 { return false }
+    let num = display_w * height
+    let den = display_h * width
+    let g = demux_mkv_gcd(num, den)
+    row[4] = width.to_i64()
+    row[5] = height.to_i64()
+    row[8] = (num / g).to_i64()
+    row[9] = (den / g).to_i64()
+    true
+}
+priv fn demux_mkv_direct_tracks(b: [u8], start: u64, end: u64, mut out: [i64], mut count: [u64]) -> bool {
+    let p = start
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut h) { return false }
+        if h[0] == 174 {
+            if count[0] >= 256 { return false }
+            let row: Vec<i64> = Vec.filled(24, 0)
+            row[18] = 1
+            let audio: Vec<u64> = [0,0,0]
+            let q = h[1]
+            let default_ns: u64 = 0
+            let codec: u64 = 0
+            let typ: u64 = 0
+            let delay: u64 = 0
+            while q < h[2] {
+                let a: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut a) { return false }
+                let id = a[0]
+                let len = a[2] - a[1]
+                if id == 215 || id == 131 || id == 2352003 || id == 136 || id == 185 || id == 21930 || id == 22186 {
+                    if len == 0 || len > 8 { return false }
+                    let v = demux_mkv_uint(b, a[1], len)
+                    if id == 215 { if v > 2147483647 { return false }; row[20] = v.to_i64() }
+                    if id == 131 { typ = v }
+                    if id == 2352003 { default_ns = v }
+                    if id == 136 { if v > 1 { return false }; row[18] = v.to_i64() }
+                    if id == 185 && v != 1 { return false }
+                    if id == 21930 { if v > 1 { return false }; row[19] = v.to_i64() }
+                    if id == 22186 { delay = v }
+                }
+                if id == 134 {
+                    if demux_mkv_equal(b, a[1], a[2], "V_FFV1") { codec = 1 }
+                    if demux_mkv_equal(b, a[1], a[2], "S_TEXT/UTF8") { codec = 2 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_PCM/INT/LIT") { codec = 3 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_VP9") { codec = 4 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_AV1") { codec = 17 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_MPEG1") { codec = 18 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_MPEG2") { codec = 19 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_OPUS") { codec = 5 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_AC3") { codec = 13 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_EAC3") { codec = 14 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_DTS") { codec = 15 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_FLAC") { codec = 16 }
+                    if demux_mkv_equal(b, a[1], a[2], "S_TEXT/ASS") || demux_mkv_equal(b, a[1], a[2], "S_TEXT/SSA") { codec = 6 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_MPEG4/ISO/AVC") { codec = 7 }
+                    if demux_mkv_equal(b, a[1], a[2], "A_AAC") { codec = 8 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_MPEGH/ISO/HEVC") { codec = 9 }
+                    if demux_mkv_equal(b, a[1], a[2], "S_HDMV/PGS") { codec = 10 }
+                    if demux_mkv_equal(b, a[1], a[2], "S_VOBSUB") { codec = 11 }
+                    if demux_mkv_equal(b, a[1], a[2], "V_VP8") { codec = 12 }
+                }
+                if id == 25506 { if len > 4194304 { return false }; row[2] = a[1].to_i64(); row[3] = len.to_i64() }
+                if id == 2274716 { row[14] = a[1].to_i64(); row[15] = len.to_i64() }
+                if id == 21358 { row[16] = a[1].to_i64(); row[17] = len.to_i64() }
+                if id == 224 && !demux_mkv_direct_video(b, a[1], a[2], mut row) { return false }
+                if id == 225 && !demux_mkv_audio(b, a[1], a[2], mut audio) { return false }
+                q = a[2]
+            }
+            if codec == 0 || row[20] == 0 || row[15] > 128 || row[17] > 4096 { return false }
+            let kind: u64 = if typ == 1 { 1 } else if typ == 2 { 2 } else if typ == 17 { 3 } else { 0 }
+            if kind == 0 { return false }
+            if kind == 1 && (row[4] == 0 || row[5] == 0) { return false }
+            if kind == 2 && (audio[0] == 0 || audio[1] == 0 || audio[1] > 8) { return false }
+            if codec == 8 && audio[1] != 1 && audio[1] != 2 && audio[1] != 6 && audio[1] != 8 { return false }
+            if codec == 5 {
+                let ps = row[2].to_u64()
+                let plen = row[3].to_u64()
+                if plen < 19 || !demux_mkv_equal(b, ps, ps + 8, "OpusHead") || b[ps + 8] != 1 || b[ps + 9].to_u64() != audio[1] { return false }
+                if audio[1] <= 2 { if b[ps + 18] != 0 { return false } }
+                else {
+                    if b[ps + 18] != 1 { return false }
+                    if audio[1] == 6 {
+                        if plen < 27 || b[ps + 19] != 4 || b[ps + 20] != 2 { return false }
+                        let mapping: Vec<u8> = [0,4,1,2,3,5]
+                        for i in 0..6 { if b[ps + 21 + i] != mapping[i] { return false } }
+                    } else if audio[1] == 8 {
+                        if plen < 29 || b[ps + 19] != 5 || b[ps + 20] != 3 { return false }
+                        let mapping: Vec<u8> = [0,6,1,2,3,4,5,7]
+                        for i in 0..8 { if b[ps + 21 + i] != mapping[i] { return false } }
+                    } else { return false }
+                }
+                let preskip = b[ps + 10].to_u64() + b[ps + 11].to_u64() * 256
+                if preskip != (delay * 48000 + 500000000) / 1000000000 { return false }
+            }
+            if codec == 8 {
+                let ps = row[2].to_u64()
+                if row[3] < 2 { return false }
+                let config = ((b[ps + 1] / 8) & 15).to_u64()
+                let channels = if config == 7 { 8 } else { config }
+                if channels != audio[1] { return false }
+            }
+            if (codec == 1 || codec == 5 || codec == 6 || codec == 7 || codec == 8 || codec == 9 || codec == 11 || codec == 16) && row[3] == 0 { return false }
+            if codec == 17 {
+                let ps = row[2].to_u64()
+                if !demux_mkv_av1_config(b, ps, ps + row[3].to_u64()) { return false }
+            }
+            if codec == 16 {
+                let ps = row[2].to_u64()
+                if row[3] < 42 || !demux_mkv_equal(b, ps, ps + 4, "fLaC") || b[ps + 4] & 127 != 0 || demux_mkv_uint(b, ps + 5, 3) != 34 { return false }
+                let si = ps + 8
+                let rate = b[si + 10].to_u64() * 4096 + b[si + 11].to_u64() * 16 + b[si + 12].to_u64() / 16
+                let channels = ((b[si + 12] / 2) & 7).to_u64() + 1
+                let bits = ((b[si + 12] & 1).to_u64() * 16 + b[si + 13].to_u64() / 16) + 1
+                if rate != audio[0] || channels != audio[1] || bits < 4 || bits > 32 { return false }
+                audio[2] = bits
+                row[2] = (ps + 8).to_i64()
+                row[3] = 34
+            }
+            if default_ns > 1000000000000 || delay > 1000000000 { return false }
+            // VP8/VP9 CodecPrivate is a Matroska codec-configuration record;
+            // libavcodec consumes raw frames and does not receive it as extradata.
+            if codec == 4 || codec == 12 { row[2] = 0; row[3] = 0 }
+            row[0] = codec.to_i64()
+            row[1] = kind.to_i64()
+            if kind == 1 && default_ns > 0 {
+                let g = demux_mkv_gcd(1000000000, default_ns)
+                row[6] = (1000000000 / g).to_i64()
+                row[7] = (default_ns / g).to_i64()
+                if default_ns == 33366666 || default_ns == 33366667 { row[6] = 30000; row[7] = 1001 }
+                if default_ns == 41708333 || default_ns == 41708334 { row[6] = 24000; row[7] = 1001 }
+                if default_ns == 16683333 || default_ns == 16683334 { row[6] = 60000; row[7] = 1001 }
+                if default_ns == 33333333 || default_ns == 33333334 { row[6] = 30; row[7] = 1 }
+                if default_ns == 41666666 || default_ns == 41666667 { row[6] = 24; row[7] = 1 }
+                if default_ns == 16666666 || default_ns == 16666667 { row[6] = 60; row[7] = 1 }
+                if row[6] > 2147483647 || row[7] > 2147483647 { return false }
+            }
+            row[10] = audio[0].to_i64()
+            row[11] = audio[1].to_i64()
+            if codec == 3 { row[12] = audio[2].to_i64(); row[21] = (audio[0] * audio[1] * audio[2]).to_i64() }
+            if codec == 5 || codec == 8 {
+                if audio[2] > 64 { return false }
+                let fallback: i64 = if codec == 5 { 16 } else { 32 }
+                row[12] = if audio[2] == 0 { fallback } else { audio[2].to_i64() }
+            }
+            if codec >= 13 && codec <= 15 {
+                if audio[2] > 64 { return false }
+                row[12] = if audio[2] == 0 { 32 } else { audio[2].to_i64() }
+            }
+            if codec == 16 { row[12] = audio[2].to_i64() }
+            if codec == 5 || codec == 8 || codec == 16 {
+                let masks: Vec<u64> = [4,3,7,51,55,63,1807,1599]
+                row[22] = masks[audio[1] - 1].to_i64()
+            }
+            // Matroska AVStream IDs are zero; TrackNumber is used internally.
+            row[20] = 0
+            if codec == 5 || codec == 8 || codec == 13 || codec == 14 { row[13] = ((delay * audio[0] + 500000000) / 1000000000).to_i64() }
+            row[23] = delay.to_i64()
+            if row[15] == 3 && demux_mkv_equal(b, row[14].to_u64(), (row[14] + row[15]).to_u64(), "und") { row[14] = 0; row[15] = 0 }
+            let at = 8 + count[0] * 24
+            if at + 24 > out.len() { return false }
+            for i in 0..24 { out[at + i] = row[i] }
+            count[0] += 1
+        }
+        p = h[2]
+    }
+    true
+}
+priv fn demux_mkv_direct_chapters(b: [u8], start: u64, end: u64, origin: i64, mut out: [i64], mut count: [u64]) -> bool {
+    let p = start
+    let editions: u64 = 0
+    while p < end {
+        let e: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut e) { return false }
+        if e[0] == 17849 {
+            editions += 1
+            if editions > 256 { return false }
+            let q = e[1]
+            while q < e[2] {
+                let a: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, e[2], mut a) { return false }
+                if a[0] == 17885 {
+                    let len = a[2] - a[1]
+                    if len == 0 || len > 8 || demux_mkv_uint(b, a[1], len) != 0 { return false }
+                }
+                if a[0] == 182 {
+                    if count[0] >= 512 { return false }
+                    let r = a[1]
+                    let start_ns: u64 = 0
+                    let has_start = false
+                    let text_start: u64 = 0
+                    let text_len: u64 = 0
+                    while r < a[2] {
+                        let d: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b, r, a[2], mut d) { return false }
+                        if d[0] == 28263 || d[0] == 143 { return false }
+                        if d[0] == 152 || d[0] == 17816 {
+                            let len = d[2] - d[1]
+                            if len == 0 || len > 8 { return false }
+                            let v = demux_mkv_uint(b, d[1], len)
+                            if (d[0] == 152 && v != 0) || (d[0] == 17816 && v != 1) { return false }
+                        }
+                        if d[0] == 145 {
+                            let len = d[2] - d[1]
+                            if len == 0 || len > 8 || has_start { return false }
+                            start_ns = demux_mkv_uint(b, d[1], len)
+                            has_start = true
+                        }
+                        if d[0] == 128 && text_len == 0 {
+                            let x = d[1]
+                            while x < d[2] {
+                                let t: Vec<u64> = [0,0,0]
+                                if !demux_mkv_element(b, x, d[2], mut t) { return false }
+                                if t[0] == 133 && text_len == 0 { text_start = t[1]; text_len = t[2] - t[1] }
+                                x = t[2]
+                            }
+                        }
+                        r = d[2]
+                    }
+                    if !has_start || start_ns / 1000 > 9000000000000 || text_len > 4096 { return false }
+                    let at = 24584 + count[0] * 3
+                    if at + 3 > out.len() { return false }
+                    out[at] = (start_ns / 1000).to_i64() - origin
+                    out[at + 1] = text_start.to_i64()
+                    out[at + 2] = text_len.to_i64()
+                    count[0] += 1
+                }
+                q = a[2]
+            }
+        }
+        p = e[2]
+    }
+    true
+}
+// `packets` are the 9-word Blood output from this same file, in decode order.
+// Header: stream count, origin us, duration us, chapter count. Track rows start
+// at 8 (24 words each); chapter rows at 24584 (3 words each).
+@export("redux_demux_mkv_direct")
+pub fn demux_mkv_direct(b: [u8], packets: [i64], mut out: [i64]) -> u32 {
+    if b.len() < 12 || packets.len() == 0 || packets.len() % 9 != 0 || out.len() < 26120 { return 0 }
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b, 0, b.len(), mut h) || h[0] != 440786851 { return 0 }
+    let p = h[2]
+    if !demux_mkv_segment(b, p, mut h) { return 0 }
+    let start = h[1]
+    let end = h[2]
+    let count: Vec<u64> = [0]
+    let scale: u64 = 1000000
+    let duration: f64 = -1.0
+    let chapters_start: u64 = 0
+    let chapters_end: u64 = 0
+    let duration_seen = false
+    let info_seen = false
+    let scale_seen = false
+    p = start
+    while p < end {
+        if !demux_mkv_top(b, p, end, mut h) { return 0 }
+        if h[0] == 374648427 { if count[0] != 0 || !demux_mkv_direct_tracks(b, h[1], h[2], mut out, mut count) { return 0 } }
+        // Font attachments are exported separately as borrowed data ranges.
+        if h[0] == 423732329 {
+            let fonts: Vec<u64> = Vec.filled(1536, 0)
+            let n: Vec<u64> = [0]
+            if !demux_mkv_font_list(b, h[1], h[2], mut fonts, mut n) { return 0 }
+        }
+        if h[0] == 272869232 { if chapters_start != 0 { return 0 }; chapters_start = h[1]; chapters_end = h[2] }
+        if h[0] == 357149030 {
+            if info_seen { return 0 }; info_seen = true
+            let q = h[1]
+            while q < h[2] {
+                let a: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut a) { return 0 }
+                if a[0] == 2807729 { if scale_seen || a[2] == a[1] || a[2] - a[1] > 8 { return 0 }; scale_seen = true; scale = demux_mkv_uint(b, a[1], a[2] - a[1]) }
+                if a[0] == 17545 { if duration_seen { return 0 }; duration_seen = true; duration = demux_mkv_float(b, a[1], a[2]); if duration < 0.0 { return 0 } }
+                q = a[2]
+            }
+        }
+        p = h[2]
+    }
+    if count[0] == 0 || count[0] > 256 || scale == 0 || scale > 1000000000 { return 0 }
+    let playable = false
+    let has_video = false
+    let has_aac = false
+    let total_extra: i64 = 0
+    for i in 0..count[0] {
+        let at = 8 + i * 24
+        if out[at + 1] == 1 || out[at + 1] == 2 { playable = true }
+        if out[at + 1] == 1 { has_video = true }
+        if out[at] == 8 { has_aac = true }
+        total_extra += out[at + 3]
+        if total_extra > 16777216 { return 0 }
+    }
+    // Audio-only AAC can have an unknown first packet duration in libavformat.
+    if !playable || (has_aac && !has_video) { return 0 }
+    let first: Vec<i64> = Vec.filled(count[0], std.i64.MIN)
+    for i in 0..packets.len() / 9 {
+        let at = i * 9
+        let stream = packets[at]
+        if stream < 0 || stream.to_u64() >= count[0] { return 0 }
+        let row = 8 + stream.to_u64() * 24
+        let codec = out[row]
+        if (codec == 18 || codec == 19) && first[stream.to_u64()] == std.i64.MIN {
+            if packets[at + 1] < 0 || packets[at + 2] <= 0 { return 0 }
+            let pos = packets[at + 1].to_u64(); let len = packets[at + 2].to_u64()
+            if pos > b.len() || len > b.len() - pos { return 0 }
+            let extra = if codec == 18 { 12 } else { 22 }
+            if out[row + 6] <= 0 || out[row + 7] <= 0 { return 0 }
+            let default_ns = 1000000000 * out[row + 7].to_u64() / out[row + 6].to_u64()
+            let starts_sequence = len >= 4 && b[pos] == 0 && b[pos + 1] == 0 && b[pos + 2] == 1 && b[pos + 3] == 179
+            if out[row + 3] == 0 {
+                if len < extra || !demux_mkv_mpeg_sequence(b,pos,pos + extra,codec.to_u64(),out[row + 4].to_u64(),out[row + 5].to_u64(),default_ns) { return 0 }
+                out[row + 2] = pos.to_i64(); out[row + 3] = extra.to_i64()
+            } else {
+                let pp = out[row + 2].to_u64(); let pl = out[row + 3].to_u64()
+                if pp > b.len() || pl > b.len() - pp || pl != extra || !demux_mkv_mpeg_sequence(b,pp,pp + pl,codec.to_u64(),out[row + 4].to_u64(),out[row + 5].to_u64(),default_ns) { return 0 }
+                if starts_sequence {
+                    if len < extra { return 0 }
+                    for j in 0..extra { if b[pp + j] != b[pos + j] { return 0 } }
+                }
+            }
+        }
+        if codec == 18 || codec == 19 {
+            let pos = packets[at + 1].to_u64(); let len = packets[at + 2].to_u64()
+            let extra = out[row + 3].to_u64(); let source = out[row + 2].to_u64()
+            if pos > b.len() || len > b.len() - pos || source > b.len() || extra > b.len() - source { return 0 }
+            let q = pos
+            while q + 4 <= pos + len {
+                if b[q] == 0 && b[q + 1] == 0 && b[q + 2] == 1 && b[q + 3] == 179 {
+                    if first[stream.to_u64()] == std.i64.MIN && q != pos { return 0 }
+                    if extra > pos + len - q { return 0 }
+                    for j in 0..extra { if b[q + j] != b[source + j] { return 0 } }
+                    q += extra
+                } else { q += 1 }
+            }
+        }
+        if (codec == 13 || codec == 14 || codec == 15) && out[row + 22] == 0 {
+            if packets[at + 1] < 0 || packets[at + 2] <= 0 { return 0 }
+            let pos = packets[at + 1].to_u64()
+            let len = packets[at + 2].to_u64()
+            if pos > b.len() || len > b.len() - pos { return 0 }
+            let frame: Vec<u64> = [0,0,0,0,0]
+            if !demux_mkv_surround(b[pos..pos + len], codec.to_u64(), mut frame) { return 0 }
+            out[row + 22] = frame[3].to_i64()
+            out[row + 21] = frame[4].to_i64()
+        }
+        if first[stream.to_u64()] == std.i64.MIN && packets[at + 3] != std.i64.MIN { first[stream.to_u64()] = packets[at + 3] }
+    }
+    for i in 0..count[0] {
+        let at = 8 + i * 24
+        if (out[at] == 13 || out[at] == 14 || out[at] == 15) && out[at + 22] == 0 { return 0 }
+    }
+    let origin: i64 = std.i64.MAX
+    for i in 0..count[0] {
+        if first[i] != std.i64.MIN {
+            // libavformat stream start is the first unshifted Matroska block
+            // timestamp; packet PTS already subtracts the rounded CodecDelay.
+            let delay = out[8 + i * 24 + 23].to_u64()
+            let shift = ((delay + scale / 2) / scale * scale / 1000).to_i64()
+            if first[i] > std.i64.MAX - shift { return 0 }
+            let time = first[i] + shift
+            if time < origin { origin = time }
+        }
+    }
+    if origin == std.i64.MAX || origin < -864000000000 || origin > 864000000000 { return 0 }
+    let length: i64 = std.i64.MIN
+    if duration >= 0.0 {
+        let us = duration * scale.to_f64() / 1000.0
+        if us > 9000000000000.0 { return 0 }
+        let end_us = (us + 0.5).to_i64()
+        if end_us < origin { return 0 }
+        length = end_us - origin
+        if length > 864000000000 { return 0 }
+    }
+    let chapters: Vec<u64> = [0]
+    if chapters_start != 0 && !demux_mkv_direct_chapters(b, chapters_start, chapters_end, origin, mut out, mut chapters) { return 0 }
+    out[0] = count[0].to_i64()
+    out[1] = origin
+    out[2] = length
+    out[3] = chapters[0].to_i64()
+    1
+}
+
+// Font attachment rows contain filename, MIME and payload offset/length pairs.
+// 256 fonts, 16 MiB each, 64 MiB total. The data itself is never copied here.
+priv fn demux_mkv_font_list(b: [u8], start: u64, end: u64, mut out: [u64], mut count: [u64]) -> bool {
+    let p = start
+    let total: u64 = 0
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut h) { return false }
+        if h[0] == 24999 {
+            if count[0] >= 256 || (count[0] + 1) * 6 > out.len() { return false }
+            let name: u64 = 0
+            let name_len: u64 = 0
+            let mime: u64 = 0
+            let mime_len: u64 = 0
+            let data: u64 = 0
+            let data_len: u64 = 0
+            let q = h[1]
+            while q < h[2] {
+                let a: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut a) { return false }
+                if a[0] == 18030 { if name != 0 { return false }; name = a[1]; name_len = a[2] - a[1] }
+                if a[0] == 18016 { if mime != 0 { return false }; mime = a[1]; mime_len = a[2] - a[1] }
+                if a[0] == 18012 { if data != 0 { return false }; data = a[1]; data_len = a[2] - a[1] }
+                q = a[2]
+            }
+            if name == 0 || mime == 0 || data == 0 || name_len == 0 || name_len > 4096 || mime_len == 0 || mime_len > 128 || data_len < 4 || data_len > 16777216 { return false }
+            if total > 67108864 - data_len { return false }
+            total += data_len
+            let font = (b[data] == 0 && b[data + 1] == 1 && b[data + 2] == 0 && b[data + 3] == 0) ||
+                demux_mkv_equal(b, data, data + 4, "OTTO") || demux_mkv_equal(b, data, data + 4, "ttcf")
+            let known = demux_mkv_equal(b, mime, mime + mime_len, "font/ttf") || demux_mkv_equal(b, mime, mime + mime_len, "font/otf") ||
+                demux_mkv_equal(b, mime, mime + mime_len, "font/collection") || demux_mkv_equal(b, mime, mime + mime_len, "font/sfnt") ||
+                demux_mkv_equal(b, mime, mime + mime_len, "application/x-truetype-font") || demux_mkv_equal(b, mime, mime + mime_len, "application/x-font-ttf") ||
+                demux_mkv_equal(b, mime, mime + mime_len, "application/vnd.ms-opentype") || demux_mkv_equal(b, mime, mime + mime_len, "application/x-font-opentype") ||
+                demux_mkv_equal(b, mime, mime + mime_len, "application/x-font-otf") ||
+                demux_mkv_equal(b, mime, mime + mime_len, "application/font-sfnt") || demux_mkv_equal(b, mime, mime + mime_len, "application/octet-stream")
+            if !font || !known { return false }
+            let at = count[0] * 6
+            out[at] = name; out[at + 1] = name_len
+            out[at + 2] = mime; out[at + 3] = mime_len
+            out[at + 4] = data; out[at + 5] = data_len
+            count[0] += 1
+        }
+        p = h[2]
+    }
+    true
+}
+@export("redux_demux_mkv_fonts")
+pub fn demux_mkv_fonts(b: [u8], mut out: [u64]) -> u64 {
+    if b.len() < 12 || b.len() > 1099511627776 { return std.u64.MAX }
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b, 0, b.len(), mut h) || h[0] != 440786851 { return std.u64.MAX }
+    let p = h[2]
+    if !demux_mkv_segment(b, p, mut h) { return std.u64.MAX }
+    let end = h[2]
+    let count: Vec<u64> = [0]
+    let seen = false
+    p = h[1]
+    while p < end {
+        if !demux_mkv_top(b, p, end, mut h) { return std.u64.MAX }
+        if h[0] == 423732329 {
+            if seen || !demux_mkv_font_list(b, h[1], h[2], mut out, mut count) { return std.u64.MAX }
+            seen = true
+        }
+        p = h[2]
+    }
+    count[0]
+}
+// Preserve nested chapter information separately from libavformat-compatible
+// top-level `Direct.chapters`. Records: relative start, title range, edition,
+// nesting depth, default-edition flag.
+priv fn demux_mkv_chapter_atom(b: [u8], start: u64, end: u64, origin: i64, edition: u64, depth: u64, default_edition: u64, mut out: [i64], mut count: [u64]) -> bool {
+    if depth > 16 || count[0] >= 512 || (count[0] + 1) * 6 > out.len() { return false }
+    let p = start
+    let start_ns: u64 = 0
+    let has_start = false
+    let name: u64 = 0
+    let name_len: u64 = 0
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut h) { return false }
+        if h[0] == 28263 || h[0] == 143 { return false }
+        if h[0] == 152 || h[0] == 17816 {
+            let len = h[2] - h[1]
+            if len == 0 || len > 8 { return false }
+            let v = demux_mkv_uint(b, h[1], len)
+            if (h[0] == 152 && v != 0) || (h[0] == 17816 && v != 1) { return false }
+        }
+        if h[0] == 145 {
+            let len = h[2] - h[1]
+            if len == 0 || len > 8 || has_start { return false }
+            start_ns = demux_mkv_uint(b, h[1], len); has_start = true
+        }
+        if h[0] == 128 && name_len == 0 {
+            let q = h[1]
+            while q < h[2] {
+                let a: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut a) { return false }
+                if a[0] == 133 && name_len == 0 { name = a[1]; name_len = a[2] - a[1] }
+                q = a[2]
+            }
+        }
+        p = h[2]
+    }
+    if !has_start || start_ns / 1000 > 9000000000000 || name_len > 4096 { return false }
+    let at = count[0] * 6
+    out[at] = (start_ns / 1000).to_i64() - origin
+    out[at + 1] = name.to_i64(); out[at + 2] = name_len.to_i64()
+    out[at + 3] = edition.to_i64(); out[at + 4] = depth.to_i64(); out[at + 5] = default_edition.to_i64()
+    count[0] += 1
+    p = start
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut h) { return false }
+        if h[0] == 182 && !demux_mkv_chapter_atom(b, h[1], h[2], origin, edition, depth + 1, default_edition, mut out, mut count) { return false }
+        p = h[2]
+    }
+    true
+}
+@export("redux_demux_mkv_chapter_tree")
+pub fn demux_mkv_chapter_tree(b: [u8], origin: i64, mut out: [i64]) -> u64 {
+    if b.len() < 12 || b.len() > 1099511627776 || origin < -864000000000 || origin > 864000000000 { return std.u64.MAX }
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b, 0, b.len(), mut h) || h[0] != 440786851 { return std.u64.MAX }
+    let p = h[2]
+    if !demux_mkv_segment(b, p, mut h) { return std.u64.MAX }
+    let end = h[2]
+    let count: Vec<u64> = [0]
+    let found = false
+    p = h[1]
+    while p < end {
+        if !demux_mkv_top(b, p, end, mut h) { return std.u64.MAX }
+        if h[0] == 272869232 {
+            if found { return std.u64.MAX }
+            found = true
+            let q = h[1]
+            let edition: u64 = 0
+            while q < h[2] {
+                let e: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut e) { return std.u64.MAX }
+                if e[0] == 17849 {
+                    if edition >= 256 { return std.u64.MAX }
+                    let d: u64 = 0
+                    let x = e[1]
+                    while x < e[2] {
+                        let a: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b, x, e[2], mut a) { return std.u64.MAX }
+                        if a[0] == 17885 || a[0] == 17883 {
+                            let len = a[2] - a[1]
+                            if len == 0 || len > 8 { return std.u64.MAX }
+                            let v = demux_mkv_uint(b, a[1], len)
+                            if a[0] == 17885 && v != 0 { return std.u64.MAX }
+                            if a[0] == 17883 { if v > 1 { return std.u64.MAX }; d = v }
+                        }
+                        x = a[2]
+                    }
+                    x = e[1]
+                    while x < e[2] {
+                        let a: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b, x, e[2], mut a) { return std.u64.MAX }
+                        if a[0] == 182 && !demux_mkv_chapter_atom(b, a[1], a[2], origin, edition, 0, d, mut out, mut count) { return std.u64.MAX }
+                        x = a[2]
+                    }
+                    edition += 1
+                }
+                q = e[2]
+            }
+        }
+        p = h[2]
+    }
+    count[0]
+}
+
+// Extended chapter metadata; legacy tree ABI remains unchanged.
+priv fn demux_mkv_chapter_atom_extended(b: [u8], start: u64, end: u64, origin: i64, edition: u64, depth: u64, default_edition: u64, mut out: [i64], mut count: [u64]) -> bool {
+    if depth > 16 || count[0] >= 512 || (count[0] + 1) * 9 > out.len() { return false }
+    let p = start
+    let start_ns: u64 = 0
+    let has_start = false
+    let end_ns: u64 = 0
+    let has_end = false
+    let lang: u64 = 0
+    let lang_len: u64 = 0
+    let name: u64 = 0
+    let name_len: u64 = 0
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut h) { return false }
+        if h[0] == 28263 || h[0] == 143 { return false }
+        if h[0] == 152 || h[0] == 17816 {
+            let len = h[2] - h[1]
+            if len == 0 || len > 8 { return false }
+            let v = demux_mkv_uint(b, h[1], len)
+            if (h[0] == 152 && v != 0) || (h[0] == 17816 && v != 1) { return false }
+        }
+        if h[0] == 145 {
+            let len = h[2] - h[1]
+            if len == 0 || len > 8 || has_start { return false }
+            start_ns = demux_mkv_uint(b, h[1], len); has_start = true
+        }
+        if h[0] == 146 {
+            let len = h[2] - h[1]
+            if len == 0 || len > 8 || has_end { return false }
+            end_ns = demux_mkv_uint(b, h[1], len); has_end = true
+        }
+        if h[0] == 128 && name_len == 0 {
+            let q = h[1]
+            let display_name: u64 = 0
+            let display_name_len: u64 = 0
+            let display_lang: u64 = 0
+            let display_lang_len: u64 = 0
+            while q < h[2] {
+                let a: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut a) { return false }
+                if a[0] == 133 && display_name_len == 0 { display_name = a[1]; display_name_len = a[2] - a[1] }
+                if a[0] == 17276 && display_lang_len == 0 { display_lang = a[1]; display_lang_len = a[2] - a[1] }
+                q = a[2]
+            }
+            if display_name_len != 0 {
+                name = display_name; name_len = display_name_len
+                lang = display_lang; lang_len = display_lang_len
+            }
+        }
+        p = h[2]
+    }
+    if !has_start || start_ns / 1000 > 9000000000000 || name_len > 4096 || lang_len > 128 { return false }
+    if has_end && (end_ns < start_ns || end_ns / 1000 > 9000000000000) { return false }
+    let at = count[0] * 9
+    out[at] = (start_ns / 1000).to_i64() - origin
+    out[at + 1] = name.to_i64(); out[at + 2] = name_len.to_i64()
+    out[at + 3] = edition.to_i64(); out[at + 4] = depth.to_i64(); out[at + 5] = default_edition.to_i64()
+    out[at + 6] = if has_end { (end_ns / 1000).to_i64() - origin } else { std.i64.MIN }
+    out[at + 7] = lang.to_i64(); out[at + 8] = lang_len.to_i64()
+    count[0] += 1
+    p = start
+    while p < end {
+        let h: Vec<u64> = [0,0,0]
+        if !demux_mkv_element(b, p, end, mut h) { return false }
+        if h[0] == 182 && !demux_mkv_chapter_atom_extended(b, h[1], h[2], origin, edition, depth + 1, default_edition, mut out, mut count) { return false }
+        p = h[2]
+    }
+    true
+}
+@export("redux_demux_mkv_chapter_tree_extended")
+pub fn demux_mkv_chapter_tree_extended(b: [u8], origin: i64, mut out: [i64]) -> u64 {
+    if b.len() < 12 || b.len() > 1099511627776 || origin < -864000000000 || origin > 864000000000 { return std.u64.MAX }
+    let h: Vec<u64> = [0,0,0]
+    if !demux_mkv_element(b, 0, b.len(), mut h) || h[0] != 440786851 { return std.u64.MAX }
+    let p = h[2]
+    if !demux_mkv_segment(b, p, mut h) { return std.u64.MAX }
+    let end = h[2]
+    let count: Vec<u64> = [0]
+    let found = false
+    p = h[1]
+    while p < end {
+        if !demux_mkv_top(b, p, end, mut h) { return std.u64.MAX }
+        if h[0] == 272869232 {
+            if found { return std.u64.MAX }
+            found = true
+            let q = h[1]
+            let edition: u64 = 0
+            while q < h[2] {
+                let e: Vec<u64> = [0,0,0]
+                if !demux_mkv_element(b, q, h[2], mut e) { return std.u64.MAX }
+                if e[0] == 17849 {
+                    if edition >= 256 { return std.u64.MAX }
+                    let d: u64 = 0
+                    let x = e[1]
+                    while x < e[2] {
+                        let a: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b, x, e[2], mut a) { return std.u64.MAX }
+                        if a[0] == 17885 || a[0] == 17883 {
+                            let len = a[2] - a[1]
+                            if len == 0 || len > 8 { return std.u64.MAX }
+                            let v = demux_mkv_uint(b, a[1], len)
+                            if a[0] == 17885 && v != 0 { return std.u64.MAX }
+                            if a[0] == 17883 { if v > 1 { return std.u64.MAX }; d = v }
+                        }
+                        x = a[2]
+                    }
+                    x = e[1]
+                    while x < e[2] {
+                        let a: Vec<u64> = [0,0,0]
+                        if !demux_mkv_element(b, x, e[2], mut a) { return std.u64.MAX }
+                        if a[0] == 182 && !demux_mkv_chapter_atom_extended(b, a[1], a[2], origin, edition, 0, d, mut out, mut count) { return std.u64.MAX }
+                        x = a[2]
+                    }
+                    edition += 1
+                }
+                q = e[2]
+            }
+        }
+        p = h[2]
+    }
+    count[0]
+}

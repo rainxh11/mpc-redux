@@ -1,0 +1,483 @@
+// Bounded native FLAC and WavPack packet indexing. Packet records contain
+// offset, size, pts and duration, all in microseconds except byte fields.
+priv fn demux_lossless_le(b: [u8], p: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v += b[p + i].to_u64() * (1 << (i * 8)) }
+    v
+}
+priv fn demux_lossless_crc(b: [u8], p: u64, n: u64, bits: u64) -> u64 {
+    let c: u64 = 0
+    let top: u64 = if bits == 8 { 128 } else { 32768 }
+    let mask: u64 = top * 2 - 1
+    let poly: u64 = if bits == 8 { 7 } else { 32773 }
+    for i in p..p+n {
+        c = c ^ (b[i].to_u64() * (top / 128))
+        for j in 0..8 { c = if c & top != 0 { ((c * 2) ^ poly) & mask } else { (c * 2) & mask } }
+    }
+    c
+}
+priv fn demux_lossless_crc16_byte(initial: u64, byte: u8) -> u64 {
+    let c = initial ^ (byte.to_u64() * 256)
+    for i in 0..8 { c = if c & 32768 != 0 { ((c * 2) ^ 32773) & 65535 } else { (c * 2) & 65535 } }
+    c
+}
+// Return the FLAC marker position after a complete, bounded ID3v2 tag.
+priv fn demux_lossless_flac_start(b: [u8]) -> u64 {
+    if b.len() >= 4 && b[0] == 102 && b[1] == 76 && b[2] == 97 && b[3] == 67 { return 0 }
+    if b.len() < 14 || b[0] != 73 || b[1] != 68 || b[2] != 51 || b[3] < 2 || b[3] > 4 || b[4] == 255 { return std.u64.MAX }
+    if (b[3] == 2 && b[5] & 63 != 0) || (b[3] == 3 && b[5] & 31 != 0) || (b[3] == 4 && b[5] & 15 != 0) { return std.u64.MAX }
+    let size: u64 = 0
+    for i in 6..10 {
+        if b[i] >= 128 { return std.u64.MAX }
+        size = size * 128 + b[i].to_u64()
+    }
+    let footer: u64 = if b[3] == 4 && b[5] & 16 != 0 { 10 } else { 0 }
+    if size > b.len()-10 || footer > b.len()-10-size || b.len()-10-size-footer < 4 { return std.u64.MAX }
+    let start = 10+size+footer
+    if footer != 0 {
+        let p = start-10
+        if b[p] != 51 || b[p+1] != 68 || b[p+2] != 73 || b[p+3] != b[3] || b[p+4] != b[4] || b[p+5] != b[5] { return std.u64.MAX }
+        for i in 6..10 { if b[p+i] != b[i] { return std.u64.MAX } }
+    }
+    if b[start] != 102 || b[start+1] != 76 || b[start+2] != 97 || b[start+3] != 67 { return std.u64.MAX }
+    start
+}
+priv fn demux_lossless_wv_start(b: [u8]) -> u64 {
+    if b.len() >= 4 && b[0] == 119 && b[1] == 118 && b[2] == 112 && b[3] == 107 { return 0 }
+    if b.len() < 14 || b[0] != 73 || b[1] != 68 || b[2] != 51 || b[3] < 2 || b[3] > 4 || b[4] == 255 { return std.u64.MAX }
+    if (b[3] == 2 && b[5] & 63 != 0) || (b[3] == 3 && b[5] & 31 != 0) || (b[3] == 4 && b[5] & 15 != 0) { return std.u64.MAX }
+    let size: u64 = 0
+    for i in 6..10 {
+        if b[i] >= 128 { return std.u64.MAX }
+        size = size * 128 + b[i].to_u64()
+    }
+    let footer: u64 = if b[3] == 4 && b[5] & 16 != 0 { 10 } else { 0 }
+    if size > b.len()-10 || footer > b.len()-10-size || b.len()-10-size-footer < 4 { return std.u64.MAX }
+    let start = 10+size+footer
+    if footer != 0 {
+        let p = start-10
+        if b[p] != 51 || b[p+1] != 68 || b[p+2] != 73 || b[p+3] != b[3] || b[p+4] != b[4] || b[p+5] != b[5] { return std.u64.MAX }
+        for i in 6..10 { if b[p+i] != b[i] { return std.u64.MAX } }
+    }
+    if b[start] != 119 || b[start+1] != 118 || b[start+2] != 112 || b[start+3] != 107 { return std.u64.MAX }
+    start
+}
+// WavPack initial block parameters. out: rate, channels, bits, mask.
+priv fn demux_lossless_wv_info(b: [u8], p: u64, size: u64, mut out: [u64]) -> bool {
+    if size < 32 || p > b.len() || size > b.len()-p || out.len() < 4 { return false }
+    let rates: Vec<u64> = [6000,8000,9600,11025,12000,16000,22050,24000,32000,44100,48000,64000,88200,96000,192000,0]
+    let flags = demux_lossless_le(b,p+24,4)
+    let rate = rates[(flags / 8388608) & 15]
+    let channels: u64 = if flags & 4 != 0 { 1 } else { 2 }
+    let mask: u64 = if channels == 1 { 4 } else { 3 }
+    let multichannel = flags & 6144 != 6144
+    let found = false
+    let q = p+32
+    while q < p+size {
+        if p+size-q < 2 { return false }
+        let id = b[q]
+        let lengthbytes: u64 = if id & 128 != 0 { 3 } else { 1 }
+        q += 1
+        if lengthbytes > p+size-q { return false }
+        let words = demux_lossless_le(b,q,lengthbytes)
+        q += lengthbytes
+        if words * 2 > p+size-q || (id & 64 != 0 && words == 0) { return false }
+        let n = words*2 - (if id & 64 != 0 { 1 } else { 0 })
+        if id & 63 == 13 {
+            if found || n < 2 || n > 7 { return false }
+            found = true
+            channels = b[q].to_u64()
+            if n <= 5 { mask = demux_lossless_le(b,q+1,n-1) }
+            else { channels += (b[q+2].to_u64() & 15)*256 + 1; mask = demux_lossless_le(b,q+3,n-3) }
+        }
+        if id & 63 == 39 {
+            if n != 3 { return false }
+            let custom = demux_lossless_le(b,q,3)
+            if rate == 0 { rate = custom }
+        }
+        q += words*2
+    }
+    if multichannel && !found { return false }
+    if channels == 0 || channels > 32 || rate == 0 || rate > 768000 { return false }
+    if mask != 0 {
+        let m = mask
+        let count: u64 = 0
+        while m > 0 { count += m & 1; m = m / 2 }
+        if count != channels { return false }
+    }
+    out[0] = rate
+    out[1] = channels
+    out[2] = ((flags & 3)+1)*8
+    out[3] = mask
+    true
+}
+// out: codec (1 FLAC, 2 WavPack), rate, channels, bits, total samples,
+// channel mask, offset and length of the decoder extradata.
+@export("redux_demux_lossless_format")
+pub fn demux_lossless_format(b: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 8 || b.len() < 32 || b.len() > 268435456 { return 0 }
+    let start = demux_lossless_flac_start(b)
+    if start != std.u64.MAX {
+        if b.len()-start < 42 || b[start+4] & 127 != 0 || b[start+5] != 0 || b[start+6] != 0 || b[start+7] != 34 { return 0 }
+        let channels = ((b[start+20] / 2) & 7).to_u64()+1
+        let bits = ((b[start+20] & 1).to_u64()*16 + b[start+21].to_u64()/16)+1
+        let rate = b[start+18].to_u64()*4096 + b[start+19].to_u64()*16 + b[start+20].to_u64()/16
+        let frames = (b[start+21] & 15).to_u64()*4294967296 + b[start+22].to_u64()*16777216 + b[start+23].to_u64()*65536 + b[start+24].to_u64()*256 + b[start+25].to_u64()
+        if rate == 0 || bits < 4 || bits > 32 { return 0 }
+        if frames == 0 {
+            let empty: Vec<u64> = []
+            let summary: Vec<u64> = [0]
+            if demux_lossless_flac(b,mut empty,mut summary,false) == 0 { return 0 }
+            frames = summary[0]
+        }
+        let masks: Vec<u64> = [4,3,7,51,55,63,1807,1599]
+        out[0] = 1
+        out[1] = rate
+        out[2] = channels
+        out[3] = bits
+        out[4] = frames
+        out[5] = masks[channels-1]
+        out[6] = start+8
+        out[7] = 34
+        return 1
+    }
+    let empty: Vec<u64> = []
+    let summary: Vec<u64> = [0,0,0,0,0,0,0]
+    if demux_lossless_wv(b,mut empty,mut summary,false) == 0 { return 0 }
+    out[0] = 2
+    out[1] = summary[0]
+    out[2] = summary[1]
+    out[3] = summary[2]
+    out[4] = summary[4]
+    out[5] = summary[3]
+    out[6] = summary[5]+8
+    out[7] = 2
+    1
+}
+// Header fields: sample number, block size, header length.
+priv fn demux_lossless_flac_header(b: [u8], p: u64, rate: u64, fixed: u64, channels: u64, bits: u64, mut h: [u64]) -> bool {
+    if p > b.len() || b.len() - p < 6 || b[p] != 255 || b[p+1] & 254 != 248 || b[p+3] & 1 != 0 { return false }
+    let block = b[p+2] / 16
+    let sr = b[p+2] & 15
+    let assignment = b[p+3] / 16
+    let code = (b[p+3] / 2) & 7
+    if block == 0 || sr == 15 || assignment > 10 || code == 3 { return false }
+    if (assignment < 8 && assignment.to_u64()+1 != channels) || (assignment >= 8 && channels != 2) { return false }
+    let depth = if code == 0 { bits } else if code == 1 { 8 } else if code == 2 { 12 } else if code == 4 { 16 } else if code == 5 { 20 } else if code == 6 { 24 } else { 32 }
+    if depth != bits { return false }
+    let q = p + 4
+    let first = b[q]
+    let n: u64 = 0
+    let mask: u8 = 128
+    while n < 8 && first & mask != 0 { n += 1; mask = mask / 2 }
+    if n == 0 { n = 1 }
+    else if n == 1 || n > 7 { return false }
+    if n > b.len() - q { return false }
+    let value: u64 = if n == 1 { first.to_u64() } else { (first & (mask - 1)).to_u64() }
+    for i in 1..n {
+        if b[q+i] & 192 != 128 { return false }
+        value = value * 64 + (b[q+i] & 63).to_u64()
+    }
+    if n > 1 {
+        let shift = if n == 2 { 7 } else { 5*n-4 }
+        if value < (1u64 << shift) { return false }
+    }
+    if (b[p+1] & 1 == 0 && value > 2147483647) || (b[p+1] & 1 != 0 && value > 68719476735) { return false }
+    q += n
+    let samples: u64 = 0
+    if block == 1 { samples = 192 }
+    else if block <= 5 { samples = 576 * (1 << (block.to_u64() - 2)) }
+    else if block == 6 { if q >= b.len() { return false }; samples = b[q].to_u64() + 1; q += 1 }
+    else if block == 7 { if b.len() - q < 2 { return false }; samples = b[q].to_u64() * 256 + b[q+1].to_u64() + 1; q += 2 }
+    else { samples = 256 * (1 << (block.to_u64() - 8)) }
+    if samples > fixed { return false }
+    let actual: u64 = rate
+    if sr == 1 { actual = 88200 } else if sr == 2 { actual = 176400 } else if sr == 3 { actual = 192000 } else if sr == 4 { actual = 8000 } else if sr == 5 { actual = 16000 } else if sr == 6 { actual = 22050 } else if sr == 7 { actual = 24000 } else if sr == 8 { actual = 32000 } else if sr == 9 { actual = 44100 } else if sr == 10 { actual = 48000 } else if sr == 11 { actual = 96000 }
+    else if sr == 12 { if q >= b.len() { return false }; actual = b[q].to_u64() * 1000; q += 1 }
+    else if sr >= 13 { if b.len() - q < 2 { return false }; actual = b[q].to_u64() * 256 + b[q+1].to_u64(); q += 2; if sr == 14 { actual *= 10 } }
+    if actual != rate || q >= b.len() || demux_lossless_crc(b,p,q-p+1,8) != 0 { return false }
+    if b[p+1] & 1 == 0 { if fixed == 0 { return false }; value *= fixed }
+    h[0] = value
+    h[1] = samples
+    h[2] = q + 1 - p
+    true
+}
+priv fn demux_lossless_flac_picture(b: [u8], p: u64, n: u64) -> bool {
+    if n < 32 { return false }
+    let mime = b[p+4].to_u64()*16777216 + b[p+5].to_u64()*65536 + b[p+6].to_u64()*256 + b[p+7].to_u64()
+    if mime > n-32 { return false }
+    let d = p+8+mime
+    let desc = b[d].to_u64()*16777216 + b[d+1].to_u64()*65536 + b[d+2].to_u64()*256 + b[d+3].to_u64()
+    if desc > p+n-d-24 { return false }
+    let at = d+20+desc
+    let size = b[at].to_u64()*16777216 + b[at+1].to_u64()*65536 + b[at+2].to_u64()*256 + b[at+3].to_u64()
+    size == p+n-at-4
+}
+// Strip validated optional ID3v1/APEv2 metadata after the last FLAC frame.
+priv fn demux_lossless_flac_end(b: [u8], first: u64) -> u64 {
+    let end = b.len()
+    if end >= first+128 && b[end-128] == 84 && b[end-127] == 65 && b[end-126] == 71 { end -= 128 }
+    if end >= first+32 && b[end-32] == 65 && b[end-31] == 80 && b[end-30] == 69 && b[end-29] == 84 && b[end-28] == 65 && b[end-27] == 71 && b[end-26] == 69 && b[end-25] == 88 {
+        let version = demux_lossless_le(b,end-24,4)
+        let size = demux_lossless_le(b,end-20,4)
+        let items = demux_lossless_le(b,end-16,4)
+        let flags = demux_lossless_le(b,end-12,4)
+        if (version != 1000 && version != 2000) || size < 32 || size > end-first || items > 4096 { return std.u64.MAX }
+        let p = end-size
+        let stop = end-32
+        for i in 0..items {
+            if p > stop || stop-p < 8 { return std.u64.MAX }
+            let len = demux_lossless_le(b,p,4)
+            let key = p+8
+            let q = key
+            while q < stop && b[q] != 0 {
+                if b[q] < 32 || b[q] > 126 || b[q] == 61 { return std.u64.MAX }
+                q += 1
+            }
+            if q >= stop || q-key < 2 || q-key > 255 || len > stop-q-1 { return std.u64.MAX }
+            p = q+1+len
+        }
+        if p != stop { return std.u64.MAX }
+        end -= size
+        if flags & 2147483648 != 0 {
+            if end < first+32 || b[end-32] != 65 || b[end-31] != 80 || b[end-30] != 69 || b[end-29] != 84 || b[end-28] != 65 || b[end-27] != 71 || b[end-26] != 69 || b[end-25] != 88 { return std.u64.MAX }
+            end -= 32
+        }
+    }
+    end
+}
+priv fn demux_lossless_flac(b: [u8], mut out: [u64], mut summary: [u64], emit: bool) -> u64 {
+    let start = demux_lossless_flac_start(b)
+    if start == std.u64.MAX || b.len()-start < 42 || summary.len() < 1 { return 0 }
+    let p: u64 = start+4
+    let first = true
+    let last = false
+    let rate: u64 = 0
+    let fixed: u64 = 0
+    let total: u64 = 0
+    let channels: u64 = 0
+    let bits: u64 = 0
+    let seek_at: u64 = 0
+    let seek_len: u64 = 0
+    let saw_seek = false
+    while !last {
+        if b.len() - p < 4 { return 0 }
+        last = b[p] & 128 != 0
+        let typ = b[p] & 127
+        let n = b[p+1].to_u64()*65536 + b[p+2].to_u64()*256 + b[p+3].to_u64()
+        p += 4
+        if n > b.len() - p || typ == 127 { return 0 }
+        if first {
+            if typ != 0 || n != 34 { return 0 }
+            fixed = b[p+2].to_u64()*256 + b[p+3].to_u64()
+            let minimum = b[p].to_u64()*256 + b[p+1].to_u64()
+            rate = b[p+10].to_u64()*4096 + b[p+11].to_u64()*16 + b[p+12].to_u64()/16
+            channels = ((b[p+12] / 2) & 7).to_u64()+1
+            bits = ((b[p+12] & 1).to_u64()*16 + b[p+13].to_u64()/16)+1
+            total = (b[p+13] & 15).to_u64()*4294967296 + b[p+14].to_u64()*16777216 + b[p+15].to_u64()*65536 + b[p+16].to_u64()*256 + b[p+17].to_u64()
+            if rate == 0 || minimum < 16 || minimum > fixed || bits < 4 || bits > 32 { return 0 }
+        } else if typ == 0 { return 0 }
+        if typ == 3 {
+            if saw_seek || n % 18 != 0 { return 0 }
+            saw_seek = true
+            seek_at = p
+            seek_len = n
+        }
+        if typ == 6 && !demux_lossless_flac_picture(b,p,n) { return 0 }
+        first = false
+        p += n
+    }
+    let count: u64 = 0
+    let expected: u64 = 0
+    let h: Vec<u64> = [0,0,0]
+    let next: Vec<u64> = [0,0,0]
+    let end_audio = demux_lossless_flac_end(b,p)
+    if end_audio == std.u64.MAX || end_audio <= p { return 0 }
+    if saw_seek {
+        let last: u64 = 0
+        let have = false
+        let placeholder = false
+        let seek = seek_at
+        while seek < seek_at+seek_len {
+            let sample: u64 = 0
+            let offset: u64 = 0
+            for i in 0..8 { sample = sample*256+b[seek+i].to_u64(); offset = offset*256+b[seek+8+i].to_u64() }
+            if sample == std.u64.MAX { placeholder = true }
+            else {
+                if placeholder || (have && sample <= last) || (total != 0 && sample >= total) || offset >= end_audio-p { return 0 }
+                if !demux_lossless_flac_header(b[..end_audio],p+offset,rate,fixed,channels,bits,mut next) || next[0] != sample || next[1] != b[seek+16].to_u64()*256+b[seek+17].to_u64() { return 0 }
+                have = true
+                last = sample
+            }
+            seek += 18
+        }
+    }
+    while p < end_audio {
+        if count >= 524288 || (emit && out.len() / 4 <= count) || !demux_lossless_flac_header(b[..end_audio],p,rate,fixed,channels,bits,mut h) || h[0] != expected || (total != 0 && (expected > total || h[1] > total - expected)) { return 0 }
+        let end = p + h[2] + 2
+        if end > end_audio { return 0 }
+        let crc = demux_lossless_crc(b,p,end-p,16)
+        while end < end_audio {
+            if crc == 0 && b[end] == 255 && demux_lossless_flac_header(b[..end_audio],end,rate,fixed,channels,bits,mut next) && next[0] == expected+h[1] { break }
+            crc = demux_lossless_crc16_byte(crc,b[end])
+            end += 1
+        }
+        if crc != 0 { return 0 }
+        if emit {
+            let base = count * 4
+            out[base] = p
+            out[base+1] = end-p
+            out[base+2] = (expected*1000000 + rate/2)/rate
+            out[base+3] = (h[1]*1000000 + rate/2)/rate
+        }
+        expected += h[1]
+        count += 1
+        p = end
+    }
+    if count == 0 || (total != 0 && expected != total) { return 0 }
+    summary[0] = expected
+    count
+}
+priv fn demux_lossless_wv_end(b: [u8], first: u64) -> u64 {
+    let end = b.len()
+    let ape_footer = end >= first+32 && b[end-32] == 65 && b[end-31] == 80 && b[end-30] == 69 && b[end-29] == 84 && b[end-28] == 65 && b[end-27] == 71 && b[end-26] == 69 && b[end-25] == 88
+    if !ape_footer && end >= first+128 && b[end-128] == 84 && b[end-127] == 65 && b[end-126] == 71 { end -= 128 }
+    if end >= first+32 && b[end-32] == 65 && b[end-31] == 80 && b[end-30] == 69 && b[end-29] == 84 && b[end-28] == 65 && b[end-27] == 71 && b[end-26] == 69 && b[end-25] == 88 {
+        let version = demux_lossless_le(b,end-24,4)
+        let size = demux_lossless_le(b,end-20,4)
+        let items = demux_lossless_le(b,end-16,4)
+        let flags = demux_lossless_le(b,end-12,4)
+        if (version != 1000 && version != 2000) || size < 32 || size > end-first || items > 4096 { return std.u64.MAX }
+        let p = end-size
+        let stop = end-32
+        for i in 0..items {
+            if p > stop || stop-p < 8 { return std.u64.MAX }
+            let len = demux_lossless_le(b,p,4)
+            let key = p+8
+            let q = key
+            while q < stop && b[q] != 0 {
+                if b[q] < 32 || b[q] > 126 || b[q] == 61 { return std.u64.MAX }
+                q += 1
+            }
+            if q >= stop || q-key < 2 || q-key > 255 || len > stop-q-1 { return std.u64.MAX }
+            p = q+1+len
+        }
+        if p != stop { return std.u64.MAX }
+        end -= size
+        if flags & 2147483648 != 0 {
+            if end < first+32 || b[end-32] != 65 || b[end-31] != 80 || b[end-30] != 69 || b[end-29] != 84 || b[end-28] != 65 || b[end-27] != 71 || b[end-26] != 69 || b[end-25] != 88 { return std.u64.MAX }
+            end -= 32
+        }
+    }
+    end
+}
+priv fn demux_lossless_wv(b: [u8], mut out: [u64], mut summary: [u64], emit: bool) -> u64 {
+    if summary.len() < 7 { return 0 }
+    let first = demux_lossless_wv_start(b)
+    if first == std.u64.MAX { return 0 }
+    let end = demux_lossless_wv_end(b,first)
+    if end == std.u64.MAX || end <= first { return 0 }
+    let p: u64 = first
+    let count: u64 = 0
+    let expected: u64 = 0
+    let origin: u64 = 0
+    let first_audio: u64 = 0
+    let rate: u64 = 0
+    let total: u64 = 0
+    let channels: u64 = 0
+    let bitdepth: u64 = 0
+    let mask: u64 = 0
+    let stream_float: u64 = 0
+    let stream_version: u64 = 0
+    let group_start: u64 = 0
+    let group_samples: u64 = 0
+    let group_channels: u64 = 0
+    let group_format: u64 = 0
+    let group_version: u64 = 0
+    let active = false
+    let info: Vec<u64> = [0,0,0,0]
+    while p < end {
+        if end - p < 32 || b[p] != 119 || b[p+1] != 118 || b[p+2] != 112 || b[p+3] != 107 { return 0 }
+        let size = demux_lossless_le(b,p+4,4) + 8
+        let version = demux_lossless_le(b,p+8,2)
+        let samples = demux_lossless_le(b,p+20,4)
+        let flags = demux_lossless_le(b,p+24,4)
+        let index = demux_lossless_le(b,p+16,4)
+        if size < 32 || size > 1048584 || size > end-p || version < 1026 || version > 1040 || b[p+10] != 0 || b[p+11] != 0 || flags & 2147483656 != 0 { return 0 }
+        if samples == 0 {
+            // Non-audio metadata blocks are skipped only between packet groups.
+            if active { return 0 }
+            let q = p+32
+            while q < p+size {
+                if p+size-q < 2 { return 0 }
+                let id = b[q]
+                let lengthbytes: u64 = if id & 128 != 0 { 3 } else { 1 }
+                q += 1
+                if lengthbytes > p+size-q { return 0 }
+                let words = demux_lossless_le(b,q,lengthbytes)
+                q += lengthbytes
+                if words*2 > p+size-q || (id & 64 != 0 && words == 0) { return 0 }
+                q += words*2
+            }
+            p += size
+            continue
+        }
+        let initial = flags & 2048 != 0
+        let finalblock = flags & 4096 != 0
+        if initial == active { return 0 }
+        if initial {
+            if !demux_lossless_wv_info(b,p,size,mut info) { return 0 }
+            if count == 0 { rate = info[0]; channels = info[1]; bitdepth = info[2]; mask = info[3]; stream_float = flags & 128; stream_version = version; total = demux_lossless_le(b,p+12,4); origin = index; expected = index; first_audio = p }
+            if info[0] != rate || info[1] != channels || info[2] != bitdepth || info[3] != mask || flags & 128 != stream_float || version != stream_version { return 0 }
+            if index != expected || (total != 4294967295 && (expected > total || samples > total - expected)) { return 0 }
+            group_start = p
+            group_samples = samples
+            group_channels = 0
+            group_format = flags & 125829251
+            group_version = version
+            active = true
+        } else if index != expected || samples != group_samples || flags & 125829251 != group_format || version != group_version { return 0 }
+        // Metadata is stored as word-sized subblocks, with an optional odd byte.
+        let q = p + 32
+        while q < p + size {
+            if p + size - q < 2 { return 0 }
+            let id = b[q]
+            let lengthbytes: u64 = if id & 128 != 0 { 3 } else { 1 }
+            q += 1
+            if lengthbytes > p + size - q { return 0 }
+            let words = demux_lossless_le(b,q,lengthbytes)
+            q += lengthbytes
+            if words * 2 > p + size - q || (id & 64 != 0 && words == 0) { return 0 }
+            q += words * 2
+        }
+        group_channels += if flags & 4 != 0 { 1 } else { 2 }
+        p += size
+        if finalblock {
+            if group_channels != channels || count >= 524288 || (emit && out.len()/4 <= count) { return 0 }
+            if emit {
+                let base = count*4
+                out[base] = group_start
+                out[base+1] = p-group_start
+                out[base+2] = ((index-origin)*1000000+rate/2)/rate
+                out[base+3] = (samples*1000000+rate/2)/rate
+            }
+            expected += samples
+            count += 1
+            active = false
+        }
+    }
+    if active || count == 0 || (total != 4294967295 && expected != total) { return 0 }
+    summary[0] = rate; summary[1] = channels; summary[2] = bitdepth; summary[3] = mask
+    summary[4] = expected-origin; summary[5] = first_audio; summary[6] = origin
+    count
+}
+@export("redux_demux_lossless_parse")
+pub fn demux_lossless_parse(b: [u8], mut out: [u64]) -> u64 {
+    if b.len() > 268435456 || b.len() < 4 { return 0 }
+    if demux_lossless_flac_start(b) != std.u64.MAX {
+        let summary: Vec<u64> = [0]
+        return demux_lossless_flac(b,mut out,mut summary,true)
+    }
+    let summary: Vec<u64> = [0,0,0,0,0,0,0]
+    demux_lossless_wv(b,mut out,mut summary,true)
+}

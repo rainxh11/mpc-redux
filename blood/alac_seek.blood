@@ -1,0 +1,80 @@
+// Indexed, zero-origin ALAC packets describe independently decodable frames.
+// Validate the sample grid before selecting a bounded, phase-aligned restart.
+// out is [frames skipped within selected packet, output anchor, output total].
+@export("redux_alac_seek_plan")
+pub fn alac_seek_plan(rows:[i64],rate:i32,frame_max:i32,ms:i64,mut out:[i64])->i64 {
+    if rows.len()==0 || rows.len()%10!=0 || rows.len()/10>524288 || out.len()<3 || rate<1 || rate>131070 || frame_max<1 || frame_max>1048576 || ms<0 || ms>std.i64.MAX/48 {return -1}
+    let hz=rate.to_i64()
+    let total:i64=0
+    let end:i64= -1
+    for i in 0..rows.len()/10 {
+        let n=i*10
+        let duration=rows[n+5]
+        let size=rows[n+2]
+        let pos=rows[n+9]
+        if rows[n]!=0 || rows[n+1]==0 || size<1 || size>67108864 || pos<0 || pos>std.i64.MAX-size || (end>=0 && pos<end) || rows[n+6]!=1 || rows[n+7]!=0 || rows[n+8]!=0 || duration<1 || duration>(std.i64.MAX-500000)/hz || total>(std.i64.MAX-hz/2)/1000000 {return -1}
+        let frames=(duration*hz+500000)/1000000
+        if frames<1 || frames>frame_max.to_i64() || rows[n+3]!=(total*1000000+hz/2)/hz || rows[n+4]!=rows[n+3] || duration!=(frames*1000000+hz/2)/hz {return -1}
+        total+=frames
+        end=pos+size
+    }
+    let gcd=hz
+    let x:i64=48000
+    while x!=0 {let r=gcd%x; gcd=x; x=r}
+    let inp=hz/gcd
+    let output=48000/gcd
+    if total/inp>std.i64.MAX/output-1 {return -1}
+    let total_out=(total/inp)*output+((total%inp)*output+inp-1)/inp
+    let target=ms*48
+    if target>=total_out {out[0]=0;out[1]=total_out;out[2]=total_out;return (rows.len()/10).to_i64()}
+    let source_target=(target/output)*inp+(target%output)*inp/output
+    let anchor=if source_target>2048 {((source_target-2048)/inp)*inp} else {0}
+    let first:i64=0
+    for i in 0..rows.len()/10 {
+        let frames=(rows[i*10+5]*hz+500000)/1000000
+        if anchor>=first && anchor<first+frames {
+            out[0]=anchor-first;out[1]=(anchor/inp)*output;out[2]=total_out
+            return i.to_i64()
+        }
+        first+=frames
+    }
+    -1
+}
+
+test "ALAC seek checks frame counts, clock and resampler phase" {
+    let rows:Vec<i64>=[0,1,200,0,0,92880,1,0,0,100, 0,2,200,92880,92880,92880,1,0,0,320]
+    let out:Vec<i64>=[0,0,0]
+    assert alac_seek_plan(rows,44100,4096,150,mut out)==1
+    assert out[0] == 461 && out[1] == 4960 && out[2] == 8917
+    assert alac_seek_plan(rows,44100,4096,500,mut out)==2 && out[0]==0
+    rows[13]+=1
+    assert alac_seek_plan(rows,44100,4096,1,mut out)==-1
+    rows[13]-=1
+    rows[7]=1
+    assert alac_seek_plan(rows,44100,4096,1,mut out)==-1
+    rows[7]=0
+    rows[18]=1
+    assert alac_seek_plan(rows,44100,4096,1,mut out)==-1
+    rows[18]=0
+    rows[19]=299
+    assert alac_seek_plan(rows,44100,4096,1,mut out)==-1
+    rows[19]=320
+    assert alac_seek_plan(rows,44100,1000,1,mut out)==-1
+}
+
+
+test "long ALAC seek chooses a nearby frame instead of replaying from zero" {
+    let count:u64=400
+    let rows=Vec.filled<i64>(count*10,0)
+    for i in 0..count {
+        let sample=i*4096
+        let n=i*10
+        rows[n]=0;rows[n+1]=1;rows[n+2]=100
+        rows[n+3]=((sample*1000000+22050)/44100).to_i64()
+        rows[n+4]=rows[n+3];rows[n+5]=92880;rows[n+6]=1;rows[n+9]=(i*100).to_i64()
+    }
+    let out:Vec<i64>=[0,0,0]
+    let packet=alac_seek_plan(rows,44100,4096,20000,mut out)
+    assert packet>200 && out[0]>=0 && out[0]<4096
+    assert out[1]<=20000*48 && 20000*48-out[1]<4000
+}

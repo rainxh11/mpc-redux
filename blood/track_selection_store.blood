@@ -1,0 +1,119 @@
+// RDXTRK01 rows use sixteen words: source offset/length, then two
+// choices each containing a mode and three offset/length pairs.
+priv fn track_store_text(b: [u8], at: u64, mut row: [i64], slot: u64) -> i64 {
+    if at > b.len() || b.len() - at < 4 { return -1 }
+    let n = b[at].to_u64() + b[at+1].to_u64()*256 + b[at+2].to_u64()*65536 + b[at+3].to_u64()*16777216
+    let start = at + 4
+    if n > 32768 || n > b.len() - start { return -1 }
+    if !(try std.bytes.validate_utf8(b[start..start+n])).is_ok() { return -1 }
+    row[slot] = start.to_i64()
+    row[slot+1] = n.to_i64()
+    (start+n).to_i64()
+}
+
+@export("redux_track_store_read")
+pub fn track_store_read(b: [u8], mut rows: [i64]) -> i32 {
+    if b.len() < 12 || b.len() > 4194304 { return -1 }
+    let magic: Vec<u8> = [82,68,88,84,82,75,48,49]
+    for i in 0..8 { if b[i] != magic[i] { return -1 } }
+    let count = b[8].to_u64() + b[9].to_u64()*256 + b[10].to_u64()*65536 + b[11].to_u64()*16777216
+    if count > 200 || rows.len() < count*16 { return -1 }
+    let at: u64 = 12
+    for r in 0..count {
+        let base = r*16
+        for i in 0..16 { rows[base+i] = 0 }
+        let next = track_store_text(b, at, mut rows, base)
+        if next < 0 { return -1 }
+        at = next.to_u64()
+        let start = rows[base].to_u64()
+        let end = start + rows[base+1].to_u64()
+        for prev in 0..r {
+            let old = rows[prev*16].to_u64()
+            let len = rows[prev*16+1].to_u64()
+            if tracks_same_source(b[start..end], b[old..old+len]) != 0 { return -1 }
+        }
+        for side in 0..2 {
+            if at >= b.len() { return -1 }
+            let mode = b[at].to_u64()
+            if mode > 3 { return -1 }
+            let off = base+2+side*7
+            rows[off] = mode.to_i64()
+            at += 1
+            let fields: u64 = if mode == 2 { 3 } else if mode == 3 { 2 } else { 0 }
+            for f in 0..fields {
+                let step = track_store_text(b, at, mut rows, off+1+f*2)
+                if step < 0 { return -1 }
+                at = step.to_u64()
+            }
+        }
+    }
+    if at != b.len() { return -1 }
+    count.to_i32()
+}
+
+priv fn track_store_put_text(pool: [u8], rows: [i64], slot: u64, mut out: [u8], at: u64) -> i64 {
+    if rows[slot] < 0 || rows[slot+1] < 0 { return -1 }
+    let off = rows[slot].to_u64()
+    let n = rows[slot+1].to_u64()
+    if n > 32768 || off > pool.len() || n > pool.len()-off || at > out.len() || out.len()-at < 4 || n > out.len()-at-4 { return -1 }
+    if !(try std.bytes.validate_utf8(pool[off..off+n])).is_ok() { return -1 }
+    out[at] = (n % 256).to_u8()
+    out[at+1] = ((n / 256) % 256).to_u8()
+    out[at+2] = ((n / 65536) % 256).to_u8()
+    out[at+3] = ((n / 16777216) % 256).to_u8()
+    for i in 0..n { out[at+4+i] = pool[off+i] }
+    (at+4+n).to_i64()
+}
+
+@export("redux_track_store_write")
+pub fn track_store_write(pool: [u8], rows: [i64], mut out: [u8]) -> i64 {
+    if rows.len() % 16 != 0 || rows.len()/16 > 200 || out.len() < 12 { return -1 }
+    let count = rows.len()/16
+    let magic: Vec<u8> = [82,68,88,84,82,75,48,49]
+    for i in 0..8 { out[i] = magic[i] }
+    out[8] = count.to_u8()
+    out[9] = 0
+    out[10] = 0
+    out[11] = 0
+    let at: u64 = 12
+    for r in 0..count {
+        let base = r*16
+        let next = track_store_put_text(pool,rows,base,mut out,at)
+        if next < 0 { return -1 }
+        at = next.to_u64()
+        for side in 0..2 {
+            let off = base+2+side*7
+            let mode = rows[off]
+            if mode < 0 || mode > 3 || at >= out.len() { return -1 }
+            out[at] = mode.to_u8()
+            at += 1
+            let fields: u64 = if mode == 2 { 3 } else if mode == 3 { 2 } else { 0 }
+            for f in 0..fields {
+                let step = track_store_put_text(pool,rows,off+1+f*2,mut out,at)
+                if step < 0 { return -1 }
+                at = step.to_u64()
+            }
+        }
+        if at > 4194304 { return -1 }
+    }
+    at.to_i64()
+}
+
+// A duplicate canonical path is never attached again when labels or identity
+// do not resolve uniquely. A missing path must not disturb the current choice.
+@export("redux_track_external_score")
+pub fn track_external_score(external: i32, same_path: i32, label_empty: i32, label_match: i32) -> i32 {
+    if external != 0 && same_path != 0 && (label_empty != 0 || label_match != 0) { return 1 }
+    0
+}
+@export("redux_track_external_action")
+pub fn track_external_action(index: i64, valid_path: i32, existing_path: i32) -> i32 {
+    if index >= 0 { return 1 }
+    if valid_path != 0 && existing_path == 0 { return 2 }
+    0
+}
+@export("redux_track_restore_current")
+pub fn track_restore_current(allowed: i32, current_item: u32, saved_item: u32, graph: i64, saved_graph: i64, same_source: i32) -> i32 {
+    if allowed != 0 && current_item == saved_item && graph == saved_graph && same_source != 0 { return 1 }
+    0
+}

@@ -1,0 +1,36 @@
+test "bluray chapter marks preserve playitem boundaries and exclude final end" {
+    assert bluray_chapter_tick(100,200,0,100,200) == 0
+    assert bluray_chapter_tick(100,200,0,200,200) == 100
+    assert bluray_chapter_tick(100,200,100,200,200) == std.u64.MAX - 1
+    assert bluray_chapter_tick(100,200,0,201,200) == std.u64.MAX
+    assert bluray_chapter_tick(100,200,0,99,200) == std.u64.MAX
+    assert bluray_chapter_tick(0,2,std.u64.MAX,1,200) == std.u64.MAX
+}
+
+test "bluray locate uses ordered item identity even with repeated ranges" {
+    let items:Vec<u64> = [67500,112500,0,135000,180000,45000,67500,112500,90000]
+    assert bluray_locate(items.view_of(),135000,0) == 1
+    assert bluray_locate(items.view_of(),135000,44999) == 1
+    assert bluray_locate(items.view_of(),135000,45000) == 2
+    assert bluray_locate(items.view_of(),135000,90000) == 3
+    assert bluray_locate(items.view_of(),135000,135000) == 0
+    assert bluray_locate(items.view_of(),134999,1) == 0
+    let gap:Vec<u64> = [10,20,0,10,20,11]
+    assert bluray_locate(gap.view_of(),21,1) == 0
+    let overlap:Vec<u64> = [10,20,0,10,20,9]
+    assert bluray_locate(overlap.view_of(),19,1) == 0
+    let overflow:Vec<u64> = [0,std.u64.MAX,0,0,1,std.u64.MAX]
+    assert bluray_locate(overflow.view_of(),std.u64.MAX,1) == 0
+}
+
+test "bluray angles share nonangle items and reject missing variants" {
+    let paths:Vec<u64> = [0,2,0,3]
+    assert bluray_angle_path(paths.view_of(),0,1)==0
+    assert bluray_angle_path(paths.view_of(),1,1)==1
+    assert bluray_angle_path(paths.view_of(),3,1)==1
+    assert bluray_angle_path(paths.view_of(),3,2)==std.u64.MAX
+    assert bluray_angle_path(paths.view_of(),4,0)==std.u64.MAX
+    let plain:Vec<u64> = [0,0]
+    assert bluray_angle_path(plain.view_of(),0,0)==0
+    assert bluray_angle_path(plain.view_of(),0,1)==std.u64.MAX
+}

@@ -1,0 +1,277 @@
+// Bounded XML subset for local WPL/XSPF; declarations and custom entities fail closed.
+priv fn lx_space(c:u8)->bool {return c==32 || c==9 || c==10 || c==13}
+priv fn lx_name(c:u8)->bool {return (c>=65 && c<=90)||(c>=97 && c<=122)||(c>=48 && c<=57)||c==95||c==45||c==46||c==58||c>=128}
+priv fn lx_eq(data:[u8],a:u64,b:u64,s:str)->bool {
+    if b<a || b-a!=s.len(){return false}
+    for i in 0..s.len(){if data[a+i]!=s.byte(i){return false}}
+    return true
+}
+priv fn lx_local(data:[u8],a:u64,b:u64,s:str)->bool {
+    let start=a
+    for i in a..b {if data[i]==58 {start=i+1}}
+    return lx_eq(data,start,b,s)
+}
+priv fn lx_first(c:u8)->bool {return (c>=65 && c<=90)||(c>=97 && c<=122)||c==95||c==58||c>=128}
+priv fn lx_hex(c:u8)->u64 {
+    if c>=48 && c<=57{return (c-48).to_u64()}
+    if c>=65 && c<=70{return (c-65).to_u64()+10}
+    if c>=97 && c<=102{return (c-97).to_u64()+10}
+    return 99
+}
+// Return bytes consumed by an entity, or zero for an invalid reference.
+priv fn lx_entity(data:[u8],at:u64)->u64 {
+    if at>=data.len() || data[at]!=38{return 0}
+    let end=at+1
+    while end<data.len() && data[end]!=59 && end-at<=16 {end+=1}
+    if end>=data.len() || data[end]!=59{return 0}
+    let a=at+1
+    if lx_eq(data,a,end,"amp") || lx_eq(data,a,end,"lt") || lx_eq(data,a,end,"gt") || lx_eq(data,a,end,"quot") || lx_eq(data,a,end,"apos"){return end-at+1}
+    if a>=end || data[a]!=35{return 0}
+    let p=a+1
+    let radix:u64=10
+    if p<end && data[p]==120 {radix=16;p+=1}
+    if p==end{return 0}
+    let n:u64=0
+    while p<end {
+        let d=lx_hex(data[p])
+        if d>=radix || n>(1114111-d)/radix{return 0}
+        n=n*radix+d
+        p+=1
+    }
+    if n==0 || n>1114111 || (n>=55296 && n<=57343) || (n<32 && n!=9 && n!=10 && n!=13) || n==65534 || n==65535{return 0}
+    return end-at+1
+}
+priv fn lx_valid(data:[u8],a:u64,b:u64)->bool {
+    let i=a
+    while i<b {
+        let c=data[i]
+        if c==38 {let n=lx_entity(data,i);if n==0 || i+n>b{return false};i+=n;continue}
+        if c<32 && c!=9 && c!=10 && c!=13{return false}
+        i+=1
+    }
+    return true
+}
+// Rows: offset,length. format 1 WPL, 2 XSPF. A zero result is invalid/empty.
+@export("redux_playlist_legacy_xml_plan")
+pub fn playlist_legacy_xml_plan(data:[u8],format:u32,mut out:[u64])->u64 {
+    if data.len()==0 || data.len()>10485760 || (format!=1 && format!=2){return 0}
+    let starts=Vec.filled<u64>(128,0)
+    let lens=Vec.filled<u64>(128,0)
+    let depth:u64=0
+    let root=false
+    let closed=false
+    let count:u64=0
+    let pos:u64=0
+    let loc:u64=std.u64.MAX
+    let attr_starts=Vec.filled<u64>(128,0)
+    let attr_lens=Vec.filled<u64>(128,0)
+    while pos<data.len() {
+        if data[pos]!=60 {
+            let start=pos
+            while pos<data.len() && data[pos]!=60 {pos+=1}
+            if !lx_valid(data,start,pos){return 0}
+            if depth==0 {for j in start..pos {if !lx_space(data[j]){return 0}}}
+            continue
+        }
+        if pos+4<=data.len() && lx_eq(data,pos,pos+4,"<!--") {
+            if loc!=std.u64.MAX{return 0}
+            pos+=4
+            while pos+3<=data.len() && !lx_eq(data,pos,pos+3,"-->") {if data[pos]<32 && !lx_space(data[pos]){return 0};if pos+2<=data.len() && lx_eq(data,pos,pos+2,"--"){return 0};pos+=1}
+            if pos+3>data.len(){return 0}
+            pos+=3;continue
+        }
+        if pos+2<=data.len() && lx_eq(data,pos,pos+2,"<?") {
+            if loc!=std.u64.MAX{return 0}
+            pos+=2
+            while pos+2<=data.len() && !lx_eq(data,pos,pos+2,"?>"){pos+=1}
+            if pos+2>data.len(){return 0}
+            pos+=2;continue
+        }
+        if pos+2<=data.len() && lx_eq(data,pos,pos+2,"<!"){return 0}
+        pos+=1
+        let closing=false
+        if pos<data.len() && data[pos]==47 {closing=true;pos+=1}
+        let name=pos
+        while pos<data.len() && lx_name(data[pos]){pos+=1}
+        if pos==name || !lx_first(data[name]){return 0}
+        let name_end=pos
+        if closing {
+            while pos<data.len() && lx_space(data[pos]){pos+=1}
+            if pos>=data.len() || data[pos]!=62 || depth==0{return 0}
+            let a=starts[depth-1]
+            let n=lens[depth-1]
+            if n!=name_end-name{return 0}
+            for k in 0..n {if data[a+k]!=data[name+k]{return 0}}
+            if loc!=std.u64.MAX && depth==loc {
+                let first=starts[127]
+                let last=name-2
+                if first>=last{return 0}
+                if count>=100000{return 0}
+                if out.len()!=0 {let at=count*2;if at+2>out.len(){return 0};out[at]=first;out[at+1]=last-first}
+                count+=1;loc=std.u64.MAX
+            }
+            depth-=1;pos+=1
+            if depth==0 {closed=true}
+            continue
+        }
+        if closed || depth>=126 || loc!=std.u64.MAX{return 0}
+        if depth==0 {
+            if root{return 0}
+            if format==1 && !lx_local(data,name,name_end,"smil"){return 0}
+            if format==2 && !lx_local(data,name,name_end,"playlist"){return 0}
+            root=true
+        }
+        let media=format==1 && lx_local(data,name,name_end,"media")
+        let location=format==2 && lx_local(data,name,name_end,"location")
+        let src=false
+        let value_start:u64=0
+        let value_end:u64=0
+        let empty=false
+        let attrs:u64=0
+        while true {
+            let before=pos
+            while pos<data.len() && lx_space(data[pos]){pos+=1}
+            if pos>=data.len(){return 0}
+            if data[pos]==62 {pos+=1;break}
+            if data[pos]==47 && pos+1<data.len() && data[pos+1]==62 {empty=true;pos+=2;break}
+            if pos==before{return 0}
+            let attr=pos
+            while pos<data.len() && lx_name(data[pos]){pos+=1}
+            let attr_end=pos
+            if attr==pos || !lx_first(data[attr]) || attrs>=128{return 0}
+            for k in 0..attrs {
+                if attr_lens[k]==attr_end-attr {
+                    let same=true
+                    for j in 0..attr_end-attr {if data[attr_starts[k]+j]!=data[attr+j]{same=false}}
+                    if same{return 0}
+                }
+            }
+            attr_starts[attrs]=attr;attr_lens[attrs]=attr_end-attr;attrs+=1
+            while pos<data.len() && lx_space(data[pos]){pos+=1}
+            if pos>=data.len() || data[pos]!=61{return 0}
+            pos+=1
+            while pos<data.len() && lx_space(data[pos]){pos+=1}
+            if pos>=data.len() || (data[pos]!=34 && data[pos]!=39){return 0}
+            let quote=data[pos];pos+=1
+            let start=pos
+            while pos<data.len() && data[pos]!=quote {if data[pos]==60{return 0};pos+=1}
+            if pos>=data.len() || !lx_valid(data,start,pos){return 0}
+            if media && lx_eq(data,attr,attr_end,"src") {if src || start==pos{return 0};src=true;value_start=start;value_end=pos}
+            pos+=1
+        }
+        if media && src {
+            if count>=100000{return 0}
+            if out.len()!=0 {let at=count*2;if at+2>out.len(){return 0};out[at]=value_start;out[at+1]=value_end-value_start}
+            count+=1
+        }
+        if location {if empty{return 0};loc=depth+1;starts[127]=pos}
+        if !empty {starts[depth]=name;lens[depth]=name_end-name;depth+=1}
+        else if depth==0 {closed=true}
+    }
+    if !root || !closed || depth!=0 || loc!=std.u64.MAX{return 0}
+    return count
+}
+// Decode only standard character references; XML is validated before calling.
+@export("redux_playlist_legacy_xml_decode")
+pub fn playlist_legacy_xml_decode(data:[u8],mut out:[u8])->u64 {
+    let b=std.bytes.Bytes.new()
+    let i:u64=0
+    while i<data.len() {
+        if data[i]!=38 {b.push_byte(data[i]);i+=1;continue}
+        let n=lx_entity(data,i)
+        if n==0{return 0}
+        let a=i+1;let end=i+n-1
+        if lx_eq(data,a,end,"amp"){b.push_byte(38)}
+        else if lx_eq(data,a,end,"lt"){b.push_byte(60)}
+        else if lx_eq(data,a,end,"gt"){b.push_byte(62)}
+        else if lx_eq(data,a,end,"quot"){b.push_byte(34)}
+        else if lx_eq(data,a,end,"apos"){b.push_byte(39)}
+        else {
+            let p=a+1;let radix:u64=10
+            if data[p]==120 {radix=16;p+=1}
+            let scalar:u64=0
+            while p<end {scalar=scalar*radix+lx_hex(data[p]);p+=1}
+            b.push_str(std.text.from_scalar(scalar.to_u32()))
+        }
+        i+=n
+    }
+    if b.len()>out.len(){return 0}
+    let v=b.view_of()
+    for j in 0..v.len(){out[j]=v[j]}
+    return v.len()+1
+}
+// Normalize local file URIs and percent-encoded XSPF URI references. HTTP(S)
+// stays opaque and is never fetched; nonlocal file authorities are rejected.
+@export("redux_playlist_legacy_uri")
+pub fn playlist_legacy_uri(data:[u8],format:u32,mut out:[u8])->u64 {
+    if data.len()==0 || (format!=1 && format!=2){return 0}
+    let start:u64=0
+    let file=false
+    if data.len()>=5 && (data[0]==102 || data[0]==70) && (data[1]==105 || data[1]==73) && (data[2]==108 || data[2]==76) && (data[3]==101 || data[3]==69) && data[4]==58 {
+        if data.len()<8 || data[5]!=47 || data[6]!=47{return 0}
+        file=true;start=7
+        if start<data.len() && data[start]!=47 {
+            let end=start
+            while end<data.len() && data[end]!=47 {end+=1}
+            if end-start!=9{return 0}
+            let local="localhost"
+            for i in 0..9 {let c=data[start+i];if c!=local.byte(i) && c!=local.byte(i)-32{return 0}}
+            start=end
+        }
+        if start>=data.len() || data[start]!=47{return 0}
+        if start+2<data.len() && data[start+2]==58 {start+=1}
+    }
+    let opaque=false
+    if !file {
+        for k in 0..data.len() {if k+2<data.len() && data[k]==58 && data[k+1]==47 && data[k+2]==47 {opaque=true;break}}
+    }
+    let b=std.bytes.Bytes.new()
+    let i=start
+    while i<data.len() {
+        let c=data[i]
+        if c==0 || c<32 || c==127{return 0}
+        if c==37 && (file || (format==2 && !opaque)) {
+            if i+2>=data.len(){return 0}
+            let a=lx_hex(data[i+1]);let d=lx_hex(data[i+2])
+            if a>15 || d>15{return 0}
+            let v=a*16+d
+            if v==0 || v<32 || v==127{return 0}
+            b.push_byte(v.to_u8());i+=3
+        } else {b.push_byte(c);i+=1}
+    }
+    if b.len()==0 || b.len()>out.len(){return 0}
+    let v=b.view_of()
+    for j in 0..v.len(){out[j]=v[j]}
+    return v.len()+1
+}
+test "legacy xml formats and entity safety" {
+    let w=std.bytes.of_str("<?xml version=\"1.0\"?><smil><body><seq><media src=\"a&amp;b.mkv\"/><media src='雪.mkv'/></seq></body></smil>")
+    let x=std.bytes.of_str("<playlist xmlns=\"http://xspf.org/ns/0/\"><trackList><track><location>file:///C:/%E9%9B%AA.mkv</location></track></trackList></playlist>")
+    let o=Vec.filled<u64>(4,0)
+    assert(playlist_legacy_xml_plan(w.view_of(),1,mut o.items.slice_mut(0,4))==2)
+    assert(playlist_legacy_xml_plan(x.view_of(),2,mut o.items.slice_mut(0,4))==1)
+    let bad=std.bytes.of_str("<!DOCTYPE smil [<!ENTITY x SYSTEM 'file:///a'>]><smil><media src='&x;'/></smil>")
+    assert(playlist_legacy_xml_plan(bad.view_of(),1,mut o.items.slice_mut(0,4))==0)
+    let broken=std.bytes.of_str("<smil><media src='a'/></wrong>")
+    assert(playlist_legacy_xml_plan(broken.view_of(),1,mut o.items.slice_mut(0,4))==0)
+    let decoded=Vec.filled<u8>(64,0)
+    let uri=std.bytes.of_str("file:///C:/%E9%9B%AA.mkv")
+    let n=playlist_legacy_uri(uri.view_of(),2,mut decoded.items.slice_mut(0,64))
+    assert(n>0 && (std.text.from_utf8_slice(decoded.view_of()[0..n-1]) ?? "")=="C:/雪.mkv")
+    let remote=std.bytes.of_str("file://server/share/a")
+    assert(playlist_legacy_uri(remote.view_of(),2,mut decoded.items.slice_mut(0,64))==0)
+}
+
+test "legacy xml rejects malformed references and structure" {
+    let out=Vec.filled<u64>(8,0)
+    let invalid:Vec<str>=["<smil><media src='&unknown;'/></smil>","<smil><media src='a' src='b'/></smil>","<smil><media src='a'/>","<smil><media src='a'/></bad>","<smil><media src='&#0;'/></smil>","<smil><media src='&#xD800;'/></smil>"]
+    for value in invalid {let b=std.bytes.of_str(value);assert(playlist_legacy_xml_plan(b.view_of(),1,mut out.items.slice_mut(0,8))==0)}
+    let b=std.bytes.of_str("<x:playlist xmlns:x='urn:x'><x:track><x:location>a%20b.mkv</x:location></x:track></x:playlist>")
+    assert(playlist_legacy_xml_plan(b.view_of(),2,mut out.items.slice_mut(0,8))==1)
+}
+
+// Filesystem identity is supplied by the host after its local-path checks.
+@export("redux_playlist_legacy_xml_self")
+pub fn playlist_legacy_xml_self(format:u32,matching:u32)->u32 {
+    return if (format==1 || format==2) && matching!=0 {1}else{0}
+}

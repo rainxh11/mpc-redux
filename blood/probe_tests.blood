@@ -1,0 +1,82 @@
+test "probe wav chunk parsing and truncation" {
+    let b: Vec<u8> = [82,73,70,70,40,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,2,0,68,172,0,0,16,177,2,0,4,0,16,0,100,97,116,97,16,0,0,0]
+    let out: Vec<u64> = [0,0,0,0,0,0,0]
+    assert(probe_inspect(b, 60, mut out) == 1)
+    assert(out[0] == 44100 && out[1] == 2 && out[2] == 16 && out[4] == 1)
+    for i in 0..b.len() { let part = b.slice(0, i); probe_inspect(part, i, mut out) }
+}
+test "probe raw and containers" {
+    let out: Vec<u64> = [0,0,0,0,0,0,0]
+    let mp3: Vec<u8> = [255,251,144,100]
+    assert(probe_inspect(mp3, 4, mut out) == 19 && out[0] == 44100 && out[4] == 3)
+    let aac: Vec<u8> = [255,241,80,128,0,255,252]
+    assert(probe_inspect(aac, 7, mut out) == 18 && out[0] == 44100 && out[1] == 2)
+    let video: Vec<u8> = [0,0,1,179,120,4,56,0]
+    assert(probe_inspect(video, 8, mut out) == 20 && out[5] == 1920 && out[6] == 1080)
+    let mp4: Vec<u8> = [0,0,0,16,102,116,121,112,105,115,111,109]
+    assert(probe_inspect(mp4, 16, mut out) == 4)
+    let bad: Vec<u8> = [255,255,255,255,255,255,255]
+    assert(probe_inspect(bad, 7, mut out) == 0)
+    let hostile: Vec<u8> = [73,68,51,4,0,0,127,127,127,127,255,251,144,100]
+    assert(probe_inspect(hostile, 14, mut out) == 0)
+}
+test "probe FLAC streaminfo and ID3 bounds" {
+    let out: Vec<u64> = [0,0,0,0,0,0,0]
+    let flac: Vec<u8> = [102,76,97,67,128,0,0,34,0,0,0,0,0,0,0,0,0,0,10,196,66,240,0,1,88,136,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    assert(probe_inspect(flac, 42, mut out) == 3)
+    assert(out[0] == 44100 && out[1] == 2 && out[2] == 16 && out[3] == 2000)
+    let tag: Vec<u8> = [73,68,51,4,0,16,0,0,0,5]
+    assert(probe_id3_offset(tag, 100) == 25)
+    assert(probe_id3_offset(tag, 25) == 0)
+    let invalid: Vec<u8> = [73,68,51,4,0,0,128,0,0,0]
+    assert(probe_id3_offset(invalid, 100) == 0)
+}
+test "probe transport packet spacing and dvr signatures" {
+    let out: Vec<u64> = Vec.filled<u64>(10,0)
+    let ts: Vec<u8> = Vec.filled<u8>(600,0)
+    ts[4] = 71
+    ts[196] = 71
+    ts[388] = 71
+    assert(probe_inspect(ts, 600, mut out) == 21)
+    ts[196] = 0
+    assert(probe_inspect(ts, 600, mut out) == 0)
+    let dvr: Vec<u8> = [68,72,65,86,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    assert(probe_inspect(dvr, 20, mut out) == 27)
+    let roq: Vec<u8> = [132,16,255,255,255,255,30,0]
+    assert(probe_inspect(roq, 8, mut out) == 26)
+}
+test "probe dolby and audio frame parameters" {
+    let out: Vec<u64> = Vec.filled<u64>(10,0)
+    let ac3: Vec<u8> = [11,119,0,0,0,64,64,0]
+    assert(probe_inspect(ac3, 8, mut out) == 30 && out[0] == 48000 && out[1] == 2 && out[7] == 32000 && out[8] == 1536)
+    let swapped: Vec<u8> = [119,11,0,0,64,0,0,64]
+    assert(probe_inspect(swapped, 8, mut out) == 30 && out[0] == 48000 && out[1] == 2)
+    let bad: Vec<u8> = [11,119,0,0,255,64,64,0]
+    assert(probe_inspect(bad, 8, mut out) == 0)
+    let mp3: Vec<u8> = [255,251,144,100]
+    assert(probe_inspect(mp3, 4, mut out) == 19 && out[7] == 128000 && out[8] == 1152)
+}
+test "probe dsf tta and safe duration" {
+    let out: Vec<u64> = Vec.filled<u64>(10,0)
+    let dsf: Vec<u8> = Vec.filled<u8>(80,0)
+    dsf[0] = 68; dsf[1] = 83; dsf[2] = 68; dsf[3] = 32; dsf[4] = 28
+    dsf[28] = 102; dsf[29] = 109; dsf[30] = 116; dsf[31] = 32; dsf[32] = 52
+    dsf[52] = 2
+    dsf[56] = 0; dsf[57] = 17; dsf[58] = 43
+    dsf[64] = 0; dsf[65] = 34; dsf[66] = 86
+    assert(probe_inspect(dsf, 80, mut out) == 22 && out[0] == 2822400 && out[1] == 2 && out[3] == 2000)
+    let tta: Vec<u8> = [84,84,65,49,1,0,2,0,16,0,68,172,0,0,136,88,1,0,0,0,0,0]
+    assert(probe_inspect(tta, 22, mut out) == 11 && out[0] == 44100 && out[1] == 2 && out[3] == 2000)
+    let truncated: Vec<u8> = [84,84,65,49,1,0,2,0]
+    assert(probe_inspect(truncated, 8, mut out) == 0)
+}
+test "probe AIFF and nested DSD chunks" {
+    let out: Vec<u64> = Vec.filled<u64>(10,0)
+    let aiff: Vec<u8> = [70,79,82,77,0,0,0,30,65,73,70,70,67,79,77,77,0,0,0,18,0,2,0,1,88,136,0,16,64,14,172,68,0,0,0,0,0,0]
+    assert(probe_inspect(aiff, 38, mut out) == 7 && out[0] == 44100 && out[1] == 2 && out[2] == 16 && out[3] == 2000)
+    let dff: Vec<u8> = [70,82,77,56,0,0,0,0,0,0,0,4,68,83,68,32]
+    assert(probe_inspect(dff, 16, mut out) == 23)
+    let dsm: Vec<u8> = [68,83,77,83,0]
+    assert(probe_inspect(dsm, 5, mut out) == 35)
+    for i in 0..aiff.len() { let part = aiff.slice(0, i); probe_inspect(part, i, mut out) }
+}

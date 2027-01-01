@@ -1,0 +1,70 @@
+// Title-clock A/B policy. -1 is an unset marker. Return -2 for rejected,
+// -1 for a successful update with no immediate seek, or a title seek target.
+@export("redux_disc_ab_command")
+pub fn disc_ab_command(id: i64, pos: i64, duration: i64, running: i32, mut marks: [i64]) -> i64 {
+    if marks.len() != 2 || duration <= 0 || pos < 0 || pos > duration { return -2 }
+    if id == 1201 {
+        if marks[0] < 0 && marks[1] < 0 { return -2 }
+        marks[0] = -1
+        marks[1] = -1
+        return -1
+    }
+    if id == 1202 {
+        if marks[0] >= 0 {
+            marks[0] = -1
+            return -1
+        }
+        if pos >= duration { return -2 }
+        marks[0] = pos
+        if marks[1] >= 0 && pos >= marks[1] { marks[1] = -1 }
+        return -1
+    }
+    if id == 1203 {
+        if marks[1] >= 0 {
+            marks[1] = -1
+            return -1
+        }
+        if pos <= std.num.max(0, marks[0]) { return -2 }
+        marks[1] = pos
+        if running != 0 { return std.num.max(0, marks[0]) }
+        return -1
+    }
+    return -2
+}
+@export("redux_disc_ab_tick")
+pub fn disc_ab_tick(marks: [i64], pos: i64, running: i32) -> i64 {
+    if marks.len() != 2 || running == 0 || marks[1] < 0 || pos < marks[1] { return -1 }
+    return std.num.max(0, marks[0])
+}
+@export("redux_disc_ab_seek_clear")
+pub fn disc_ab_seek_clear(marks: [i64], target: i64) -> i32 {
+    if marks.len() != 2 { return 0 }
+    if (marks[0] >= 0 && target < marks[0]) || (marks[1] >= 0 && target > marks[1]) { return 1 }
+    return 0
+}
+@export("redux_disc_ab_allowed")
+pub fn disc_ab_allowed(load: i64, seekable: i32, live: i32, menu: i32, title: i32) -> i32 {
+    if load == 2 && seekable == 1 && live == 0 && menu == 0 && title == 1 { return 1 }
+    return 0
+}
+test "authored title markers, boundary repeat and seek clearing" {
+    let marks: [i64; 2] = [-1,-1]
+    assert(disc_ab_command(1202,400,2000,0,mut marks) == -1 && marks[0] == 400)
+    assert(disc_ab_command(1203,1500,2000,1,mut marks) == 400 && marks[1] == 1500)
+    assert(disc_ab_tick(marks,1499,1) == -1 && disc_ab_tick(marks,1500,1) == 400)
+    assert(disc_ab_tick(marks,1500,0) == -1)
+    assert(disc_ab_seek_clear(marks,399) == 1 && disc_ab_seek_clear(marks,1501) == 1)
+    assert(disc_ab_seek_clear(marks,400) == 0 && disc_ab_seek_clear(marks,1500) == 0)
+    assert(disc_ab_command(1201,400,2000,0,mut marks) == -1 && marks[0] == -1 && marks[1] == -1)
+}
+test "title markers reject unavailable and preserve independent toggles" {
+    assert(disc_ab_allowed(2,1,0,0,1) == 1)
+    assert(disc_ab_allowed(2,0,0,0,1) == 0 && disc_ab_allowed(2,1,1,0,1) == 0)
+    assert(disc_ab_allowed(2,1,0,1,1) == 0 && disc_ab_allowed(1,1,0,0,1) == 0)
+    let m: [i64; 2] = [-1,-1]
+    assert(disc_ab_command(1203,0,1000,0,mut m) == -2)
+    assert(disc_ab_command(1203,1000,1000,0,mut m) == -1 && m[1] == 1000)
+    assert(disc_ab_command(1202,1000,1000,0,mut m) == -2)
+    assert(disc_ab_command(1202,500,1000,0,mut m) == -1 && m[0] == 500)
+    assert(disc_ab_command(1202,600,1000,0,mut m) == -1 && m[0] == -1 && m[1] == 1000)
+}

@@ -1,0 +1,53 @@
+test "demux flv validates headers and truncation" {
+    let s: Vec<i64> = Vec.filled<i64>(14,0)
+    let o: Vec<i64> = Vec.filled<i64>(8,0)
+    let bad: Vec<u8> = [70,76,86,1,4,0,0,0,9,0,0,0,0]
+    for i in 0..bad.len() { let cut = bad.slice(0,i); assert(demux_flv_start(cut, mut s) == 0) }
+    assert(demux_flv_start(bad,mut s) == 1)
+    assert(demux_flv_next(bad,mut s,mut o) == 0)
+}
+test "demux flv sign extends composition time" {
+    let s: Vec<i64> = Vec.filled<i64>(14,0)
+    let o: Vec<i64> = Vec.filled<i64>(8,0)
+    let b: Vec<u8> = [70,76,86,1,1,0,0,0,9,0,0,0,0,9,0,0,6,0,0,0,0,0,0,0,23,0,0,0,0,1,0,0,0,17,9,0,0,10,0,0,1,0,0,0,0,23,1,255,255,254,0,0,0,1,99,0,0,0,21]
+    assert(demux_flv_start(b,mut s) == 1)
+    assert(demux_flv_next(b,mut s,mut o) == 1)
+    s[12] = 1000
+    s[13] = 4
+    assert(demux_flv_next(b,mut s,mut o) == 2)
+    assert(o[3] == -1000 && o[4] == 1000 && o[1] == 5 && o[6] == 1)
+    assert(demux_flv_next(b,mut s,mut o) == 3)
+}
+
+
+test "demux flv reads bounded AVC SPS timing" {
+    let avcc: Vec<u8> = [1,100,0,10,255,225,0,24,103,100,0,10,172,217,68,38,192,68,0,0,3,0,4,0,0,3,0,40,60,72,150,88,1,0,6,104,235,227,203,34,192,253,248,248,0]
+    assert(demux_flv_avc_duration(avcc) == 200000)
+    let info: Vec<u64> = Vec.filled<u64>(6,0)
+    assert(demux_flv_avc_info(avcc, mut info) == 200000)
+    assert(info[0] == 64 && info[1] == 64 && info[2] == 5 && info[3] == 1 && info[4] == 1 && info[5] == 1)
+    for i in 0..32 {
+        let part = avcc.slice(0,i)
+        assert(demux_flv_avc_duration(part) == 0)
+    }
+}
+test "demux flv direct rejects invalid streams" {
+    let out: Vec<i64> = Vec.filled<i64>(34,0)
+    let empty: Vec<u8> = [70,76,86,1,4,0,0,0,9,0,0,0,0]
+    assert(demux_flv_direct(empty,mut out) == 0)
+    let invalid: Vec<u8> = [1,2,3]
+    assert(demux_flv_direct(invalid,mut out) == 0)
+    let too_short: Vec<i64> = [0]
+    assert(demux_flv_direct(empty,mut too_short) == 0)
+}
+test "demux flv direct returns AAC config and source timestamp" {
+    let data: Vec<u8> = [70,76,86,1,4,0,0,0,9,0,0,0,0,8,0,0,4,0,0,0,0,0,0,0,175,0,18,8,0,0,0,15,8,0,0,3,0,0,23,0,0,0,0,175,1,160,0,0,0,14]
+    let out: Vec<i64> = Vec.filled<i64>(34,0)
+    assert(demux_flv_direct(data,mut out) == 1)
+    assert(out[0] == 1 && out[1] == 23000)
+    assert(out[2] == 2 && out[3] == 2 && out[4] == 26 && out[5] == 2)
+    assert(out[12] == 44100 && out[13] == 1 && out[14] == 4)
+    let truncated = data.slice(0,data.len() - 1)
+    assert(demux_flv_direct(truncated,mut out) == 0)
+}
+

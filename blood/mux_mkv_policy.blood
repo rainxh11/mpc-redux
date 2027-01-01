@@ -1,0 +1,199 @@
+// Bounded Matroska remux admission and timestamp policy. Packet and stream
+// arrays are internal ABI values; the adapter owns payload range checks.
+priv fn mux_mkv_policy_eq(value: [u8], expected: str) -> bool {
+    if value.len() != expected.len() { return false }
+    for i in 0..value.len() { if value[i] != expected.byte(i) { return false } }
+    true
+}
+priv fn mux_mkv_policy_add(a: i64, b: i64, mut result: [i64]) -> bool {
+    if (b > 0 && a > std.i64.MAX - b) || (b < 0 && a < std.i64.MIN - b) { return false }
+    result[0] = a + b
+    true
+}
+priv fn mux_mkv_policy_sub(a: i64, b: i64, mut result: [i64]) -> bool {
+    if (b > 0 && a < std.i64.MIN + b) || (b < 0 && a > std.i64.MAX + b) { return false }
+    result[0] = a - b
+    true
+}
+// packet: stream, pts, dts, duration, key, restart, skip, discard, origin.
+// stream: kind, channels, bits, sample rate, initial padding.
+// state: seen, ended, last DTS, last DTS present.
+// out: PTS ms, DTS ms, duration ms, discard ns, presentation end ms.
+@export("redux_mux_mkv_packet_policy")
+pub fn mux_mkv_packet_policy(packet: [i64], stream: [i64], codec: [u8], extra: [u8], data: [u8], mut state: [i64], mut out: [i64]) -> u32 {
+    if packet.len() != 9 || stream.len() != 5 || state.len() != 4 || out.len() < 5 { return 0 }
+    let kind = stream[0]; let pts = packet[1]; let dts = packet[2]; let duration = packet[3]
+    if kind < 1 || kind > 3 || packet[0] < 0 || packet[0] >= 126 || packet[4] < 0 || packet[4] > 1 || packet[5] != 0 || packet[6] < 0 || packet[7] < 0 || pts == std.i64.MIN || duration < 0 || state[1] != 0 { return 0 }
+    if dts != std.i64.MIN && state[3] != 0 && dts < state[2] { return 0 }
+    if state[0] == 0 && kind == 1 && packet[4] == 0 { return 0 }
+    if packet[6] != 0 && (state[0] != 0 || stream[4] != packet[6]) { return 0 }
+    if data.len() == 0 || data.len() > 67108864 { return 0 }
+    let pcm = mux_mkv_policy_eq(codec,"pcm_s16le") || mux_mkv_policy_eq(codec,"pcm_s24le") || mux_mkv_policy_eq(codec,"pcm_s32le")
+    let avc = mux_mkv_policy_eq(codec,"h264")
+    let aac = mux_mkv_policy_eq(codec,"aac")
+    let discard_ns: i64 = 0
+    if packet[7] != 0 {
+        if !aac || stream[3] <= 0 || packet[7] > 1024 { return 0 }
+        discard_ns = packet[7] * 1000000000 / stream[3]
+    }
+    if stream[4] < 0 || stream[3] < 0 { return 0 }
+    let delay: i64 = 0
+    if stream[4] != 0 {
+        if stream[3] == 0 || stream[4] > 4294967295 { return 0 }
+        delay = (stream[4] * 1000000 + stream[3] - 1) / stream[3]
+    }
+    let tmp: Vec<i64> = [0]
+    if !mux_mkv_policy_sub(pts,packet[8],mut tmp) || !mux_mkv_policy_add(tmp[0],delay,mut tmp) || tmp[0] < 0 { return 0 }
+    let pts_ms = tmp[0] / 1000
+    if pts_ms > 9000000000000 { return 0 }
+    let dts_ms: i64 = -1
+    if dts != std.i64.MIN {
+        if !mux_mkv_policy_sub(dts,packet[8],mut tmp) || !mux_mkv_policy_add(tmp[0],delay,mut tmp) { return 0 }
+        dts_ms = tmp[0] / 1000
+    }
+    if pcm {
+        if stream[1] <= 0 || stream[1] > 4294967295 || stream[2] < 0 || stream[2] > 4294967295 { return 0 }
+        let block = stream[1].to_u64() * (stream[2].to_u64() / 8)
+        if block == 0 || data.len() % block != 0 { return 0 }
+    }
+    if avc {
+        if extra.len() < 5 { return 0 }
+        let width = (extra[4] & 3).to_u64() + 1
+        let p: u64 = 0
+        while p < data.len() {
+            if width > data.len() - p { return 0 }
+            let n: u64 = 0
+            for i in 0..width { n = n * 256 + data[p + i].to_u64() }
+            p += width
+            if n == 0 || n > data.len() - p { return 0 }
+            p += n
+        }
+    }
+    if aac && data.len() >= 2 && data[0] == 255 && data[1] & 240 == 240 { return 0 }
+    if kind == 3 {
+        if duration <= 0 || !(try std.bytes.validate_utf8(data)).is_ok() { return 0 }
+        for b in data { if b == 0 { return 0 } }
+    }
+    let duration_ms: i64 = 0
+    if kind == 3 || (aac && duration > 0) {
+        if duration > std.i64.MAX - 999 { return 0 }
+        duration_ms = (duration + 999) / 1000
+    }
+    if !mux_mkv_policy_sub(pts,packet[8],mut tmp) || !mux_mkv_policy_add(tmp[0],duration,mut tmp) { return 0 }
+    let end = std.num.max(0,tmp[0])
+    let end_ms = if end > std.i64.MAX - 999 { std.i64.MAX / 1000 } else { (end + 999) / 1000 }
+    out[0] = pts_ms; out[1] = dts_ms; out[2] = duration_ms; out[3] = discard_ns; out[4] = end_ms
+    state[0] = 1
+    if packet[7] != 0 { state[1] = 1 }
+    if dts != std.i64.MIN { state[2] = dts; state[3] = 1 }
+    1
+}
+@export("redux_mux_mkv_interleave_time")
+pub fn mux_mkv_interleave_time(pts: i64, dts: i64, origin: i64, padding: u64, rate: u64, mut out: [i64]) -> u32 {
+    if out.len() < 1 || padding > 4294967295 || rate > 4294967295 || (padding != 0 && rate == 0) { return 0 }
+    let delay = if padding == 0 { 0 } else { ((padding * 1000000 + rate - 1) / rate).to_i64() }
+    let v: Vec<i64> = [0]
+    let time = if dts == std.i64.MIN { pts } else { dts }
+    if !mux_mkv_policy_sub(time,origin,mut v) || !mux_mkv_policy_add(v[0],delay,mut v) { return 0 }
+    out[0] = v[0] / 1000
+    1
+}
+
+priv fn mux_mkv_policy_avcc(data: [u8]) -> bool {
+    if data.len() < 7 || data[0] != 1 || data[4] & 3 == 2 { return false }
+    let p: u64 = 6
+    let count = (data[5] & 31).to_u64()
+    for pass in 0..2 {
+        if pass == 1 { if p >= data.len() { return false }; count = data[p].to_u64(); p += 1 }
+        if count == 0 { return false }
+        for i in 0..count {
+            if p > data.len() || data.len() - p < 2 { return false }
+            let n = data[p].to_u64() * 256 + data[p + 1].to_u64(); p += 2
+            if n == 0 || n > data.len() - p { return false }
+            p += n
+        }
+    }
+    true
+}
+priv fn mux_mkv_policy_aac(data: [u8], rate: u64, channels: u64) -> bool {
+    if data.len() < 2 || data[0] / 8 != 2 { return false }
+    let index = (data[0] & 7).to_u64() * 2 + (data[1] / 128).to_u64()
+    let rates: Vec<u64> = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350]
+    index < rates.len() && rates[index] == rate && ((data[1] / 8) & 15).to_u64() == channels
+}
+@export("redux_mux_mkv_text_valid")
+pub fn mux_mkv_text_valid(value: [u8]) -> u32 {
+    if value.len() > 65536 { return 0 }
+    for b in value { if b == 0 { return 0 } }
+    1
+}
+// Params: kind, width, height, rate, channels, bits, block alignment, channel
+// mask, initial padding, frame numerator/denominator, aspect numerator/denominator.
+// Output: default frame duration, display width/height, codec delay ns.
+@export("redux_mux_mkv_stream_policy")
+pub fn mux_mkv_stream_policy(p: [u64], codec: [u8], extra: [u8], language: [u8], mut out: [i64]) -> u32 {
+    if p.len() != 13 || out.len() < 4 { return 0 }
+    for i in 0..p.len() { if i != 7 && p[i] > 4294967295 { return 0 } }
+    let id: u32 = 0
+    if p[0] == 2 && ((mux_mkv_policy_eq(codec,"pcm_s16le") && p[5] == 16) || (mux_mkv_policy_eq(codec,"pcm_s24le") && p[5] == 24) || (mux_mkv_policy_eq(codec,"pcm_s32le") && p[5] == 32)) { id = 1 }
+    if p[0] == 1 && mux_mkv_policy_eq(codec,"ffv1") && extra.len() != 0 { id = 2 }
+    if p[0] == 1 && mux_mkv_policy_eq(codec,"h264") && mux_mkv_policy_avcc(extra) { id = 3 }
+    if p[0] == 2 && mux_mkv_policy_eq(codec,"aac") && mux_mkv_policy_aac(extra,p[3],p[4]) { id = 4 }
+    if p[0] == 3 && mux_mkv_policy_eq(codec,"subrip") { id = 5 }
+    if p[0] == 3 && mux_mkv_policy_eq(codec,"ass") && extra.len() != 0 && (try std.bytes.validate_utf8(extra)).is_ok() { id = 6 }
+    if id == 0 || (p[8] != 0 && id != 4) { return 0 }
+    if p[0] == 1 && (p[1] == 0 || p[2] == 0 || p[1] > 65535 || p[2] > 65535) { return 0 }
+    if p[0] == 2 && (p[3] == 0 || p[3] > 384000 || p[4] < 1 || p[4] > 2) { return 0 }
+    if p[0] == 2 && !((p[4] == 1 && (p[7] == 0 || p[7] == 4)) || (p[4] == 2 && (p[7] == 0 || p[7] == 3))) { return 0 }
+    if id == 1 {
+        let block = p[4] * (p[5] / 8)
+        if p[6] != 0 && p[6] != block { return 0 }
+    }
+    if language.len() > 32 { return 0 }
+    for b in language { if b > 127 { return 0 } }
+    let frame = if p[9] != 0 && p[10] != 0 { 1000000000 * p[10] / p[9] } else { 0 }
+    let width: u64 = 0; let height: u64 = 0
+    if p[0] == 1 {
+        if (p[11] == 0) != (p[12] == 0) { return 0 }
+        let an = if p[11] == 0 { 1 } else { p[11] }
+        let ad = if p[12] == 0 { 1 } else { p[12] }
+        width = p[1] * an; height = p[2] * ad
+        if width > 4294967295 || height > 4294967295 { return 0 }
+    }
+    let delay = if p[8] == 0 { 0 } else { p[8] * 1000000000 / p[3] }
+    out[0] = frame.to_i64(); out[1] = width.to_i64(); out[2] = height.to_i64(); out[3] = delay.to_i64()
+    id
+}
+
+@export("redux_mux_mkv_inputs_valid")
+pub fn mux_mkv_inputs_valid(tracks: u64, packets: u64, chapters: u64, duration: i64) -> u32 {
+    if tracks == 0 || tracks > 126 || packets == 0 || packets > 524288 || chapters > 512 || (duration != std.i64.MIN && duration < 0) { return 0 }
+    1
+}
+@export("redux_mux_mkv_chapter_time")
+pub fn mux_mkv_chapter_time(time: i64, previous: i64, mut out: [i64]) -> u32 {
+    if out.len() < 1 || time < 0 || time > std.i64.MAX / 1000 { return 0 }
+    let ns = time * 1000
+    if ns < previous { return 0 }
+    out[0] = ns
+    1
+}
+@export("redux_mux_mkv_chapter_range")
+pub fn mux_mkv_chapter_range(start: i64, end: i64, has_end: u32, mut out: [i64]) -> u32 {
+    if out.len() < 2 || has_end > 1 || start < 0 || start > std.i64.MAX / 1000 { return 0 }
+    let first = start * 1000
+    let last: i64 = -1
+    if has_end == 1 {
+        if end < 0 || end > std.i64.MAX / 1000 { return 0 }
+        last = end * 1000
+        if last < first { return 0 }
+    }
+    out[0] = first; out[1] = last
+    1
+}
+@export("redux_mux_mkv_language_valid")
+pub fn mux_mkv_language_valid(language: [u8]) -> u32 {
+    if language.len() > 32 { return 0 }
+    for b in language { if b > 127 { return 0 } }
+    1
+}

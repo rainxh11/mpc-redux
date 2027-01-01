@@ -4,6 +4,8 @@
 use super::State;
 #[path = "taskbar_preview.rs"]
 mod preview;
+#[cfg(feature = "blood-backend")]
+pub(super) use preview::canopy_submit_thumbnail as thumbnail_callback;
 use image::ImageEncoder;
 use std::{
     ffi::c_void,

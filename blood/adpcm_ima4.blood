@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// QuickTime IMA ADPCM follows FFmpeg libavcodec/adpcm.c and adpcm_data.c,
+// Copyright (c) 2001-2003 The FFmpeg project.
+// Each channel has 34 bytes per packet. Predictor continuation is stateful.
+@export("redux_adpcm_ima4_reset")
+pub fn adpcm_ima4_reset(mut state: [i32]) -> u32 {
+    if state.len() < 4 { return 0 }
+    for i in 0..4 { state[i] = 0 }
+    1
+}
+@export("redux_adpcm_ima4_count")
+pub fn adpcm_ima4_count(channels: i32, packet: [u8]) -> i32 {
+    if channels < 1 || channels > 2 || packet.len() != channels.to_u64() * 34 { return -1 }
+    for c in 0..channels.to_u64() { if packet[c*34+1] & 127 > 88 { return -1 } }
+    64
+}
+// state: predictor/index for left then right. Reset at open, seek or link restart.
+// Output is interleaved f32. Validation occurs before any state/output write.
+@export("redux_adpcm_ima4_decode")
+pub fn adpcm_ima4_decode(channels: i32, packet: [u8], mut state: [i32], mut output: [f32]) -> i32 {
+    if adpcm_ima4_count(channels,packet) != 64 || state.len() < 4 || output.len() < channels.to_u64()*64 { return -1 }
+    for c in 0..channels.to_u64() { if state[c*2] < -32768 || state[c*2] > 32767 || state[c*2+1] < 0 || state[c*2+1] > 88 { return -1 } }
+    let steps: Vec<i32> = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767]
+    let index: Vec<i32> = [-1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8]
+    let ch = channels.to_u64()
+    for c in 0..ch {
+        let at = c*34
+        let word = packet[at].to_i32()*256 + packet[at+1].to_i32()
+        let encoded_predictor = word & 65408
+        if encoded_predictor >= 32768 { encoded_predictor -= 65536 }
+        let encoded_index = word & 127
+        let actual: Vec<i32> = [state[c*2],state[c*2+1]]
+        let difference = encoded_predictor - actual[0]
+        if actual[1] != encoded_index || difference < -127 || difference > 127 {
+            actual[0] = encoded_predictor
+            actual[1] = encoded_index
+        }
+        for i in 0..32 {
+            let v = packet[at+2+i].to_i32()
+            output[(2*i)*ch+c] = adpcm_ima(v & 15,mut actual,steps,index).to_f32()/32768.0
+            output[(2*i+1)*ch+c] = adpcm_ima(v >> 4,mut actual,steps,index).to_f32()/32768.0
+        }
+        state[c*2] = actual[0]
+        state[c*2+1] = actual[1]
+    }
+    64
+}

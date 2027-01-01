@@ -1,0 +1,62 @@
+// Diagnostic actions: reset counters or toggle the software statistics overlay.
+@export("redux_renderer_stats_action")
+pub fn renderer_stats_action(id: u32) -> u32 {
+    if (id == 1040) { return 1 }
+    if (id == 1042) { return 2 }
+    0
+}
+
+// Composite a GDI grayscale mask over a 25%-black diagnostic panel.
+// Both destination and mask are tightly packed BGRA, with the mask at top left.
+@export("redux_renderer_stats_blend")
+pub fn renderer_stats_blend(mut dst: [u8], width: u32, height: u32, mask: [u8], mw: u32, mh: u32) -> u32 {
+    if (width == 0 || height == 0 || mw == 0 || mh == 0 || mw > width || mh > height || width > 32768 || height > 32768 || dst.len() != width.to_u64() * height.to_u64() * 4 || mask.len() != mw.to_u64() * mh.to_u64() * 4) { return 0 }
+    for y in 0..mh.to_u64() {
+        for x in 0..mw.to_u64() {
+            let d = (y * width.to_u64() + x) * 4
+            let s = (y * mw.to_u64() + x) * 4
+            let coverage = mask[s].to_u32()
+            let inv = 255 - coverage
+            for channel in 0..3 {
+                let dark = (dst[d + channel].to_u32() * 3 + 2) / 4
+                dst[d + channel] = ((255 * coverage + dark * inv + 127) / 255).to_u8()
+            }
+            dst[d + 3] = std.num.min(255, coverage + (dst[d + 3].to_u32() * inv + 127) / 255).to_u8()
+        }
+    }
+    1
+}
+// One-second selection-rate sample. State=[generation, serial, first_frames,
+// first_ms, previous_ms, fps_milli, initialized, ready, previous_frames].
+@export("redux_renderer_stats_rate")
+pub fn renderer_stats_rate(generation: i64, serial: i64, frames: u64, now_ms: u64, running: u32, mut state: [u64]) -> u32 {
+    if (generation < 0 || serial < 0 || state.len() < 9 || running > 1) { return 0 }
+    if (running == 0) { state[6] = 0; state[7] = 0; return 1 }
+    let reset = state[6] == 0 || state[0] != generation.to_u64() || state[1] != serial.to_u64() || frames < state[8] || now_ms < state[4] || now_ms - state[4] > 5000
+    if (reset) {
+        state[0] = generation.to_u64(); state[1] = serial.to_u64(); state[2] = frames; state[3] = now_ms; state[4] = now_ms
+        state[5] = 0; state[6] = 1; state[7] = 0; state[8] = frames
+        return 1
+    }
+    state[4] = now_ms
+    state[8] = frames
+    let elapsed = now_ms - state[3]
+    if (elapsed >= 1000) {
+        let delta = frames - state[2]
+        if (delta > 1000000) {
+            state[2] = frames; state[3] = now_ms; state[7] = 0
+            return 1
+        }
+        state[5] = delta * 1000000 / elapsed
+        state[2] = frames; state[3] = now_ms; state[7] = 1
+    }
+    if (state[7] == 1) { 2 } else { 1 }
+}
+// Selected PTS relative to the current playback clock. This is not GPU
+// presentation or audio-device sync offset; invalid/overflowing inputs fail.
+@export("redux_renderer_stats_selected_offset")
+pub fn renderer_stats_selected_offset(pts: i64, position: i64, mut result: [i64]) -> u32 {
+    if (position < 0 || result.len() < 1 || pts < (-9223372036854775807 - 1) + position) { return 0 }
+    result[0] = pts - position
+    1
+}

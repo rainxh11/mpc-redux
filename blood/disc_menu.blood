@@ -1,0 +1,553 @@
+// Bounds-checked navigation policy for one DVD PCI general highlight group.
+priv fn disc_menu_be16(b:[u8], p:u64)->u64 { return b[p].to_u64()*256+b[p+1].to_u64() }
+priv fn disc_menu_be32(b:[u8], p:u64)->u64 { return disc_menu_be16(b,p)*65536+disc_menu_be16(b,p+2) }
+
+// Accept a full 979-byte PCI payload (without private-stream substream byte).
+// This subset supports only a new single-group highlight; repeat/delta groups
+// and multi-aspect button groups require stateful DVD navigation and fail closed.
+@export("redux_disc_menu_pci_count")
+pub fn disc_menu_pci_count(b:[u8])->u32 {
+    if b.len()<979 { return 0 }
+    if disc_menu_be32(b,8)!=0 { return 0 }
+    if disc_menu_be16(b,96)!=1 { return 0 }
+    let group=(b[110].to_u64()/16)%4
+    if group!=1 || b[112]!=0 { return 0 }
+    let count=(b[113]%64).to_u32()
+    if count==0 || count>36 || (b[114]%64)>count.to_u8() { return 0 }
+    if b[117]%64!=0 || b[116]%64>count.to_u8() {return 0}
+    let i:u64=0
+    while i<count.to_u64() {
+        let p=142+i*18
+        let x0=(b[p].to_u64()%64)*16+b[p+1].to_u64()/16
+        let x1=(b[p+1].to_u64()%4)*256+b[p+2].to_u64()
+        if b[p+3].to_u64()/64!=0 {return 0}
+        let y0=(b[p+3].to_u64()%64)*16+b[p+4].to_u64()/16
+        let y1=(b[p+4].to_u64()%4)*256+b[p+5].to_u64()
+        if x1<x0 || y1<y0 { return 0 }
+        let d:u64=0
+        while d<4 {
+            if (b[p+6+d].to_u64()%64)>count.to_u64() { return 0 }
+            d+=1
+        }
+        i+=1
+    }
+    return count
+}
+// Button numbers are one-based. Fields 0..3 are x0,y0,x1,y1; 4..7 are
+// left,right,up,down; 8 is color group; 9..16 are raw VM command bytes.
+@export("redux_disc_menu_pci_button")
+pub fn disc_menu_pci_button(b:[u8],button:u32,field:u32)->u64 {
+    let count=disc_menu_pci_count(b)
+    if button==0 || button>count { return std.u64.MAX }
+    let p=142+(button.to_u64()-1)*18
+    if field==0 {return (b[p].to_u64()%64)*16+b[p+1].to_u64()/16}
+    if field==1 {return (b[p+3].to_u64()%64)*16+b[p+4].to_u64()/16}
+    if field==2 {return (b[p+1].to_u64()%4)*256+b[p+2].to_u64()}
+    if field==3 {return (b[p+4].to_u64()%4)*256+b[p+5].to_u64()}
+    if field==4 {return b[p+8].to_u64()%64}
+    if field==5 {return b[p+9].to_u64()%64}
+    if field==6 {return b[p+6].to_u64()%64}
+    if field==7 {return b[p+7].to_u64()%64}
+    if field==8 {return b[p].to_u64()/64}
+    if field>=9 && field<=16 {return b[p+10+field.to_u64()-9].to_u64()}
+    return std.u64.MAX
+}
+// Map a physical client coordinate into source-video pixels. Excludes bars.
+@export("redux_disc_menu_map")
+pub fn disc_menu_map(point:i32,begin:i32,span:i32,source:i32)->i32 {
+    if span<=0 || source<=0 || span>32768 || source>4096 {return -1}
+    let delta=point.to_i64()-begin.to_i64()
+    if delta<0 || delta>=span.to_i64() {return -1}
+    return (delta*source.to_i64()/span.to_i64()).to_i32()
+}
+
+// Resolve a VMG/VTS menu PGC through its language-unit table. Domain is
+// 0=VIDEO_TS.IFO, 1=VTS_nn_0.IFO; returned PGC offset is one-based.
+priv fn disc_menu_ifo_pgc(b:[u8],domain:u32,lang:u32,pgc:u32)->u64 {
+    if b.len()<212 || domain>1 || b[0]!=68 || b[1]!=86 || b[2]!=68 || b[3]!=86 || b[4]!=73 || b[5]!=68 || b[6]!=69 || b[7]!=79 || b[8]!=45 || b[9]!=86 {return 0}
+    if domain==0 && (b[10]!=77 || b[11]!=71) {return 0}
+    if domain==1 && (b[10]!=84 || b[11]!=83) {return 0}
+    let ptr:u64=if domain==0 {200} else {208}
+    let sector=disc_menu_be32(b,ptr)
+    if sector==0 || sector>b.len()/2048 {return 0}
+    let ut=sector*2048
+    if ut>b.len() || b.len()-ut<8 {return 0}
+    let last=disc_menu_be32(b,ut+4)
+    if last<7 || last>=b.len()-ut {return 0}
+    let end=ut+last+1
+    let units=disc_menu_be16(b,ut)
+    if lang.to_u64()>=units || units>(last-7)/8 {return 0}
+    let utrec=ut+8+lang.to_u64()*8
+    let utrel=disc_menu_be32(b,utrec+4)
+    if utrel<8+units*8 || utrel>last || end-ut-utrel<8 {return 0}
+    let lu=ut+utrel
+    let lu_last=disc_menu_be32(b,lu+4)
+    if lu_last<7 || lu_last>=end-lu {return 0}
+    let lu_end=lu+lu_last+1
+    let n=disc_menu_be16(b,lu)
+    if pgc.to_u64()>=n || n>(lu_last-7)/8 {return 0}
+    let rec=lu+8+pgc.to_u64()*8
+    let rel=disc_menu_be32(b,rec+4)
+    if rel<8+n*8 || rel>lu_last || lu_end-lu-rel<236 {return 0}
+    return lu+rel+1
+}
+// Bound each PGC by the next search-pointer target in this language unit.
+priv fn disc_menu_ifo_pgc_end(b:[u8],domain:u32,lang:u32,pgc:u32)->u64 {
+    let encoded=disc_menu_ifo_pgc(b,domain,lang,pgc)
+    if encoded==0 {return 0}
+    let ptr:u64=if domain==0 {200} else {208}
+    let ut=disc_menu_be32(b,ptr)*2048
+    let lu=ut+disc_menu_be32(b,ut+12+lang.to_u64()*8)
+    let last=disc_menu_be32(b,lu+4)
+    let count=disc_menu_be16(b,lu)
+    if count==0 || count>999 {return 0}
+    let rel=encoded-1-lu
+    let end=last+1
+    for i in 0..count {
+        let other=disc_menu_be32(b,lu+12+i*8)
+        if other<8+count*8 || other>last || last+1-other<236 {return 0}
+        if other==rel && i!=pgc.to_u64() {return 0}
+        if other>rel && other<end {end=other}
+    }
+    if end-rel<236 {return 0}
+    return lu+end
+}
+// Resolve an authored 1-based program to its 1-based starting cell.
+@export("redux_disc_menu_program_cell")
+pub fn disc_menu_program_cell(b:[u8],domain:u32,lang:u32,pgc:u32,program:u32)->u32 {
+    let encoded=disc_menu_ifo_pgc(b,domain,lang,pgc)
+    let end=disc_menu_ifo_pgc_end(b,domain,lang,pgc)
+    if encoded==0 || end==0 || program==0 {return 0}
+    let p=encoded-1;let n=b[p+2].to_u64();let cells=b[p+3].to_u64()
+    if n==0 || n>cells || program.to_u64()>n {return 0}
+    let rel=disc_menu_be16(b,p+230)
+    if rel<236 || rel>end-p || n>end-p-rel {return 0}
+    let cellrel=disc_menu_be16(b,p+232);let posrel=disc_menu_be16(b,p+234)
+    if cellrel<236 || cellrel>end-p || cells*24>end-p-cellrel || posrel<236 || posrel>end-p || cells*4>end-p-posrel {return 0}
+    if rel<cellrel+cells*24 && cellrel<rel+n {return 0}
+    if rel<posrel+cells*4 && posrel<rel+n {return 0}
+    if cellrel<posrel+cells*4 && posrel<cellrel+cells*24 {return 0}
+    let cmd=disc_menu_be16(b,p+228)
+    if cmd!=0 {
+        if cmd<236 || cmd>end-p || end-p-cmd<8 {return 0}
+        let last=disc_menu_be16(b,p+cmd+6)
+        let total=disc_menu_be16(b,p+cmd)+disc_menu_be16(b,p+cmd+2)+disc_menu_be16(b,p+cmd+4)
+        if total>128 || last!=7+total*8 || last>=end-p-cmd {return 0}
+        if rel<cmd+last+1 && cmd<rel+n {return 0}
+    }
+    let prev:u64=0;let found:u64=0
+    for i in 0..n {
+        let cell=b[p+rel+i].to_u64()
+        if cell==0 || cell>cells || (i==0 && cell!=1) || cell<=prev {return 0}
+        if i+1==program.to_u64(){found=cell}
+        prev=cell
+    }
+    return found.to_u32()
+}
+// PGC count for a language unit, or zero on malformed/no matching unit.
+@export("redux_disc_menu_ifo_count")
+pub fn disc_menu_ifo_count(b:[u8],domain:u32,lang:u32)->u32 {
+    let encoded=disc_menu_ifo_pgc(b,domain,lang,0)
+    if encoded==0 {return 0}
+    // Recompute only after fully validating the first PGC.
+    let ptr:u64=if domain==0 {200} else {208}
+    let ut=disc_menu_be32(b,ptr)*2048
+    let lu=ut+disc_menu_be32(b,ut+12+lang.to_u64()*8)
+    return disc_menu_be16(b,lu).to_u32()
+}
+// Fields: 0=entry menu category, 1=language code, 2=cell count,
+// 3=cell first sector, 4=cell last sector, 5=cell flags, 6=PGC VM table offset, 7=raw time.
+@export("redux_disc_menu_ifo_field")
+pub fn disc_menu_ifo_field(b:[u8],domain:u32,lang:u32,pgc:u32,cell:u32,field:u32)->u64 {
+    let encoded=disc_menu_ifo_pgc(b,domain,lang,pgc)
+    if encoded==0 {return std.u64.MAX}
+    let pos=encoded-1
+    let end=disc_menu_ifo_pgc_end(b,domain,lang,pgc)
+    if end==0 {return std.u64.MAX}
+    let ptr:u64=if domain==0 {200} else {208}
+    let ut=disc_menu_be32(b,ptr)*2048
+    let lu=ut+disc_menu_be32(b,ut+12+lang.to_u64()*8)
+    if field==0 {return b[lu+8+pgc.to_u64()*8].to_u64()}
+    if field==1 {return disc_menu_be16(b,ut+8+lang.to_u64()*8)}
+    if field==2 {return b[pos+3].to_u64()}
+    if field==8 {return b[pos+2].to_u64()}
+    if field==6 {return disc_menu_be16(b,pos+228)}
+    if (field<3 || (field>5 && field!=7)) || cell==0 || cell.to_u64()>b[pos+3].to_u64() {return std.u64.MAX}
+    let rel=disc_menu_be16(b,pos+232)
+    let n=b[pos+3].to_u64()
+    if rel<236 || pos+rel>end || n>(end-pos-rel)/24 {return std.u64.MAX}
+    let at=pos+rel+(cell.to_u64()-1)*24
+    if field==7 {return disc_menu_be32(b,at+4)}
+    if field==3 {return disc_menu_be32(b,at+8)}
+    if field==4 {return disc_menu_be32(b,at+20)}
+    return disc_menu_be32(b,at)
+}
+
+test "client coordinate conversion rejects letterboxing and bounds" {
+    assert(disc_menu_map(9,10,100,720)==-1)
+    assert(disc_menu_map(10,10,100,720)==0)
+    assert(disc_menu_map(109,10,100,720)==712)
+    assert(disc_menu_map(110,10,100,720)==-1)
+    assert(disc_menu_map(10,10,0,720)==-1)
+}
+
+// The renderer supplies raw MPEG 90 kHz PTS. A wrapping interval is valid.
+@export("redux_disc_menu_pci_active")
+pub fn disc_menu_pci_active(b:[u8],pts:u32)->u32 {
+    if disc_menu_pci_count(b)==0 {return 0}
+    let start=disc_menu_be32(b,98)
+    let end=disc_menu_be32(b,102)
+    let now=pts.to_u64()
+    if start==end {return 0}
+    if start<end {
+        if now>=start && now<end {return 1}
+        return 0
+    }
+    if now>=start || now<end {return 1}
+    return 0
+}
+
+@export("redux_disc_menu_ifo_languages")
+pub fn disc_menu_ifo_languages(b:[u8],domain:u32)->u32 {
+    if disc_menu_ifo_pgc(b,domain,0,0)==0 {return 0}
+    let ptr:u64=if domain==0 {200} else {208}
+    let ut=disc_menu_be32(b,ptr)*2048
+    return disc_menu_be16(b,ut).to_u32()
+}
+
+
+
+
+// Locate a private_stream_2 PCI payload in a complete DVD NAV pack sector.
+// Result is the one-based byte offset of the 979-byte PCI payload.
+@export("redux_disc_menu_nav_offset")
+pub fn disc_menu_nav_offset(data:[u8])->u32 {
+    if data.len()!=2048 || data[0]!=0 || data[1]!=0 || data[2]!=1 || data[3]!=186 {return 0}
+    let p:u64=14
+    while p+986<=data.len() && p<128 {
+        if data[p]==0 && data[p+1]==0 && data[p+2]==1 && data[p+3]==191 && disc_menu_be16(data,p+4)==980 && data[p+6]==0 {return (p+8).to_u32()}
+        p+=1
+    }
+    return 0
+}
+// PCI general-info VOBU start presentation time.
+@export("redux_disc_menu_nav_start")
+pub fn disc_menu_nav_start(pci:[u8])->u64 {
+    if pci.len()<979 {return std.u64.MAX}
+    return disc_menu_be32(pci,12)
+}
+// A later cell of the same menu VOB can continue a timed highlight whose
+// subpicture PES was sent only at the start of the preceding cell. Prove
+// VOBU adjacency and a common highlight interval before reusing that SPU.
+// Never cross a PTS reset, VOB boundary, missing DSI or edited cell order.
+priv fn disc_menu_nav_dsi(sector:[u8],pci:u64)->u64 {
+    let p=pci+979
+    if p+7+28>sector.len() || disc_menu_be32(sector,p)!=447 || disc_menu_be16(sector,p+4)!=1018 || sector[p+6]!=1 || p+1024!=sector.len() {return 0}
+    return p+7
+}
+// Distinguish non-NAV packs from malformed NAV framing. A broken PCI or DSI
+// must not disappear from a predecessor chain as if it were ordinary data.
+@export("redux_disc_menu_nav_kind")
+pub fn disc_menu_nav_kind(sector:[u8])->i32 {
+    if sector.len()!=2048 {return -1}
+    let encoded=disc_menu_nav_offset(sector).to_u64()
+    if encoded!=0 {return if disc_menu_nav_dsi(sector,encoded-1)!=0 {1} else {-1}}
+    for p in 14..128 {if disc_menu_be32(sector,p)==447 {return -1}}
+    for p in 993..1110 {if disc_menu_be32(sector,p)==447 {return -1}}
+    0
+}
+// Prove physical VOBU adjacency as well as the authored cell identity.
+@export("redux_disc_menu_hli_adjacent")
+pub fn disc_menu_hli_adjacent(previous:[u8],current:[u8],distance:u64,cross_cell:u32)->u32 {
+    if previous.len()!=2048 || current.len()!=2048 || distance==0 || distance>8192 || cross_cell>1 {return 0}
+    let a=disc_menu_nav_offset(previous).to_u64();let b=disc_menu_nav_offset(current).to_u64()
+    if a==0 || b==0 {return 0}
+    let p=a-1;let q=b-1
+    let x=disc_menu_nav_dsi(previous,p);let y=disc_menu_nav_dsi(current,q)
+    if x==0 || y==0 {return 0}
+    let lbn=disc_menu_be32(previous,x+4);let next=disc_menu_be32(current,y+4)
+    if disc_menu_be32(previous,p)!=lbn || disc_menu_be32(current,q)!=next || lbn+distance!=next || disc_menu_be32(previous,x+8)+1!=distance {return 0}
+    let vob=disc_menu_be16(previous,x+24);let cell=previous[x+27].to_u64()
+    if vob==0 || vob!=disc_menu_be16(current,y+24) || cell==0 || cell+cross_cell.to_u64()!=current[y+27].to_u64() {return 0}
+    if disc_menu_be32(previous,p+16)!=disc_menu_be32(current,q+12) {return 0}
+    return 1
+}
+@export("redux_disc_menu_hli_transition")
+pub fn disc_menu_hli_transition(previous:[u8],current:[u8],distance:u64,cross_cell:u32)->u32 {
+    let offset=disc_menu_nav_offset(current).to_u64()
+    if offset==0 {return 0}
+    let status=disc_menu_be16(current,offset-1+96)
+    if status==1 {return 1}
+    if status!=2 && status!=3 {return 0}
+    return disc_menu_hli_adjacent(previous,current,distance,cross_cell)
+}
+
+// Advance a normalized SPU-associated HLI only across a physically and
+// temporally proven VOBU transition. On failure, normalized stays unchanged.
+@export("redux_disc_menu_spu_chain_step")
+pub fn disc_menu_spu_chain_step(previous:[u8],current:[u8],distance:u64,cross_cell:u32,mut normalized:[u8])->u32 {
+    if normalized.len()!=979 || disc_menu_pci_count(normalized)==0 || disc_menu_hli_adjacent(previous,current,distance,cross_cell)==0 {return 0}
+    let p=disc_menu_nav_offset(previous).to_u64()-1
+    let q=disc_menu_nav_offset(current).to_u64()-1
+    for i in 98..106 {if normalized[i]!=current[q+i] {return 0}}
+    let next=Vec.filled<u8>(979,0)
+    if disc_hli_merge(normalized,current[q..q+979],disc_menu_be32(previous,p+12).to_u32(),disc_menu_be32(current,q+12).to_u32(),mut next.items.slice_mut(0,979))==0 {return 0}
+    for i in 0..979 {normalized[i]=next[i]}
+    1
+}
+@export("redux_disc_menu_spu_continuation")
+pub fn disc_menu_spu_continuation(previous:[u8],current:[u8])->u32 {
+    if previous.len()==0 || previous.len()%2048!=0 || previous.len()>16777216 || current.len()!=2048 {return 0}
+    let head=disc_menu_nav_offset(current).to_u64()
+    if head==0 {return 0}
+    let current_pci=head-1
+    let current_dsi=disc_menu_nav_dsi(current,current_pci)
+    if current_dsi==0 {return 0}
+    let end=previous.len()
+    while end>=2048 {
+        let sector=previous[end-2048..end]
+        let tail=disc_menu_nav_offset(sector).to_u64()
+        if tail!=0 {
+            let pci=tail-1
+            let dsi=disc_menu_nav_dsi(sector,pci)
+            if dsi==0 || disc_menu_pci_count(sector[pci..pci+979])==0 {return 0}
+            let vob=disc_menu_be16(sector,dsi+24)
+            let cell=sector[dsi+27].to_u64()
+            let n=(previous.len()-end)/2048+1
+            if vob==0 || vob!=disc_menu_be16(current,current_dsi+24) || cell==0 || cell+1!=current[current_dsi+27].to_u64() {return 0}
+            if disc_menu_be32(sector,dsi+8)+1!=n || disc_menu_be32(sector,dsi+4)+n!=disc_menu_be32(current,current_dsi+4) {return 0}
+            if disc_menu_be32(sector,pci+16)!=disc_menu_be32(current,current_pci+12) {return 0}
+            for offset in 98..106 {if sector[pci+offset]!=current[current_pci+offset] {return 0}}
+            let normalized=Vec.filled<u8>(979,0)
+            if disc_hli_merge(sector[pci..pci+979],current[current_pci..current_pci+979],disc_menu_be32(sector,pci+12).to_u32(),disc_menu_be32(current,current_pci+12).to_u32(),mut normalized.items.slice_mut(0,979))==0 {return 0}
+            return disc_menu_pci_active(normalized.view_of(),disc_menu_be32(current,current_pci+12).to_u32())
+        }
+        end-=2048
+    }
+    return 0
+}
+
+// Select the last monotonic VOBU offset not later than the elapsed 90 kHz clock.
+@export("redux_disc_menu_nav_index")
+pub fn disc_menu_nav_index(times:[u64],elapsed:u64)->u64 {
+    if times.len()==0 || times[0]!=0 {return 0}
+    let found:u64=0
+    let last:u64=0
+    let i:u64=0
+    while i<times.len() {
+        if i>0 && times[i]<=last {return 0}
+        if times[i]<=elapsed {found=i+1}
+        last=times[i]
+        i+=1
+    }
+    return found
+}
+// Deliberately strict DVD VM subset. Result = opcode*256 + argument, zero
+// means unsupported. All unused/conditional bits must be zero.
+@export("redux_disc_menu_vm")
+pub fn disc_menu_vm(cmd:[u8])->u32 {
+    return disc_menu_vm_core(cmd)
+}
+priv fn disc_menu_vm_core(cmd:[u8])->u32 {
+    if cmd.len()!=8 {return 0}
+    if cmd[0]==0 && cmd[1]==0 && cmd[2]==0 && cmd[3]==0 && cmd[4]==0 && cmd[5]==0 && cmd[6]==0 && cmd[7]==0 {return 2048}
+    if cmd[0]==86 && (cmd[1]==4 || cmd[1]==6 || cmd[1]==7) && cmd[2]==0 && cmd[3]==0 && cmd[4]>0 && cmd[4]%4==0 && cmd[4]/4<=36 && cmd[5]==0 && cmd[6]==0 && cmd[7]>0 {
+        let code:u32=if cmd[1]==6 {10} else {cmd[1].to_u32()}
+        return (cmd[4]/4).to_u32()*65536+code*256+cmd[7].to_u32()
+    }
+    if cmd[0]==48 && cmd[1]==6 && cmd[2]==0 && cmd[3]>0 && cmd[3]<=99 && cmd[4]==1 && cmd[5]==131 && cmd[6]==0 && cmd[7]==0 {return 2304+cmd[3].to_u32()}
+    if cmd[0]==48 && (cmd[1]==2 || cmd[1]==3) && cmd[2]==0 && cmd[3]==0 && cmd[4]==0 && cmd[5]>0 && cmd[6]==0 && cmd[7]==0 {return cmd[1].to_u32()*256+cmd[5].to_u32()}
+    if cmd[0]==32 && (cmd[1]==4 || cmd[1]==7 || cmd[1]==6) && cmd[2]==0 && cmd[3]==0 && cmd[4]==0 && cmd[5]==0 && cmd[6]%4==0 && cmd[6]/4<=36 && cmd[7]>0 {
+        return (cmd[6]/4).to_u32()*65536+(if cmd[1]==6 {10} else {cmd[1].to_u32()})*256+cmd[7].to_u32()
+    }
+    if cmd[0]==32 && cmd[1]==1 && cmd[2]==0 && cmd[3]==0 && cmd[4]==0 && cmd[5]==0 && cmd[6]==0 && cmd[7]==16 {return 1280}
+    if cmd[0]==86 && cmd[1]==0 && cmd[2]==0 && cmd[3]==0 && cmd[5]==0 && cmd[6]==0 && cmd[7]==0 && cmd[4]>0 && cmd[4]%4==0 {return 1536+(cmd[4]/4).to_u32()}
+    if cmd[0]==48 && cmd[1]==1 && cmd[2]==0 && cmd[3]==0 && cmd[4]==0 && cmd[5]==0 && cmd[6]==0 && cmd[7]==0 {return 1792}
+    return 0
+}
+
+// The bounded register subset covers authored immediate SetGPRM, optionally
+// combined with a link, and immediate equality/inequality conditional links.
+// Return the existing packed link encoding, 2048 for an assignment without a
+// link, or zero for unsupported/reserved encodings.
+priv fn disc_menu_register_op(cmd:[u8])->u32 {
+    if cmd.len()!=8 || cmd[2]!=0 || cmd[3]>=16 {return 0}
+    let normalized:Vec<u8>=[32,cmd[1]%16,0,0,0,0,cmd[6],cmd[7]]
+    if cmd[0]==113 && cmd[1]<16 {
+        if cmd[1]==0 && cmd[6]==0 && cmd[7]==0 {return 2048}
+        return disc_menu_vm_core(normalized.view_of())
+    }
+    if cmd[0]==32 && (cmd[1]/16==10 || cmd[1]/16==11) {
+        return disc_menu_vm_core(normalized.view_of())
+    }
+    return 0
+}
+
+// Validate the complete command list before evaluating against a private copy
+// of the sixteen 16-bit GPRMs. Output is written only on successful completion:
+// GPRMs 0..15, selected button, terminal action. No branches into the list.
+@export("redux_disc_menu_register_sequence")
+pub fn disc_menu_register_sequence(commands:[u8],regs:[u32],phase:u32,mut out:[u32])->u32 {
+    if commands.len()%8!=0 || commands.len()>1024 || regs.len()!=16 || out.len()!=18 || phase>2 {return 0}
+    for i in 0..16 {if regs[i]>65535 {return 0}}
+    let count=commands.len()/8
+    let ended=false
+    for i in 0..count {
+        let cmd=commands[i*8..i*8+8]
+        let old=disc_menu_vm_core(cmd)
+        let raw=if old!=0 {old} else {disc_menu_register_op(cmd)}
+        if raw==0 {return 0}
+        let high=raw/65536;let op=raw%65536;let code=op/256;let arg=op%256
+        if high>36 {return 0}
+        if op==2048 {continue}
+        if code==6 && high==0 && arg>0 && arg<=36 {if ended {return 0};continue}
+        let link=(code==4 || code==7 || code==10) && arg>0
+        let other=phase!=0 && (((code==2 || code==3 || code==9) && arg>0) || (code==5 && arg==0) || (code==7 && arg==0))
+        if (!link && !other) || ended {return 0}
+        if !(cmd[0]==32 && (cmd[1]/16==10 || cmd[1]/16==11)) {ended=true}
+    }
+    let state=Vec.filled<u32>(16,0)
+    for i in 0..16 {state[i]=regs[i]}
+    let selected:u32=0;let terminal:u32=0
+    for i in 0..count {
+        let cmd=commands[i*8..i*8+8]
+        let old=disc_menu_vm_core(cmd)
+        let raw=if old!=0 {old} else {disc_menu_register_op(cmd)}
+        if old==0 && cmd[0]==113 {state[cmd[3].to_u64()]=cmd[4].to_u32()*256+cmd[5].to_u32()}
+        if old==0 && cmd[0]==32 {
+            let equal=state[cmd[3].to_u64()]==cmd[4].to_u32()*256+cmd[5].to_u32()
+            if (cmd[1]/16==10 && !equal) || (cmd[1]/16==11 && equal) {continue}
+        }
+        let high=raw/65536;let op=raw%65536
+        if op==2048 {continue}
+        let code=op/256
+        if code==6 {selected=op%256;continue}
+        if high!=0 {selected=high}
+        terminal=op;break
+    }
+    for i in 0..16 {out[i]=state[i]}
+    out[16]=selected;out[17]=terminal
+    return 1
+}
+
+test "authored menu register commands stage comparisons and reject malformed rows" {
+    let code:Vec<u8>=[113,0,0,0,0,2,0,0, 32,160+4,0,0,0,2,0,2, 32,4,0,0,0,0,0,3]
+    let regs=Vec.filled<u32>(16,0)
+    let out=Vec.filled<u32>(18,99)
+    assert(disc_menu_register_sequence(code.view_of(),regs.view_of(),0,mut out.items.slice_mut(0,18))==1)
+    assert(out[0]==2 && out[17]==1026)
+    code[12]=0;code[13]=3
+    assert(disc_menu_register_sequence(code.view_of(),regs.view_of(),0,mut out.items.slice_mut(0,18))==1)
+    assert(out[0]==2 && out[17]==1027)
+    code[2]=1;out[0]=99
+    assert(disc_menu_register_sequence(code.view_of(),regs.view_of(),0,mut out.items.slice_mut(0,18))==0 && out[0]==99)
+}
+// Read a validated menu PGC command table. Only offsets/counts are parsed;
+// callers must classify and enforce commands before executing them.
+priv fn disc_menu_vm_table(b:[u8],domain:u32,lang:u32,pgc:u32)->u64 {
+    let encoded=disc_menu_ifo_pgc(b,domain,lang,pgc)
+    if encoded==0 {return 0}
+    let pos=encoded-1
+    let end=disc_menu_ifo_pgc_end(b,domain,lang,pgc)
+    if end==0 {return 0}
+    let rel=disc_menu_be16(b,pos+228)
+    if rel==0 {return 1}
+    if rel<236 || pos+rel>end || end-pos-rel<8 {return 0}
+    let at=pos+rel
+    let last=disc_menu_be16(b,at+6)
+    if last<7 || last>=end-at {return 0}
+    let total=disc_menu_be16(b,at)+disc_menu_be16(b,at+2)+disc_menu_be16(b,at+4)
+    if total>128 || last!=7+total*8 {return 0}
+    let cells=b[pos+3].to_u64();let programs=b[pos+2].to_u64()
+    for section in 0..3 {
+        let other=disc_menu_be16(b,pos+230+section*2)
+        let n=if section==0 {programs} else if section==1 {cells*24} else {cells*4}
+        if other==0 {if n!=0 {return 0};continue}
+        if other<236 || other>end-pos || n>end-pos-other {return 0}
+        if n>0 && other<rel+last+1 && rel<other+n {return 0}
+    }
+    return at+2
+}
+// 1-based count (including empty tables). Class 0 pre, 1 post, 2 cell.
+@export("redux_disc_menu_vm_count")
+pub fn disc_menu_vm_count(b:[u8],domain:u32,lang:u32,pgc:u32,class:u32)->u32 {
+    if class>2 {return 0}
+    let encoded=disc_menu_vm_table(b,domain,lang,pgc)
+    if encoded==0 {return 0}
+    if encoded==1 {return 1}
+    let at=encoded-2
+    return disc_menu_be16(b,at+class.to_u64()*2).to_u32()+1
+}
+@export("redux_disc_menu_vm_byte")
+pub fn disc_menu_vm_byte(b:[u8],domain:u32,lang:u32,pgc:u32,class:u32,index:u32,byte:u32)->u32 {
+    if class>2 || byte>7 {return 256}
+    let encoded=disc_menu_vm_table(b,domain,lang,pgc)
+    if encoded<=1 {return 256}
+    let at=encoded-2
+    let count=disc_menu_be16(b,at+class.to_u64()*2)
+    if index.to_u64()>=count {return 256}
+    let skip:u64=if class==0 {0} else if class==1 {disc_menu_be16(b,at)} else {disc_menu_be16(b,at)+disc_menu_be16(b,at+2)}
+    return b[at+8+(skip+index.to_u64())*8+byte.to_u64()].to_u32()
+}
+
+test "strict VM commands reject conditions and reserved bits" {
+    let jump:Vec<u8>=[48,2,0,0,0,1,0,0]
+    let resume:Vec<u8>=[32,1,0,0,0,0,0,16]
+    let conditional:Vec<u8>=[48,2,1,0,0,1,0,0]
+    assert(disc_menu_vm(jump.view_of())==513)
+    assert(disc_menu_vm(resume.view_of())==1280)
+    assert(disc_menu_vm(conditional.view_of())==0)
+}
+
+
+
+// Authored 16-entry Y/Cr/Cb menu palette from the selected, bounded PGC.
+@export("redux_disc_menu_ifo_clut")
+pub fn disc_menu_ifo_clut(b:[u8],domain:u32,lang:u32,pgc:u32,index:u32)->u64 {
+    if index>=16 {return std.u64.MAX}
+    let encoded=disc_menu_ifo_pgc(b,domain,lang,pgc)
+    if encoded==0 {return std.u64.MAX}
+    let p=encoded-1+164+index.to_u64()*4
+    if p+4>b.len() || b[p]!=0 {return std.u64.MAX}
+    return disc_menu_be32(b,p)
+}
+
+// Validate an ordered pre/post chain of supported unconditional operations.
+// Result is 1 + selected_button*65536 + terminal_opcode; zero is invalid.
+@export("redux_disc_menu_sequence")
+pub fn disc_menu_sequence(ops:[u32],phase:u32)->u64 {
+    if ops.len()>128 || phase>1 {return 0}
+    let selected:u32=0;let terminal:u32=0
+    for i in 0..ops.len() {
+        let raw=ops[i];let high=raw/65536;let op=raw%65536
+        if high>36 || op==0 {return 0}
+        if op==2048 {if high!=0 {return 0};continue}
+        let code=op/256;let arg=op%256
+        if code==6 {
+            if high!=0 || arg==0 || arg>36 || terminal!=0 {return 0}
+            selected=arg;continue
+        }
+        let link=(code==4 || code==7 || code==10) && arg>0
+        let exit=code==7 && arg==0
+        let other=phase==1 && ((code==2 || code==3 || code==9) && arg>0 || code==5 && arg==0 || exit)
+        if (!link && !other) || terminal!=0 {return 0}
+        if high!=0 {selected=high}
+        terminal=op
+    }
+    return 1+selected.to_u64()*65536+terminal.to_u64()
+}
+
+test "menu link instructions preserve button and reject unsafe chains" {
+    let pgc:Vec<u8>=[86,4,0,0,8,0,0,3]
+    let program:Vec<u8>=[32,6,0,0,0,0,8,2]
+    let cell:Vec<u8>=[32,7,0,0,0,0,4,1]
+    assert(disc_menu_vm(pgc.view_of())==2*65536+4*256+3)
+    assert(disc_menu_vm(program.view_of())==2*65536+10*256+2)
+    assert(disc_menu_vm(cell.view_of())==65536+7*256+1)
+    let pre:Vec<u32>=[1537,2*65536+4*256+3]
+    assert(disc_menu_sequence(pre.view_of(),0)==1+2*65536+4*256+3)
+    let invalid:Vec<u32>=[4*256+2,4*256+3]
+    assert(disc_menu_sequence(invalid.view_of(),0)==0)
+    cell[6]=5
+    assert(disc_menu_vm(cell.view_of())==0)
+}

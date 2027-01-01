@@ -1,0 +1,103 @@
+test "demux rawvideo ivf rejects incomplete and invalid frames" {
+    let b: Vec<u8> = [68,75,73,70,0,0,32,0,86,80,56,48,16,0,16,0,5,0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,10,0,0,0,2,0,0,0,0,0,0,0,0,0,0,157,1,42,0,0,0,0]
+    let out: Vec<u64> = [0,0,0,0,0]
+    assert(demux_rawvideo_ivf(b, mut out) == 1)
+    assert(out[0] == 44 && out[1] == 10 && out[2] == 400000 && out[3] == 200000 && out[4] == 1)
+    for i in 0..b.len() { let part = b.slice(0, i); assert(demux_rawvideo_ivf(part, mut out) == 0) }
+    b[8] = 88
+    assert(demux_rawvideo_ivf(b, mut out) == 0)
+}
+test "demux rawvideo rational rounding" {
+    assert(demux_rawvideo_time(1, 1, 3) == 333333)
+    assert(demux_rawvideo_time(2, 1, 3) == 666667)
+    assert(demux_rawvideo_time(9223372036854775807, 1000000, 1) == 9223372036854775808)
+}
+test "demux rawvideo mpeg packets and invalid sequence" {
+    let b: Vec<u8> = [0,0,1,179,4,0,64,3,0,0,1,0,0,8,0,0,1,1,7,7,0,0,1,0,0,24,0,0,1,1,8,8]
+    let out: Vec<u64> = [0,0,0,0,0,0,0,0,0,0,0,0]
+    assert(demux_rawvideo_mpeg(b, mut out) == 2)
+    assert(out[0] == 0 && out[1] == 20 && out[3] == 0 && out[4] == 40000 && out[5] == 1)
+    assert(out[6] == 20 && out[7] == 12 && out[8] == 40000 && out[9] == 40000 && out[11] == 0)
+    b[7] = 0
+    assert(demux_rawvideo_mpeg(b, mut out) == 0)
+}
+test "demux rawvideo ivf vp9" {
+    let b: Vec<u8> = [68,75,73,70,0,0,32,0,86,80,57,48,16,0,16,0,5,0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,10,0,0,0,2,0,0,0,0,0,0,0,130,73,131,66,0,0,0,0,0,0]
+    let out: Vec<u64> = [0,0,0,0,0]
+    assert(demux_rawvideo_ivf(b, mut out) == 1 && out[4] == 1)
+    b[44] = 138
+    assert(demux_rawvideo_ivf(b, mut out) == 0)
+}
+test "demux rawvideo avc start and rbsp bounds" {
+    let a: Vec<u8> = [0,0,0,1,103,0,0,3,1,0,0,1,5]
+    assert(demux_rawvideo_start(a, 0) == 0 && demux_rawvideo_start(a, 4) == 9)
+    let rb = demux_rawvideo_rbsp(a, 5, 9, 9)
+    assert(rb.len() == 3 && rb[2] == 1)
+    let out: Vec<u64> = [0,0,0,0]
+    assert(demux_rawvideo_avc(a, mut out) == 0)
+}
+test "demux rawvideo hevc rejects truncated syntax" {
+    let b: Vec<u8> = [0,0,0,1,64,1,1,0,0,1,66,1,1]
+    let out: Vec<u64> = [0,0,0,0]
+    assert(demux_rawvideo_hevc(b, mut out) == 0)
+    assert(demux_rawvideo_hevc_duration(b) == 0)
+}
+
+test "demux rawvideo reads avc and hevc sequence timing" {
+    let avc: Vec<u8> = [100,0,10,172,178,8,77,128,136,0,0,0,8,0,0,0,80,120,145,50,64]
+    let hevc: Vec<u8> = [1,1,96,0,0,0,144,0,0,0,0,0,30,160,32,129,5,150,74,146,76,175,1,104,8,0,0,0,8,0,0,0,40,64]
+    assert(demux_rawvideo_avc_duration(avc) == 200000)
+    assert(demux_rawvideo_hevc_duration(hevc) == 200000)
+    for i in 0..avc.len() { let part = avc.slice(0, i); let _ = demux_rawvideo_avc_duration(part) }
+    for i in 0..hevc.len() { let part = hevc.slice(0, i); let _ = demux_rawvideo_hevc_duration(part) }
+}
+test "demux rawvideo av1 obu key flag and bounds" {
+    let state: Vec<u64> = [0]
+    let key: Vec<u8> = [18,0,10,1,0,50,1,16]
+    assert(demux_rawvideo_av1_key(key, 0, key.len(), mut state) == 1)
+    let delta: Vec<u8> = [18,0,50,1,48]
+    assert(demux_rawvideo_av1_key(delta, 0, delta.len(), mut state) == 0)
+    let bad: Vec<u8> = [50,128,128,128,128,128,128,128,128]
+    assert(demux_rawvideo_av1_key(bad, 0, bad.len(), mut state) == 3)
+}
+test "demux rawvideo supplemental messages reject recovery and truncation" {
+    let user: Vec<u8> = [5,2,1,2,128]
+    let recovery: Vec<u8> = [6,1,0,128]
+    let truncated: Vec<u8> = [5,3,1]
+    assert(demux_rawvideo_sei_ok(user, 0, user.len()))
+    assert(!demux_rawvideo_sei_ok(recovery, 0, recovery.len()))
+    assert(!demux_rawvideo_sei_ok(truncated, 0, truncated.len()))
+}
+test "demux rawvideo direct metadata and jpeg negative cases" {
+    let out: Vec<u64> = [0,0,0,0,0,0,0,0]
+    let meta: Vec<u64> = [0,0]
+    let bad: Vec<u8> = [255,216,255,192,0,11,8,0,16,0,16,1,1,17,0,255,217]
+    assert(demux_rawvideo_mjpeg(bad, mut out, mut meta) == 0)
+    let ivf: Vec<u8> = [68,75,73,70,0,0,32,0,86,80,56,48,16,0,16,0,5,0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,10,0,0,0,0,0,0,0,0,0,0,0,0,0,0,157,1,42,16,0,16,0]
+    let md: Vec<u64> = [0,0,0,0,0,0,0,0,0,0]
+    assert(demux_rawvideo_ivf_metadata(ivf, mut md) == 1)
+    assert(md[0] == 1 && md[1] == 16 && md[2] == 16 && md[3] == 5 && md[4] == 1 && md[9] == 200000)
+    ivf[12] = 17
+    assert(demux_rawvideo_ivf_metadata(ivf, mut md) == 0)
+}
+test "demux rawvideo jpeg marker framing and dimensions" {
+    let frame: Vec<u8> = [255,216,255,192,0,11,8,0,16,0,24,1,1,17,0,255,218,0,8,1,1,0,0,63,0,42,255,0,11,255,217]
+    let b: Vec<u8> = []
+    for x in frame { b.push(x) }
+    for x in frame { b.push(x) }
+    let out: Vec<u64> = [0,0,0,0,0,0,0,0]
+    let meta: Vec<u64> = [0,0]
+    assert(demux_rawvideo_mjpeg(b, mut out, mut meta) == 2)
+    assert(meta[0] == 24 && meta[1] == 16 && out[1] == frame.len() && out[4] == frame.len() && out[6] == 40000 && out[7] == 40000)
+    b[frame.len() + 10] = 25
+    assert(demux_rawvideo_mjpeg(b, mut out, mut meta) == 0)
+    let truncated = frame.slice(0, frame.len() - 1)
+    assert(demux_rawvideo_mjpeg(truncated, mut out, mut meta) == 0)
+}
+test "demux rawvideo av1 sequence metadata and bounds" {
+    let seq: Vec<u8> = [0,0,0,2,175,255,155,95,48,8]
+    let dims: Vec<u64> = [0,0]
+    assert(demux_rawvideo_av1_dimensions(seq, 0, seq.len(), mut dims))
+    assert(dims[0] == 64 && dims[1] == 64)
+    for i in 0..4 { assert(!demux_rawvideo_av1_dimensions(seq, 0, i, mut dims)) }
+}

@@ -1,0 +1,668 @@
+// Local VOD HLS playlist parsing. The adapter owns file I/O; all manifest,
+// byte-range, URI decoding and stream-prefix decisions are made here.
+priv fn hls_number(s: str) -> u64 {
+    if s.len() == 0 || s.len() > 20 { return std.u64.MAX }
+    for i in 0..s.len() { if s.byte(i) < 48 || s.byte(i) > 57 { return std.u64.MAX } }
+    std.num.parse_u64(s) ?? std.u64.MAX
+}
+priv fn hls_decimal(s: str) -> bool {
+    if s.len() == 0 || s.len() > 32 { return false }
+    let dots: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 46 {
+            if dots != 0 || i == 0 || i + 1 == s.len() { return false }
+            dots += 1
+        } else if c < 48 || c > 57 { return false }
+    }
+    true
+}
+// Parse a nonnegative EXTINF duration, rounding at nanosecond precision.
+// out[0] is nanoseconds, out[1] is exact nearest-integer seconds for the
+// target-duration rule. Decimal input may carry more than nine places.
+priv fn hls_duration(s: str, mut out: [u64]) -> bool {
+    if out.len() < 2 || !hls_decimal(s) { return false }
+    let parts = s.split(".")
+    let whole = parts[0]
+    let first: u64 = 0
+    while first + 1 < whole.len() && whole.byte(first) == 48 { first += 1 }
+    let seconds = hls_number(whole[first..whole.len()])
+    if seconds > 86400 { return false }
+    let fraction: u64 = 0
+    let digits: u64 = 0
+    let nonzero = false
+    let rounded: u64 = seconds
+    if parts.len() == 2 {
+        let tail = parts[1]
+        if tail.byte(0) >= 53 { rounded += 1 }
+        for i in 0..tail.len() {
+            let digit = (tail.byte(i) - 48).to_u64()
+            if digit != 0 { nonzero = true }
+            if i < 9 { fraction = fraction * 10 + digit; digits += 1 }
+        }
+        while digits < 9 { fraction *= 10; digits += 1 }
+        if tail.len() > 9 && tail.byte(9) >= 53 { fraction += 1 }
+    }
+    if seconds == 86400 && nonzero { return false }
+    out[0] = seconds * 1000000000 + fraction
+    out[1] = rounded
+    true
+}
+// out is presence, negative sign, magnitude in nanoseconds, precise flag.
+priv fn hls_start_attributes(attributes: str, mut out: [u64]) -> bool {
+    if out.len() < 4 { return false }
+    let parts = attributes.split(",")
+    let have_offset = false
+    let have_precise = false
+    for part in parts {
+        let pair = part.trim().split("=")
+        if pair.len() != 2 { return false }
+        if pair[0] == "TIME-OFFSET" && !have_offset {
+            let value = pair[1]
+            let negative = value.starts_with("-")
+            let numeric = if negative { value[1..value.len()].clone() } else { value.clone() }
+            let parsed: Vec<u64> = [0,0]
+            if !hls_duration(numeric, mut parsed) { return false }
+            out[0] = 1
+            out[1] = if negative { 1 } else { 0 }
+            out[2] = parsed[0]
+            have_offset = true
+        } else if pair[0] == "PRECISE" && !have_precise && (pair[1] == "YES" || pair[1] == "NO") {
+            out[3] = if pair[1] == "YES" { 1 } else { 0 }
+            have_precise = true
+        }
+        else { return false }
+    }
+    have_offset
+}
+// Extract from a previously validated playlist.
+@export("redux_hls_start_spec")
+pub fn hls_start_spec(source: [u8], mut out: [u64]) -> u32 {
+    if out.len() < 4 || source.len() > 1048576 { return 0 }
+    for i in 0..4 { out[i] = 0 }
+    let text = std.text.from_utf8_slice(source) ?? ""
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("#EXT-X-START:") {
+            if out[0] != 0 || !hls_start_attributes(line[13..line.len()], mut out) { return 0 }
+        }
+    }
+    1
+}
+// Derive a start from the selected media timeline. Master start takes precedence.
+@export("redux_hls_start_target")
+pub fn hls_start_target(master: [u64], media: [u64], rows: [u64], timing: [u64], count: u64, mut out: [u64]) -> u32 {
+    if master.len() < 4 || media.len() < 4 || out.len() < 3 || count == 0 || count > 4096 || rows.len() / 5 < count || timing.len() / 3 < count { return 0 }
+    let spec = if master[0] == 1 { master } else { media }
+    if spec[0] > 1 || spec[1] > 1 || spec[3] > 1 { return 0 }
+    out[0] = spec[0]; out[1] = 0; out[2] = spec[3]
+    if spec[0] == 0 { return 1 }
+    let total: u64 = 0
+    let segments: u64 = 0
+    for i in 0..count {
+        if rows[i * 5 + 4] < 2 {
+            let begin = timing[i * 3]
+            let duration = timing[i * 3 + 1]
+            if begin != total || duration > std.u64.MAX - total { return 0 }
+            total += duration
+            segments += 1
+        }
+    }
+    if segments == 0 { return 0 }
+    let target = if spec[1] == 1 { if spec[2] >= total { 0 } else { total - spec[2] } } else { if spec[2] > total { total } else { spec[2] } }
+    if spec[3] == 0 {
+        let aligned: u64 = 0
+        for i in 0..count {
+            if rows[i * 5 + 4] < 2 && timing[i * 3] <= target { aligned = timing[i * 3] }
+        }
+        target = aligned
+    }
+    out[1] = target
+    1
+}
+priv fn hls_range(s: str, mut range: [u64]) -> bool {
+    let parts = s.split("@")
+    if parts.len() == 0 || parts.len() > 2 { return false }
+    let size = hls_number(parts[0])
+    if size == 0 || size > 9223372036854775807 { return false }
+    range[0] = size
+    range[1] = 0
+    range[2] = 0
+    if parts.len() == 2 {
+        let start = hls_number(parts[1])
+        if start > 9223372036854775807 - size { return false }
+        range[1] = start
+        range[2] = 1
+    }
+    true
+}
+priv fn hls_hex(c: u8) -> u64 {
+    if c >= 48 && c <= 57 { return (c - 48).to_u64() }
+    if c >= 65 && c <= 70 { return (c - 65).to_u64() + 10 }
+    if c >= 97 && c <= 102 { return (c - 97).to_u64() + 10 }
+    256
+}
+// Decode percent escapes once, normalize dot components, and reject traversal,
+// rooted paths, Windows separators/streams and ambiguous components.
+priv fn hls_path(uri: str, mut paths: [u8], mut state: [u64]) -> bool {
+    if uri.len() == 0 || uri.len() > 8192 { return false }
+    let begin = state[1]
+    let i: u64 = 0
+    while i < uri.len() {
+        let c = uri.byte(i)
+        if c == 37 {
+            if uri.len() - i < 3 { return false }
+            let a = hls_hex(uri.byte(i + 1))
+            let b = hls_hex(uri.byte(i + 2))
+            if a > 15 || b > 15 { return false }
+            c = (a * 16 + b).to_u8()
+            i += 3
+        } else { i += 1 }
+        if c < 32 || c == 127 || c == 92 || c == 58 || c == 63 || c == 35 || c == 34 || c == 60 || c == 62 || c == 124 || c == 42 { return false }
+        if state[1] >= paths.len() { return false }
+        paths[state[1]] = c
+        state[1] += 1
+    }
+    if state[1] == begin { return false }
+    let component = begin
+    let p = begin
+    while p <= state[1] {
+        if p == state[1] || paths[p] == 47 {
+            let len = p - component
+            if len == 0 || (len == 2 && paths[component] == 46 && paths[component + 1] == 46) { return false }
+            let dot = len == 1 && paths[component] == 46
+            if dot && p == state[1] { return false }
+            if !dot && (paths[p - 1] == 32 || paths[p - 1] == 46) { return false }
+            component = p + 1
+        }
+        p += 1
+    }
+    // Normalize only after every component has passed traversal checks.
+    let read = begin
+    let write = begin
+    while read < state[1] {
+        let end = read
+        while end < state[1] && paths[end] != 47 { end += 1 }
+        if !(end == read + 1 && paths[read] == 46) {
+            if write != begin { paths[write] = 47; write += 1 }
+            for i in read..end { paths[write] = paths[i]; write += 1 }
+        }
+        read = end + 1
+    }
+    state[1] = write
+    if write == begin { return false }
+    true
+}
+priv fn hls_same_path(paths: [u8], a: u64, al: u64, b: u64, bl: u64) -> bool {
+    if al != bl { return false }
+    for i in 0..al { if paths[a + i] != paths[b + i] { return false } }
+    true
+}
+// Split MAP attributes on commas outside quoted strings. The returned pair
+// holds the URI and optional byte range; unsupported attributes fail closed.
+priv fn hls_map_attributes(attributes: str) -> Vec<str> {
+    let uri = ""
+    let byte_range = ""
+    let have_uri = false
+    let have_range = false
+    let pos: u64 = 0
+    while pos < attributes.len() {
+        let end = pos
+        let quoted = false
+        while end < attributes.len() {
+            let c = attributes.byte(end)
+            if c == 34 { quoted = !quoted }
+            if c == 44 && !quoted { break }
+            end += 1
+        }
+        if quoted || end == pos { return [] }
+        let item = attributes[pos..end].clone().trim()
+        if item.starts_with("URI=\"") && item.ends_with("\"") && item.len() >= 6 && !have_uri {
+            uri = item[5..item.len() - 1].clone()
+            have_uri = true
+        } else if item.starts_with("BYTERANGE=\"") && item.ends_with("\"") && item.len() >= 12 && !have_range {
+            byte_range = item[11..item.len() - 1].clone()
+            if byte_range.len() == 0 { return [] }
+            have_range = true
+        } else { return [] }
+        pos = end + 1
+        if end < attributes.len() && pos == attributes.len() { return [] }
+    }
+    if !have_uri { return [] }
+    [uri, byte_range]
+}
+priv fn hls_raw_match(b: [u8], pos: u64, tag: str) -> bool {
+    if pos > b.len() || tag.len() > b.len() - pos { return false }
+    for i in 0..tag.len() { if b[pos + i] != tag.byte(i) { return false } }
+    true
+}
+// Classify without losing HLS markers to invalid UTF-8. A .m3u8 with no HLS
+// marker is ambiguous and fails closed; plain M3U/EXTINF is not itself HLS.
+// Result: 0 ordinary, 1 media, 2 master, 3 invalid/ambiguous HLS.
+@export("redux_hls_classify")
+pub fn hls_classify(source: [u8], m3u8: u32) -> u32 {
+    let marker = false
+    let master = false
+    let p: u64 = 0
+    while p < source.len() {
+        let q = p
+        while q < source.len() && (source[q] == 32 || source[q] == 9) { q += 1 }
+        if hls_raw_match(source, q, "#EXT-X") {
+            marker = true
+            if hls_raw_match(source, q, "#EXT-X-STREAM-INF") || hls_raw_match(source, q, "#EXT-X-I-FRAME-STREAM-INF") || hls_raw_match(source, q, "#EXT-X-MEDIA:") || hls_raw_match(source, q, "#EXT-X-SESSION-") { master = true }
+        }
+        while p < source.len() && source[p] != 10 { p += 1 }
+        if p < source.len() { p += 1 }
+    }
+    let text = std.text.from_utf8_slice(source) ?? ""
+    if text.len() == 0 && source.len() != 0 {
+        if marker || m3u8 != 0 || hls_raw_match(source, 0, "#EXTM3U") { return 3 }
+        return 0
+    }
+    let lines = text.lines()
+    if marker {
+        if lines.len() == 0 || lines[0].trim() != "#EXTM3U" { return 3 }
+        if master { return 2 }
+        return 1
+    }
+    if m3u8 != 0 { return 3 }
+    0
+}
+// Return 1 if an oversized source must fail closed; 0 means its bounded
+// prefix looks like unrelated binary data. This matches normal classification.
+@export("redux_hls_oversized")
+pub fn hls_oversized(source: [u8], m3u: u32, m3u8: u32, category: u32) -> u32 {
+    if m3u != 0 || m3u8 != 0 || category != 0 || hls_raw_match(source, 0, "#EXTM3U") { return 1 }
+    let end = if source.len() < 4096 { source.len() } else { 4096 }
+    let sample = source[0..end]
+    let text = std.text.from_utf8_slice(sample) ?? ""
+    if end != 0 && text.len() == 0 { return 0 }
+    for byte in sample { if byte == 0 { return 0 } }
+    1
+}
+// Parse STREAM-INF attributes, respecting quoted commas. A rendition requiring
+// an alternate audio/video/subtitle/caption group cannot be concatenated here.
+priv fn hls_bandwidth(attributes: str) -> u64 {
+    let p: u64 = 0
+    let best: u64 = 0
+    let seen: Vec<str> = []
+    while p < attributes.len() {
+        let end = p
+        let quoted = false
+        while end < attributes.len() {
+            let c = attributes.byte(end)
+            if c == 34 { quoted = !quoted }
+            if c == 44 && !quoted { break }
+            end += 1
+        }
+        if quoted || end == p { return 0 }
+        let item = attributes[p..end].clone().trim()
+        let pair = item.split("=")
+        if pair.len() != 2 || pair[0].len() == 0 || pair[1].len() == 0 || seen.contains(pair[0]) { return 0 }
+        seen.push(pair[0].clone())
+        let key = pair[0]
+        let value = pair[1]
+        if value.starts_with("\"") != value.ends_with("\"") { return 0 }
+        let is_quoted = value.starts_with("\"")
+        if is_quoted {
+            if value.len() < 3 { return 0 }
+            for j in 1..value.len() - 1 { if value.byte(j) == 34 || value.byte(j) < 32 { return 0 } }
+        } else {
+            for j in 0..value.len() { if value.byte(j) == 34 || value.byte(j) <= 32 { return 0 } }
+        }
+        if key == "BANDWIDTH" {
+            best = hls_number(value)
+            if best == 0 || best == std.u64.MAX { return 0 }
+        } else if key == "AVERAGE-BANDWIDTH" {
+            let average = hls_number(value)
+            if average == 0 || average == std.u64.MAX { return 0 }
+        } else if key == "RESOLUTION" {
+            let size = value.split("x")
+            if size.len() != 2 { return 0 }
+            let width = hls_number(size[0])
+            let height = hls_number(size[1])
+            if width == 0 || width > 65535 || height == 0 || height > 65535 { return 0 }
+        } else if key == "FRAME-RATE" || key == "SCORE" {
+            if !hls_decimal(value) { return 0 }
+            let v = std.num.parse_f64(value) ?? -1.0
+            if !(v > 0.0) || v > 1000000.0 { return 0 }
+        } else if key == "CODECS" || key == "STABLE-VARIANT-ID" {
+            if !is_quoted { return 0 }
+        } else if key == "HDCP-LEVEL" {
+            if value != "NONE" && value != "TYPE-0" && value != "TYPE-1" { return 0 }
+        } else if key == "VIDEO-RANGE" {
+            if value != "SDR" && value != "PQ" && value != "HLG" { return 0 }
+        } else if key == "CLOSED-CAPTIONS" {
+            if value != "NONE" { return 0 }
+        } else if key == "AUDIO" || key == "VIDEO" || key == "SUBTITLES" { return 0 }
+        else { return 0 }
+        p = end + 1
+        if end < attributes.len() && p == attributes.len() { return 0 }
+    }
+    best
+}
+// Every candidate URI is decoded/validated; highest BANDWIDTH wins, first on
+// ties. result[0] is the selected row, result[1] is the candidate count.
+@export("redux_hls_master")
+pub fn hls_master(source: [u8], mut paths: [u8], mut rows: [u64], mut result: [u64]) -> u32 {
+    if source.len() > 1048576 || result.len() < 2 { return 0 }
+    let text = std.text.from_utf8_slice(source) ?? ""
+    let lines = text.lines()
+    if lines.len() == 0 || lines[0].trim() != "#EXTM3U" { return 0 }
+    let state: Vec<u64> = [0,0]
+    let pending: u64 = 0
+    let highest: u64 = 0
+    let selected: u64 = 0
+    let have_version = false
+    let have_start = false
+    for i in 1..lines.len() {
+        let line = lines[i].trim()
+        if line.len() == 0 { continue }
+        if pending != 0 {
+            if line.starts_with("#") || state[0] >= 64 { return 0 }
+            let row = state[0]
+            if !hls_emit(line, 0, pending, 0, mut paths, mut rows, mut state) { return 0 }
+            if pending > highest { highest = pending; selected = row }
+            pending = 0
+        } else if line.starts_with("#EXT-X-STREAM-INF:") {
+            pending = hls_bandwidth(line[18..line.len()])
+            if pending == 0 { return 0 }
+        } else if line.starts_with("#EXT-X-VERSION:") {
+            let version = hls_number(line[15..line.len()])
+            if have_version || state[0] != 0 || version == 0 || version > 10 { return 0 }
+            have_version = true
+        } else if line.starts_with("#EXT-X-START:") {
+            let start: Vec<u64> = [0,0,0,0]
+            if have_start || state[0] != 0 || !hls_start_attributes(line[13..line.len()], mut start) { return 0 }
+            have_start = true
+        } else if line == "#EXT-X-INDEPENDENT-SEGMENTS" { }
+        else if line.starts_with("#EXT") { return 0 }
+        else if line.starts_with("#") { continue }
+        else { return 0 }
+    }
+    if pending != 0 || state[0] == 0 { return 0 }
+    result[0] = selected
+    result[1] = state[0]
+    1
+}
+// 0 invalid, 1 candidate, 2 the Blood-selected candidate.
+@export("redux_hls_master_item")
+pub fn hls_master_item(choice: [u64], index: u64) -> u32 {
+    if choice.len() < 2 || choice[1] == 0 || choice[1] > 64 || choice[0] >= choice[1] || index >= choice[1] { return 0 }
+    if index == choice[0] { 2 } else { 1 }
+}
+// Validate a URI span without exposing unchecked indices across the ABI.
+@export("redux_hls_uri_span")
+pub fn hls_uri_span(row: [u64], paths_len: u64, mut out: [u64]) -> u32 {
+    if row.len() < 5 || out.len() < 2 || row[1] == 0 || row[0] > paths_len || row[1] > paths_len - row[0] { return 0 }
+    out[0] = row[0]
+    out[1] = row[1]
+    1
+}
+// Resolve whole-file/ranged records and signed decoder limits. out is
+// offset, length, new logical total and MAP flag.
+@export("redux_hls_extent")
+pub fn hls_extent(row: [u64], file_size: u64, total: u64, mut out: [u64]) -> u32 {
+    if row.len() < 5 || out.len() < 4 || row[4] > 3 || total > 9223372036854775807 { return 0 }
+    let start = row[2]
+    let whole = row[4] == 0 || row[4] == 2
+    if whole && start != 0 { return 0 }
+    let length = if whole { file_size } else { row[3] }
+    if length == 0 || start > file_size || length > file_size - start || length > 9223372036854775807 - total || start > 9223372036854775807 - length { return 0 }
+    out[0] = start
+    out[1] = length
+    out[2] = total + length
+    out[3] = if row[4] >= 2 { 1 } else { 0 }
+    1
+}
+// state[0]: row count, state[1]: path buffer length. rows contain five
+// words: decoded URI offset, URI length, range offset, range length, kind.
+// kind 0=whole segment, 1=segment range, 2=whole map, 3=map range.
+priv fn hls_emit(uri: str, start: u64, length: u64, kind: u64, mut paths: [u8], mut rows: [u64], mut state: [u64]) -> bool {
+    let row = state[0] * 5
+    if state[0] >= 4096 || row > rows.len() || rows.len() - row < 5 { return false }
+    let p = state[1]
+    if !hls_path(uri, mut paths, mut state) { return false }
+    rows[row] = p
+    rows[row + 1] = state[1] - p
+    rows[row + 2] = start
+    rows[row + 3] = length
+    rows[row + 4] = kind
+    state[0] += 1
+    true
+}
+@export("redux_hls_parse")
+pub fn hls_parse(source: [u8], mut paths: [u8], mut rows: [u64]) -> u64 {
+    let timing: Vec<u64> = []
+    hls_parse_inner(source, mut paths, mut rows, mut timing)
+}
+// Three words per returned row: cumulative start nanoseconds, duration
+// nanoseconds and media sequence. MAP rows are zeroed and consume no time.
+@export("redux_hls_parse_timed")
+pub fn hls_parse_timed(source: [u8], mut paths: [u8], mut rows: [u64], mut timing: [u64]) -> u64 {
+    if timing.len() == 0 { return 0 }
+    hls_parse_inner(source, mut paths, mut rows, mut timing)
+}
+priv fn hls_parse_inner(source: [u8], mut paths: [u8], mut rows: [u64], mut timing: [u64]) -> u64 {
+    if source.len() > 1048576 { return 0 }
+    let text = std.text.from_utf8_slice(source) ?? ""
+    let lines = text.lines()
+    if lines.len() == 0 || lines[0].trim() != "#EXTM3U" { return 0 }
+    let state: Vec<u64> = [0,0]
+    let pending = false
+    let pending_range = false
+    let range: Vec<u64> = [0,0,0]
+    let ended = false
+    let map = false
+    let segments: u64 = 0
+    let prev_row: u64 = 0
+    let have_prev = false
+    let have_sequence = false
+    let have_target = false
+    let have_version = false
+    let version: u64 = 1
+    let minimum_version: u64 = 1
+    let have_playlist_type = false
+    let have_discontinuity_sequence = false
+    let have_allow_cache = false
+    let have_start = false
+    let sequence: u64 = 0
+    let target: u64 = 0
+    let cumulative: u64 = 0
+    let segment_duration: u64 = 0
+    let rounded_duration: u64 = 0
+    for index in 1..lines.len() {
+        let line = lines[index].trim()
+        if line.len() == 0 { continue }
+        if ended { if line.starts_with("#") && !line.starts_with("#EXT") { continue } else { return 0 } }
+        if line.starts_with("#EXTINF:") {
+            if pending { return 0 }
+            let rest = line[8..line.len()].clone()
+            let parts = rest.split(",")
+            if parts.len() < 2 { return 0 }
+            let duration: Vec<u64> = [0,0]
+            if !hls_duration(parts[0], mut duration) { return 0 }
+            segment_duration = duration[0]
+            rounded_duration = duration[1]
+            if parts[0].contains(".") && minimum_version < 3 { minimum_version = 3 }
+            pending = true
+        } else if line.starts_with("#EXT-X-BYTERANGE:") {
+            if pending_range || !hls_range(line[17..line.len()], mut range) { return 0 }
+            if minimum_version < 4 { minimum_version = 4 }
+            pending_range = true
+        } else if line.starts_with("#EXT-X-MAP:") {
+            if (!map && segments != 0) || pending || pending_range { return 0 }
+            let attributes = hls_map_attributes(line[11..line.len()])
+            if attributes.len() != 2 { return 0 }
+            let uri = attributes[0]
+            let range_text = attributes[1]
+            let have_range = range_text.len() != 0
+            let mr: Vec<u64> = [0,0,0]
+            if have_range && !hls_range(range_text, mut mr) { return 0 }
+            if have_range && mr[2] == 0 {
+                // An implicit MAP offset follows the preceding media segment,
+                // which must itself be a sub-range of the same resource.
+                if !have_prev { return 0 }
+                let pos = state[1]
+                if !hls_path(uri, mut paths, mut state) { return 0 }
+                let a = prev_row * 5
+                let same = rows[a + 4] == 1 && hls_same_path(paths, rows[a], rows[a + 1], pos, state[1] - pos)
+                state[1] = pos
+                if !same || rows[a + 2] > 9223372036854775807 - rows[a + 3] { return 0 }
+                mr[1] = rows[a + 2] + rows[a + 3]
+                if mr[1] > 9223372036854775807 - mr[0] { return 0 }
+            }
+            let kind: u64 = if have_range { 3 } else { 2 }
+            if map {
+                // Exact reassertions need no new row. Other map extents are
+                // emitted so the adapter can verify byte-identical init data.
+                let pos = state[1]
+                if !hls_path(uri, mut paths, mut state) { return 0 }
+                let same = hls_same_path(paths, rows[0], rows[1], pos, state[1] - pos) && rows[2] == mr[1] && rows[3] == mr[0] && rows[4] == kind
+                state[1] = pos
+                if !same {
+                    let row = state[0]
+                    if !hls_emit(uri, mr[1], mr[0], kind, mut paths, mut rows, mut state) { return 0 }
+                    if timing.len() != 0 {
+                        let t = row * 3
+                        if t > timing.len() || timing.len() - t < 3 { return 0 }
+                        timing[t] = 0; timing[t + 1] = 0; timing[t + 2] = 0
+                    }
+                }
+            } else {
+                if !hls_emit(uri, mr[1], mr[0], kind, mut paths, mut rows, mut state) { return 0 }
+                if timing.len() != 0 {
+                    if timing.len() < 3 { return 0 }
+                    timing[0] = 0; timing[1] = 0; timing[2] = 0
+                }
+            }
+            if minimum_version < 6 { minimum_version = 6 }
+            map = true
+        } else if line == "#EXT-X-ENDLIST" {
+            if pending || pending_range { return 0 }
+            ended = true
+        } else if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") {
+            if have_sequence || segments != 0 { return 0 }
+            sequence = hls_number(line[22..line.len()])
+            if sequence == std.u64.MAX { return 0 }
+            have_sequence = true
+        } else if line.starts_with("#EXT-X-TARGETDURATION:") {
+            target = hls_number(line[22..line.len()])
+            if have_target || segments != 0 || target == 0 || target == std.u64.MAX { return 0 }
+            have_target = true
+        } else if line.starts_with("#EXT-X-START:") {
+            let start: Vec<u64> = [0,0,0,0]
+            if have_start || segments != 0 || pending || !hls_start_attributes(line[13..line.len()], mut start) { return 0 }
+            have_start = true
+        } else if line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:") {
+            if have_discontinuity_sequence || segments != 0 || pending || hls_number(line[30..line.len()]) == std.u64.MAX { return 0 }
+            have_discontinuity_sequence = true
+        } else if line.starts_with("#EXT-X-ALLOW-CACHE:") {
+            if have_allow_cache || segments != 0 || (line != "#EXT-X-ALLOW-CACHE:YES" && line != "#EXT-X-ALLOW-CACHE:NO") { return 0 }
+            have_allow_cache = true
+        } else if line.starts_with("#EXT-X-BITRATE:") {
+            let rate = hls_number(line[15..line.len()])
+            if rate == 0 || rate > 4294967295 { return 0 }
+        } else if line.starts_with("#EXT-X-VERSION:") {
+            if have_version || segments != 0 { return 0 }
+            version = hls_number(line[15..line.len()])
+            if version == 0 || version == std.u64.MAX || version > 10 { return 0 }
+            have_version = true
+        } else if line == "#EXT-X-PLAYLIST-TYPE:VOD" || line == "#EXT-X-PLAYLIST-TYPE:EVENT" {
+            if have_playlist_type || segments != 0 { return 0 }
+            have_playlist_type = true
+        } else if line == "#EXT-X-INDEPENDENT-SEGMENTS" || line.starts_with("#EXT-X-PROGRAM-DATE-TIME:") {
+            // These do not change concatenated media bytes.
+        } else if line.starts_with("#EXT") { return 0 }
+        else if line.starts_with("#") { continue }
+        else {
+            if !pending || !have_target || rounded_duration > target || sequence > std.u64.MAX - segments || cumulative > std.u64.MAX - segment_duration { return 0 }
+            let row = state[0]
+            if !hls_emit(line, if pending_range { range[1] } else { 0 }, if pending_range { range[0] } else { 0 }, if pending_range { 1 } else { 0 }, mut paths, mut rows, mut state) { return 0 }
+            if pending_range && range[2] == 0 {
+                if !have_prev { return 0 }
+                let a = prev_row * 5
+                let b = row * 5
+                if rows[a + 4] != 1 || !hls_same_path(paths, rows[a], rows[a + 1], rows[b], rows[b + 1]) || rows[a + 2] > 9223372036854775807 - rows[a + 3] { return 0 }
+                let offset = rows[a + 2] + rows[a + 3]
+                if offset > 9223372036854775807 - range[0] { return 0 }
+                rows[b + 2] = offset
+            }
+            if timing.len() != 0 {
+                let t = row * 3
+                if t > timing.len() || timing.len() - t < 3 { return 0 }
+                timing[t] = cumulative
+                timing[t + 1] = segment_duration
+                timing[t + 2] = sequence + segments
+            }
+            cumulative += segment_duration
+            prev_row = row
+            have_prev = true
+            segments += 1
+            pending = false
+            pending_range = false
+        }
+    }
+    if !ended || !have_target || pending || segments == 0 || version < minimum_version { return 0 }
+    state[0]
+}
+priv fn hls_tag(b: [u8], p: u64, s: str) -> bool {
+    if p > b.len() || s.len() > b.len() - p { return false }
+    for i in 0..s.len() { if b[p + i] != s.byte(i) { return false } }
+    true
+}
+// role 0=TS data, 1=fMP4 initialization, 2=fMP4 fragment.
+@export("redux_hls_prefix")
+pub fn hls_prefix(b: [u8], role: u32) -> u32 {
+    hls_check_prefix(b, role)
+}
+priv fn hls_check_prefix(b: [u8], role: u32) -> u32 {
+    if role == 0 {
+        if b.len() >= 376 && b[0] == 71 && b[188] == 71 { return 1 }
+        return 0
+    }
+    // Skip bounded top-level padding and fragment metadata before the first
+    // identification box. Unknown boxes and truncated/overflowing sizes fail
+    // closed; a recognized target's body need not fit this short prefix.
+    let p: u64 = 0
+    let steps: u32 = 0
+    while p <= b.len() && b.len() - p >= 8 && steps < 16 {
+        let size = b[p].to_u64() * 16777216 + b[p + 1].to_u64() * 65536 + b[p + 2].to_u64() * 256 + b[p + 3].to_u64()
+        let header: u64 = 8
+        if size == 1 {
+            if b.len() - p < 16 { return 0 }
+            let high = b[p + 8].to_u64() * 16777216 + b[p + 9].to_u64() * 65536 + b[p + 10].to_u64() * 256 + b[p + 11].to_u64()
+            let low = b[p + 12].to_u64() * 16777216 + b[p + 13].to_u64() * 65536 + b[p + 14].to_u64() * 256 + b[p + 15].to_u64()
+            size = high * 4294967296 + low
+            header = 16
+        }
+        if size < header { return 0 }
+        if role == 1 && (hls_tag(b, p + 4, "ftyp") || hls_tag(b, p + 4, "moov")) { return 1 }
+        if role == 2 && (hls_tag(b, p + 4, "styp") || hls_tag(b, p + 4, "moof") || hls_tag(b, p + 4, "sidx")) { return 1 }
+        let padding = hls_tag(b, p + 4, "free") || hls_tag(b, p + 4, "skip") || hls_tag(b, p + 4, "wide")
+        let metadata = false
+        if role == 2 && size <= b.len() - p && size >= header + 4 {
+            let version = b[p + header]
+            if hls_tag(b, p + 4, "emsg") && ((version == 0 && size >= header + 22) || (version == 1 && size >= header + 26)) { metadata = true }
+            if hls_tag(b, p + 4, "prft") && ((version == 0 && size >= header + 20) || (version == 1 && size >= header + 24)) { metadata = true }
+        }
+        if (!padding && !metadata) || size > b.len() - p { return 0 }
+        p += size
+        steps += 1
+    }
+    0
+}
+// State 0=unknown, 1=TS, 2=fMP4; reject format changes between ranges.
+@export("redux_hls_stream_kind")
+pub fn hls_stream_kind(b: [u8], state: u32, is_map: u32) -> u32 {
+    if is_map == 1 {
+        if state != 0 { return 0 }
+        if hls_check_prefix(b, 1) == 1 { return 2 }
+        if hls_check_prefix(b, 0) == 1 { return 1 }
+        return 0
+    }
+    let kind: u32 = if state == 0 { 1 } else { state }
+    if kind == 1 && hls_check_prefix(b, 0) == 1 { return 1 }
+    if kind == 2 && hls_check_prefix(b, 2) == 1 { return 2 }
+    0
+}

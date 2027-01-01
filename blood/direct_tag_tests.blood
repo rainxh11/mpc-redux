@@ -1,0 +1,13 @@
+test "ID3 routing honors actual tag boundary and never scans pictures" {
+    let tag: Vec<u8> = [73,68,51,3,0,0,0,0,0,4,102,76,97,67,102,76,97,67]
+    assert(direct_kind(tag) == 9)
+    assert(direct_kind(tag.items.slice(0,14)) == 8)
+    tag[9] = 128
+    assert(direct_kind(tag) == 8)
+    tag[9] = 3
+    assert(direct_kind(tag) == 8)
+    let footer: Vec<u8> = [73,68,51,4,0,16,0,0,0,0,51,68,73,4,0,16,0,0,0,0,102,76,97,67]
+    assert(direct_kind(footer) == 9)
+    footer[13] = 2
+    assert(direct_kind(footer) == 8)
+}

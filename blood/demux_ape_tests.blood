@@ -1,0 +1,154 @@
+test "demux_ape rejects malformed and short data" {
+    let state: Vec<u64> = [0,0,0,0,0,0]
+    let empty: Vec<u8> = []
+    assert(demux_ape_start(empty, mut state) == 0)
+    let bad: Vec<u8> = [84,84,65,49,1,0,2,0,16,0,68,172,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    assert(demux_ape_start(bad, mut state) == 0)
+}
+
+test "demux_ape SV7 word overlap and limits" {
+    let b: Vec<u8> = [77,80,43,7,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    let state: Vec<u64> = [0,0,0,0,0,0,0,0]
+    let record: Vec<u64> = [0,0,0,0,0,0]
+    assert(demux_ape_mpc7_start(b, mut state) == 1)
+    assert(demux_ape_mpc7_next(b, mut state, mut record) == 1)
+    assert(record[0] == 24 && record[1] == 4 && record[4] == 28)
+    assert(demux_ape_mpc7_next(b, mut state, mut record) == 1)
+    assert(record[0] == 24 && record[1] == 8 && record[4] == 48)
+    assert(demux_ape_mpc7_next(b, mut state, mut record) == 1)
+    assert(record[0] == 28 && record[1] == 8 && record[2] == 52245)
+    assert(demux_ape_mpc7_next(b, mut state, mut record) == 2)
+    let short: Vec<u8> = [77,80,43,7,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    assert(demux_ape_mpc7_start(short, mut state) == 0)
+}
+
+test "demux_ape SV8 variable integers and TAK CRC" {
+    let b: Vec<u8> = [129,0,255]
+    let out: Vec<u64> = [0,0]
+    assert(demux_ape_var(b, 0, 3, mut out) == 1)
+    assert(out[0] == 128 && out[1] == 2)
+    assert(demux_ape_var(b, 2, 3, mut out) == 0)
+    let empty: Vec<u8> = []
+    assert(demux_ape_tak_crc(empty, 0, 0) == 11994318)
+}
+
+priv fn demux_ape_test_put(mut b: [u8], pos: u64, value: u64, count: u64) {
+    let x = value
+    for i in 0..count { b[pos + i] = (x % 256).to_u8(); x /= 256 }
+}
+
+test "demux_ape direct TTA metadata and CRC rejection" {
+    let b = Vec.filled<u8>(34, 0)
+    b[0] = 84; b[1] = 84; b[2] = 65; b[3] = 49
+    demux_ape_test_put(mut b,4,1,2)
+    demux_ape_test_put(mut b,6,1,2)
+    demux_ape_test_put(mut b,8,16,2)
+    demux_ape_test_put(mut b,10,48000,4)
+    demux_ape_test_put(mut b,14,1000,4)
+    let crc = demux_ape_crc(b,0,18)
+    demux_ape_test_put(mut b,18,crc,4)
+    demux_ape_test_put(mut b,22,4,4)
+    let table_crc = demux_ape_crc(b,22,4)
+    demux_ape_test_put(mut b,26,table_crc,4)
+    let out = Vec.filled<u64>(9, 0)
+    assert(demux_ape_direct_info(b,mut out) == 1)
+    assert(out[0] == 1 && out[1] == 48000 && out[2] == 1 && out[3] == 16 && out[4] == 1000 && out[5] == 20833)
+    b[18] = b[18] ^ 1
+    assert(demux_ape_direct_info(b,mut out) == 0)
+}
+
+test "demux_ape direct APE metadata and compression validation" {
+    let b = Vec.filled<u8>(92, 0)
+    b[0] = 77; b[1] = 65; b[2] = 67; b[3] = 32
+    demux_ape_test_put(mut b,4,3990,2)
+    demux_ape_test_put(mut b,8,52,4)
+    demux_ape_test_put(mut b,12,24,4)
+    demux_ape_test_put(mut b,16,4,4)
+    demux_ape_test_put(mut b,24,12,4)
+    demux_ape_test_put(mut b,52,2000,2)
+    demux_ape_test_put(mut b,54,32,2)
+    demux_ape_test_put(mut b,56,73728,4)
+    demux_ape_test_put(mut b,60,1000,4)
+    demux_ape_test_put(mut b,64,1,4)
+    demux_ape_test_put(mut b,68,16,2)
+    demux_ape_test_put(mut b,70,2,2)
+    demux_ape_test_put(mut b,72,44100,4)
+    demux_ape_test_put(mut b,76,80,4)
+    let out = Vec.filled<u64>(9, 0)
+    assert(demux_ape_direct_info(b,mut out) == 1)
+    assert(out[0] == 2 && out[1] == 44100 && out[2] == 2 && out[3] == 16 && out[4] == 1000 && out[5] == 22676)
+    assert(out[6] == 3990 && out[7] == 2000 && out[8] == 32)
+    demux_ape_test_put(mut b,52,2010,2)
+    assert(demux_ape_direct_info(b,mut out) == 0)
+}
+
+// Generated silent frames checked against FFmpeg with frame CRC verification.
+test "demux_ape valid monkey audio frame alignment and duration" {
+    let b: Vec<u8> = [77,65,67,32,150,15,0,0,52,0,0,0,24,0,0,0,12,0,0,0,0,0,0,0,56,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,208,7,32,0,0,32,1,0,210,4,0,0,3,0,0,0,16,0,2,0,68,172,0,0,88,0,0,0,105,0,0,0,124,0,0,0,140,98,28,141,3,0,0,0,0,0,0,0,0,0,0,0,98,28,141,0,0,0,0,140,0,0,0,3,0,0,0,0,0,0,0,0,200,151,153,233,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    let state: Vec<u64> = Vec.filled<u64>(8,0)
+    let rec: Vec<u64> = Vec.filled<u64>(6,0)
+    assert(demux_ape_mac_start(b,mut state) == 1 && state[1] == 3 && state[2] == 44100)
+    assert(demux_ape_mac_next(b,mut state,mut rec) == 1 && rec[0] == 88 && rec[1] == 20 && rec[4] == 73728 && rec[5] == 0)
+    assert(demux_ape_mac_next(b,mut state,mut rec) == 1 && rec[0] == 104 && rec[1] == 20 && rec[2] == 1671837 && rec[5] == 1)
+    assert(demux_ape_mac_next(b,mut state,mut rec) == 1 && rec[0] == 124 && rec[1] == 20 && rec[4] == 1234 && rec[3] == 27982)
+    assert(demux_ape_mac_next(b,mut state,mut rec) == 2)
+    b[80] = 87
+    assert(demux_ape_mac_start(b,mut state) == 0)
+    b[80] = 105
+    b[84] = 143
+    assert(demux_ape_mac_start(b,mut state) == 0)
+}
+
+// Three independently constructed one-sample non-silent APE frames. The
+// isolated differential harness verifies PCM and checksums with libavcodec.
+test "demux_ape non silent impulses and submillisecond frame times" {
+    let b: Vec<u8> = [77,65,67,32,150,15,0,0,52,0,0,0,24,0,0,0,12,0,0,0,0,0,0,0,48,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,208,7,32,0,1,0,0,0,1,0,0,0,3,0,0,0,16,0,1,0,68,172,0,0,88,0,0,0,101,0,0,0,116,0,0,0,223,17,97,44,91,57,0,0,0,0,0,128,128,255,127,0,95,0,0,0,0,0,128,152,0,0,0,0,62,184,247,57,213,133,0,0,0,0,0,128,0,0,0,0,0,0,0,0]
+    let state: Vec<u64> = Vec.filled<u64>(8,0)
+    let rec: Vec<u64> = Vec.filled<u64>(6,0)
+    let info: Vec<u64> = Vec.filled<u64>(9,0)
+    assert(demux_ape_direct_info(b,mut info) == 1 && info[4] == 3 && info[5] == 68)
+    assert(demux_ape_mac_start(b,mut state) == 1)
+    assert(demux_ape_mac_next(b,mut state,mut rec) == 1 && rec[0] == 88 && rec[1] == 16 && rec[2] == 0 && rec[3] == 23)
+    assert(demux_ape_mac_next(b,mut state,mut rec) == 1 && rec[0] == 100 && rec[1] == 16 && rec[2] == 23 && rec[5] == 1)
+    assert(demux_ape_mac_next(b,mut state,mut rec) == 1 && rec[0] == 116 && rec[1] == 20 && rec[2] == 45 && rec[4] == 1)
+    assert(demux_ape_mac_next(b,mut state,mut rec) == 2)
+}
+
+// A strict legacy header: stereo silent frame followed by a nonzero impulse.
+test "demux_ape legacy 3970 packet boundaries and invalid flags" {
+    let b: Vec<u8> = [77,65,67,32,130,15,208,7,32,0,2,0,68,172,0,0,0,0,0,0,0,0,0,0,2,0,0,0,1,0,0,0,40,0,0,0,57,0,0,0,36,179,72,250,3,0,0,0,0,0,0,0,0,0,0,0,196,113,192,0,0,0,0,156,43,0,0,4,0,0,0,110,0,0,0,0]
+    let state: Vec<u64> = Vec.filled<u64>(8,0)
+    let rec: Vec<u64> = Vec.filled<u64>(6,0)
+    let info: Vec<u64> = Vec.filled<u64>(9,0)
+    assert(demux_ape_direct_info(b,mut info) == 1 && info[0] == 2 && info[2] == 2 && info[3] == 16 && info[4] == 294913 && info[6] == 3970)
+    assert(demux_ape_mac_start(b,mut state) == 1)
+    assert(demux_ape_mac_next(b,mut state,mut rec) == 1 && rec[0] == 40 && rec[1] == 20 && rec[4] == 294912 && rec[5] == 0)
+    assert(demux_ape_mac_next(b,mut state,mut rec) == 1 && rec[0] == 56 && rec[1] == 20 && rec[2] == 6687347 && rec[4] == 1 && rec[5] == 1)
+    assert(demux_ape_mac_next(b,mut state,mut rec) == 2)
+    b[8] = 48
+    assert(demux_ape_direct_info(b,mut info) == 0)
+    b[8] = 32
+    demux_ape_test_put(mut b,4,3971,2)
+    assert(demux_ape_direct_info(b,mut info) == 0)
+    demux_ape_test_put(mut b,4,3970,2)
+    demux_ape_test_put(mut b,6,1000,2)
+    assert(demux_ape_direct_info(b,mut info) == 0)
+}
+
+// Staging capacity is bounded by frames times channels.
+test "demux_ape direct TTA rejects oversized interleaved frame" {
+    let b = Vec.filled<u8>(34, 0)
+    b[0] = 84; b[1] = 84; b[2] = 65; b[3] = 49
+    demux_ape_test_put(mut b,4,1,2)
+    demux_ape_test_put(mut b,6,8,2)
+    demux_ape_test_put(mut b,8,16,2)
+    demux_ape_test_put(mut b,10,300000,4)
+    demux_ape_test_put(mut b,14,313469,4)
+    let header_crc = demux_ape_crc(b,0,18)
+    demux_ape_test_put(mut b,18,header_crc,4)
+    demux_ape_test_put(mut b,22,4,4)
+    let table_crc = demux_ape_crc(b,22,4)
+    demux_ape_test_put(mut b,26,table_crc,4)
+    let out = Vec.filled<u64>(9, 0)
+    assert(demux_ape_direct_info(b,mut out) == 0)
+}

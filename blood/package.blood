@@ -1,0 +1,5 @@
+Package {
+    name: "redux",
+    ffi: Ffi { symbols: ["redux_*"] },
+    deps: [Dep { name: "flac", source: .Blood }]
+}
